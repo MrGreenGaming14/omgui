@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {delimiter, join} from 'node:path';
 import {test, type TestContext} from 'node:test';
@@ -13,10 +13,12 @@ const value = flag => args[args.indexOf(flag) + 1];
 const file = process.env.TASK_PR;
 const pr = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
 const save = value => fs.writeFileSync(file, JSON.stringify(value));
-if (action === 'list') console.log(JSON.stringify(pr && pr.branch === value('--head') ? [{...pr, baseRefName: pr.base}] : []));
+if (action === 'list') console.log(JSON.stringify(pr && pr.branch === value('--head') ? [{...pr, headRefName: pr.branch, baseRefName: pr.base}] : []));
 else if (action === 'view') {
-  if (![pr.branch, String(pr.number), pr.url].includes(args[0])) throw Error('not found');
-  console.log(JSON.stringify({...pr, headRefName: pr.branch, baseRefName: pr.base}));
+  if (![pr.branch, String(pr.number), pr.url].includes(value('--'))) throw Error('not found');
+  const ref = require('node:child_process').spawnSync('git', ['rev-parse', '--verify', 'refs/remotes/origin/' + pr.branch], {encoding:'utf8'});
+  const headRefOid = ref.status === 0 ? ref.stdout.trim() : pr.headRefOid;
+  console.log(JSON.stringify({...pr, headRefOid, headRefName: pr.branch, baseRefName: pr.base}));
 } else if (action === 'edit' && args.includes('--add-label')) {
   if (pr.base === 'main' || pr.isDraft) throw Error('invalid automerge target');
   save({...pr, labels: [...pr.labels, {name: value('--add-label')}]});
@@ -66,7 +68,9 @@ function fixture(t: TestContext, base = 'origin/main') {
   writeFileSync(join(root, 'tooling/omgui-dev.mjs'), `
     import assert from 'node:assert/strict';
     import {existsSync, readFileSync} from 'node:fs';
-    assert.deepEqual(process.argv.slice(2), ['verify', '--affected', '--base', process.env.TASK_BASE]);
+    import {execFileSync} from 'node:child_process';
+    const sha = execFileSync('git', ['rev-parse', process.env.TASK_BASE], {encoding:'utf8'}).trim();
+    assert.deepEqual(process.argv.slice(2), ['verify', '--affected', '--base', sha]);
     if (!process.env.PROVISIONED || existsSync('broken')) process.exit(1);
     if (existsSync('tracked')) {
       const source = readFileSync('tracked', 'utf8');
@@ -95,7 +99,7 @@ function fixture(t: TestContext, base = 'origin/main') {
   }
   task(root, ['start', 'add-file'], {issue: '234', base: base === 'origin/main' ? undefined : base}, doctor);
   const ship = (options = {}) => task(path, ['ship'], options, doctor);
-  const done = () => task(path, ['done'], {}, doctor);
+  const done = () => task(root, ['done', 'add-file'], {}, doctor);
   const pr = () => JSON.parse(readFileSync(file, 'utf8'));
   return {root, path, remote, git, ship, done, pr, file, doctor};
 }
@@ -136,7 +140,10 @@ test('ship includes new and tracked files only from the task, updates its draft 
   assert.throws(done, /ignored files remain/);
   assert.equal(readFileSync(join(path, 'ignored'), 'utf8'), 'private');
   rmSync(join(path, 'ignored'));
-  done();
+  if (process.platform === 'win32') {
+    assert.throws(() => task(path, ['done'], {}, doctor), /primary checkout/);
+    done();
+  } else task(path, ['done'], {}, doctor);
   assert.equal(existsSync(path), false);
   assert.equal(git(root, 'branch', '--list', 'task/add-file'), '');
 });
@@ -306,6 +313,152 @@ test('sync by name reports all three blob ids, rejects staged markers and publis
   assert.equal(readFileSync(join(path, 'desktop/dist/renderer'), 'utf8'), 'resolved');
   assert.equal(git(remote, 'show', 'task/add-file:tracked'), 'resolved');
   assert.deepEqual(pr().labels, []);
+});
+
+test('a descendant remote ref is not treated as a published task branch', t => {
+  const {root, path, git, ship} = fixture(t);
+  writeFileSync(join(root, 'tracked'), 'other branch');
+  git(root, 'commit', '-am', 'Independent change');
+  git(root, 'push', 'origin', 'HEAD:refs/heads/task/add-file/child');
+  writeFileSync(join(path, 'broken'), 'bad');
+  assert.throws(() => ship(), /verify --affected/);
+});
+
+test('ship rejects a remote base that advanced while verifying the pinned commit', t => {
+  const {root, path, git, doctor, remote} = fixture(t);
+  writeFileSync(join(path, 'feature'), 'first');
+  assert.throws(() => task(path, ['ship'], {}, (cwd, options) => {
+    const report = doctor(cwd, options);
+    writeFileSync(join(root, 'tracked'), 'base');
+    git(root, 'commit', '-am', 'Advance base');
+    git(root, 'push', 'origin', 'main');
+    return {...report, env: {...report.env, TASK_BASE: git(root, 'rev-parse', 'HEAD^')}};
+  }), /remote base changed/);
+  assert.equal(git(remote, 'branch', '--list', 'task/add-file'), '');
+});
+
+test('ship refuses concurrent edits, index changes, new files and commit-hook rewrites', t => {
+  const {path, root, remote, git, doctor, ship} = fixture(t);
+  const parent = git(path, 'rev-parse', 'HEAD');
+  writeFileSync(join(path, 'feature'), 'expected');
+  for (const change of [
+    () => writeFileSync(join(path, 'feature'), 'later'),
+    () => writeFileSync(join(path, 'new'), 'unverified'),
+    () => {
+      writeFileSync(join(path, 'feature'), 'staged');
+      git(path, 'add', 'feature');
+    },
+  ]) {
+    assert.throws(() => task(path, ['ship'], {}, (cwd, options) => {
+      change();
+      return doctor(cwd, options);
+    }), /worktree, index or HEAD changed/);
+    assert.equal(git(path, 'rev-parse', 'HEAD'), parent);
+  }
+  writeFileSync(join(root, '.git/hooks/pre-commit'), '#!/bin/sh\necho injected > feature\ngit add feature\n', {mode: 0o755});
+  assert.throws(() => ship(), /verified tree/);
+  assert.equal(git(remote, 'branch', '--list', 'task/add-file'), '');
+});
+
+test('ship refuses a retargeted or closed PR and disarms automerge before pushing', t => {
+  const {path, remote, git, doctor, ship, file, pr} = fixture(t, 'task/parent');
+  writeFileSync(join(path, 'feature'), 'first');
+  ship();
+  const before = pr();
+  for (const update of [{base: 'task/other'}, {base: 'main'}, {state: 'CLOSED'}]) {
+    writeFileSync(file, JSON.stringify(before));
+    writeFileSync(join(path, 'feature'), JSON.stringify(update));
+    assert.throws(() => task(path, ['ship'], {}, (cwd, options) => {
+      writeFileSync(file, JSON.stringify({...before, ...update}));
+      return doctor(cwd, options);
+    }), /base changed|closed or merged/);
+    assert.deepEqual(pr().labels, [{name: 'conflict'}]);
+    assert.equal(git(remote, 'rev-parse', 'task/add-file'), before.headRefOid);
+  }
+  assert.throws(() => ship(), /closed or merged/);
+});
+
+for (const action of ['ship', 'sync']) {
+  test(`${action} cannot recreate a branch deleted during checks`, t => {
+    const {path, root, remote, git, doctor, ship} = fixture(t);
+    writeFileSync(join(path, 'feature'), 'first');
+    ship();
+    if (action === 'ship') writeFileSync(join(path, 'feature'), 'second');
+    else {
+      writeFileSync(join(root, 'tracked'), 'base');
+      git(root, 'commit', '-am', 'Advance base');
+      git(root, 'push', 'origin', 'main');
+    }
+    assert.throws(() => task(path, action === 'ship' ? ['ship'] : ['sync', '17'], {}, (cwd, options) => {
+      git(remote, 'branch', '-D', 'task/add-file');
+      return doctor(cwd, options);
+    }), /stale info|rejected/i);
+    assert.equal(git(remote, 'branch', '--list', 'task/add-file'), '');
+  });
+}
+
+test('sync rejects option-like selectors, unsafe head names and unpushed local commits', t => {
+  const {root, path, git, doctor, ship, pr, file, remote} = fixture(t);
+  const sync = () => task(root, ['sync', '17'], {}, doctor);
+  assert.throws(() => task(root, ['sync', '--repo=attacker/repo'], {}, doctor), /Invalid branch/);
+  writeFileSync(join(path, 'feature'), 'first');
+  ship();
+  const before = pr();
+  writeFileSync(file, JSON.stringify({...before, branch: '--detach'}));
+  assert.throws(sync, /Invalid branch/);
+  writeFileSync(file, JSON.stringify(before));
+  writeFileSync(join(path, 'feature'), 'local only');
+  git(path, 'commit', '-am', 'WIP');
+  assert.throws(sync, /cannot publish local commits/);
+  assert.equal(git(remote, 'rev-parse', 'task/add-file'), before.headRefOid);
+});
+
+test('sync guards the checked commit from concurrent commits and PR retargeting', t => {
+  const {root, path, git, doctor, ship, pr, file, remote} = fixture(t, 'task/parent');
+  writeFileSync(join(path, 'feature'), 'first');
+  ship();
+  const before = pr();
+  assert.throws(() => task(root, ['sync', '17'], {}, (cwd, options) => {
+    writeFileSync(file, JSON.stringify({...before, base: 'main'}));
+    return doctor(cwd, options);
+  }), /base changed/);
+  assert.deepEqual(pr().labels, [{name: 'conflict'}]);
+  writeFileSync(file, JSON.stringify(before));
+  assert.throws(() => task(root, ['sync', '17'], {}, (cwd, options) => {
+    git(cwd, 'commit', '--allow-empty', '-m', 'WIP');
+    return doctor(cwd, options);
+  }), /HEAD changed/);
+  assert.equal(git(remote, 'rev-parse', 'task/add-file'), before.headRefOid);
+});
+
+test('a conflicted rebase stays visible and aborting it never authorizes a divergent push', t => {
+  const {root, path, git, doctor, ship, remote, pr} = fixture(t);
+  writeFileSync(join(path, 'tracked'), 'local');
+  ship();
+  writeFileSync(join(root, 'tracked'), 'upstream');
+  git(root, 'commit', '-am', 'Advance main');
+  git(root, 'push', 'origin', 'main');
+  assert.throws(() => ship({rebase: true}), /rebase/);
+  const list = task(root, ['list'], {}, doctor);
+  assert.equal('tasks' in list && list.tasks[0].name, 'add-file');
+  assert.throws(() => ship(), /conflicts/);
+  assert.throws(() => task(root, ['sync', '17'], {}, doctor), /current Git operation/);
+  git(path, 'rebase', '--abort');
+  git(path, 'reset', '--keep', 'origin/main');
+  writeFileSync(join(path, 'tracked'), 'divergent');
+  assert.throws(() => ship(), /Integrate changes/);
+  assert.equal(git(remote, 'rev-parse', 'task/add-file'), pr().headRefOid);
+});
+
+test('task paths use the primary checkout even from a symlink to a task', t => {
+  const {root, path, doctor} = fixture(t);
+  const alias = join(root, 'alias');
+  symlinkSync(path, alias, 'junction');
+  task(alias, ['start', 'second'], {}, doctor);
+  assert.equal(existsSync(join(path, '..', 'second', 'tracked')), true);
+  writeFileSync(join(path, 'feature'), 'first');
+  const result = task(alias, ['ship'], {}, doctor);
+  assert.equal('branch' in result && result.branch, 'task/add-file');
 });
 
 test('verification and lint failures leave changes uncommitted and unpublished', t => {

@@ -217,7 +217,8 @@ export function analyze(root: string, base: string, head: string, event: Event):
       }
     }
 
-    const editedNative = paths.length === 1 && isNativeTestFile(paths[0]) && files.has(paths[0]) ? paths[0] : undefined;
+    const editedNative = paths.length === 1 && isNativeTestFile(paths[0]) && files.has(paths[0]) &&
+      [...reached].every(file => !isNativeTestFile(file) || file === paths[0]) ? paths[0] : undefined;
     const fullNative = desktopFull || addonChanged || (!editedNative && ([...reached].some(isNativeTestFile)));
     const products = paths.filter(product);
     const productRuntime = !desktopFull && products.length ?

@@ -5,6 +5,7 @@ on:
   push:
     branches: [tai-dev]
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   merge_group:
     types: [checks_requested]
   workflow_call:
@@ -177,9 +178,14 @@ jobs:
         shell: bash
         working-directory: desktop
         run: |
+          if ! command -v strace >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y strace
+          fi
           source ../.github/ci/lean.sh
+          lean --version
           npx --no-install tsc -p ../tooling
-          node --experimental-strip-types ../tooling/verification/result-tests.ts tooling quiet | python3 ../.github/ci/evidence.py tooling
+          python3 ../.github/ci/evidence.py tooling node --experimental-strip-types ../tooling/verification/result-tests.ts tooling quiet
       - run: node tooling/omgui-dev.mjs verify --all --plan
       - run: python3 ../.github/ci/evidence.py command repo.lint npm run lint
         working-directory: desktop
@@ -577,11 +583,6 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: ${{ steps.pins.outputs.nodeCI }}
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: ${{ runner.temp }}/cache/omgui-dev/history
-          key: verification-history-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: verification-history-v1-
       - name: Report flaky checks
         env:
           GH_TOKEN: ${{ github.token }}
@@ -590,10 +591,6 @@ jobs:
       - name: Report unavailable history
         if: failure()
         run: echo 'Verification history unavailable. Check results are unchanged.' >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: ${{ runner.temp }}/cache/omgui-dev/history
-          key: verification-history-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
   required:
     name: setup

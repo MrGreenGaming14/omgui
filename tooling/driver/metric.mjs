@@ -27,13 +27,41 @@ export function reporter(directory, file) {
 
 export const metric = reporter(process.env.OMGUI_METRIC_DIR, process.argv[1]);
 
-export function measurements(directory, file) {
+export function validMetric(entry) {
+  if (!entry || typeof entry.name !== 'string' || !entry.name || typeof entry.unit !== 'string' || !entry.unit ||
+      !Number.isFinite(entry.value)) return false;
+  const {budget} = entry;
+  return budget === undefined || !!budget && typeof budget === 'object' && Object.keys(budget).length === 1 &&
+    (Number.isFinite(budget.lt) || Number.isFinite(budget.lte));
+}
+
+function fail(result, message) {
+  result.status = 'failed';
+  result.message = result.message ? `${result.message}; ${message}` : message;
+}
+
+export function measurements(directory, file, result) {
+  result.metrics = [];
+  let text;
   try {
-    return readFileSync(metricPath(directory, file), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+    text = readFileSync(metricPath(directory, file), 'utf8');
   } catch (error) {
-    if (error.code === 'ENOENT') return [];
-    throw error;
+    if (error.code !== 'ENOENT') fail(result, error.message);
+    return;
   }
+  let invalid = false;
+  for (const line of text.trimEnd().split('\n')) {
+    try {
+      const entry = JSON.parse(line);
+      if (validMetric(entry)) result.metrics.push(entry);
+      else invalid = true;
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      invalid = true;
+    }
+  }
+  if (invalid) fail(result, 'Invalid or incomplete metric data');
+  evaluateBudgets(result);
 }
 
 export function evaluateBudgets(result) {
@@ -43,7 +71,6 @@ export function evaluateBudgets(result) {
     const limit = budget.lt ?? budget.lte;
     if (budget.lt !== undefined ? value < limit : value <= limit) continue;
     const message = `${name}: ${value} ${unit}; budget ${budget.lt !== undefined ? '<' : '<='} ${limit} ${unit}`;
-    result.status = 'failed';
-    result.message = result.message ? `${result.message}; ${message}` : message;
+    fail(result, message);
   }
 }

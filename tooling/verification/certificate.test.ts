@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
 import {test} from 'node:test';
 import {certificate, schedule} from './certificate.ts';
 import {inventory} from './inventory.ts';
@@ -18,7 +17,30 @@ const cargo = {
   'crates/fresh/src/lib.rs': '#[test] fn unit() {}',
   'crates/fresh/tests/added.rs': '#[test] fn integration() {}',
 };
-const lean = spawnSync('lean', ['--version']).error ? {skip: 'Lean required; run in CI setup'} : {};
+
+test('skipped and todo registrations cannot claim coverage alongside passing cases', t => {
+  const excluded = [
+    `example('skipped', {skip: true}, () => {})`,
+    `example('skipped', {skip: 'reason'}, () => {})`,
+    `example('pending', {todo: true}, () => {})`,
+    `example.skip('reason', () => {})`,
+    `example.todo('pending')`,
+    `example('dynamic', context => context.skip('reason'))`,
+    `const opts = {skip: process.env.CI}; example('conditional', opts, () => {})`,
+    `export const manualTests = {optional: '   '}`,
+  ];
+  const prefix = `import {test as example} from 'node:test'; example('runs', () => {}); `;
+  const paths = excluded.map((_, i) => `desktop/app/case${i}.test.ts`);
+  const {root} = repository(t, {
+    ...Object.fromEntries(paths.map((path, i) => [path, prefix + excluded[i]])),
+    [unit]: prefix + `export const manualTests = {optional: 'External CLI required'};
+      example('fixture', {skip: false}, () => 'example.skip()');`,
+  });
+  const analysis = analyze(root, '', 'HEAD', pr);
+  const cert = certificate(inventory(root), analysis, schedule(analysis.plan));
+  assert.deepEqual(cert.inventory.filter(item => !item.claim).map(item => item.path).sort(), [...paths, `${unit}::optional`].sort());
+  assert.deepEqual(cert.excuses, [{path: `${unit}::optional`, reason: 'Manual: External CLI required'}]);
+});
 
 test('a new workspace package has both unit and integration target claims', t => {
   const {root, base, commit} = repository(t, desktop);
@@ -29,17 +51,17 @@ test('a new workspace package has both unit and integration target claims', t =>
     {path: 'crates/fresh/src/lib.rs', claim: 'linux cargo:fresh:units'},
     {path: 'crates/fresh/tests/added.rs', claim: 'linux cargo:fresh:integrations'},
   ]);
-  if (!lean.skip) check(root, cert);
+  check(root, cert);
 });
 
-test('unknown test conventions and orphan scenario helpers fail with their paths', lean, t => {
+test('unknown test conventions and orphan scenario helpers fail with their paths', t => {
   const {root} = repository(t, {'other/new-spec.rb': '', 'desktop/features/demo/verify/orphan.mjs': ''});
   const analysis = analyze(root, '', 'HEAD', pr);
   const cert = certificate(inventory(root), analysis, schedule(analysis.plan));
   check(root, cert, /Unclaimed test: desktop\/features\/demo\/verify\/orphan.mjs\nUnclaimed test: other\/new-spec.rb/);
 });
 
-test('an import-reachable unit missing on one platform fails selection', lean, t => {
+test('an import-reachable unit missing on one platform fails selection', t => {
   const {root, base, commit} = repository(t, desktop);
   commit({[source]: 'export const input = 1;'});
   const analysis = analyze(root, base, 'HEAD', pr);
@@ -47,14 +69,14 @@ test('an import-reachable unit missing on one platform fails selection', lean, t
   check(root, certificate(inventory(root), analysis, schedule(analysis.plan)), /Not selected: windows desktop\/app\/panel.test.ts/);
 });
 
-test('a full run requires Windows Rust even without changed paths', lean, t => {
+test('a full run requires Windows Rust even without changed paths', t => {
   const {root} = repository(t, cargo);
   const analysis = analyze(root, '', 'HEAD', pr);
   delete analysis.plan.rust[windows];
   check(root, certificate(inventory(root), analysis, schedule(analysis.plan)), /Not selected: windows cargo:fresh:integrations/);
 });
 
-test('dropping a selected stage from the matrix requires a matching stage receipt', lean, t => {
+test('dropping a selected stage from the matrix requires a matching stage receipt', t => {
   const {root} = repository(t, cargo);
   const analysis = analyze(root, '', 'HEAD', pr);
   const raw = inventory(root);
@@ -68,7 +90,7 @@ test('dropping a selected stage from the matrix requires a matching stage receip
   check(root, certificate(raw, analysis, matrix));
 });
 
-test('removing one desktop check from a scheduled job fails wiring', lean, t => {
+test('removing one desktop check from a scheduled job fails wiring', t => {
   const {root} = repository(t, desktop);
   const analysis = analyze(root, '', 'HEAD', pr);
   const matrix = schedule(analysis.plan);
@@ -76,7 +98,7 @@ test('removing one desktop check from a scheduled job fails wiring', lean, t => 
   assert.throws(() => certificate(inventory(root), analysis, matrix), /Not wired: windows desktop\/app\/panel.test.ts/);
 });
 
-test('dropping the Rust plan does not erase independent package ownership', lean, t => {
+test('dropping the Rust plan does not erase independent package ownership', t => {
   const input = 'crates/omgui-util/src/zz.rs';
   const {root, base, commit} = repository(t, {
     ...cargo,
@@ -91,7 +113,7 @@ test('dropping the Rust plan does not erase independent package ownership', lean
   check(root, cert, /Not selected: linux cargo:omgui-util:units/);
 });
 
-test('a shared Rust change requires Windows on a PR', lean, t => {
+test('a shared Rust change requires Windows on a PR', t => {
   const {root, base, commit} = repository(t, cargo);
   commit({'crates/fresh/src/lib.rs': '#[test] fn portable() {}'});
   const analysis = analyze(root, base, 'HEAD', pr);
@@ -99,7 +121,7 @@ test('a shared Rust change requires Windows on a PR', lean, t => {
   check(root, certificate(inventory(root), analysis, schedule(analysis.plan)), /Not selected: windows cargo:fresh:units/);
 });
 
-test('macOS requires Darwin Go and native tests, portable units and both Rust stages', lean, t => {
+test('macOS requires Darwin Go and native tests, portable units and both Rust stages', t => {
   const native = 'desktop/features/demo/native/binding.test.mjs';
   const {root} = repository(t, {
     ...desktop, ...cargo,
@@ -116,7 +138,7 @@ test('macOS requires Darwin Go and native tests, portable units and both Rust st
   check(root, cert);
 });
 
-test('prefixes, unimported modules, build tags and tests without conventional names cannot disappear', lean, t => {
+test('prefixes, unimported modules, build tags and tests without conventional names cannot disappear', t => {
   const unclaimed = {
     'foo/test_bar.py': '', 'scripts/test-thing.sh': '', '.github/ci/test-foo.py': 'assert False',
     'foo/bar_test.py': '', 'web/hidden.ts': `import {it} from 'node:test'; it('fails', () => {});`,
@@ -138,7 +160,7 @@ test('prefixes, unimported modules, build tags and tests without conventional na
   check(root, cert, /Unclaimed test: netd\/hidden_test.go/);
 });
 
-test('only explicit, nonblank reasons can excuse tests outside the CI runner set', lean, t => {
+test('only explicit, nonblank reasons can excuse tests outside the CI runner set', t => {
   const manual = 'crates/fresh/tests/live.rs';
   const other = 'crates/fresh/tests/other.rs';
   const {root} = repository(t, {
@@ -155,7 +177,7 @@ test('only explicit, nonblank reasons can excuse tests outside the CI runner set
   check(root, cert, /Unclaimed test: crates\/fresh\/tests\/live.rs::live/);
 });
 
-test('Lean checks new runner and platform identifiers without a language or platform registry', lean, t => {
+test('Lean checks new runner and platform identifiers without a language or platform registry', t => {
   const {root} = repository(t, desktop);
   const analysis = analyze(root, 'HEAD', 'HEAD', pr);
   const cert = certificate(inventory(root), analysis, schedule(analysis.plan));

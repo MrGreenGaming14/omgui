@@ -8,7 +8,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs
 
 import stacked
@@ -38,9 +38,13 @@ class GitHub:
         self.comments = {}
         self.labels = set()
         self.failures = {}
-        self.run = dict(id=7, event='pull_request', conclusion='success', head_repository=dict(full_name=REPO),
+        self.files = {}
+        self.events = [dict(id=1, event='labeled', actor=dict(login='writer', id=9), label=dict(name='automerge'))]
+        self.jobs = [dict(name=name, conclusion='success') for name in ('Plan CI', 'coverage', 'setup')]
+        self.run = dict(id=7, run_number=1334, event='pull_request', conclusion='success', head_repository=dict(full_name=REPO),
                         path='.github/workflows/ci.yml', run_attempt=1, head_sha='h1', display_title=f'CI #1 {MERGE} parent')
         self.latest = dict(self.run)
+        self.runs = [self.run]
         self.tested = dict(parents=[dict(sha='live'), dict(sha='h1')], tree={'sha': 'tree'})
 
     def __call__(self, method, path, **body):
@@ -65,9 +69,15 @@ class GitHub:
                 raise error(404)
             return dict(object=dict(sha=self.refs[branch]))
         if path.startswith('compare/'):
-            return dict(behind_by=int(path[8:] not in self.current))
+            return dict(behind_by=int(path[8:] not in self.current), files=self.files.get(path[8:], []))
+        if path.endswith('/events'):
+            return self.events[start:start + 100]
+        if path.startswith('collaborators/'):
+            return dict(user=dict(id=9), permission='write' if path == 'collaborators/writer/permission' else 'triage')
+        if path.endswith('/jobs'):
+            return dict(jobs=self.jobs)
         if path == 'actions/workflows/ci.yml/runs':
-            return dict(workflow_runs=[self.run])
+            return dict(workflow_runs=self.runs[start:start + 100])
         if path == 'actions/runs/7':
             return self.latest
         if path == f'git/commits/{MERGE}':
@@ -108,6 +118,49 @@ class GitHub:
 
     def updates(self):
         return [data['expected_head_sha'] for method, _, data in self.writes if method == 'PUT']
+
+
+class QueueSetup(unittest.TestCase):
+    def test_rotation_preserves_environment_and_existing_rules(self):
+        scenario = r'''
+gh() {
+  case "$*" in
+    'api repos/{owner}/{repo} '*) echo MrGreenGaming14/omgui ;;
+    'secret list '*) ;;
+    'api --paginate '*/environments\ *) echo queue ;;
+    'api '*/environments/queue\ *) echo true ;;
+    'api '*/deployment-branch-policies\ --jq\ .total_count) echo 1 ;;
+    'api '*/deployment-branch-policies\ *) echo true ;;
+    'api --paginate '*/rulesets\?*) echo 10 ;;
+    'api '*/rulesets/10) cat current ;;
+    'api --method PUT '*/rulesets/10\ *) cat >current ;;
+    'api --method PATCH repos/MrGreenGaming14/omgui '*) ;;
+    'label list '*) echo automerge ;;
+    'secret set QUEUE_TOKEN --env queue '*) echo rotation >>rotations ;;
+    *) echo "Unexpected setup operation: $*" >&2; exit 1 ;;
+  esac
+}
+source "$SETTINGS"
+source "$SETTINGS"
+'''
+        settings = Path(__file__).resolve().parents[2] / 'tooling/queue/settings.sh'
+        existing = dict(target='branch', conditions=dict(ref_name=dict(include=['refs/heads/main'], exclude=[])),
+                        bypass_actors=[], rules=[dict(type='required_linear_history'),
+                            dict(type='required_status_checks', parameters=dict(required_status_checks=[dict(context='audit')]))])
+        with TemporaryDirectory() as folder:
+            current = Path(folder, 'current')
+            current.write_text(json.dumps(existing))
+            result = subprocess.run(['script', '-qec', 'bash -c "$SCENARIO"', '/dev/null'], cwd=folder, timeout=10,
+                                    env=dict(os.environ, SCENARIO=scenario, SETTINGS=str(settings)), capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(Path(folder, 'rotations').read_text().splitlines(), ['rotation', 'rotation'])
+            rules = {item['type']: item.get('parameters') for item in json.loads(current.read_text())['rules']}
+            self.assertEqual(set(rules), {'required_linear_history', 'deletion', 'non_fast_forward', 'pull_request',
+                                          'required_status_checks'})
+            self.assertEqual(rules['pull_request']['required_approving_review_count'], 0)
+            self.assertTrue(rules['required_status_checks']['strict_required_status_checks_policy'])
+            self.assertCountEqual(rules['required_status_checks']['required_status_checks'],
+                                  [dict(context='audit'), dict(context='setup', integration_id=15368)])
 
 
 class Queue(unittest.TestCase):
@@ -168,6 +221,33 @@ class Queue(unittest.TestCase):
         self.assertEqual(github.updates(), ['h3', 'h4'])
         self.assertFalse(github.labels)
 
+    def test_open_parent_wins_over_newer_retired_pull(self):
+        github = GitHub(pull(1, head='parent'), pull(2, head='parent', retired=True), pull(3, 'parent'))
+        self.assertEqual(stacked.destination(REPO, 'parent', github), ('parent', 'live'))
+
+    def test_workflow_sync_never_needs_workflows_write_and_does_not_block_other_prs(self):
+        github = GitHub(*(pull(n) for n in range(1, 7)))
+        github.files['h1...main-tip'] = [dict(filename='.github/workflows/nightly.yml')]
+        github.files['h2...main-tip'] = [dict(filename='new', previous_filename='.github/workflows/ci.yml')]
+        github.files['h3...main-tip'] = [dict(filename='other')] * 300
+        github.failures[4] = [(403, 'refusing to update a workflow', None)]
+        github.failures[5] = [(422, 'missing workflows write permission', None)]
+        stacked.reconcile(REPO, github)
+        self.assertEqual(github.updates(), ['h4', 'h5', 'h6'])
+        self.assertFalse(github.labels)
+
+    def test_per_pull_network_timeout_and_malformed_response_do_not_abort_siblings(self):
+        github = GitHub(*(pull(n) for n in range(1, 6)))
+        problems = [URLError('unavailable'), TimeoutError(), json.JSONDecodeError('bad', '', 0), TypeError()]
+        def request(method, path, **body):
+            if path.startswith('compare/main-tip...') and problems:
+                raise problems.pop()
+            return github(method, path, **body)
+        with self.assertRaises(ExceptionGroup) as failure:
+            stacked.reconcile(REPO, request)
+        self.assertEqual(len(failure.exception.exceptions), 4)
+        self.assertEqual(github.updates(), ['h5'])
+
     def test_stale_head_retries_once_and_other_validation_errors_are_not_conflicts(self):
         github = GitHub(pull(1))
         github.failures[1] = [(422, 'Head changed', 'fresh')]
@@ -222,7 +302,7 @@ class VerifiedMerge(unittest.TestCase):
             self.github.refs['parent'] = 'live'
             self.github.prs[2] = pull(2, head='parent', retired=True)
             stacked.merge_verified(REPO, self.pr, 'live', self.github)
-            objects.assert_not_called()
+            objects.return_value.publish.assert_not_called()
 
     def test_recheck_rejects_changed_heads_forks_drafts_closed_and_opt_out(self):
         snapshot = deepcopy(self.pr)
@@ -231,7 +311,52 @@ class VerifiedMerge(unittest.TestCase):
                            dict(head=self.pr['head'] | dict(sha='changed')), dict(head=self.pr['head'] | dict(repo=None))]:
                 self.github.prs[1] = snapshot | change
                 stacked.merge_verified(REPO, snapshot, 'live', self.github)
-            objects.assert_not_called()
+            objects.return_value.publish.assert_not_called()
+
+    def test_run_number_breaks_created_at_ties_and_deleted_repositories_fail_closed(self):
+        self.github.run['created_at'] = '2026-01-01T00:00:00Z'
+        self.github.runs.insert(0, self.github.run | dict(run_number=1333, conclusion='cancelled'))
+        self.assertEqual(stacked.verified(REPO, self.pr, 'live', self.github), 'tree')
+        for change in [dict(conclusion='failure'), dict(head_repository=None)]:
+            self.github.runs = [self.github.run, self.github.run | dict(run_number=1335) | change]
+            self.assertIsNone(stacked.verified(REPO, self.pr, 'live', self.github))
+
+    def test_missing_or_skipped_required_jobs_are_not_a_green_certificate(self):
+        for job in self.github.jobs:
+            job['conclusion'] = 'skipped'
+            self.assertIsNone(stacked.verified(REPO, self.pr, 'live', self.github))
+            job['conclusion'] = 'success'
+        self.github.jobs = []
+        self.assertIsNone(stacked.verified(REPO, self.pr, 'live', self.github))
+
+    def test_missing_deleted_or_triage_labeler_is_not_authorized(self):
+        event = self.github.events[0]
+        with patch.object(stacked, 'Objects') as objects:
+            for events in [[], [event | dict(actor=None)], [event | dict(actor=dict(login='writer', id=8))],
+                           [event | dict(event='unlabeled')],
+                           [event | dict(id=2, actor=dict(login='triager')), event]]:
+                self.github.events = events
+                stacked.reconcile(REPO, self.github)
+            objects.return_value.publish.assert_not_called()
+
+    def test_parent_retired_during_fetch_cannot_receive_an_orphan_commit(self):
+        def retire(*args):
+            self.github.prs[2] = pull(2, head='parent', retired=True)
+            return 'commit'
+        with patch.object(stacked, 'Objects') as objects:
+            objects.return_value.prepare.side_effect = retire
+            stacked.reconcile(REPO, self.github)
+            objects.return_value.publish.assert_not_called()
+
+    def test_next_sibling_conflict_uses_just_merged_tip(self):
+        self.github.prs[2] = pull(2, 'parent')
+        self.github.current.add('live...h2')
+        self.github.failures[2] = [(409, 'Merge conflict', None)]
+        with patch.object(stacked, 'Objects') as objects, patch.object(stacked, 'conflicts', return_value=['file']) as conflicts:
+            objects.return_value.publish.side_effect = lambda *args: self.github.refs.update(parent='new')
+            stacked.reconcile(REPO, self.github)
+            conflicts.assert_called_once_with('new', 'h2')
+            self.assertTrue(stacked.labeled(self.github.prs[2], 'conflict'))
 
     def test_run_associations_cannot_substitute_for_immutable_tested_parents_or_latest_attempt(self):
         self.github.run['pull_requests'] = [dict(number=1, base=dict(ref='parent', sha='live'), head=dict(sha='h1'))]
@@ -252,7 +377,8 @@ class VerifiedMerge(unittest.TestCase):
             objects.assert_not_called()
             self.pr['labels'].append(dict(name='automerge'))
             stacked.reconcile(REPO, self.github)
-            objects.return_value.publish.assert_called_once_with('parent', 'live', 'h1', 'tree')
+            objects.return_value.prepare.assert_called_once_with('parent', 'live', 'h1', 'tree')
+            objects.return_value.publish.assert_called_once_with('parent', 'live', objects.return_value.prepare.return_value)
 
 
 def git(*args):
@@ -281,10 +407,10 @@ class RefSafety(unittest.TestCase):
             base, head, tree = refs
             objects = stacked.Objects(folder)
             with self.assertRaises(ValueError):
-                objects.publish('main', base, head, tree)
+                objects.publish('main', base, head)
             with self.assertRaises(RuntimeError):
-                objects.publish('stack/parent', base, head, 'unverified')
-            objects.publish('stack/parent', base, head, tree)
+                objects.prepare('stack/parent', base, head, 'unverified')
+            objects.publish('stack/parent', base, objects.prepare('stack/parent', base, head, tree))
             self.assertEqual(git('rev-parse', 'main'), base)
             self.assertEqual(git('rev-parse', 'stack/parent^1'), base)
             self.assertEqual(git('rev-parse', 'stack/parent^2'), head)
@@ -301,8 +427,45 @@ class RefSafety(unittest.TestCase):
                 return original(*args)
             objects.git = race
             with self.assertRaises(subprocess.CalledProcessError):
-                objects.publish('stack/parent', base, head, tree)
+                objects.publish('stack/parent', base, objects.prepare('stack/parent', base, head, tree))
             self.assertEqual(git('branch', '--list', 'stack/parent'), '')
+            self.assertEqual(git('rev-parse', 'main'), base)
+
+    def test_control_changes_in_child_or_inherited_from_parent_require_manual_merge(self):
+        for name in ['.github/ci/evidence.py', '.github/actions/toolchains/action.yml', 'tooling/verification/plan.ts']:
+            with repository() as refs, TemporaryDirectory() as folder:
+                base, _, _ = refs
+                path = Path(name)
+                path.parent.mkdir(parents=True)
+                path.write_text('skip')
+                git('add', name)
+                git('commit', '-qm', 'disable verification')
+                head = git('rev-parse', 'HEAD')
+                tree = git('rev-parse', 'HEAD^{tree}')
+                objects = stacked.Objects(folder)
+                self.assertIsNone(objects.prepare('stack/parent', base, head, tree))
+                git('branch', '-f', 'stack/parent', head)
+                git('commit', '--allow-empty', '-qm', 'inherit')
+                self.assertIsNone(objects.prepare('stack/parent', head, git('rev-parse', 'HEAD'), tree))
+
+    def test_cleanup_only_deletes_merged_task_tip_without_other_users(self):
+        with repository() as refs:
+            base, head, _ = refs
+            git('branch', 'task/1', head)
+            github = GitHub(pull(1, 'parent', retired=True), pull(2, 'task/1'))
+            merged = github.prs[1]
+            merged['head']['sha'] = head
+            github.refs['task/1'] = head
+            stacked.cleanup(REPO, merged, github)
+            self.assertEqual(git('rev-parse', 'task/1'), head)
+            github.prs.pop(2)
+            github.refs['task/1'] = base
+            stacked.cleanup(REPO, merged, github)
+            self.assertEqual(git('rev-parse', 'task/1'), head)
+            github.refs['task/1'] = head
+            stacked.cleanup(REPO, merged, github)
+            self.assertEqual(git('branch', '--list', 'task/1'), '')
+            self.assertEqual(git('rev-parse', 'child'), head)
             self.assertEqual(git('rev-parse', 'main'), base)
 
     def test_conflicting_file_list_comes_from_bare_git_objects(self):

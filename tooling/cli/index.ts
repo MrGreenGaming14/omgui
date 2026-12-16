@@ -27,7 +27,7 @@ const help = {
     For genuine equivalents, add {key, reason} to .github/ci/mutation-equivalents.json.`,
   queue: 'queue settings --print — print the stack queue setup commands without applying them',
   history: `history [--check <id>] [--limit <N>] [--suggest-budgets] [--json]
-    Compare the last N completed main and PR runs each (default 10, max 100). Requires gh.
+    Compare all available attempts of the last N completed main pushes (default 10, max 100). Requires gh.
     Margin is budget minus maximum. Suggested budgets are p99 × 1.2; nothing is changed.
     Report metric(name, value, {unit, budget?}) via the scenario run context or import metric from
     tooling/driver/metric.mjs in Node tests. Budgets: {lte: 100} or {lt: {default: 200, win32: 350}}.`,
@@ -70,7 +70,7 @@ function changed(base: string) {
   const commit = git('rev-parse', '--verify', '--end-of-options', `${base}^{commit}`).trim();
   const ancestor = git('merge-base', commit, 'HEAD').trim();
   const tracked = git('diff', '--no-renames', '--name-only', '-z', ancestor, '--');
-  const added = git('ls-files', '--others', '--exclude-standard', '-z', '--', 'desktop', 'tooling', 'crates', '.github');
+  const added = git('ls-files', '--others', '--exclude-standard', '-z');
   return [...new Set((tracked + added).split('\0').filter(Boolean))];
 }
 
@@ -138,7 +138,7 @@ async function main() {
     if (cmd === 'coverage' && (option === 'tier' || option === 'max-tier')) continue;
     if (cmd === 'optimize' && ['base', 'affected', 'plan', 'tier', 'max-tier'].includes(option)) continue;
     if (['issue', 'draft', 'rebase'].includes(option)) throw new Error(`--${option} is only valid for task.`);
-    if (cmd === 'verify' && !['check', 'instance', 'diff', 'print'].includes(option)) continue;
+    if (cmd === 'verify' && !['check', 'instance', 'diff', 'ci', 'print'].includes(option)) continue;
     throw new Error(`--${option} is not valid for ${cmd}. Run ${launcher} ${cmd} --help.`);
   }
   if (cmd === 'doctor') {
@@ -196,7 +196,8 @@ async function main() {
   }
   const affected = values.affected ? changed(base) : undefined;
   const failed = values.failed ? Object.values(results(root)).filter(r => r.status === 'failed').map(r => r.id) : undefined;
-  const files = values.files ? new Set([target, ...extra].map(path => path.startsWith('desktop/') ? path : `desktop/${path}`)) : undefined;
+  const files = values.files ? new Set([target, ...extra].map(path => path.replaceAll('\\', '/'))
+    .map(path => path.startsWith('desktop/') ? path : `desktop/${path}`)) : undefined;
   const options = {target: files ? undefined : target, all: all || values.files, affected, failed,
     tiers: filter, platform: process.platform};
   const candidates = select(catalog, options);

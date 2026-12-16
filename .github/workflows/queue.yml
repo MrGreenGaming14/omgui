@@ -10,7 +10,8 @@ permissions: {}
 
 jobs:
   reconcile:
-    if: github.ref == 'refs/heads/main'
+    if: github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main'
+    timeout-minutes: 12
     environment: queue
     concurrency:
       group: reconcile-queue

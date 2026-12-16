@@ -1,6 +1,6 @@
 import {execFileSync, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {accessSync, constants, existsSync, lstatSync, readFileSync} from 'node:fs';
+import {accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync, statSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {delimiter, dirname, join, sep} from 'node:path';
 import {archives, install, readPins, type Key, type Versions} from './install.ts';
@@ -9,10 +9,10 @@ import {buildInputs, ensureBuild} from './build.ts';
 type Tool = {name: string; version: string; path: string; ok: boolean; problem: string | null};
 export type Report = {ok: boolean; tools: Tool[]; env: Record<string, string>};
 
-function check(name: string, version: string, path: string, run: () => void): Tool {
+function check(name: string, version: string, path: string, run: () => void | string): Tool {
   try {
-    run();
-    return {name, version, path, ok: true, problem: null};
+    const actual = run();
+    return {name, version: actual ?? version, path, ok: true, problem: null};
   } catch (error) {
     return {name, version, path, ok: false, problem: (error as Error).message};
   }
@@ -23,15 +23,36 @@ function cacheRoot() {
 }
 
 export function environment(tools: Tool[], inherited: string, cache = cacheRoot()) {
-  const bins = tools.filter(tool => tool.ok && tool.name !== 'nodeRelease' && (tool.name === 'nodeCI' || tool.path.startsWith(cache + sep)))
-    .map(tool => dirname(tool.path));
-  return {PATH: [...new Set([...bins, ...inherited.split(delimiter)])].join(delimiter), GOTOOLCHAIN: 'local'};
+  const bins = new Set<string>();
+  for (const tool of tools) {
+    if (tool.ok && tool.name !== 'nodeRelease' && tool.path.startsWith(cache + sep)) bins.add(dirname(tool.path));
+  }
+  const node = tools.find(tool => tool.ok && tool.name === 'nodeCI');
+  if (node) bins.add(dirname(node.path));
+  for (const dir of inherited.split(delimiter)) if (dir) bins.add(dir);
+  return {PATH: [...bins].join(delimiter), GOTOOLCHAIN: 'local'};
+}
+
+export function childEnvironment(env: Report['env'], inherited = process.env, platform = process.platform) {
+  const child = {...inherited, ...env};
+  if (platform === 'win32') {
+    for (const key of Object.keys(child)) if (key !== 'PATH' && key.toUpperCase() === 'PATH') delete child[key];
+  }
+  return child;
+}
+
+export function npmPath(node: string, platform = process.platform) {
+  const names = platform === 'win32' ? ['npm.exe', 'npm.cmd'] : ['npm'];
+  for (const name of names) {
+    const path = join(dirname(node), name);
+    if (executable(path)) return path;
+  }
 }
 
 function executable(path: string) {
   try {
     accessSync(path, constants.X_OK);
-    return true;
+    return statSync(path).isFile();
   } catch (error) {
     if (['ENOENT', 'EACCES'].includes((error as NodeJS.ErrnoException).code!)) return false;
     throw error;
@@ -43,12 +64,13 @@ function matches(key: Key, versions: Versions, path: string, cached = false) {
   if (!executable(path)) return false;
   const suffix = process.platform === 'win32' ? '.exe' : '';
   if (key === 'rust' && !executable(join(dirname(path), `cargo${suffix}`))) return false;
-  if ((key === 'nodeCI' || key === 'nodeRelease') && !executable(join(dirname(path), process.platform === 'win32' ? 'npm.cmd' : 'npm'))) return false;
+  if ((key === 'nodeCI' || key === 'nodeRelease') && !npmPath(path)) return false;
   if (key === 'xvfb' && !executable(join(dirname(path), 'Xvfb'))) return false;
   if (deb) {
     if (cached) return true;
     const result = spawnSync('dpkg-query', ['-W', '-f=${Version}', key], {encoding: 'utf8'});
-    return path === `/usr/bin/${archives[key].binary}` && result.stdout === versions[key];
+    const system = `/usr/bin/${archives[key].binary}`;
+    return result.status === 0 && result.stdout === versions[key] && existsSync(system) && realpathSync(path) === realpathSync(system);
   }
   const result = spawnSync(path, args ?? ['--version'], {encoding: 'utf8', env: {...process.env, GOTOOLCHAIN: 'local'}});
   return result.status === 0 && result.stdout.match(/\d+\.\d+\.\d+/)?.[0] === versions[key];
@@ -61,8 +83,14 @@ function provision(key: Key, versions: Versions, cache: string, fix: boolean) {
   const file = process.platform === 'win32' ? `${binary}.exe` : binary;
   const path = join(target, deb ? 'usr/bin' : 'bin', file);
   const stamp = join(target, '.sha256');
-  const ready = () => existsSync(stamp) && readFileSync(stamp, 'utf8') === versions.linuxX64Sha256[key] &&
-    matches(key, versions, path, true);
+  const ready = () => {
+    try {
+      return readFileSync(stamp, 'utf8') === versions.linuxX64Sha256[key] && matches(key, versions, path, true);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
+    }
+  };
   if (!ready()) {
     for (const dir of (process.env.PATH ?? '').split(delimiter)) {
       if (!dir) continue;
@@ -80,7 +108,13 @@ function provision(key: Key, versions: Versions, cache: string, fix: boolean) {
   return {name: key, version, path, ok: true, problem: null};
 }
 
-type Packages = Record<string, {version: string; integrity?: string; optional?: boolean; os?: string[]; cpu?: string[]}>;
+type Packages = Record<string, {version: string; integrity?: string; optional?: boolean; os?: string[]; cpu?: string[]; libc?: string[]}>;
+
+function linuxLibc() {
+  const report = process.report.getReport();
+  if (!('header' in report && report.header && typeof report.header === 'object')) throw new Error('Cannot determine Linux libc');
+  return 'glibcVersionRuntime' in report.header ? 'glibc' : 'musl';
+}
 
 export function desktopReady(desktop: string, expected: Packages) {
   const modules = join(desktop, 'node_modules');
@@ -94,12 +128,18 @@ export function desktopReady(desktop: string, expected: Packages) {
     throw error;
   }
   if (!installed) return false;
+  let libc: string | undefined;
   for (const [path, pkg] of Object.entries(expected)) {
     if (!path) continue;
     if (pkg.optional && !installed[path]) {
-      if (!pkg.os && !pkg.cpu) continue;
+      if (!pkg.os && !pkg.cpu && !pkg.libc) continue;
       if (pkg.os && !pkg.os.includes(process.platform)) continue;
       if (pkg.cpu && !pkg.cpu.includes(process.arch)) continue;
+      if (process.platform === 'linux') {
+        const suffix = /-linux-[^-]+-(gnu|musl)$/.exec(path)?.[1];
+        const supported = pkg.libc ?? (suffix && [suffix === 'gnu' ? 'glibc' : suffix]);
+        if (supported && !supported.includes(libc ??= linuxLibc())) continue;
+      }
       return false;
     }
     if (installed[path]?.version !== pkg.version || installed[path].integrity !== pkg.integrity ||
@@ -122,7 +162,7 @@ export function probeLinux(name: string, path: string, env: NodeJS.ProcessEnv) {
 export function toolchains(versions: Versions, keys: Key[], fix: boolean) {
   const cache = cacheRoot();
   const tools = keys.map(key => provision(key, versions, cache, fix));
-  const env = {...process.env, ...environment(tools, process.env.PATH ?? '', cache)};
+  const env = childEnvironment(environment(tools, process.env.PATH ?? '', cache));
   return tools.map((tool, index) => tool.ok && archives[keys[index]].deb
     ? check(tool.name, tool.version, tool.path, () => probeLinux(tool.name, tool.path, env)) : tool);
 }
@@ -133,8 +173,13 @@ export function doctor(root: string, {fix = false} = {}): Report {
   const tools = toolchains(versions, keys, fix);
   const env = environment(tools, process.env.PATH ?? '');
   const desktop = join(root, 'desktop');
-  const npm = (...args: string[]) => execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', args,
-    {cwd: desktop, env: {...process.env, ...env}, stdio: ['ignore', 2, 2], shell: process.platform === 'win32'});
+  const node = tools.find(tool => tool.name === 'nodeCI' && tool.ok);
+  const npm = (...args: string[]) => {
+    const path = node && npmPath(node.path);
+    if (!path) throw new Error('Requires CI Node with npm');
+    const shell = path.endsWith('.cmd');
+    execFileSync(shell ? 'npm.cmd' : path, args, {cwd: desktop, env: childEnvironment(env), stdio: ['ignore', 2, 2], shell});
+  };
   const lock = readFileSync(join(desktop, 'package-lock.json'));
   const digest = createHash('sha256').update(lock).digest('hex');
   const packages: Packages = JSON.parse(lock.toString()).packages;
@@ -143,7 +188,6 @@ export function doctor(root: string, {fix = false} = {}): Report {
     if (desktopReady(desktop, packages)) return;
     if (!fix) throw new Error('Missing or stale desktop dependencies; run node tooling/omgui-dev.mjs doctor --fix');
     if (lstatSync(modules, {throwIfNoEntry: false})?.isSymbolicLink()) throw new Error(`Remove the stale symlink at ${modules} before running npm ci`);
-    if (!tools.find(tool => tool.name === 'nodeCI')?.ok) throw new Error('Requires CI Node');
     npm('ci', '--ignore-scripts', '--include=optional');
     if (!desktopReady(desktop, packages)) throw new Error('Installed desktop dependencies do not match package-lock.json');
   });
@@ -151,7 +195,7 @@ export function doctor(root: string, {fix = false} = {}): Report {
   const electron = packages['node_modules/electron'].version;
   const executable = process.platform === 'win32' ? 'electron.exe' : process.platform === 'darwin' ? 'Electron.app/Contents/MacOS/Electron' : 'electron';
   const binary = join(modules, 'electron/dist', executable);
-  const canBuild = fix && deps.ok && tools.find(tool => tool.name === 'nodeCI')?.ok && !lstatSync(modules).isSymbolicLink();
+  const canBuild = fix && deps.ok && node && !lstatSync(modules).isSymbolicLink();
   tools.push(check('electron', electron, binary, () => {
     const ready = () => existsSync(binary) && existsSync(join(modules, 'electron/path.txt')) &&
       existsSync(join(modules, 'electron/dist/version')) && readFileSync(join(modules, 'electron/dist/version'), 'utf8').trim() === electron;
@@ -162,11 +206,14 @@ export function doctor(root: string, {fix = false} = {}): Report {
   for (const name of ['bundle', 'addon'] as const) {
     const native = name === 'addon';
     const version = native ? `${versions.nodeCI}:${versions.rust}` : versions.nodeCI;
-    const input = buildInputs(root, name, version);
     const path = join(desktop, native ? 'native/omgui_app.node' : 'dist/main.cjs');
     const build = native ? () => npm('run', 'build:native', '--', '--profile', 'ci') : () => npm('run', 'build');
     const allowed = canBuild && (!native || tools.find(tool => tool.name === 'rust')?.ok);
-    tools.push(check(name, input, path, () => ensureBuild(root, name, version, input, allowed ? build : undefined)));
+    tools.push(check(name, version, path, () => {
+      const input = buildInputs(root, name, version);
+      ensureBuild(root, name, version, input, allowed ? build : undefined);
+      return input;
+    }));
   }
   return {ok: tools.every(tool => tool.ok), tools, env};
 }

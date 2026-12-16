@@ -16,7 +16,6 @@ const {createInterface} = require('node:readline');
 const {basename} = require('node:path');
 if (!process.argv.includes('rpc-ui')) process.exit(0);
 const name = basename(process.argv[1]);
-const supported = name === 'omp-live' || name === 'omp-nostop';
 const write = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
 write({type: 'ready', protocolVersion: 2});
 let live = false;
@@ -98,8 +97,7 @@ async function collect(read, delivered, accepts) {
 
 const token = number => number.toString(16).padStart(32, '0');
 
-test('live voice uses the local OMP binding, fences overlapping captures and does not journal speech',
-  {skip: process.platform === 'win32', timeout: 10_000}, async () => {
+test('live voice uses the local OMP binding, fences overlapping captures and does not journal speech', {timeout: 10_000}, async () => {
     const root = await mkdtemp(join(tmpdir(), 'omgui-voice-'));
     let dataDir, oldDir, history, refusing;
     try {

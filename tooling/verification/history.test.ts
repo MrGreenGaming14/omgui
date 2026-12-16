@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {test} from 'node:test';
-import {summarize, summary} from './history.ts';
+import {history, summarize, summary} from './history.ts';
 
 function sample(status: 'passed' | 'failed' | 'skipped', inputKey: string, platform = 'linux', value = 1) {
   return {id: 'timeline', inputKey, sha: `sha-${value}`, platform, status, durationMs: value * 2,
@@ -40,9 +43,58 @@ test('PR summary separates main flakes from prior exact-key passes and links evi
     {id: 10, attempt: 2, main: true, results: [sample('passed', 'A'), sample('failed', 'B')]},
     {id: 11, attempt: 1, main: true, results: [sample('failed', 'A')]},
     {id: 12, attempt: 1, main: false, results: [sample('passed', 'B')]},
+    {id: 13, attempt: 1, main: true, results: [sample('passed', 'D')]},
   ];
-  const report = summary(runs, [sample('failed', 'B'), sample('failed', 'B', 'win32'), sample('failed', 'C')], 'owner/repo');
+  const report = summary(runs, [sample('failed', 'B'), sample('failed', 'D', 'win32'), sample('failed', 'D')], 'owner/repo');
   assert.match(report, /Flaky on main.*`A`.*runs\/10\/attempts\/2.*runs\/11/);
-  assert.match(report, /Possibly flaky.*`B`.*runs\/12/);
-  assert.doesNotMatch(report, /Flaky on main.*`B`|win32|`C`/);
+  assert.match(report, /Possibly flaky.*`D`.*runs\/13/);
+  assert.doesNotMatch(report, /`B`|win32|runs\/12/);
+  assert.deepEqual(summarize(runs, undefined, true), summarize(runs.filter(run => run.main), undefined, true));
+});
+
+test('a PR retry is reported only within that run, not as a matching pass on main', () => {
+  const previous = {id: 7, attempt: 1, main: false, results: [sample('passed', 'K')]};
+  const current = {...previous, attempt: 2, results: [sample('failed', 'K')]};
+  const report = summary([], current.results, 'owner/repo', [current, previous]);
+  assert.match(report, /Mixed results on retry in this run.*runs\/7\/attempts\/1.*runs\/7\/attempts\/2/);
+  assert.doesNotMatch(report, /Flaky on main|Possibly flaky/);
+});
+
+test('main history loads distinct attempts and isolates missing files and damaged records', {skip: process.platform === 'win32'}, t => {
+  const root = mkdtempSync(join(tmpdir(), 'omgui-history-'));
+  const env = process.env;
+  process.env = {...env, PATH: `${root}:${env.PATH}`, XDG_CACHE_HOME: root, GITHUB_REPOSITORY: 'owner/repo'};
+  delete process.env.GITHUB_RUN_ID;
+  t.after(() => {
+    process.env = env;
+    rmSync(root, {recursive: true, force: true});
+  });
+  const runs = [
+    {id: 7, run_attempt: 1, event: 'pull_request', head_branch: 'main'},
+    {id: 8, run_attempt: 1, event: 'push', head_branch: 'main'},
+    {id: 9, run_attempt: 2, event: 'push', head_branch: 'main'},
+  ];
+  writeFileSync(join(root, 'gh'), `#!/bin/sh
+if [ "$1" = api ]; then
+  echo '${JSON.stringify({workflow_runs: runs})}'
+else
+  cp "$3-$7" "$9/results.jsonl"
+fi
+`, {mode: 0o755});
+  const failed = {...sample('failed', 'key'), attempt: 1};
+  const passed = {...sample('passed', 'key'), attempt: 2};
+  writeFileSync(join(root, '7-verification-history-1'), JSON.stringify({...failed, status: 'passed'}));
+  writeFileSync(join(root, '9-verification-history-1'), [
+    JSON.stringify(failed), '{"id":', JSON.stringify({...failed, metrics: [null]}),
+    JSON.stringify({...failed, metrics: [{...failed.metrics[0], budget: 3}]}),
+    JSON.stringify({...failed, id: 'unretried', status: 'passed'}),
+  ].join('\n'));
+  writeFileSync(join(root, '9-verification-history-2'), JSON.stringify(passed));
+  const report = history(root, []);
+  assert.deepEqual(report.runs.map(r => [r.id, r.attempt, r.samples]), [[9, 2, 1], [9, 1, 2]]);
+  const [retried, stable] = report.checks;
+  assert.equal(retried.metrics[0].count, 2);
+  assert.equal(retried.evidence[0].failed.attempt, 1);
+  assert.equal(retried.evidence[0].passed.attempt, 2);
+  assert.equal(stable.passed, 1);
 });
