@@ -15,9 +15,9 @@
         "addon/*.mjs"
       ]
     },
-    "../tooling": {
-      "project": ["lint/*.ts"],
-      "entry": ["lint/*.test.ts"]
+    "../tooling/lint": {
+      "project": ["*.ts"],
+      "entry": ["*.test.ts"]
     }
   }
 }
