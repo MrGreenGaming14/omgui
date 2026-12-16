@@ -15,6 +15,7 @@ import {timings} from '../verification/result-state.ts';
 import {coverage, results, run} from '../verification/run.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
+const launcher = 'node tooling/omgui-dev.mjs';
 const help = {
   task: taskHelp,
   audit: `audit [--base <ref>] — check registration, observed file reads and coverage drift from origin/main
@@ -36,7 +37,7 @@ const help = {
     A test file counts once, not once per assertion. Runtime and lifecycle checks count by behavior.
     executed counts current runs, including failures. Stale, skipped and unrun checks do not count.
     --check requires a nonempty selection with a fresh pass for every check.
-    Example: omgui-dev verify composer.submit && omgui-dev coverage composer.submit --check`,
+    Example: ${launcher} verify composer.submit && ${launcher} coverage composer.submit --check`,
   verify: `verify <feature|feature.behavior> | --all | --affected [--base <ref>] | --failed | --files <paths...>
     --plan                    show selected checks without running them
     --tier <name>             only this tier (repeatable)
@@ -76,11 +77,11 @@ async function main() {
     issue: {type: 'string'}, draft: {type: 'boolean'}, rebase: {type: 'boolean'},
   }});
   const [cmd, target, ...extra] = positionals;
-  if (cmd && !Object.hasOwn(help, cmd)) throw new Error(`Unknown command ${cmd}. Run omgui-dev --help.`);
+  if (cmd && !Object.hasOwn(help, cmd)) throw new Error(`Unknown command ${cmd}. Run ${launcher} --help.`);
   if (!cmd || values.help) {
     if (values.json) return cmd ? {command: cmd, usage: help[cmd as keyof typeof help]} : help;
     if (cmd) return console.log(help[cmd as keyof typeof help]);
-    return console.log('omgui-dev — isolated desktop development and verification\n' +
+    return console.log(`${launcher} — isolated desktop development and verification\n` +
       'Use --instance <name> for a separate workspace. Commands return JSON.\n\n' + Object.values(help).join('\n'));
   }
   if (cmd === 'task') return task(root, positionals.slice(1), values, doctor);
@@ -97,7 +98,7 @@ async function main() {
     if (cmd === 'coverage' && (option === 'tier' || option === 'max-tier')) continue;
     if (cmd === 'optimize' && ['base', 'affected', 'plan', 'tier', 'max-tier'].includes(option)) continue;
     if (cmd === 'verify' && !['check', 'instance', 'diff'].includes(option)) continue;
-    throw new Error(`--${option} is not valid for ${cmd}. Run omgui-dev ${cmd} --help.`);
+    throw new Error(`--${option} is not valid for ${cmd}. Run ${launcher} ${cmd} --help.`);
   }
   if (live) {
     const output = await control(root, positionals, {instance: values.instance, dryRun: values['dry-run']});
@@ -132,7 +133,7 @@ async function main() {
   }
   if (cmd === 'features') return features.map(feature => ({feature, checks: checks.filter(c => c.feature === feature).length}));
   if (cmd === 'dependencies' || cmd === 'inspect') {
-    if (!features.includes(target)) throw new Error(`Unknown feature ${target ?? ''}. Run omgui-dev features.`);
+    if (!features.includes(target)) throw new Error(`Unknown feature ${target ?? ''}. Run ${launcher} features.`);
     const {dependencies} = catalog;
     return {feature: target, dependencies: dependencies[target] ?? [],
       dependents: features.filter(feature => dependencies[feature]?.includes(target)),

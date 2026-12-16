@@ -4,6 +4,7 @@ import ci_reuse as reuse
 
 LINUX = 'ubuntu-24.04'
 WINDOWS = 'windows-latest'
+MACOS = 'macos-latest'
 
 
 class JobReuse(unittest.TestCase):
@@ -26,16 +27,20 @@ class JobReuse(unittest.TestCase):
                              unit_files=['desktop/features/example/check.test.ts'], bundle=True,
                              addon=False, check_addon=False, native='none', smoke=False, runtime_files=[])
         windows_desktop = linux_desktop | dict(os=WINDOWS, platform='windows')
+        macos_desktop = linux_desktop | dict(os=MACOS, platform='macos')
         keys = {
             'lint': 'lint-key', f'go:{LINUX}': 'go-linux', f'go:{WINDOWS}': 'go-windows',
             f'rust:{LINUX}': 'rust-linux', f'rust:{WINDOWS}': 'rust-windows',
             'desktop:linux': 'desktop-linux', 'desktop:windows': 'desktop-windows',
+            f'go:{MACOS}': 'go-macos', f'rust:{MACOS}': 'rust-macos', 'desktop:macos': 'desktop-macos',
         }
-        plan = dict(full=False, reasons=[], lint=True, theme=False, go=[LINUX, WINDOWS],
-                    rust={LINUX: linux_rust, WINDOWS: windows_rust}, desktop=[linux_desktop, windows_desktop],
+        plan = dict(full=False, reasons=[], lint=True, theme=False, go=[LINUX, WINDOWS, MACOS],
+                    rust={LINUX: linux_rust, WINDOWS: windows_rust, MACOS: linux_rust},
+                    desktop=[linux_desktop, windows_desktop, macos_desktop],
                     jobs={name: {'key': key} for name, key in keys.items()})
         linux = f'backend / Rust backend ({LINUX}) / '
         windows = f'backend / Rust backend ({WINDOWS}) / '
+        macos = f'backend / Rust backend ({MACOS}) / '
         receipt = {
             linux + 'Compile': ['Inputs rust-linux'],
             linux + 'Unit and binary tests': ['Inputs rust-linux'],
@@ -47,11 +52,17 @@ class JobReuse(unittest.TestCase):
             f'Desktop ({WINDOWS})': ['Inputs desktop-windows'],
             f'backend / Go ({LINUX})': ['Inputs go-linux'],
             f'backend / Go ({WINDOWS})': ['Inputs go-linux'],
+            macos + 'Compile': ['Inputs rust-macos'],
+            macos + 'Unit and binary tests': ['Inputs rust-macos'],
+            macos + 'Integration tests': ['Inputs rust-macos'],
+            f'Desktop ({MACOS})': ['Inputs desktop-macos'],
+            f'backend / Go ({MACOS})': ['Inputs go-macos'],
         }
         older = {linux + 'Compile': ['Inputs rust-windows'], linux + 'Integration tests': []}
         verified = {f'rust:{LINUX}:units': 'rust-linux', f'rust:{WINDOWS}:units': 'rust-windows',
                     f'rust:{WINDOWS}:integrations': 'rust-windows', 'desktop:windows': 'desktop-windows',
-                    f'go:{LINUX}': 'go-linux'}
+                    f'rust:{MACOS}:units': 'rust-macos', f'rust:{MACOS}:integrations': 'rust-macos',
+                    'desktop:macos': 'desktop-macos', f'go:{MACOS}': 'go-macos', f'go:{LINUX}': 'go-linux'}
         outputs, _ = reuse.schedule(plan, [(7, receipt, verified), (6, older, {})])
         self.assertEqual(outputs['rust_os'], [LINUX])
         self.assertEqual(outputs['rust_done'], [f'units:{LINUX}'])
@@ -61,8 +72,10 @@ class JobReuse(unittest.TestCase):
         self.assertTrue(outputs['lint'])
         self.assertFalse(outputs['theme'])
         cold, _ = reuse.schedule(plan, [(7, receipt, {})])
-        self.assertEqual(cold['rust_os'], [LINUX, WINDOWS])
-        self.assertEqual(cold['rust_plan'], {LINUX: linux_rust, WINDOWS: windows_rust})
+        self.assertEqual(cold['rust_os'], [LINUX, WINDOWS, MACOS])
+        self.assertEqual(cold['rust_plan'], plan['rust'])
+        self.assertEqual(cold['go_os'], plan['go'])
+        self.assertEqual([row['os'] for row in cold['desktop']], [LINUX, WINDOWS, MACOS])
         self.assertEqual(cold['rust_done'], [])
 
     def test_a_platform_absent_from_the_plan_does_not_get_a_fallback_rust_job(self):
