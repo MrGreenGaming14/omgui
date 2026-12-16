@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 
+import ci_classification as classification
 import ci_electron as electron
 import ci_integrations as integrations
 
@@ -14,8 +15,7 @@ ALL = {'rust', 'go', 'electron', 'theme'}
 FULL_RUST = {
     '.github/workflows/ci.yml', '.github/workflows/ci-platform.yml', '.github/workflows/release.yml',
     '.gitattributes', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'rust-toolchain.toml',
-    '.github/ci/ci-scope.py', '.github/ci/ci-rust.py', '.github/ci/ci_integrations.py', '.github/ci/ci_electron.py',
-    '.github/ci/integration-tests.json', '.github/ci/test_ci_integrations.py', '.github/ci/sccache-stats.sh',
+    '.github/ci/ci-rust.py', '.github/ci/integration-tests.json', '.github/ci/sccache-stats.sh',
     '.github/ci/integration-behaviors.json',
     'go.work', 'go.work.sum',
 }
@@ -26,13 +26,13 @@ def global_input(path):
 def classify(paths, tests):
     jobs = set()
     for path in paths:
-        if path in {'.github/workflows/ci.yml', '.github/ci/ci-scope.py', '.gitattributes'}:
-            return ALL
+        if path in {'.github/workflows/ci.yml', '.gitattributes'}:
+            return ALL.copy()
         if path == '.github/workflows/ci-platform.yml':
             jobs.update(('go', 'rust'))
         if path.startswith('netd/') or path in {'go.work', 'go.work.sum'}:
             jobs.add('go')
-        if (path.startswith(integrations.RUST_PREFIXES) or global_input(path)
+        if (integrations.rust_input(path) or global_input(path)
                 or any(integrations.readers(tests, path))):
             jobs.add('rust')
         if path in {'desktop/package.json', 'desktop/package-lock.json',
@@ -40,13 +40,56 @@ def classify(paths, tests):
             jobs.add('theme')
     return jobs
 
+MANIFESTS = {'desktop/package.json', 'desktop/package-lock.json'}
+
+def tooling_change(before, after):
+    def split(manifest):
+        scripts = {key: value for key, value in manifest.get('scripts', {}).items()
+                   if key not in {'lint', 'lint:comments', 'lint:imports', 'test:tooling', 'omgui-dev'}}
+        return manifest | {'scripts': scripts, 'devDependencies': {}}, manifest.get('devDependencies', {})
+
+    def additions(old, new):
+        return all(key in new and new[key] == value for key, value in old.items())
+
+    for path in before:
+        old, new = before[path], after[path]
+        if path.endswith('package-lock.json'):
+            if old.get('lockfileVersion') != 3 or (old | {'packages': {}}) != (new | {'packages': {}}):
+                return False
+            old, new = old['packages'], new['packages']
+            if not additions({k: v for k, v in old.items() if k}, new):
+                return False
+            if any(not new[key].get('dev') or new[key].get('hasInstallScript')
+                   for key in new.keys() - old.keys()):
+                return False
+            old, new = old[''], new['']
+        left, deps = split(old)
+        right, updated = split(new)
+        if left != right or not additions(deps, updated):
+            return False
+    return True
+
+def product_paths(paths, base, head):
+    manifests = MANIFESTS.intersection(paths)
+    if not manifests:
+        return paths
+    def read(ref):
+        return {p: json.loads(subprocess.check_output(['git', 'show', f'{ref}:{p}'], cwd=integrations.ROOT))
+                for p in manifests}
+    try:
+        if tooling_change(read(base), read(head)):
+            return [p for p in paths if p not in manifests]
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        return paths
+    return paths
+
 def changed_paths(base, head):
     if not base or not head or set(base) == {'0'}:
         return None
     diff = subprocess.run(['git', 'diff', '--no-renames', '--name-only', '-z', base, head, '--'],
                           cwd=integrations.ROOT, stdout=subprocess.PIPE)
     if diff.returncode == 0:
-        return [os.fsdecode(path) for path in diff.stdout.split(b'\0') if path]
+        return product_paths([os.fsdecode(path) for path in diff.stdout.split(b'\0') if path], base, head)
     return None
 
 def scope(paths, tests, event, ref, mode, skipped=None):
@@ -101,6 +144,7 @@ def main():
     parser.add_argument('base')
     parser.add_argument('head')
     parser.add_argument('--pr', action='store_true', help='preview PR selection locally')
+    parser.add_argument('--certificate', type=argparse.FileType('w', encoding='utf8'))
     args = parser.parse_args()
     tests = integrations.inventory()
     paths = changed_paths(args.base, args.head)
@@ -109,12 +153,37 @@ def main():
     skipped = {}
     ref = os.getenv('GITHUB_REF')
     jobs, plan, selected, native = scope(paths, tests, event, ref, mode, skipped)
-    for job in sorted(ALL):
+    graph = classification.catalog(paths)
+    runtime = classification.runtime_files(graph)
+    rows = electron.matrix(paths, native, mode, args.base, event, ref, runtime)
+    for row in rows:
+        row['unit_files'] = graph['units'] if row['base'] else []
+        files = runtime[row['platform']]
+        if row['smoke'] and row['platform'] == 'linux' and (not files or row['native'] == 'full'
+                or electron.QUOTA_INPUTS.intersection(paths or ())):
+            quota = 'desktop/features/usage/verify/quota.runtime.mjs'
+            if quota not in files:
+                files.append(quota)
+        row['runtime_files'] = files
+    if args.certificate:
+        cert = classification.Certificate(paths)
+        cert.desktop(graph, rows)
+        cert.backend(integrations.workspace(), tests, jobs, plan)
+        json.dump(cert.export(), args.certificate)
+        args.certificate.close()
+    for job in sorted(ALL - {'electron'}):
         print(f'{job}={str(job in jobs).lower()}')
+    print('desktop=' + json.dumps(rows))
     print('rust_plan=' + plan)
     lines = []
-    if native:
-        print('native=' + json.dumps({os_name: native.command(os_name, mode) for os_name in electron.PLATFORMS}))
+    if rows:
+        lines.extend(['### Desktop checks', '', '| Platform | Typecheck | Units | Bundle | Electron smoke |',
+                      '|---|---|---|---|---|'])
+        for row in rows:
+            units = 'affected' if row['base'] else 'all' if row['units'] else 'skip'
+            lines.append(f"| {row['platform']} | {row['typecheck']} | {units} | {row['bundle']} | {row['smoke']} |")
+        lines.append('')
+    if native and any(row['native'] != 'none' for row in rows):
         lines.extend(native_summary(native, mode))
     if 'rust' in jobs:
         label = 'Shadow (running all)' if mode == 'shadow' else 'Backend'

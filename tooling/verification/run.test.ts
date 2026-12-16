@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {dirname, isAbsolute, join} from 'node:path';
+import type {TestContext} from 'node:test';
+import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import type {Check, Tier} from './catalog.ts';
+import {coverage, results, run} from './run.ts';
+
+function fixture(t: TestContext) {
+  const temporary = mkdtempSync(join(tmpdir(), 'omgui-runner-'));
+  const root = join(temporary, 'repo with spaces');
+  const state = join(temporary, 'state');
+  const keys = ['TMPDIR', 'TMP', 'TEMP'];
+  const original = keys.map(key => process.env[key]);
+  mkdirSync(state);
+  for (const key of keys) process.env[key] = state;
+  t.after(() => {
+    keys.forEach((key, index) => {
+      const value = original[index];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    });
+    rmSync(temporary, {recursive: true, force: true});
+  });
+  function write(file: string, content: string) {
+    const path = join(root, file);
+    mkdirSync(dirname(path), {recursive: true});
+    writeFileSync(path, content);
+  }
+  function check(name: string, tier: Tier, source?: string, group?: string): Check {
+    const base = 'desktop/features/example';
+    const file = tier === 'unit' ? `${base}/${name}.test.tsx`
+      : tier === 'native' ? `${base}/native/${name}.test.mjs`
+        : `${base}/verify/${name}.${tier}.mjs`;
+    if (source !== undefined) write(file, source);
+    return {id: `example.${name}`, feature: 'example', tier, file, group};
+  }
+  return {root, write, check};
+}
+
+const nodeTests = "import assert from 'node:assert/strict'; import {test, describe} from 'node:test';";
+
+test('grouped files preserve pass, fail, explicit skip and zero-case outcomes', async t => {
+  const {root, check} = fixture(t);
+  const unit = check('typescript', 'unit', `${nodeTests}
+    enum Example { Answer = 42 }
+    test('transforms TypeScript', () => assert.equal(Example.Answer, 42));
+  `);
+  const modules = join(root, 'desktop', 'node_modules');
+  mkdirSync(modules);
+  symlinkSync(fileURLToPath(new URL('../../desktop/node_modules/tsx', import.meta.url)), join(modules, 'tsx'), 'junction');
+  const pass = check('passing', 'native', `${nodeTests}
+    import {basename} from 'node:path';
+    test('runs in desktop without the unit loader', () => {
+      assert.equal(basename(process.cwd()), 'desktop');
+      assert.ok(!process.execArgv.includes('tsx'));
+    });
+    test.skip('optional fixture', () => assert.fail('skipped'));
+  `);
+  const failed = check('failing', 'native', `${nodeTests}
+    console.error('native diagnostic');
+    test('asserts behavior', () => assert.equal('actual', 'expected'));
+  `);
+  const skip = check('skipping', 'native', `${nodeTests}
+    describe.skip('requires an optional native feature', () => test('unused', () => assert.fail('skipped')));
+  `);
+  const empty = check('empty', 'native', `${nodeTests} describe('empty suite', () => {});`);
+  const notATest = check('plainModule', 'native', 'export {};');
+  const missing = check('missing', 'native');
+  const outcomes = await run(root, [pass, failed, skip, empty, notATest, unit, missing]);
+  assert.equal(outcomes[0].id, unit.id);
+  const history = results(root);
+  assert.equal(history[unit.id].status, 'passed', JSON.stringify(history[unit.id]));
+  assert.equal(history[pass.id].status, 'passed', JSON.stringify(history[pass.id]));
+  assert.equal(history[pass.id].tests?.passed, 1);
+  assert.equal(history[pass.id].tests?.skipped, 1);
+  assert.equal(history[failed.id].status, 'failed');
+  assert.equal(history[failed.id].executed, true);
+  assert.match(history[failed.id].output ?? '', /native diagnostic/);
+  assert.match(history[failed.id].output ?? '', /expected/);
+  assert.equal(history[skip.id].status, 'skipped');
+  for (const noCases of [empty, notATest]) {
+    assert.equal(history[noCases.id].status, 'failed');
+    assert.equal(history[noCases.id].executed, false);
+    assert.match(history[noCases.id].message ?? '', /No test cases ran/);
+  }
+  assert.equal(history[missing.id].status, 'failed');
+  assert.match(history[missing.id].message ?? '', /Missing check file/);
+});
+
+test('runtime isolation, nonzero exits and missing reports are reflected per check', async t => {
+  const {root, write, check} = fixture(t);
+  write('tooling/driver/run.mjs', `
+    import {appendFileSync, writeFileSync} from 'node:fs';
+    import {basename, isAbsolute} from 'node:path';
+    const files = process.argv.slice(2);
+    appendFileSync('invocations.jsonl', JSON.stringify(files) + '\\n');
+    if (!isAbsolute(process.env.OMGUI_SCREENSHOT)) throw Error('Expected an absolute artifact path');
+    writeFileSync(process.env.OMGUI_SCREENSHOT, 'screenshot');
+    for (const file of files) {
+      const behavior = basename(file).split('.')[0];
+      if (behavior === 'silent') continue;
+      if (behavior === 'blocked') {
+        console.log(JSON.stringify({check: file, status: 'skipped', message: 'Earlier check failed'}));
+      } else if (behavior === 'rejects') {
+        console.error('driver diagnostic');
+        console.log(JSON.stringify({check: file, status: 'failed', message: 'assertion failed'}));
+        process.exitCode = 1;
+      } else {
+        console.log(JSON.stringify({check: file, status: 'passed'}));
+        if (behavior === 'teardown') process.exitCode = 2;
+      }
+    }
+  `);
+  const first = check('first', 'runtime', '', 'shared');
+  const isolated = check('teardown', 'runtime', '');
+  const failed = check('rejects', 'runtime', '', 'shared');
+  const blocked = check('blocked', 'runtime', '', 'shared');
+  const missing = check('silent', 'runtime', '');
+  const lifecycle = check('last', 'lifecycle', '', 'shared');
+  const unsupported = {...check('unsupported', 'runtime', ''), platforms: [process.platform === 'linux' ? 'win32' : 'linux']};
+  const executed = await run(root, [lifecycle, first, isolated, failed, blocked, missing, unsupported], {artifacts: 'screenshots'});
+  const invocations = readFileSync(join(root, 'invocations.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(invocations, [[first.file, failed.file, blocked.file], [isolated.file], [missing.file], [lifecycle.file]]);
+  const history = results(root);
+  assert.equal(history[first.id].status, 'passed');
+  assert.equal(history[failed.id].status, 'failed');
+  assert.match(history[failed.id].message ?? '', /assertion failed/);
+  assert.match(history[failed.id].output ?? '', /driver diagnostic/);
+  assert.equal(history[blocked.id].status, 'skipped');
+  assert.equal(history[isolated.id].status, 'failed');
+  assert.match(history[isolated.id].message ?? '', /Exited with code 2/);
+  assert.equal(history[missing.id].status, 'failed');
+  assert.equal(history[missing.id].executed, false);
+  assert.match(history[missing.id].message ?? '', /No driver result/);
+  assert.equal(history[unsupported.id].status, 'skipped');
+  for (const result of executed.filter(result => result.status !== 'skipped')) {
+    assert.ok(result.artifact && isAbsolute(result.artifact));
+    assert.equal(readFileSync(result.artifact, 'utf8'), 'screenshot');
+  }
+  assert.notEqual(history[lifecycle.id].artifact, history[first.id].artifact);
+});
+
+test('concurrent results are retained, stale failures can be retried, and coverage counts current evidence', async t => {
+  const {root, write, check} = fixture(t);
+  write('tooling/driver/run.mjs', `
+    import {readFileSync} from 'node:fs';
+    for (const file of process.argv.slice(2)) {
+      const status = readFileSync(file, 'utf8') === 'pass' ? 'passed' : 'failed';
+      console.log(JSON.stringify({check: file, status}));
+      if (status === 'failed') process.exitCode = 1;
+    }
+  `);
+  const pass = check('observed', 'runtime', 'pass');
+  const failed = check('retry', 'runtime', 'fail');
+  const skipped = {...check('incompatible', 'runtime', 'pass'), platforms: ['unsupported']};
+  const unrun = check('registered', 'runtime', 'pass');
+  await Promise.all([run(root, [pass, skipped]), run(root, [failed])]);
+  const before = results(root);
+  assert.equal(before[failed.id].status, 'failed');
+  assert.equal(before[failed.id].stale, false);
+  write(failed.file, 'pass');
+  const stale = results(root);
+  assert.equal(stale[failed.id].status, 'failed');
+  assert.equal(stale[failed.id].stale, true);
+  const registered = [pass, failed, skipped, unrun];
+  const report = coverage(registered, stale);
+  assert.deepEqual(report.checks.map(check => check.status), ['passed', 'stale', 'skipped', 'unrun']);
+  assert.equal(report.executed, 1);
+  assert.equal(report.registered, 4);
+  assert.equal(report.byTier.runtime.stale, 1);
+  await run(root, [failed]);
+  const latest = coverage(registered, results(root));
+  assert.equal(latest.passed, 2);
+  assert.equal(latest.failed, 0);
+  assert.equal(latest.stale, 0);
+});

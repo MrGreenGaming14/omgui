@@ -1,0 +1,244 @@
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {existsSync, mkdirSync, mkdtempSync} from 'node:fs';
+import {join, resolve} from 'node:path';
+import {createInterface} from 'node:readline';
+import {fileURLToPath} from 'node:url';
+import type {Check, Tier} from './catalog.ts';
+import {fingerprint, openHistory, readHistory} from './result-state.ts';
+
+const tiers: Tier[] = ['static', 'unit', 'native', 'runtime', 'lifecycle'];
+const testRunner = fileURLToPath(new URL('./result-tests.ts', import.meta.url));
+const scripts: Partial<Record<string, string>> = {'repo.lint': 'lint', 'repo.typecheck': 'typecheck', 'repo.tooling': 'test:tooling'};
+
+type Status = 'passed' | 'failed' | 'skipped';
+
+interface Outcome {
+  status: Status;
+  executed: boolean;
+  durationMs: number;
+  message?: string;
+  output?: string;
+  tests?: {total: number; passed: number; failed: number; skipped: number; todo: number; cancelled: number};
+  artifact?: string;
+}
+
+export interface Result extends Outcome {
+  id: string;
+  feature: string;
+  tier: Tier;
+  file: string;
+  finishedAt: string;
+  platform: string;
+  stale: boolean;
+}
+
+interface Options {
+  artifacts?: string;
+  verbose?: boolean;
+}
+
+interface Invocation {
+  cwd: string;
+  verbose?: boolean;
+  shell?: boolean;
+  screenshot?: string;
+  read?: (line: string, elapsed: number) => boolean;
+}
+
+interface ProcessResult {
+  durationMs: number;
+  started: boolean;
+  error?: string;
+  output: string;
+}
+
+async function invoke(command: string, args: string[], options: Invocation): Promise<ProcessResult> {
+  const start = performance.now();
+  const env = options.screenshot || process.env.NODE_TEST_CONTEXT !== undefined ? {...process.env} : undefined;
+  if (env) {
+    delete env.NODE_TEST_CONTEXT;
+    if (options.screenshot) env.OMGUI_SCREENSHOT = options.screenshot;
+  }
+  const child = spawn(command, args, {
+    cwd: options.cwd, shell: options.shell, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  let output = '';
+  let started = false;
+  child.once('spawn', () => { started = true; });
+  function log(text: string) {
+    if (options.verbose) process.stderr.write(text);
+    output = (output + text).slice(-16_384);
+  }
+  if (options.read) {
+    const read = options.read;
+    createInterface({input: child.stdout, crlfDelay: Infinity}).on('line', line => {
+      if (!read(line, performance.now() - start)) log(line + '\n');
+    });
+  } else {
+    child.stdout.setEncoding('utf8').on('data', log);
+  }
+  child.stderr.setEncoding('utf8').on('data', log);
+  let error: string | undefined;
+  try {
+    const [code, signal] = await once(child, 'close');
+    if (signal) error = `Terminated by ${signal}`;
+    else if (code !== 0) error = `Exited with code ${code}`;
+  } catch (cause) {
+    error = cause instanceof Error ? cause.message : String(cause);
+  }
+  return {durationMs: Math.round(performance.now() - start), started, error, output: output.trimEnd()};
+}
+
+async function execute(checks: Check[], root: string, verbose?: boolean, screenshot?: string): Promise<Outcome[]> {
+  const [{tier, id}] = checks;
+  const desktop = join(root, 'desktop');
+  if (tier === 'static') {
+    const script = Object.hasOwn(scripts, id) ? scripts[id] : undefined;
+    if (!script) return [{status: 'failed', executed: false, durationMs: 0, message: `No npm script registered for ${id}`}];
+    const shell = process.platform === 'win32';
+    const {error, durationMs, output, started} = await invoke(shell ? 'npm.cmd' : 'npm', ['run', script], {cwd: desktop, shell, verbose});
+    return [{status: error ? 'failed' : 'passed', executed: started, message: error, durationMs, output: error ? output || undefined : undefined}];
+  }
+
+  const tests = tier === 'unit' || tier === 'native';
+  const allowsSkip = tests || checks.length > 1;
+  const files = checks.map(check => check.file);
+  const expected = new Set(files);
+  const reports = new Map<string, Outcome>();
+  let lastReportMs = 0;
+  const {durationMs, error, output} = await invoke(process.execPath, tests
+    ? ['--experimental-strip-types', testRunner, tier, verbose ? 'verbose' : 'quiet', ...files]
+    : [join(root, 'tooling/driver/run.mjs'), ...files], {
+    cwd: tests ? desktop : root, verbose, screenshot,
+    read(line, elapsed) {
+      const json = line.trimStart();
+      if (!json.startsWith('{')) return false;
+      let report: Partial<Outcome> & {check?: string};
+      try {
+        report = JSON.parse(json);
+      } catch (error) {
+        if (error instanceof SyntaxError) return false;
+        throw error;
+      }
+      if (!report.check || !expected.has(report.check)) return false;
+      const {check, status, message, output, tests: testCounts} = report;
+      if (status !== 'passed' && status !== 'failed' && !(allowsSkip && status === 'skipped')) return false;
+      const durationMs = typeof report.durationMs === 'number' && Number.isFinite(report.durationMs) && report.durationMs >= 0
+        ? report.durationMs : elapsed - lastReportMs;
+      lastReportMs = elapsed;
+      const executed = tests ? !!testCounts && testCounts.passed + testCounts.failed > 0 : status !== 'skipped';
+      const previous = reports.get(check);
+      if (previous) {
+        reports.set(check, {
+          status: 'failed', executed: executed || previous.executed,
+          message: 'Received more than one result for this check', durationMs: Math.round(durationMs),
+        });
+      } else {
+        if (verbose && output) process.stderr.write(output + '\n');
+        reports.set(check, {status, executed, message, output, tests: testCounts, durationMs: Math.round(durationMs)});
+      }
+      return true;
+    },
+  });
+  const unexplainedExit = error && reports.size === expected.size && [...reports.values()].every(r => r.status !== 'failed');
+  const artifact = screenshot && existsSync(screenshot) ? screenshot : undefined;
+  return files.map(file => {
+    const report = reports.get(file);
+    if (!report) return {
+      status: 'failed', executed: false, durationMs: Math.max(0, Math.round(durationMs - lastReportMs)), artifact,
+      message: `No ${tests ? 'test runner' : 'driver'} result for ${file}${error ? ` (${error})` : ''}`,
+      output: output || undefined,
+    };
+    if (unexplainedExit) return {...report, status: 'failed', message: `${error} after reporting results without failures`, output: output || report.output, artifact};
+    if (report.status === 'failed') return {...report, output: [report.output, output].filter(Boolean).join('\n') || undefined, artifact};
+    return {...report, artifact};
+  });
+}
+
+export async function run(root: string, checks: Check[], options: Options = {}): Promise<Result[]> {
+  if (!checks.length) return [];
+  root = resolve(root);
+  const history = openHistory(root);
+  const executed: Result[] = [];
+  const inputs = new Map<string, string | null>();
+  let artifacts: string | undefined;
+  let artifactNumber = 0;
+  function record(check: Check, outcome: Outcome) {
+    const {id, feature, tier, file} = check;
+    const result: Result = {
+      id, feature, tier, file, ...outcome, platform: process.platform, finishedAt: new Date().toISOString(), stale: false,
+    };
+    history.save(result, inputs.get(file) ?? null);
+    executed.push(result);
+  }
+  try {
+    for (const tier of tiers) {
+      const batches: Check[][] = [];
+      const groups = new Map<string, Check[]>();
+      for (const check of checks) {
+        if (check.tier !== tier) continue;
+        if (!inputs.has(check.file)) inputs.set(check.file, fingerprint(join(root, check.file)));
+        if (check.platforms && !check.platforms.includes(process.platform)) {
+          record(check, {status: 'skipped', executed: false, durationMs: 0, message: `Not supported on ${process.platform}`});
+        } else if (inputs.get(check.file) === null) {
+          record(check, {status: 'failed', executed: false, durationMs: 0, message: `Missing check file: ${check.file}`});
+        } else {
+          const key = tier === 'unit' || tier === 'native' ? tier : tier === 'static' ? undefined : check.group;
+          const existing = key === undefined ? undefined : groups.get(key);
+          if (existing) existing.push(check);
+          else {
+            const batch = [check];
+            batches.push(batch);
+            if (key !== undefined) groups.set(key, batch);
+          }
+        }
+      }
+      for (const batch of batches) {
+        let screenshot: string | undefined;
+        if (options.artifacts && (tier === 'runtime' || tier === 'lifecycle')) {
+          if (!artifacts) {
+            const directory = resolve(root, options.artifacts);
+            mkdirSync(directory, {recursive: true});
+            artifacts = mkdtempSync(join(directory, 'omgui-'));
+          }
+          const name = (batch[0].group ?? batch[0].id).replace(/[^a-zA-Z0-9_.-]/g, '-').slice(0, 80);
+          screenshot = join(artifacts, `${++artifactNumber}-${name}.png`);
+        }
+        const outcomes = await execute(batch, root, options.verbose, screenshot);
+        for (const [index, check] of batch.entries()) record(check, outcomes[index]);
+      }
+    }
+  } finally {
+    history.close();
+  }
+  return executed;
+}
+
+export function results(root: string): Record<string, Result> {
+  return readHistory(root);
+}
+
+function counts() {
+  return {registered: 0, executed: 0, passed: 0, failed: 0, skipped: 0, unrun: 0, stale: 0};
+}
+
+export function coverage(checks: Check[], history: Record<string, Result>) {
+  const summary = counts();
+  const byTier = {static: counts(), unit: counts(), native: counts(), runtime: counts(), lifecycle: counts()};
+  const registrations = checks.map(check => {
+    const result = history[check.id];
+    const status = !result ? 'unrun' : result.stale || result.file !== check.file || result.tier !== check.tier ? 'stale' : result.status;
+    const tier = byTier[check.tier];
+    summary.registered++;
+    tier.registered++;
+    summary[status]++;
+    tier[status]++;
+    if (status !== 'stale' && result?.executed) {
+      summary.executed++;
+      tier.executed++;
+    }
+    return {...check, status, result};
+  });
+  return {...summary, byTier, checks: registrations};
+}

@@ -37,6 +37,7 @@ def artifact_key(metadata, package, profile, *extra_inputs):
         "Cargo.lock", "rust-toolchain", "rust-toolchain.toml", ".github/actions/rust/action.yml",
         *((path / "Cargo.toml").relative_to(root).as_posix() for path in packages),
         *extra_inputs, *dependencies,
+        ":(exclude)desktop/addon/test.mjs",
         *(f":(exclude,glob){path}/{kind}/**" for path in dependencies for kind in ("tests", "fixtures")),
     ], cwd=root)
     flags = {key: value for key, value in os.environ.items()

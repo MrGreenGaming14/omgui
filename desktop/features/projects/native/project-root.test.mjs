@@ -14,7 +14,7 @@ test('project launches and tool roots stay tied to a canonical cwd across folder
   t.after(() => rm(root, {recursive: true, force: true}));
   const bin = join(root, 'bin');
   await Promise.all(['bin', 'home', 'orchard', 'station'].map(dir => mkdir(join(root, dir))));
-  const fixture = fileURLToPath(new URL('../../../smoke/smoke-codex.mjs', import.meta.url));
+  const fixture = fileURLToPath(new URL('../../../../tooling/driver/fixtures/codex.mjs', import.meta.url));
   const quote = arg => `'${arg.replaceAll("'", "'\\''")}'`;
   await writeFile(join(bin, 'codex'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, {mode: 0o700});
   const addon = fileURLToPath(new URL('../../../native/omgui_app.node', import.meta.url));
