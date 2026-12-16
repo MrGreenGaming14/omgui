@@ -5,8 +5,8 @@ import {
 
 export const ACCOUNTS_MAX_WAIT_MS = 30_000;
 export const ACCOUNTS_POLL_WAIT_MS = 15_000;
-export const ACCOUNTS_MAX_INPUT_LENGTH = 16_384;
-export const ACCOUNTS_MAX_URL_LENGTH = 8_192;
+const ACCOUNTS_MAX_INPUT_LENGTH = 16_384;
+const ACCOUNTS_MAX_URL_LENGTH = 8_192;
 
 export interface AccountProviderKey {
   harness: string;
@@ -14,8 +14,7 @@ export interface AccountProviderKey {
 }
 
 export type AccountProviderEntry = Decoded<typeof providerFields>;
-export type AccountRemovalKind = AccountProviderEntry['removal'];
-export type AccountAuth =
+type AccountAuth =
   | {kind: 'login'; signedIn: boolean; account: string | null}
   | {kind: 'apiKey'; configuredVia: string | null; instructions: string}
   | {kind: 'unavailable'; reason: string};
@@ -61,7 +60,7 @@ function isAccountKeyPart(value: unknown): value is string {
     !value.startsWith('.') && !/[^A-Za-z0-9._-]/.test(value);
 }
 
-export function parseAccountProviderKey(value: unknown): AccountProviderKey {
+function parseAccountProviderKey(value: unknown): AccountProviderKey {
   const key = exactRecord(value, ['harness', 'provider'], 'Invalid account provider key');
   if (!isAccountKeyPart(key.harness) || !isAccountKeyPart(key.provider)) {
     throw new TypeError('Invalid account provider key');
@@ -69,7 +68,7 @@ export function parseAccountProviderKey(value: unknown): AccountProviderKey {
   return {harness: key.harness, provider: key.provider};
 }
 
-export function parseAccountToken(value: unknown, label = 'account session ID'): string {
+function parseAccountToken(value: unknown, label = 'account session ID'): string {
   return hexToken(value, label);
 }
 

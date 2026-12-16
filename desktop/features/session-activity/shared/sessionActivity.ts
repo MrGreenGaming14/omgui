@@ -22,13 +22,13 @@ export interface AgentSummary {
   activity?: string;
 }
 
-export interface AgentDetailField {
+interface AgentDetailField {
   label: string;
   value: string;
   timestampMs?: number;
 }
 
-export interface AgentDetailSection {
+interface AgentDetailSection {
   title: string;
   fields: AgentDetailField[];
 }
@@ -472,7 +472,7 @@ function parseBtwTurn(value: unknown, index: number): BtwTurn {
   return {question: value.question, answer: value.answer, status: value.status, error: value.error};
 }
 
-export function parseBtwRecordValue(value: unknown): BtwRecord {
+function parseBtwRecordValue(value: unknown): BtwRecord {
   if (!isPlainRecord(value) || typeof value.id !== 'string' || !value.id ||
       typeof value.question !== 'string' || typeof value.answer !== 'string' ||
       typeof value.status !== 'string' || !nullableString(value.error) ||

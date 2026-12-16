@@ -2,11 +2,11 @@ import type {SessionControlState} from '../shared/sessionControls';
 import {missingOmpDefault} from './draftModel';
 import {modelErrorText} from '../../domain-screens/renderer/modelError';
 
-export interface SessionCatalogWatchOptions {
+interface SessionCatalogWatchOptions {
   projectScoped?: boolean;
 }
 
-export type SessionCatalogWatch = (page: Pick<Document, 'hidden'>, listener: (watchError: string) => void) => () => void;
+type SessionCatalogWatch = (page: Pick<Document, 'hidden'>, listener: (watchError: string) => void) => () => void;
 
 export function createSessionCatalogWatch(events: EventTarget, stamp: () => Promise<string>,
   {projectScoped = false}: SessionCatalogWatchOptions = {}): SessionCatalogWatch {

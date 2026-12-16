@@ -44,7 +44,7 @@ export const PEERS_NATIVE_EXPORTS = [
   'peersOpenRemoteSession', 'peersRemoteTranscript', 'peersSendRemotePrompt', 'peersAnswerRemoteDecision', 'peersForkRemoteSession',
 ] as const satisfies readonly (keyof PeersNative)[];
 
-export interface PeersHostDeps {
+interface PeersHostDeps {
   chooseFolder(window: BrowserWindow): Promise<string | null>;
   openExternal(url: string): Promise<void>;
   writeClipboard(text: string): void;

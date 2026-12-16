@@ -367,7 +367,7 @@ const settingsGroups = [
   {label: 'Application', items: ['General', 'Appearance']},
   {label: 'Connections', items: ['Accounts', 'Web app', 'Interop']},
 ] as const;
-export type SettingsTab = typeof settingsGroups[number]['items'][number];
+type SettingsTab = typeof settingsGroups[number]['items'][number];
 
 export type SettingsLeaveGuard = (proceed: () => void) => void;
 

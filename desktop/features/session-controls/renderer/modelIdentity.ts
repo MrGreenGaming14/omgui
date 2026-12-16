@@ -2,14 +2,14 @@ import type {SessionControlState, SessionLaunchChoices} from '../shared/sessionC
 
 export type ModelBrand = 'anthropic' | 'openai' | 'google' | 'mistral';
 
-export interface ParsedModelId {
+interface ParsedModelId {
   provider: string | null;
   modelPath: string;
   upstreamVendor: string | null;
   leafId: string;
 }
 
-export interface ModelIdentity {
+interface ModelIdentity {
   brand: ModelBrand | null;
   provider: string | null;
   providerLabel: string | undefined;
@@ -24,7 +24,7 @@ export interface ModelPickerOptionPlan {
   isAction?: boolean;
 }
 
-export interface ModelControlPlan {
+interface ModelControlPlan {
   effectiveModel: string | null;
   activeBrand: ModelBrand | null;
   inheritedModel: string | undefined;
@@ -200,7 +200,7 @@ export function resolveModelIdentity(id: string, harness?: string | null): Model
   return {brand, provider, providerLabel};
 }
 
-export function modelSearchLabel(displayName: string, id: string, providerLabel?: string): string {
+function modelSearchLabel(displayName: string, id: string, providerLabel?: string): string {
   const parts: string[] = [];
   for (const part of [displayName, id, providerLabel]) {
     if (part && !parts.includes(part)) parts.push(part);
@@ -210,7 +210,7 @@ export function modelSearchLabel(displayName: string, id: string, providerLabel?
 
 type NamedModels = readonly Pick<SessionControlState['models'][number], 'id' | 'name'>[];
 
-export function modelDisplayName(id: string, models: NamedModels): string {
+function modelDisplayName(id: string, models: NamedModels): string {
   const name = models.find(model => model.id === id)?.name;
   if (name && name !== id) return name;
   return (id.slice(id.lastIndexOf('/') + 1) || id).replace(/[-_]+/g, ' ')

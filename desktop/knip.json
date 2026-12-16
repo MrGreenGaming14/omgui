@@ -1,0 +1,23 @@
+{
+  "workspaces": {
+    ".": {
+      "project": ["{app,features,ui,build,addon}/**/*.{ts,tsx,mjs}"],
+      "entry": [
+        "app/host/main.ts",
+        "app/host/preload.ts",
+        "app/renderer/bootstrap.tsx",
+        "app/web/main.tsx",
+        "features/composer/renderer/composerGlow.worker.ts",
+        "features/full-output/verify/full-output-provider.ts",
+        "**/*.test.{ts,tsx,mjs}",
+        "features/*/verify/*.mjs",
+        "build/**/*.mjs",
+        "addon/*.mjs"
+      ]
+    },
+    "../tooling": {
+      "project": ["lint/*.ts"],
+      "entry": ["lint/*.test.ts"]
+    }
+  }
+}

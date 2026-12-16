@@ -36,6 +36,8 @@ export const archives: Record<Key, Archive> = {
   lean: {binary: 'lean'},
   nextest: {binary: 'cargo-nextest', flat: true, args: ['nextest', '--version'],
     url: `${github}/nextest-rs/nextest/releases/download/cargo-nextest-{version}/cargo-nextest-{version}-x86_64-unknown-linux-gnu.tar.gz`},
+  machete: {binary: 'cargo-machete', flat: true, strip: true, args: ['machete', '--version'],
+    url: `${github}/bnjbvr/cargo-machete/releases/download/v{version}/cargo-machete-v{version}-x86_64-unknown-linux-musl.tar.gz`},
   mutants: {binary: 'cargo-mutants', flat: true, args: ['mutants', '--version'],
     url: `${github}/sourcefrog/cargo-mutants/releases/download/v{version}/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz`},
   actionlint: {binary: 'actionlint', flat: true, args: ['-version'],

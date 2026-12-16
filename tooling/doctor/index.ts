@@ -81,7 +81,9 @@ function matches(key: Key, versions: Versions, path: string, {platform, systemBi
     const system = join(systemBin, archives[key].binary);
     return result.status === 0 && result.stdout === versions[key] && existsSync(system) && realpathSync(path) === realpathSync(system);
   }
-  const result = run(path, args ?? ['--version'], {...process.env, GOTOOLCHAIN: 'local'});
+  const env: NodeJS.ProcessEnv = {...process.env, GOTOOLCHAIN: 'local'};
+  if (key === 'machete') env.CARGO ??= 'cargo';
+  const result = run(path, args ?? ['--version'], env);
   return result.status === 0 && result.stdout.match(/\d+\.\d+\.\d+/)?.[0] === versions[key];
 }
 

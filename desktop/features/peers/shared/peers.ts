@@ -16,7 +16,7 @@ export const MAX_GRANT_HOURS = 24 * 365 * 10;
 export type Tone = 'ok' | 'warn' | 'danger' | 'faint';
 export interface StatusLine { text: string; tone: Tone }
 export type TailscaleMode = 'off' | 'system' | 'builtin';
-export type BuiltinState = 'stopped' | 'starting' | 'needs_login' | 'running' | 'error';
+type BuiltinState = 'stopped' | 'starting' | 'needs_login' | 'running' | 'error';
 export type Permission = 'view' | 'suggest' | 'drive' | 'fork';
 export const PERMISSIONS: readonly Permission[] = ['view', 'suggest', 'drive', 'fork'];
 export type Relation = 'current' | 'behind' | 'ahead' | 'version unknown';
