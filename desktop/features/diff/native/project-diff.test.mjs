@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {tsImport} from 'tsx/esm/api';
 
+export const verificationInputs = ['desktop/tsconfig.json', 'tooling/tsconfig.json'];
+
 const {readProjectDiff: loadDiff} = await tsImport('../host/projectDiff.ts', import.meta.url);
 
 const isLinux = process.platform === 'linux';
