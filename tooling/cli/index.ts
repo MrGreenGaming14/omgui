@@ -6,6 +6,7 @@ import {commands, control} from '../driver/control.mjs';
 import {discover, select} from '../verification/catalog.ts';
 import {certify} from '../verification/certificate.ts';
 import {drift} from '../verification/drift.ts';
+import {history} from '../verification/history.ts';
 import {applyObservations, auditObservations, tracingAvailable} from '../verification/observe.ts';
 import {optimize, tiers} from '../verification/optimize.ts';
 import {plan} from '../verification/plan.ts';
@@ -14,6 +15,11 @@ import {coverage, results, run} from '../verification/run.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const help = {
+  history: `history [--check <id>] [--limit <N>] [--suggest-budgets] [--json]
+    Compare the last N completed main and PR runs each (default 10, max 100). Requires gh.
+    Margin is budget minus maximum. Suggested budgets are p99 × 1.2; nothing is changed.
+    Report metric(name, value, {unit, budget?}) via the scenario run context or import metric from
+    tooling/driver/metric.mjs in Node tests. Budgets: {lte: 100} or {lt: {default: 200, win32: 350}}.`,
   audit: `audit [--base <ref>] — check registration, observed file reads and coverage drift from origin/main
     Missing observations are reported separately. To trace a check on Linux, run verify <id> --observe.
     For dynamic reads, export const verificationInputs = ['repo/path', 'fixtures/'] from the check.
@@ -63,6 +69,9 @@ function parseTier(tier: string) {
 }
 
 async function main() {
+  if (process.argv[2] === 'history' && !process.argv.includes('--help') && !process.argv.includes('-h')) {
+    return history(root, process.argv.slice(3));
+  }
   const {values, positionals} = parseArgs({allowPositionals: true, options: {
     help: {type: 'boolean', short: 'h'}, json: {type: 'boolean'}, instance: {type: 'string'},
     'dry-run': {type: 'boolean'}, all: {type: 'boolean'}, failed: {type: 'boolean'}, affected: {type: 'boolean'},

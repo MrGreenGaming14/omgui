@@ -122,6 +122,7 @@ export function importRules(root: string, paths: string[], policy: Policy) {
         if (!directory) report(line, `import does not resolve: '${specifier}'`);
         return;
       }
+      if (dest.name === 'tooling/driver' && posix.basename(path).includes('.test.')) return;
       if (!policy.layers[layer].includes(dest.layer) &&
         !(typeOnly && policy.typeOnlyAcross.some(([from, to]) => from === layer && to === dest.layer))) {
         report(line, `${layer} cannot import ${dest.layer}: '${specifier}' (${dest.name})`);

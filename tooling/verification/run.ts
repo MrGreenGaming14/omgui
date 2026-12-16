@@ -5,6 +5,8 @@ import {existsSync, mkdirSync, mkdtempSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
+import {evaluateBudgets} from '../driver/metric.mjs';
+import type {Metric} from '../driver/metric.mjs';
 import type {Check, Tier} from './catalog.ts';
 import {createObserver} from './observe.ts';
 import {optimize} from './optimize.ts';
@@ -16,6 +18,7 @@ const scripts: Partial<Record<string, string>> = {'repo.lint': 'lint', 'repo.typ
 type Status = 'passed' | 'failed' | 'skipped';
 
 interface Outcome {
+  metrics?: Metric[];
   status: Status;
   executed: boolean;
   durationMs: number;
@@ -26,6 +29,7 @@ interface Outcome {
 }
 
 export interface Result extends Outcome {
+  metrics: Metric[];
   id: string;
   feature: string;
   tier: Tier;
@@ -142,7 +146,7 @@ async function execute(checks: Check[], root: string, verbose?: boolean, screens
         });
       } else {
         if (verbose && output) process.stderr.write(output + '\n');
-        reports.set(check, {status, executed, message, output, tests: testCounts, durationMs: Math.round(durationMs)});
+        reports.set(check, {status, executed, message, output, metrics: report.metrics, tests: testCounts, durationMs: Math.round(durationMs)});
       }
       return true;
     },
@@ -157,6 +161,7 @@ async function execute(checks: Check[], root: string, verbose?: boolean, screens
       output: output || undefined,
     };
     if (unexplainedExit) return {...report, status: 'failed', message: `${error} after reporting results without failures`, output: output || report.output, artifact};
+    evaluateBudgets(report);
     if (report.status === 'failed') return {...report, output: [report.output, output].filter(Boolean).join('\n') || undefined, artifact};
     return {...report, artifact};
   });
@@ -176,7 +181,8 @@ export async function run(root: string, checks: Check[], options: Options = {}):
   function record(check: Check, outcome: Outcome, batch?: Result['batch']) {
     const {id, feature, tier, file} = check;
     const result: Result = {
-      id, feature, tier, file, ...outcome, batch, platform: process.platform, finishedAt: new Date().toISOString(), stale: false,
+      id, feature, tier, file, ...outcome, metrics: outcome.metrics ?? [], batch,
+      platform: process.platform, finishedAt: new Date().toISOString(), stale: false,
     };
     history.save(result, inputs.get(file) ?? null);
     executed.push(result);

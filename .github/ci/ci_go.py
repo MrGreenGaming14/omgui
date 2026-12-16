@@ -33,7 +33,7 @@ def inventory(root, platforms):
 
 
 def run(root):
-    from evidence import record
+    from evidence import record, report
     for tags, scope in suites(root):
         args = ['go', 'test', '-race', '-count=1', '-bench=.', '-benchtime=1x', '-json', '-tags', tags, scope]
         passed = set()
@@ -43,8 +43,12 @@ def run(root):
                 if 'Output' in event:
                     print(event['Output'], end='')
                 name = f"go:{tags}:{event['Package']}"
-                if event['Action'] == 'pass':
-                    passed.add(name + ':' + event['Test'] if 'Test' in event else name)
+                if event['Action'] in ('pass', 'fail', 'skip'):
+                    check = name + ':' + event['Test'] if 'Test' in event else name
+                    status = {'pass': 'passed', 'fail': 'failed', 'skip': 'skipped'}[event['Action']]
+                    report(check, status, event.get('Elapsed', 0) * 1000)
+                    if status == 'passed':
+                        passed.add(check)
                 elif match := re.match(r'^(Benchmark\w+)(?:/\S+)?(?:-\d+)?\s+\d+\s+', event.get('Output', '')):
                     passed.add(name + ':' + match[1])
         if proc.returncode:

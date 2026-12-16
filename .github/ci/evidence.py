@@ -5,7 +5,15 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from time import monotonic
 import unittest
+
+
+def report(name, status, duration, metrics=()):
+    data = dict(id=name, status=status, durationMs=duration, metrics=metrics, inputKey=os.environ['CI_INPUT_KEY'],
+                platform=sys.platform, sha=os.environ['GITHUB_SHA'])
+    with (Path(os.environ['RUNNER_TEMP']) / 'results.jsonl').open('a', encoding='utf8') as output:
+        print(json.dumps(data, allow_nan=False), file=output)
 
 
 def record(passed):
@@ -15,6 +23,17 @@ def record(passed):
 
 
 class Results(unittest.TextTestResult):
+    def startTest(self, test):
+        super().startTest(test)
+        self.start = monotonic()
+
+    def stopTest(self, test):
+        super().stopTest(test)
+        status = 'failed' if any(t is test for t, _ in self.errors + self.failures) else 'passed'
+        if any(t is test for t, _ in self.skipped):
+            status = 'skipped'
+        report(test.id(), status, (monotonic() - self.start) * 1000)
+
     def addSuccess(self, test):
         super().addSuccess(test)
         path = Path(inspect.getfile(type(test))).resolve().relative_to(Path.cwd()).as_posix()
@@ -27,8 +46,10 @@ class Results(unittest.TextTestResult):
 def verify():
     text = sys.stdin.read()
     print(text, end='')
-    report = json.loads(text)
-    record(r['file'] for r in report['results'] if r['status'] == 'passed' and r['executed']
+    results = json.loads(text)['results']
+    for result in results:
+        report(result['id'], result['status'], result['durationMs'], result['metrics'])
+    record(r['file'] for r in results if r['status'] == 'passed' and r['executed']
            and r['platform'] == sys.platform and not r['stale'])
 
 
@@ -89,8 +110,11 @@ def finish(root):
 if __name__ == '__main__':
     match sys.argv[1:]:
         case ['command', name, *cmd]:
-            subprocess.run([shutil.which(cmd[0]), *cmd[1:]], check=True)
-            record([name])
+            start = monotonic()
+            proc = subprocess.run([shutil.which(cmd[0]), *cmd[1:]])
+            report(name, 'failed' if proc.returncode else 'passed', (monotonic() - start) * 1000)
+            proc.check_returncode()
+            record([name.removeprefix('repo.')])
         case ['unittest']:
             suite = unittest.defaultTestLoader.discover('.github/ci')
             result = unittest.TextTestRunner(resultclass=Results).run(suite)
@@ -100,12 +124,17 @@ if __name__ == '__main__':
         case ['verify']:
             verify()
         case ['tooling']:
+            start = monotonic()
+            failed = False
             passed = []
             for line in sys.stdin:
                 print(line, end='')
                 test = json.loads(line)
+                report(test['check'], test['status'], test.get('durationMs', 0), test['metrics'])
+                failed |= test['status'] == 'failed'
                 if test['status'] == 'passed' and test['tests']['passed']:
                     passed.append(test['check'])
+            report('repo.tooling', 'failed' if failed or not passed else 'passed', (monotonic() - start) * 1000)
             record(passed)
         case ['finish', directory]:
             finish(Path(directory))

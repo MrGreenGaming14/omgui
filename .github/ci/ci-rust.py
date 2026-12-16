@@ -8,9 +8,10 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from time import monotonic
 
 import ci_backend as backend
-from evidence import record
+from evidence import record, report
 
 DESKTOP_DEPS = re.compile(r"^(?:(?:iced|wgpu)(?:[-_]\S*)?|winit) v")
 
@@ -124,8 +125,12 @@ def main():
                     print(line, end="")
                     if match := re.fullmatch(r"Doc-tests (\S+)", line.strip()):
                         target = match[1]
-                    elif target and line.startswith("test result: ok."):
-                        passed.append("doctest:" + target)
+                        start = monotonic()
+                    elif target and line.startswith(("test result: ok.", "test result: FAILED.")):
+                        status = "passed" if line.startswith("test result: ok.") else "failed"
+                        report("doctest:" + target, status, (monotonic() - start) * 1000)
+                        if status == "passed":
+                            passed.append("doctest:" + target)
                         target = None
             if proc.returncode:
                 raise SystemExit(proc.returncode)

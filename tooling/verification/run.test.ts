@@ -90,6 +90,24 @@ test('grouped files preserve pass, fail, explicit skip and zero-case outcomes', 
   assert.match(history[missing.id].message ?? '', /Missing check file/);
 });
 
+test('metrics survive quiet passes and failures, with strict and inclusive platform limits', async t => {
+  const {root, check} = fixture(t);
+  const source = `${nodeTests} import {metric} from '${new URL('../driver/metric.mjs', import.meta.url).href}';`;
+  const checks = [
+    check('pass', 'native', `${source} test('inclusive', () => metric('peak', 100, {unit: 'rows', budget: {lte: 100}}));`),
+    check('fail', 'native', `${source} test('strict', () => metric('live', 211, {unit: 'ms', budget: {lt: {default: 500, [process.platform]: 211}}}));`),
+    check('assert', 'native', `${source} test('failure', () => { metric('first', 17, {unit: 'ms'}); assert.fail('later'); });`),
+  ];
+  await run(root, checks);
+  const history = results(root);
+  assert.equal(history['example.pass'].status, 'passed');
+  assert.deepEqual(history['example.pass'].metrics, [{name: 'peak', value: 100, unit: 'rows', budget: {lte: 100}}]);
+  assert.equal(history['example.fail'].status, 'failed');
+  assert.match(history['example.fail'].message ?? '', /live: 211 ms; budget < 211 ms/);
+  assert.equal(history['example.assert'].status, 'failed');
+  assert.deepEqual(history['example.assert'].metrics, [{name: 'first', value: 17, unit: 'ms'}]);
+});
+
 test('runtime isolation, nonzero exits and missing reports are reflected per check', async t => {
   const {root, write, check} = fixture(t);
   write('tooling/driver/run.mjs', `

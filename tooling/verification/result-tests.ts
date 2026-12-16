@@ -1,8 +1,10 @@
-import {globSync} from 'node:fs';
-import {resolve} from 'node:path';
+import {globSync, mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
 import {run} from 'node:test';
 import type {TestEvent} from 'node:test/reporters';
 import {inspect} from 'node:util';
+import {evaluateBudgets, measurements} from '../driver/metric.mjs';
 
 type Summary = Extract<TestEvent, {type: 'test:summary'}>['data'];
 
@@ -28,6 +30,9 @@ function log(file: FileResult, text: string) {
   file.output = (file.output + text).slice(-16_384);
 }
 
+const directory = mkdtempSync(join(tmpdir(), 'omgui-metrics-'));
+process.env.OMGUI_METRIC_DIR = directory;
+process.on('exit', () => rmSync(directory, {recursive: true, force: true}));
 const stream = run({
   concurrency: true,
   files: [...files.keys()],
@@ -65,7 +70,8 @@ for await (const event of stream as AsyncIterable<TestEvent>) {
   }
 }
 
-for (const {file, summary, skippedSuite, failure, output} of files.values()) {
+const metrics = measurements(directory);
+for (const [path, {file, summary, skippedSuite, failure, output}] of files) {
   const counts = summary?.counts;
   let status: 'failed' | 'passed' | 'skipped';
   let message: string | undefined;
@@ -81,11 +87,12 @@ for (const {file, summary, skippedSuite, failure, output} of files.values()) {
     status = 'failed';
     message = 'No test cases ran';
   }
-  if (status === 'failed') process.exitCode = 1;
+  const result = {status, message, metrics: metrics.get(path) ?? []};
+  if (tier === 'tooling') evaluateBudgets(result);
+  if (result.status === 'failed') process.exitCode = 1;
   process.stdout.write(JSON.stringify({
     check: file,
-    status,
-    message,
+    ...result,
     durationMs: summary?.duration_ms,
     tests: counts && {
       total: counts.tests,

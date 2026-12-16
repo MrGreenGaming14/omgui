@@ -37,6 +37,7 @@ jobs:
       theme: ${{ steps.plan.outputs.theme }}
       rust_plan: ${{ steps.plan.outputs.rust_plan }}
       observe: ${{ steps.audit.outputs.observe }}
+      node: ${{ steps.node.outputs.node-version }}
     steps:
       - name: Require the branch to be up to date with its base
         if: github.event_name == 'pull_request'
@@ -63,6 +64,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/ci/ci_reuse.py history >> "$GITHUB_OUTPUT"
       - name: Set up Node (v4)
+        id: node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22.24.0'
@@ -150,12 +152,15 @@ jobs:
           node --experimental-strip-types ../tooling/verification/result-tests.ts tooling quiet | python3 ../.github/ci/evidence.py tooling
       - run: npm run --silent omgui-dev -- verify --all --plan
         working-directory: desktop
-      - run: python3 ../.github/ci/evidence.py command lint npm run lint
+      - run: python3 ../.github/ci/evidence.py command repo.lint npm run lint
         working-directory: desktop
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
           name: coverage-lint
-          path: ${{ runner.temp }}/passed.jsonl
+          path: |
+            ${{ runner.temp }}/results.jsonl
+            ${{ job.status == 'success' && format('{0}/passed.jsonl', runner.temp) || '' }}
           if-no-files-found: error
           overwrite: true
 
@@ -183,9 +188,12 @@ jobs:
           CI_INPUT_KEY: ${{ needs.setup.outputs.theme_key }}
         working-directory: desktop
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
           name: coverage-theme
-          path: ${{ runner.temp }}/passed.jsonl
+          path: |
+            ${{ runner.temp }}/results.jsonl
+            ${{ job.status == 'success' && format('{0}/passed.jsonl', runner.temp) || '' }}
           if-no-files-found: error
           overwrite: true
 
@@ -262,7 +270,7 @@ jobs:
           path: ${{ runner.temp }}/omgui-timings.json
       - run: npm run postinstall
         if: matrix.smoke
-      - run: python ../.github/ci/evidence.py command typecheck npm run typecheck
+      - run: python ../.github/ci/evidence.py command repo.typecheck npm run typecheck
         if: matrix.typecheck
       - name: Run desktop units
         if: matrix.units
@@ -330,9 +338,12 @@ jobs:
           RUNTIME_FILES: ${{ join(matrix.runtime_files, ' ') }}
         run: npx --no-install tsx --tsconfig ../tooling/tsconfig.json ../tooling/verification/shards.ts | python ../.github/ci/evidence.py verify
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
           name: coverage-desktop-${{ matrix.platform }}
-          path: ${{ runner.temp }}/passed.jsonl
+          path: |
+            ${{ runner.temp }}/results.jsonl
+            ${{ job.status == 'success' && format('{0}/passed.jsonl', runner.temp) || '' }}
           if-no-files-found: error
           overwrite: true
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -363,6 +374,9 @@ jobs:
 
   coverage:
     needs: [setup, lint, theme, backend, desktop]
+    permissions:
+      contents: read
+      actions: read
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -389,6 +403,26 @@ jobs:
           path: ${{ runner.temp }}/coverage/verified.json
           if-no-files-found: error
           overwrite: true
+      - name: Collect verification results
+        if: always()
+        working-directory: ${{ runner.temp }}/coverage
+        run: find . -path './coverage-*/results.jsonl' -exec cat {} + > results.jsonl
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: verification-history
+          path: ${{ runner.temp }}/coverage/results.jsonl
+          if-no-files-found: error
+          overwrite: true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        if: always() && github.event_name == 'pull_request' && needs.setup.outputs.node != ''
+        with:
+          node-version: ${{ needs.setup.outputs.node }}
+      - name: Report flaky checks
+        if: always() && github.event_name == 'pull_request' && needs.setup.outputs.node != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node --experimental-strip-types tooling/verification/history.ts "$RUNNER_TEMP/coverage/results.jsonl" >> "$GITHUB_STEP_SUMMARY"
       - name: Require all scheduled jobs to succeed
         if: always()
         env:

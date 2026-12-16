@@ -123,10 +123,12 @@ jobs:
         if: runner.os == 'Linux'
         run: python .github/ci/ci-rust.py doctests --skip-dependency-check
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: runner.os == 'Linux'
+        if: always() && runner.os == 'Linux'
         with:
           name: coverage-doctests-${{ inputs.os }}
-          path: ${{ runner.temp }}/passed.jsonl
+          path: |
+            ${{ runner.temp }}/results.jsonl
+            ${{ job.status == 'success' && format('{0}/passed.jsonl', runner.temp) || '' }}
           if-no-files-found: error
           overwrite: true
       - name: Upload the backend test archive
@@ -189,9 +191,11 @@ jobs:
         if: env.REUSED_SUITE != 'true'
         run: python .github/ci/ci-rust.py backend --run-from "$RUNNER_TEMP/backend-tests" --stage "${{ matrix.stage.suite }}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: env.REUSED_SUITE != 'true'
+        if: always() && env.REUSED_SUITE != 'true'
         with:
           name: coverage-rust-${{ inputs.os }}-${{ matrix.stage.suite }}
-          path: ${{ runner.temp }}/passed.jsonl
+          path: |
+            ${{ runner.temp }}/results.jsonl
+            ${{ job.status == 'success' && format('{0}/passed.jsonl', runner.temp) || '' }}
           if-no-files-found: error
           overwrite: true
