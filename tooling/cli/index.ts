@@ -17,6 +17,7 @@ import {coverage, results, run} from '../verification/run.ts';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const launcher = 'node tooling/omgui-dev.mjs';
 const help = {
+  doctor: doctorUsage,
   history: `history [--check <id>] [--limit <N>] [--suggest-budgets] [--json]
     Compare the last N completed main and PR runs each (default 10, max 100). Requires gh.
     Margin is budget minus maximum. Suggested budgets are p99 × 1.2; nothing is changed.
