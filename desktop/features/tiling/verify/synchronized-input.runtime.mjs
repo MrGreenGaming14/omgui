@@ -1,21 +1,20 @@
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {rm} from 'node:fs/promises';
-import {fileURLToPath} from 'node:url';
-import {click, keys} from './interactive-ui.mjs';
-import {childRun, isolate, require} from './isolation.mjs';
-import {chooseByKeyboard, clickButton, evaluate, focusWindow, press} from './ui.mjs';
+import {click, keys} from '../../../../tooling/driver/interactive-ui.mjs';
+import {chooseByKeyboard, clickButton, evaluate, focusWindow, press, ready} from '../../../../tooling/driver/ui.mjs';
 
-async function exercise(window) {
-  const contents = window.webContents;
+export async function run({window, electron: {BrowserWindow}}) {
+  await ready(window);
+  const fixture = new BrowserWindow({parent: window});
+  const contents = fixture.webContents;
   const html = `<button autofocus aria-disabled="true">Unavailable</button>
     <button>Choose</button>
     <section data-pane="one"><span role="tab" data-tile="chat"></span><button id="pane">Choose</button></section>
     <section data-active-tile="custom"><div class="tile-mount"><button id="tile">Choose</button></div></section>
     <button id="changing"><span>Changing</span></button>
     <button id="replacement">Remount</button><button id="close">Close</button>`;
-  await window.loadURL(`data:text/html,${encodeURIComponent(html)}`);
-  await focusWindow(window);
+  await fixture.loadURL(`data:text/html,${encodeURIComponent(html)}`);
+  await focusWindow(fixture);
   await evaluate(contents, () => {
     window.events = [];
     document.addEventListener('keydown', event => {
@@ -54,27 +53,8 @@ async function exercise(window) {
   await click(contents, 'Remount', 'button');
   assert.deepEqual(await evaluate(contents, () => window.events), ['changing', 'replacement']);
   await evaluate(contents, () => document.getElementById('close').addEventListener('click', () => { document.title = 'Close'; }));
-  contents.once('page-title-updated', () => window.destroy());
+  contents.once('page-title-updated', () => fixture.destroy());
   const destroyed = once(contents, 'destroyed');
   assert.deepEqual(await click(contents, 'Close', 'button'), {clicked: 'Close', role: 'button'});
   await destroyed;
-}
-
-if (process.versions.electron) {
-  const {app, BrowserWindow, Menu} = require('electron');
-  app.disableHardwareAcceleration();
-  Menu.setApplicationMenu(null);
-  const closed = once(app, 'window-all-closed');
-  Promise.all([closed, app.whenReady().then(() => exercise(new BrowserWindow()))]).then(() => app.exit(0), error => {
-    console.error(error);
-    app.exit(1);
-  });
-} else {
-  const {root, env, electron} = await isolate();
-  try {
-    const flags = process.env.OMGUI_SMOKE_NO_SANDBOX === '1' ? ['--no-sandbox'] : [];
-    await childRun('Driver input', electron, [...flags, fileURLToPath(import.meta.url)], env, 15_000, {processGroup: true});
-  } finally {
-    await rm(root, {recursive: true, force: true});
-  }
 }
