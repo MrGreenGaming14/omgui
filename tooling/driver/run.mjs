@@ -9,7 +9,7 @@ import {measurements} from './metric.mjs';
 
 const paths = process.argv.slice(2);
 assert.ok(paths.length && paths.every(path => /^desktop\/features\/[\w-]+\/verify\/[\w-]+\.(runtime|lifecycle)\.mjs$/.test(path)),
-  'Use omgui-dev verify <feature>.<behavior>');
+  'Use node tooling/omgui-dev.mjs verify <feature>.<behavior>');
 const files = paths.map(path => resolve(desktop, '..', path));
 const modules = await Promise.all(files.map(file => import(pathToFileURL(file))));
 const [check] = modules;

@@ -40,7 +40,7 @@ export function reachability(raw: Inventory, paths: string[], catalog: Catalog) 
   }
   for (const path of paths) {
     edge(path, 'job:lint');
-    if (/^(?:\.github\/|tooling\/|\.(?:cargo|config)\/|Cargo\.(?:toml|lock)$|rust-toolchain[^/]*$|go\.(?:work[^/]*|mod|sum)$|package[^/]*\.json$|omgui-dev$|\.gitattributes$)/.test(path)) edge(path, 'job:global');
+    if (/^(?:\.github\/|tooling\/|\.(?:cargo|config)\/|Cargo\.(?:toml|lock)$|rust-toolchain[^/]*$|go\.(?:work[^/]*|mod|sum)$|package[^/]*\.json$|\.gitattributes$)/.test(path)) edge(path, 'job:global');
     if (/^desktop\/package[^/]*\.json$/.test(path)) {
       edge(path, 'job:desktop');
       edge(path, 'job:theme');
