@@ -124,6 +124,7 @@ def flake_keys(tree):
 
 def history(root, attempt):
     keys = flake_keys(subprocess.check_output(['git', 'ls-tree', '-rz', '--full-tree', 'HEAD']))
+    root.mkdir(parents=True, exist_ok=True)
     with (root / 'results.jsonl').open('w', encoding='utf8') as output:
         for path in root.glob('coverage-*/results*.jsonl'):
             job = path.parent.name.removeprefix('coverage-').split('-')[0]
