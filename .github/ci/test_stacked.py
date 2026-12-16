@@ -277,7 +277,8 @@ def repository():
 
 class RefSafety(unittest.TestCase):
     def test_verified_tree_two_parents_and_explicit_non_main_target(self):
-        with repository() as (base, head, tree), TemporaryDirectory() as folder:
+        with repository() as refs, TemporaryDirectory() as folder:
+            base, head, tree = refs
             objects = stacked.Objects(folder)
             with self.assertRaises(ValueError):
                 objects.publish('main', base, head, tree)
@@ -290,7 +291,8 @@ class RefSafety(unittest.TestCase):
             self.assertEqual(git('rev-parse', 'stack/parent^{tree}'), tree)
 
     def test_compare_and_swap_never_recreates_a_branch_deleted_after_fetch(self):
-        with repository() as (base, head, tree), TemporaryDirectory() as folder:
+        with repository() as refs, TemporaryDirectory() as folder:
+            base, head, tree = refs
             objects = stacked.Objects(folder)
             original = objects.git
             def race(*args):
@@ -304,7 +306,8 @@ class RefSafety(unittest.TestCase):
             self.assertEqual(git('rev-parse', 'main'), base)
 
     def test_conflicting_file_list_comes_from_bare_git_objects(self):
-        with repository() as (base, head, tree):
+        with repository() as refs:
+            _, head, _ = refs
             git('switch', '-q', 'stack/parent')
             Path('file').write_text('incompatible change')
             git('add', 'file')
