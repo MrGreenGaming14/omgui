@@ -27,7 +27,7 @@ test('verification calls must use synchronized input, including in nested source
 
 test('input lint follows shared helpers and checks fixtures without banning string edits or DOM inspection', () => {
   const files: Record<string, string> = {
-    'desktop/shared/commands.ts': 'contents.paste(); contents.copy(); contents.cut(); contents.selectAll(); contents.replace(text);',
+    'desktop/shared/commands.ts': 'const contents = window.webContents; contents.paste(); contents.copy(); contents.cut(); contents.selectAll(); contents.replace(text);',
     'desktop/shared/index.ts': 'export * from "./commands";',
     'desktop/features/chat/verify/chat.mjs': 'import "../../../shared"; import "../../../../tooling/driver/ui.mjs";',
     'tooling/driver/fixtures/nested/item.mjs': [
@@ -89,6 +89,31 @@ test('CDP command aliases reject input and dynamic commands but allow literal in
   ]);
 });
 
+test('input provenance follows workbench helpers, arrays and reassignment, not local names', () => {
+  const path = 'desktop/features/chat/verify/chat.ts';
+  const text = [
+    'const contents = "hi"; contents.replace("h", "H");',
+    'function remove(wc: Set<string>, contents: Set<string>) { wc.delete(key); contents.delete(key); }',
+    'const page = await readyWorkbench(window); page.paste();',
+    'const [, view] = [null, await ui.ready(window)]; view.copy();',
+    'let current; { current = window.webContents; } current.cut();',
+    'current = new Map(); current.delete(key);',
+    'const pair = [page, cdp.sendCommand]; let command;',
+    '[current, command] = pair; current.undo();',
+    'Reflect.apply(command, cdp, ["Input.insertText", params]);',
+    'command = cdp.sendCommand; command("Input.dispatchMouseEvent");',
+    '({webContents: current} = window); current.redo();',
+    'const inspect = cdp.sendCommand.bind(cdp, "DOM.getDocument"); inspect();',
+    'Reflect.apply(cdp.sendCommand, cdp, ["DOM.getDocument"]);',
+    'Reflect.apply(cdp.sendCommand, cdp, args);',
+  ].join('\n');
+  const {problems} = scan([path], () => text, {comments: false, input: true, root: '.'});
+  assert.deepEqual(problems.map(([, line, message]) => [line, message.split(' ')[1]]), [
+    [3, 'paste'], [4, 'copy'], [5, 'cut'], [8, 'undo'], [9, 'Input.insertText'],
+    [10, 'Input.dispatchMouseEvent'], [11, 'redo'], [14, 'sendCommand'],
+  ]);
+});
+
 test('scenario traversal resolves relative URLs and createRequire helpers outside verification roots', () => {
   const files: Record<string, string> = {
     'desktop/features/chat/verify/chat.mjs': 'import "../../../shared/start.mjs";',
@@ -101,11 +126,11 @@ test('scenario traversal resolves relative URLs and createRequire helpers outsid
       'new URL("https://example.org/remote.mjs", import.meta.url);',
       'import "package.mjs";',
     ].join('\n'),
-    'desktop/shared/direct.cjs': 'contents.paste();',
-    'desktop/shared/helper.mjs': 'contents.undo();',
-    'desktop/shared/required.cjs': 'contents.redo();',
-    'desktop/shared/package.mjs': 'contents.copy();',
-    'desktop/shared/remote.mjs': 'contents.cut();',
+    'desktop/shared/direct.cjs': 'window.webContents.paste();',
+    'desktop/shared/helper.mjs': 'window.webContents.undo();',
+    'desktop/shared/required.cjs': 'window.webContents.redo();',
+    'desktop/shared/package.mjs': 'window.webContents.copy();',
+    'desktop/shared/remote.mjs': 'window.webContents.cut();',
   };
   const {problems} = scan(Object.keys(files), path => files[path], {comments: false, input: true, root: '.'});
   assert.deepEqual(problems.map(([path]) => path), [

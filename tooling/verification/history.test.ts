@@ -63,8 +63,7 @@ test('a PR retry is reported only within that run, not as a matching pass on mai
 test('main history loads distinct attempts and isolates missing files and damaged records', t => {
   const root = mkdtempSync(join(tmpdir(), 'omgui-history-'));
   const env = process.env;
-  process.env = {...env, PATH: `${root}:${env.PATH}`, XDG_CACHE_HOME: root, GITHUB_REPOSITORY: 'owner/repo'};
-  delete process.env.GITHUB_RUN_ID;
+  process.env = {...env, XDG_CACHE_HOME: root, GITHUB_REPOSITORY: 'owner/repo'};
   t.after(() => {
     process.env = env;
     rmSync(root, {recursive: true, force: true});
@@ -74,13 +73,15 @@ test('main history loads distinct attempts and isolates missing files and damage
     {id: 8, run_attempt: 1, event: 'push', head_branch: 'main'},
     {id: 9, run_attempt: 2, event: 'push', head_branch: 'main'},
   ];
-  writeFileSync(join(root, 'gh'), `#!/bin/sh
-if [ "$1" = api ]; then
-  echo '${JSON.stringify({workflow_runs: runs})}'
-else
-  cp "$3-$7" "$9/results.jsonl"
-fi
-`, {mode: 0o755});
+  const gh = join(root, 'gh.mjs');
+  writeFileSync(gh, `
+    import {copyFileSync, existsSync} from 'node:fs';
+    import {join} from 'node:path';
+    const [command, , id, , , , artifact, , dir] = process.argv.slice(2);
+    if (command === 'api') console.log(JSON.stringify(${JSON.stringify({workflow_runs: runs})}));
+    else if (existsSync(id + '-' + artifact)) copyFileSync(id + '-' + artifact, join(dir, 'results.jsonl'));
+    else { console.error('no artifact matches'); process.exitCode = 1; }
+  `);
   const failed = {...sample('failed', 'key'), attempt: 1};
   const passed = {...sample('passed', 'key'), attempt: 2};
   writeFileSync(join(root, '7-verification-history-1'), JSON.stringify({...failed, status: 'passed'}));
@@ -90,7 +91,7 @@ fi
     JSON.stringify({...failed, id: 'unretried', status: 'passed'}),
   ].join('\n'));
   writeFileSync(join(root, '9-verification-history-2'), JSON.stringify(passed));
-  const report = history(root, []);
+  const report = history(root, [], [process.execPath, gh]);
   assert.deepEqual(report.runs.map(r => [r.id, r.attempt, r.samples]), [[9, 2, 1], [9, 1, 2]]);
   const [retried, stable] = report.checks;
   assert.equal(retried.metrics[0].count, 2);

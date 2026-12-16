@@ -109,10 +109,10 @@ def flake_keys(tree):
         if not entry:
             continue
         path = entry.split(b'\t', 1)[1]
-        if path in (b'README.md', b'AGENTS.md') or path.startswith(b'tooling/skills/') and path.endswith(b'.md'):
+        if path in (b'README.md', b'AGENTS.md') or path.startswith(b'.agents/skills/') and path.endswith(b'.md'):
             continue
         common = path.startswith((b'tooling/', b'.github/', b'.cargo/', b'.config/', b'desktop/package',
-                                  b'desktop/tsconfig')) or b'/' not in path
+                                  b'desktop/tsconfig')) or path == b'netd/go.mod' or b'/' not in path
         for scope, digest in hashes.items():
             if (common or scope == 'lint' or
                     scope == 'desktop' and path.startswith((b'desktop/', b'crates/')) or

@@ -26,6 +26,11 @@ test('skipped and todo registrations cannot claim coverage alongside passing cas
     `example.skip('reason', () => {})`,
     `example.todo('pending')`,
     `example('dynamic', context => context.skip('reason'))`,
+    `const alias = example; alias.skip('skipped')`,
+    `example('parent', t => t.test('child', {skip: true}, () => {}))`,
+    `example('dynamic', t => { const ctx = t; ctx.todo(); })`,
+    `import * as runner from 'node:test'; runner.suite.skip('suite', () => {})`,
+    `import {it, describe} from 'node:test'; describe('suite', () => it.todo('pending'))`,
     `const opts = {skip: process.env.CI}; example('conditional', opts, () => {})`,
     `export const manualTests = {optional: '   '}`,
   ];
@@ -34,7 +39,10 @@ test('skipped and todo registrations cannot claim coverage alongside passing cas
   const {root} = repository(t, {
     ...Object.fromEntries(paths.map((path, i) => [path, prefix + excluded[i]])),
     [unit]: prefix + `export const manualTests = {optional: 'External CLI required'};
-      example('fixture', {skip: false}, () => 'example.skip()');`,
+      example('fixture', {skip: false}, t => {
+        iterator.skip(2); parser.skip(); parser.todo(); parser['skip']();
+        const nested = (t, example) => { t.skip(); example.todo(); };
+      });`,
   });
   const analysis = analyze(root, '', 'HEAD', pr);
   const cert = certificate(inventory(root), analysis, schedule(analysis.plan));

@@ -51,7 +51,7 @@ function checkWorkflow(path, workflow) {
     assert.deepEqual(events.sort(), ['schedule', 'workflow_dispatch', 'workflow_run']);
     assert.deepEqual(triggers.workflow_run, { workflows: ['ci', 'Queue wake'], types: ['completed'] });
     const job = workflow.jobs.reconcile;
-    assert.equal(job.if, gate);
+    assert.equal(job.if, `${gate} && !startsWith(github.event.workflow_run.display_title, 'Metadata only #')`);
     assert.ok(job['timeout-minutes'] > 0 && job['timeout-minutes'] < 15);
     assert.equal(job.environment, 'queue');
     assert.equal(job.concurrency['cancel-in-progress'], false);
@@ -84,6 +84,13 @@ function checkWorkflow(path, workflow) {
 
 function checkPins(path, text) {
   assert.doesNotMatch(text, /(?<![\d.])\d+\.\d+\.\d+(?![\d.])|\b(?:strace|xauth|xvfb)=\d/, `${path}: put tool versions in tooling/toolchains.json`);
+}
+
+function checkToolPins(path, tools) {
+  const expected = new Set([`cargo-mutants@${pin('mutants')}`, `cargo-nextest@${pin('nextest')}`]);
+  for (const tool of tools.split(',')) {
+    assert.ok(expected.has(tool.trim()), `${path}: use the matching toolchains output for ${tool}`);
+  }
 }
 
 function checkPinOrder(path, steps) {
@@ -128,17 +135,26 @@ function checkDocuments(documents, goMod) {
       if (action === 'dtolnay/rust-toolchain') assert.equal(step.with?.toolchain, pin('rust'));
       if (action === 'golangci/golangci-lint-action') assert.equal(step.with?.version, `v${pin('golangciLint')}`);
       if (action === 'mozilla-actions/sccache-action') assert.equal(step.with?.version, `v${pin('sccache')}`);
-      if (action === 'taiki-e/install-action' && step.with?.tool?.startsWith('cargo-nextest')) assert.equal(step.with.tool, `cargo-nextest@${pin('nextest')}`);
+      if (action === 'taiki-e/install-action') checkToolPins(path, step.with?.tool);
     }
   }
   assert.ok(documents.has(stacked) && documents.has(queue));
   const ci = documents.get('.github/workflows/ci.yml');
   assert.deepEqual(ci.on.merge_group, { types: ['checks_requested'] });
   assert.ok(ci.on.pull_request.types.includes('edited'));
-  assert.equal(ci.jobs.coverage.if, 'always()');
-  assert.equal(ci.jobs.required.name, 'setup');
+  const verify = "github.event.action != 'edited' || github.event.changes.base != null";
+  const metadata = "github.event.action == 'edited' && !github.event.changes.base";
+  assert.equal(ci.jobs.setup.if, verify);
+  assert.equal(ci.jobs.coverage.if, `always() && (${verify})`);
   assert.equal(ci.jobs.required.needs, 'coverage');
-  assert.equal(ci.jobs.required.if, 'always()');
+  assert.equal(ci.jobs.required.if, `always() && (${verify})`);
+  assert.equal(ci.jobs.required.name, "${{ " + metadata + " && 'Metadata only' || 'setup' }}");
+  assert.equal(ci.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' && (" + verify + ') }}');
+  assert.ok(ci.concurrency.group.endsWith("${{ " + metadata + " && '-metadata' || '' }}"));
+  for (const workflow of [ci, documents.get(stacked)]) {
+    assert.ok(workflow['run-name'].startsWith("${{ " + metadata + " && format('Metadata only #{0}', github.event.pull_request.number) || "));
+  }
+  assert.equal(documents.get(stacked).jobs.wake.if, verify);
   const { env, steps } = documents.get(release).jobs.package;
   const setup = (list, action) => list.find(step => step.uses?.startsWith(`${action}@`))?.with ?? {};
   assert.equal(env.GOTOOLCHAIN, 'local');
@@ -172,6 +188,14 @@ test('pin consumers require a preceding unconditional toolchains step in the sam
   }
   for (const override of [{ uses: './.github/actions/rust' }, { if: 'false' }, { 'continue-on-error': true }]) {
     assert.throws(() => checkPinOrder('job', [{ ...setup, ...override }, consumer]), assert.AssertionError);
+  }
+});
+
+test('every installed tool requires its own pin, including later entries in lists', () => {
+  const mutants = `cargo-mutants@${pin('mutants')}`;
+  const nextest = `cargo-nextest@${pin('nextest')}`;
+  for (const tools of ['cargo-mutants@latest', `cargo-mutants,${nextest}`, `${mutants},cargo-nextest@${pin('mutants')}`, `${nextest},cargo-mutants@main`]) {
+    assert.throws(() => checkToolPins('workflow', tools), /matching toolchains output/);
   }
 });
 

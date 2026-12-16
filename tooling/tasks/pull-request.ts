@@ -58,7 +58,12 @@ export function validate(path: string, pr: Status, branch: string, base: string,
 }
 
 export function resume(path: string, url: string, branch: string, base: string, head: string, auto: boolean) {
-  const current = view(path, url);
+  let current = view(path, url);
+  for (let attempt = 0; attempt < 5 && current.headRefOid !== head; attempt++) {
+    validate(path, current, branch, base, current.headRefOid);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
+    current = view(path, url);
+  }
   validate(path, current, branch, base, head);
   if (current.base === 'main' || current.draft || !auto) {
     pause(path, current);

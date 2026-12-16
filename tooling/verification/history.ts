@@ -126,10 +126,12 @@ function readSamples(path: string, attempt: number): Sample[] {
   return results;
 }
 
-function load(root: string, limit: number, current?: Run) {
+type Command = [string, ...string[]];
+
+function load(root: string, limit: number, current?: Run, [gh, ...prefix]: Command = ['gh']) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('--limit must be an integer from 1 to 100');
   const options = {cwd: root, encoding: 'utf8' as const, timeout: 15_000, maxBuffer: 16 * 1024 * 1024};
-  const api = (path: string) => JSON.parse(execFileSync('gh', ['api', path], options));
+  const api = (path: string) => JSON.parse(execFileSync(gh, [...prefix, 'api', path], options));
   const repository: string = process.env.GITHUB_REPOSITORY ?? api('repos/{owner}/{repo}').full_name;
   const cache = join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'omgui-dev', 'history-main', repository);
   mkdirSync(cache, {recursive: true});
@@ -142,7 +144,7 @@ function load(root: string, limit: number, current?: Run) {
         if (!main || !existsSync(path)) {
           const dir = mkdtempSync(join(cache, '.download-'));
           try {
-            const result = spawnSync('gh', ['run', 'download', String(id), '-R', repository,
+            const result = spawnSync(gh, [...prefix, 'run', 'download', String(id), '-R', repository,
               '-n', `verification-history-${attempt}`, '-D', dir], options);
             if (result.error) throw result.error;
             if (result.status !== 0) {
@@ -178,11 +180,11 @@ function load(root: string, limit: number, current?: Run) {
   return {repository, runs, retries};
 }
 
-export function history(root: string, args: string[]) {
+export function history(root: string, args: string[], gh?: Command) {
   const {values} = parseArgs({args, options: {
     check: {type: 'string'}, limit: {type: 'string', default: '10'}, 'suggest-budgets': {type: 'boolean'}, json: {type: 'boolean'},
   }});
-  const {repository, runs} = load(root, Number(values.limit));
+  const {repository, runs} = load(root, Number(values.limit), undefined, gh);
   return {repository, runs: runs.map(({id, attempt, main, results}) => ({id, attempt, main, samples: results.length})),
     checks: summarize(runs, values.check, values['suggest-budgets'])};
 }

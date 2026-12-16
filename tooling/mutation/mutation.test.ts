@@ -74,7 +74,7 @@ test('a broken baseline is not a kill', async t => {
   await assert.rejects(mutate(root, base), /Unmodified tests failed/);
 });
 
-test('expensive checks reduce the sample and unverified reasons fail', async t => {
+test('expensive checks reduce the sample without invalidating unsampled reasons', async t => {
   const {root, base, commit} = repository(t, {[unit]: weak, [policy]: '[]'});
   commit({[input]: source + 'export const flags = [true, false, true, false];'});
   symlinkSync(modules, join(root, 'desktop/node_modules'), 'junction');
@@ -93,10 +93,10 @@ test('expensive checks reduce the sample and unverified reasons fail', async t =
   assert.equal(a.total, 6);
   assert.equal(a.results[0].key, b.results[0].key);
   const late = b.results[1].key;
-  writeFileSync(join(root, policy), JSON.stringify([{key: late, reason: 'Outside caller contract'}]));
+  writeFileSync(join(root, policy), JSON.stringify(b.results.slice(0, 2).map(({key}) => ({key, reason: 'Outside caller contract'}))));
   const limited = await mutate(root, base, {...a.budget, fileCount: 1});
   assert.deepEqual(limited.pendingEquivalents, [late]);
-  assert.ok(limited.violations.includes(`${policy}: unverified equivalent ${late}`));
+  assert.ok(limited.ok);
   rmSync(join(root, unit));
   const untested = await mutate(root, base);
   assert.equal(untested.ok, false);
@@ -116,11 +116,24 @@ test('class identities differ and a prior matching reason remains valid', async 
   const next = commit({[policy]: JSON.stringify(edits.map(({key}) => ({key, reason: 'Example class'})))});
   writeFileSync(join(root, input), src.replace('class A { enabled(){ return true; } }', 'class A { enabled(){ return true; } }  '));
   const b = await mutate(root, next);
-  assert.equal(b.justified.length, 2);
+  assert.deepEqual(b.justified.map(row => row.key), edits.filter(row => row.line === 5).map(row => row.key));
   assert.ok(b.ok);
   writeFileSync(join(root, input), source);
   const deleted = await mutate(root, next);
   for (const {key} of edits) assert.ok(deleted.violations.includes(`${policy}: unused equivalent ${key}`));
+});
+
+test('an unrelated change can consume the entire budget without exercising a merged equivalent', async t => {
+  const {root, base, commit} = repository(t, {[policy]: '[]', [unit]: strong});
+  const other = 'desktop/app/unrelated.ts';
+  commit({[other]: 'export const flag = true;'});
+  const [{key}] = (await mutate(root, base)).results;
+  const merged = commit({[policy]: JSON.stringify([{key, reason: 'Only used for diagnostics'}])});
+  commit({[input]: source.split('export const')[0]});
+  symlinkSync(modules, join(root, 'desktop/node_modules'), 'junction');
+  const result = await mutate(root, merged, {prCount: 1, fileCount: 1, prMs: 12000, fileMs: 5000});
+  assert.deepEqual(result.results.map(row => [row.file, row.status]), [[input, 'killed']]);
+  assert.ok(result.ok);
 });
 
 test('a waiver outside the scheduled languages must still match its source', async t => {
@@ -128,10 +141,11 @@ test('a waiver outside the scheduled languages must still match its source', asy
   commit({[input]: source});
   const first = await mutate(root, base);
   const {key} = first.results.find(row => row.line === 2)!;
-  const merged = commit({[policy]: JSON.stringify([{key, reason: 'Different operands'}])});
+  const invalid = key.replace(/→.*$/, '→==');
+  const merged = commit({[policy]: JSON.stringify([key, invalid].map(key => ({key, reason: 'Different operands'})))});
   commit({'netd/empty.go': 'package empty\n'});
   const other = await mutate(root, merged);
-  assert.ok(other.ok);
+  assert.deepEqual(other.violations, [`${policy}: unused equivalent ${invalid}`]);
   assert.equal(other.total, 0);
   commit({[input]: null});
   const stale = await mutate(root, merged);
@@ -174,7 +188,37 @@ test('a stuck baseline is bounded', async t => {
   assert.equal(bounded.ok, false);
   assert.equal(bounded.evidence, 'none');
   assert.equal(bounded.results[0].status, 'timeout');
+  assert.match(bounded.violations[0], /Baseline timed out \(infrastructure failure\)/);
   assert.ok(bounded.durationMs < 5000);
+});
+
+test('a hanging mutant counts as killed and the next sample reuses the clean sandbox and target', async t => {
+  const {root, base, commit} = repository(t, {[policy]: '[]'});
+  commit({'desktop/app/a.ts': 'export const flag = true;', 'desktop/app/b.ts': 'export const flag = true;'});
+  const [first, second] = (await mutate(root, base)).results;
+  const firstModule = first.file.slice('desktop/app/'.length);
+  const secondModule = second.file.slice('desktop/app/'.length);
+  writeFileSync(join(root, 'desktop/app/flags.test.ts'), `import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {existsSync, mkdirSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {flag as first} from './${firstModule}';
+import {flag as second} from './${secondModule}';
+test('flags', () => {
+  const marker = join(process.env.CARGO_TARGET_DIR, 'built');
+  if (!first && second) {
+    mkdirSync(process.env.CARGO_TARGET_DIR, {recursive: true});
+    writeFileSync(marker, 'cached');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+  }
+  if (first && existsSync(marker)) assert.ok(second);
+});`);
+  symlinkSync(modules, join(root, 'desktop/node_modules'), 'junction');
+  const report = await mutate(root, base, {prCount: 2, fileCount: 1, prMs: 12000, fileMs: 2500});
+  assert.equal(report.timeout, true);
+  assert.deepEqual(report.results.map(row => row.status), ['killed', 'killed']);
+  assert.equal(report.viable, 2);
+  assert.ok(report.ok);
 });
 
 test('an import-time throw kills a mutant even without registered tests', async t => {
@@ -319,7 +363,7 @@ test('a reused ancestor still requires mutation even when the remaining diff is 
   check(root, certificate(raw, analysis, schedule(analysis.plan)), /Not selected: linux mutation/);
 });
 
-test('CI requires the original mutation base and provisions tools for changed waiver entries', t => {
+test('CI requires the original mutation base and provisions tools for changed and unchanged waivers', t => {
   const {root, base, commit} = repository(t, {[policy]: '[]'});
   const entries = ['netd/example.go', 'crates/example/src/lib.rs'].map(path => ({
     key: `${path}:${'b'.repeat(64)}:45:0:12:==→!=`, reason: 'Operands differ',
@@ -345,4 +389,12 @@ test('CI requires the original mutation base and provisions tools for changed wa
   const outputs = readFileSync(output, 'utf8');
   assert.match(outputs, /^mutation_go=true$/m);
   assert.match(outputs, /^mutation_rust=true$/m);
+  const merged = commit({[input]: source});
+  process.env.MUTATION_BASE = merged;
+  commit({[input]: source.replace('a > b', 'a < b')});
+  writeFileSync(output, '');
+  certify(root, merged, true);
+  const unchanged = readFileSync(output, 'utf8');
+  assert.match(unchanged, /^mutation_go=true$/m);
+  assert.match(unchanged, /^mutation_rust=true$/m);
 });

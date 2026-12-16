@@ -145,8 +145,9 @@ source "$SETTINGS"
 '''
         settings = Path(__file__).resolve().parents[2] / 'tooling/queue/settings.sh'
         existing = dict(target='branch', conditions=dict(ref_name=dict(include=['refs/heads/main'], exclude=[])),
-                        bypass_actors=[], rules=[dict(type='required_linear_history'),
-                            dict(type='required_status_checks', parameters=dict(required_status_checks=[dict(context='audit')]))])
+                        bypass_actors=None, rules=[dict(type='required_linear_history'),
+                            dict(type='required_status_checks', parameters=dict(required_status_checks=[
+                                dict(context='audit'), dict(context='setup')]))])
         with TemporaryDirectory() as folder:
             current = Path(folder, 'current')
             current.write_text(json.dumps(existing))
@@ -154,7 +155,9 @@ source "$SETTINGS"
                                     env=dict(os.environ, SCENARIO=scenario, SETTINGS=str(settings)), capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(Path(folder, 'rotations').read_text().splitlines(), ['rotation', 'rotation'])
-            rules = {item['type']: item.get('parameters') for item in json.loads(current.read_text())['rules']}
+            updated = json.loads(current.read_text())
+            self.assertEqual(updated['bypass_actors'], [])
+            rules = {item['type']: item.get('parameters') for item in updated['rules']}
             self.assertEqual(set(rules), {'required_linear_history', 'deletion', 'non_fast_forward', 'pull_request',
                                           'required_status_checks'})
             self.assertEqual(rules['pull_request']['required_approving_review_count'], 0)
@@ -226,14 +229,19 @@ class Queue(unittest.TestCase):
         self.assertEqual(stacked.destination(REPO, 'parent', github), ('parent', 'live'))
 
     def test_workflow_sync_never_needs_workflows_write_and_does_not_block_other_prs(self):
-        github = GitHub(*(pull(n) for n in range(1, 7)))
+        github = GitHub(*(pull(n) for n in range(1, 8)))
         github.files['h1...main-tip'] = [dict(filename='.github/workflows/nightly.yml')]
         github.files['h2...main-tip'] = [dict(filename='new', previous_filename='.github/workflows/ci.yml')]
         github.files['h3...main-tip'] = [dict(filename='other')] * 300
         github.failures[4] = [(403, 'refusing to update a workflow', None)]
         github.failures[5] = [(422, 'missing workflows write permission', None)]
+        github.failures[6] = [(403, 'Resource not accessible by personal access token', None)]
         stacked.reconcile(REPO, github)
-        self.assertEqual(github.updates(), ['h4', 'h5', 'h6'])
+        self.assertEqual(github.updates(), ['h4', 'h5', 'h6', 'h7'])
+        stacked.reconcile(REPO, github)
+        self.assertEqual(len(github.comments[3]), 1)
+        self.assertIn('300-file limit', github.comments[3][0]['body'])
+        self.assertIn('task sync 6', github.comments[6][0]['body'])
         self.assertFalse(github.labels)
 
     def test_per_pull_network_timeout_and_malformed_response_do_not_abort_siblings(self):
@@ -261,6 +269,19 @@ class Queue(unittest.TestCase):
         self.assertIsInstance(failure.exception.exceptions[0], HTTPError)
         self.assertEqual(github.updates()[-1], 'h2')
         self.assertFalse(github.labels)
+
+    def test_conflict_after_concurrent_push_uses_current_refs(self):
+        github = GitHub(pull(1, 'parent'))
+        github.failures[1] = [(409, 'Head changed', 'fresh'), (409, 'Merge conflict', None)]
+        def request(method, path, **body):
+            if method == 'PUT' and body['expected_head_sha'] == 'fresh':
+                github.refs['parent'] = 'advanced'
+            return github(method, path, **body)
+        with patch.object(stacked, 'conflicts', return_value=['modified']) as conflicts:
+            stacked.reconcile(REPO, request)
+            self.assertEqual(github.updates(), ['h1', 'fresh'])
+            conflicts.assert_called_once_with('advanced', 'fresh')
+            self.assertIn('modified', github.comments[1][0]['body'])
 
     @patch.object(stacked, 'conflicts', lambda base, head: ['one.txt', 'two words.txt'])
     def test_conflicts_are_reported_once_and_clean_retarget_clears_the_label(self):
@@ -320,6 +341,34 @@ class VerifiedMerge(unittest.TestCase):
         for change in [dict(conclusion='failure'), dict(head_repository=None)]:
             self.github.runs = [self.github.run, self.github.run | dict(run_number=1335) | change]
             self.assertIsNone(stacked.verified(REPO, self.pr, 'live', self.github))
+
+    def test_metadata_edits_preserve_but_never_supply_verified_evidence(self):
+        self.github.runs.append(self.github.run | dict(run_number=1335, display_title='Metadata only #1'))
+        self.assertEqual(stacked.verified(REPO, self.pr, 'live', self.github), 'tree')
+        self.github.run['conclusion'] = 'failure'
+        self.assertIsNone(stacked.verified(REPO, self.pr, 'live', self.github))
+
+    def test_missing_bot_collaborator_is_not_a_writer(self):
+        self.github.events[0]['actor']['login'] = 'github-actions[bot]'
+        def request(method, path, **body):
+            if path == 'collaborators/github-actions%5Bbot%5D/permission':
+                raise error(404)
+            return self.github(method, path, **body)
+        with patch.object(stacked, 'Objects') as objects:
+            stacked.reconcile(REPO, request)
+            objects.return_value.publish.assert_not_called()
+
+    def test_retargeted_merge_waits_for_github_before_deleting_the_verified_task_tip(self):
+        self.pr['base']['ref'] = 'old'
+        self.github.prs[2] = pull(2, 'parent', 'old', retired=True)
+        self.github.refs['task/1'] = 'h1'
+        def complete(delay):
+            self.pr.update(state='closed', merged_at='today')
+        with patch.object(stacked, 'Objects') as objects, patch.object(stacked, 'sleep', complete):
+            stacked.reconcile(REPO, self.github)
+            self.assertEqual(self.pr['base']['ref'], 'parent')
+            objects.return_value.git.assert_called_once_with('push', '--force-with-lease=refs/heads/task/1:h1',
+                                                            'origin', ':refs/heads/task/1')
 
     def test_missing_or_skipped_required_jobs_are_not_a_green_certificate(self):
         for job in self.github.jobs:
@@ -392,7 +441,24 @@ def repository():
         git('init', '-q', '--initial-branch=main', '--template=')
         git('config', 'uploadpack.allowFilter', 'true')
         git('remote', 'add', 'origin', Path(root).as_uri())
-        git('commit', '--allow-empty', '-qm', 'base')
+        inputs = {
+            '.github/workflows/ci.yml': 'steps:\n  - run: npm run theme:check\n  - run: node scripts/custom.ts',
+            '.github/actions/a/action.yml': '''runs:
+  steps:
+    - uses: ./other/local
+      with:
+        policy: data/required.rules
+    - run: node dynamic/${{ inputs.name }}.mjs
+    - run: node --test "checks/**/*.test.{ts,tsx}"
+''',
+            'desktop/package.json': json.dumps(dict(scripts={'theme:check': 'node ../crates/omgui-theme/tools/astryx-tokens.mjs'})),
+        }
+        for name, contents in inputs.items():
+            path = Path(name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(contents)
+        git('add', '.')
+        git('commit', '-qm', 'base')
         git('branch', 'stack/parent')
         git('switch', '-qc', 'child')
         Path('file').write_text('verified data')
@@ -447,6 +513,25 @@ class RefSafety(unittest.TestCase):
                 git('branch', '-f', 'stack/parent', head)
                 git('commit', '--allow-empty', '-qm', 'inherit')
                 self.assertIsNone(objects.prepare('stack/parent', head, git('rev-parse', 'HEAD'), tree))
+
+    def test_controls_follow_workflows_actions_and_package_scripts_on_main(self):
+        with repository():
+            protected = stacked.controls(git)
+            for name in ['crates/omgui-theme/tools/astryx-tokens.mjs', 'netd/.golangci.yml', 'build.rs',
+                         'other/build.rs', 'some/nested/Cargo.lock', 'other/.cargo/config', 'other/.npmrc',
+                         'src/nested/package-override.json', 'scripts/custom.ts', 'scripts/dependency.ts',
+                         'data/required.rules', 'other/local/action.js', 'other/eslint.config.js', 'nested/node_modules',
+                         'dynamic/build.mjs', 'checks/suite/policy.test.tsx']:
+                self.assertTrue(protected(name), name)
+            self.assertFalse(protected('crates/ordinary/src/lib.rs'))
+
+    def test_unrelated_symlinks_require_manual_merge(self):
+        with repository() as refs, TemporaryDirectory() as folder:
+            base, _, _ = refs
+            git('update-index', '--add', '--cacheinfo', '120000', git('rev-parse', 'HEAD:file'), 'link')
+            git('commit', '-qm', 'link')
+            objects = stacked.Objects(folder)
+            self.assertIsNone(objects.prepare('stack/parent', base, git('rev-parse', 'HEAD'), git('rev-parse', 'HEAD^{tree}')))
 
     def test_cleanup_only_deletes_merged_task_tip_without_other_users(self):
         with repository() as refs:

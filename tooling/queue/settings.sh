@@ -66,10 +66,10 @@ case "$id" in
         error("Existing Main merge queue has different targets; inspect it before continuing.")
       else
         .rules as $rules |
-        $desired + {bypass_actors, rules: (
+        $desired + {bypass_actors: (.bypass_actors // []), rules: (
           [$rules[] | if .type == "required_status_checks" then
             .parameters.strict_required_status_checks_policy = true |
-            .parameters.required_status_checks |= (. + $desired.rules[-1].parameters.required_status_checks | unique_by(.context, .integration_id))
+            .parameters.required_status_checks |= ($desired.rules[-1].parameters.required_status_checks + . | unique_by(.context))
           else . end] +
           [$desired.rules[] | select(.type as $type | all($rules[]; .type != $type))]
         )}

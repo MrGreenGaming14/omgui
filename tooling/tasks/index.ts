@@ -1,17 +1,18 @@
 import {execFileSync} from 'node:child_process';
 import {existsSync, readFileSync, realpathSync, writeFileSync} from 'node:fs';
 import {dirname, join, relative, resolve} from 'node:path';
+import {childEnvironment, npmPath} from '../doctor/index.ts';
 import {checkMarkers, ensureReady, git, mergeBase} from './git.ts';
 import {gh, pause, publish, pullRequest, resume, type Status, validate, view} from './pull-request.ts';
 
 export const taskHelp = `task start <name> [--issue N] [--base <ref>] — provision ../omgui-tasks/<name> from origin/main or the given branch
     task ship [--rebase] [--draft] — verify, lint, commit all changes, push and open or update its PR; main merges are manual
-    task sync <pr|name> — merge the PR base; on exit 2 resolve and stage conflicts, then rerun to verify and push
+    task sync <pr|url|name> — merge the PR base; on exit 2 resolve and stage conflicts, then rerun to verify and push
     task list — show local tasks, PRs and checks
     task done [name] — remove a merged task; on Windows run from the primary checkout with the task name`;
 
 type Options = {base?: string; issue?: string; draft?: boolean; rebase?: boolean};
-type Doctor = (root: string, options: {fix: boolean}) => {ok: boolean; env: NodeJS.ProcessEnv; tools: {name: string; ok: boolean; problem?: string | null}[]};
+type Doctor = (root: string, options: {fix: boolean}) => {ok: boolean; env: Record<string, string>; tools: {name: string; path: string; ok: boolean; problem?: string | null}[]};
 type Task = {name: string; branch: string; path: string; base: string; issue: number | null};
 
 function metadata(path: string) {
@@ -24,7 +25,7 @@ function provision(path: string, doctor: Doctor) {
     const problems = report.tools.filter(tool => !tool.ok).map(tool => `${tool.name}: ${tool.problem}`);
     throw new Error(`Run node tooling/omgui-dev.mjs doctor --fix in ${path}: ${problems.join('; ')}`);
   }
-  return {...process.env, ...report.env};
+  return report;
 }
 
 function worktrees(root: string) {
@@ -78,12 +79,17 @@ function tasks(records: string[], directory: string): Task[] {
 }
 
 function checks(path: string, base: string, doctor: Doctor) {
-  const env = provision(path, doctor);
-  execFileSync('node', ['tooling/omgui-dev.mjs', 'verify', '--affected', '--base', base], {
+  const report = provision(path, doctor);
+  const env = childEnvironment(report.env);
+  const node = report.tools.find(tool => tool.name === 'nodeCI' && tool.ok)?.path;
+  const npm = node && npmPath(node);
+  if (!node || !npm) throw new Error('Requires CI Node with npm');
+  execFileSync(node, ['tooling/omgui-dev.mjs', 'verify', '--affected', '--base', base], {
     cwd: path, env, stdio: ['ignore', 2, 2],
   });
-  execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'lint'], {
-    cwd: join(path, 'desktop'), env, stdio: ['ignore', 2, 2], shell: process.platform === 'win32',
+  const shell = npm.endsWith('.cmd');
+  execFileSync(shell ? `"${npm}"` : npm, ['run', 'lint'], {
+    cwd: join(path, 'desktop'), env, stdio: ['ignore', 2, 2], shell,
   });
 }
 
@@ -95,10 +101,9 @@ function exactRef(path: string, ref: string) {
   return '';
 }
 
-function verifiedHead(path: string, branch: string, baseCommit: string, parent: string, message: string | null, doctor: Doctor) {
+function verifiedHead(path: string, branch: string, baseCommit: string, parent: string, action: string | ((head: string) => void), doctor: Doctor) {
   const run = (...args: string[]) => git(path, ...args);
   const tree = run('write-tree');
-  const merge = message === null && run('merge-base', baseCommit, parent) !== baseCommit;
   function unchanged(head: string) {
     requireBranch(path, branch);
     if (run('rev-parse', 'HEAD') !== head || run('write-tree') !== tree ||
@@ -106,26 +111,32 @@ function verifiedHead(path: string, branch: string, baseCommit: string, parent: 
       throw new Error('The worktree, index or HEAD changed. Review the changes and verify again.');
     }
   }
-  unchanged(parent);
-  checkMarkers(path);
-  checks(path, baseCommit, doctor);
-  unchanged(parent);
-  if (merge || tree !== run('rev-parse', `${parent}^{tree}`)) {
-    if (merge) {
-      if (run('rev-parse', 'MERGE_HEAD') !== baseCommit) throw new Error('The pending merge changed.');
-      run('commit', '--no-edit');
-    } else {
-      if (message === null) throw new Error('Unexpected local changes during sync.');
-      run('commit', '-m', message);
-    }
+  function commit(...args: string[]) {
+    run('commit', ...args);
     const head = run('rev-parse', 'HEAD');
-    if (run('show', '-s', '--format=%T %P', head) !== `${tree} ${parent}${merge ? ` ${baseCommit}` : ''}`) {
+    const parents = typeof action === 'string' ? parent : `${parent} ${baseCommit}`;
+    if (run('show', '-s', '--format=%T %P', head) !== `${tree} ${parents}`) {
       throw new Error('The commit does not match the verified tree and parents. Review it before shipping.');
     }
     unchanged(head);
     return head;
   }
-  return parent;
+  unchanged(parent);
+  checkMarkers(path);
+  let head = parent;
+  if (typeof action !== 'string') {
+    if (run('merge-base', baseCommit, parent) !== baseCommit) {
+      if (run('rev-parse', 'MERGE_HEAD') !== baseCommit) throw new Error('The pending merge changed.');
+      head = commit('--no-edit');
+      action(head);
+    } else if (tree !== run('rev-parse', `${parent}^{tree}`)) {
+      throw new Error('Unexpected local changes during sync.');
+    }
+  }
+  checks(path, baseCommit, doctor);
+  unchanged(head);
+  if (typeof action === 'string' && tree !== run('rev-parse', `${parent}^{tree}`)) return commit('-m', action);
+  return head;
 }
 
 function push(path: string, branch: string, base: string, baseCommit: string, upstream: string, head: string,
@@ -165,22 +176,21 @@ function ship(task: Task, options: Options, doctor: Doctor) {
   const file = metadata(path);
   const previous = JSON.parse(readFileSync(file, 'utf8'));
   const state = {name, branch, base, issue: task.issue};
-  const retry = previous.rebased?.upstream === upstream && previous.rebased.head === original;
+  const retry = previous.rebased?.upstream === upstream && previous.rebased.baseCommit && previous.rebased.baseCommit !== original &&
+    run('merge-base', previous.rebased.baseCommit, original) === previous.rebased.baseCommit;
   if (upstream && !retry && run('merge-base', upstream, original) !== upstream) {
     throw new Error(`Integrate changes on origin/${branch} before shipping.`);
   }
   if (existing) validate(path, existing, branch, base, upstream);
-  if (behind || !retry) writeFileSync(file, JSON.stringify(state));
+  if (behind || !retry) writeFileSync(file, JSON.stringify(behind && upstream ? {...state, rebased: {upstream, baseCommit}} : state));
   if (behind) {
     run('rebase', '--autostash', baseCommit);
     ensureReady(path);
   }
   const parent = behind ? run('rev-parse', 'HEAD') : original;
-  if (behind && upstream) writeFileSync(file, JSON.stringify({...state, rebased: {upstream, head: parent}}));
   run('add', '--all', '--', '.');
   const head = verifiedHead(path, branch, baseCommit, parent, name.replace(/[-_]+/g, ' '), doctor);
   if (head === baseCommit) throw new Error(`No changes to ship against ${base}.`);
-  if ((behind || retry) && upstream) writeFileSync(file, JSON.stringify({...state, rebased: {upstream, head}}));
   const commits = run('log', '--reverse', '--format=%B%x00', `${baseCommit}..${head}`).split('\0').map(s => s.trim()).filter(Boolean);
   push(path, branch, base, baseCommit, upstream, head, existing);
   run('branch', '--set-upstream-to', `refs/remotes/origin/${branch}`, '--', branch);
@@ -189,9 +199,11 @@ function ship(task: Task, options: Options, doctor: Doctor) {
 }
 
 function sync(root: string, target: string, local: Task[], directory: string, doctor: Doctor) {
-  checkBranch(root, target);
+  const url = /^https:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/(\d+)\/?$/.exec(target);
+  if (!url) checkBranch(root, target);
   const selector = /^\d+$/.test(target) || target.includes('/') ? target : local.find(item => item.name === target)?.branch ?? `task/${target}`;
-  const pr = view(root, selector);
+  const pr = view(root, url?.[1] ?? selector);
+  if (url && pr.url.toLowerCase() !== target.replace(/\/$/, '').toLowerCase()) throw new Error('Expected a PR from this repository.');
   const branch = pr.headRefName;
   checkBranch(root, branch);
   if (branch === 'main') throw new Error('Refusing to push directly to main.');
@@ -214,16 +226,26 @@ function sync(root: string, target: string, local: Task[], directory: string, do
   }
   requireBranch(path, branch);
   const baseCommit = git(path, 'rev-parse', '--verify', `refs/remotes/${base}^{commit}`);
-  const conflicts = mergeBase(path, pr.headRefOid, baseCommit);
+  const file = metadata(path);
+  const state = JSON.parse(readFileSync(file, 'utf8'));
+  const pending = state.sync;
+  const retry = pending?.pr === pr.number && pending.head === git(path, 'rev-parse', 'HEAD') &&
+    git(path, 'merge-base', pending.head, pr.headRefOid) === pr.headRefOid;
+  const parent = retry ? pending.head : pr.headRefOid;
+  const conflicts = mergeBase(path, parent, baseCommit);
   const result = {name, path, branch, base, pr: pr.url, conflicts};
   if (conflicts.length) {
     process.exitCode = 2;
     return {ok: false, ...result};
   }
   if (pr.base !== 'main' && !pr.draft) pause(path, pr);
-  const head = verifiedHead(path, branch, baseCommit, pr.headRefOid, null, doctor);
+  const autoMerge = pr.autoMerge || (retry && pending.base === base && pending.autoMerge);
+  const head = verifiedHead(path, branch, baseCommit, parent, merged => {
+    writeFileSync(file, JSON.stringify({...state, sync: {pr: pr.number, base, head: merged, autoMerge}}));
+  }, doctor);
   push(path, branch, base, baseCommit, pr.headRefOid, head, pr);
-  resume(path, pr.url, branch, base, head, pr.autoMerge);
+  resume(path, pr.url, branch, base, head, autoMerge);
+  if (pending || head !== parent) writeFileSync(file, JSON.stringify({name, branch, base, issue: state.issue}));
   if (pr.conflict) gh(path, 'edit', pr.url, '--remove-label', 'conflict');
   return {ok: true, ...result, head};
 }

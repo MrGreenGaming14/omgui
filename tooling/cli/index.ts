@@ -18,7 +18,6 @@ import {plan} from '../verification/plan.ts';
 import {timings} from '../verification/result-state.ts';
 import {coverage, results, run} from '../verification/run.ts';
 
-const root = fileURLToPath(new URL('../../', import.meta.url));
 const launcher = 'node tooling/omgui-dev.mjs';
 const help = {
   doctor: doctorUsage,
@@ -65,7 +64,7 @@ const help = {
   inspect: `inspect <feature> — show checks and dependencies; ${commands.inspect} — live state`,
 };
 
-function changed(base: string) {
+function changed(root: string, base: string) {
   const git = (...args: string[]) => execFileSync('git', args, {cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024});
   const commit = git('rev-parse', '--verify', '--end-of-options', `${base}^{commit}`).trim();
   const ancestor = git('merge-base', commit, 'HEAD').trim();
@@ -80,11 +79,12 @@ function parseTier(tier: string) {
   return match;
 }
 
-async function main() {
-  if (process.argv[2] === 'history' && !process.argv.includes('--help') && !process.argv.includes('-h')) {
-    return history(root, process.argv.slice(3));
+export async function main(root: string, args: string[]) {
+  const command = args.findIndex(arg => arg !== '--json');
+  if (args[command] === 'history' && !args.includes('--help') && !args.includes('-h')) {
+    return history(root, args.slice(command + 1));
   }
-  const {values, positionals} = parseArgs({allowPositionals: true, options: {
+  const {values, positionals} = parseArgs({args, allowPositionals: true, options: {
     help: {type: 'boolean', short: 'h'}, json: {type: 'boolean'}, instance: {type: 'string'},
     'dry-run': {type: 'boolean'}, all: {type: 'boolean'}, failed: {type: 'boolean'}, affected: {type: 'boolean'},
     base: {type: 'string'}, tier: {type: 'string', multiple: true}, 'max-tier': {type: 'string'},
@@ -102,6 +102,7 @@ async function main() {
     return console.log(`${launcher} — isolated desktop development and verification\n` +
       'Use --instance <name> for a separate workspace. Commands return JSON.\n\n' + Object.values(help).join('\n'));
   }
+  if (cmd === 'history') throw new Error(`Usage: ${help.history}`);
   if (cmd === 'task') return task(root, positionals.slice(1), values, doctor);
   if (cmd === 'mutate') {
     if (target || Object.keys(values).some(option => option !== 'base' && option !== 'json')) throw new Error(`Usage: ${help.mutate}`);
@@ -162,7 +163,7 @@ async function main() {
     const observations = auditObservations(root, catalog);
     const violations = [...comparison.violations, ...observations.violations];
     if (violations.length) process.exitCode = 1;
-    const paths = new Set(changed(comparison.mergeBase));
+    const paths = new Set(changed(root, comparison.mergeBase));
     const changedChecks = checks.filter(c => c.tier !== 'static' && paths.has(c.file)).map(c => c.file);
     return {features: features.length, registered: checks.length, comparison, observations, changedChecks, violations};
   }
@@ -194,9 +195,9 @@ async function main() {
       (values.base !== undefined && !values.affected) || (values.files && !target) || (cmd === 'optimize' && !values.plan)) {
     throw new Error(`Usage: ${cmd === 'optimize' ? help.optimize : help.verify}`);
   }
-  const affected = values.affected ? changed(base) : undefined;
+  const affected = values.affected ? changed(root, base) : undefined;
   const failed = values.failed ? Object.values(results(root)).filter(r => r.status === 'failed').map(r => r.id) : undefined;
-  const files = values.files ? new Set([target, ...extra].map(path => path.replaceAll('\\', '/'))
+  const files = values.files ? new Set([target, ...extra].map(path => path.replaceAll('\\', '/').replace(/^(\.\/)+/, ''))
     .map(path => path.startsWith('desktop/') ? path : `desktop/${path}`)) : undefined;
   const options = {target: files ? undefined : target, all: all || values.files, affected, failed,
     tiers: filter, platform: process.platform};
@@ -229,9 +230,11 @@ async function main() {
   return {results: executed, observations};
 }
 
-main().then(value => {
-  if (value !== undefined) console.log(JSON.stringify(value, null, 2));
-}).catch(error => {
-  console.error(JSON.stringify({error: error.message}));
-  process.exitCode = 1;
-});
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main(fileURLToPath(new URL('../../', import.meta.url)), process.argv.slice(2)).then(value => {
+    if (value !== undefined) console.log(JSON.stringify(value, null, 2));
+  }).catch(error => {
+    console.error(JSON.stringify({error: error.message}));
+    process.exitCode = 1;
+  });
+}

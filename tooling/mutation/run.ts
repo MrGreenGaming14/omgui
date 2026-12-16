@@ -12,7 +12,7 @@ import {python} from '../verification/platforms.ts';
 import {timings} from '../verification/result-state.ts';
 import {hash, language} from './discover.ts';
 import type {Mutant} from './discover.ts';
-import type {Budget, FileReport, Outcome, Progress} from './index.ts';
+import type {Budget, Outcome, Progress} from './index.ts';
 
 const runner = fileURLToPath(new URL('../verification/result-tests.ts', import.meta.url));
 const daemon = fileURLToPath(new URL('../../.github/ci/ci_go.py', import.meta.url));
@@ -41,7 +41,7 @@ function sandbox(root: string, work: string, paths: string[]) {
 }
 
 export function exercise(root: string, work: string, paths: string[], files: Map<string, Buffer>, mutants: Mutant[],
-    state: Progress, budget: Budget, deadline: number, changedCount: number) {
+    state: Progress, budget: Budget, deadline: number) {
   const suites = new Map<string, Suite>();
   const previous = timings(root);
   const target = join(work, 'target');
@@ -138,21 +138,22 @@ export function exercise(root: string, work: string, paths: string[], files: Map
     }
   }
   const reports = new Map(state.files.map(report => [report.file, report]));
-  const measured = new Map<string, Outcome>();
-  if (!reports.size) {
+  const measured = new Map(state.baselines);
+  const fresh = !reports.size;
+  if (fresh) {
     for (const file of files.keys()) reports.set(file, {file, checks: [], total: 0, sampled: 0, viable: 0, costMs: 0, elapsedMs: 0});
     for (const mutant of mutants) reports.get(mutant.file)!.total++;
     state.files = [...reports.values()];
   }
   process.send!(state);
   if (!mutants.length) return;
-  sandbox(root, work, paths);
+  if (fresh) sandbox(root, work, paths);
   const completed = new Set(state.results.map(row => row.key));
   const exhausted = new Set(state.results.filter(row => row.status === 'timeout').map(row => row.file));
-  const order = mutants.map((mutant, index) => ({mutant, rank: (index < changedCount ? '0' : '1') + hash(mutant.key)}))
+  const order = mutants.map(mutant => ({mutant, rank: hash(mutant.key)}))
     .filter(({mutant}) => !completed.has(mutant.key) && !exhausted.has(mutant.file))
     .sort((a, b) => a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0);
-  if (process.env.CARGO_TARGET_DIR && order.some(({mutant}) => language(mutant.file) === 'rust')) {
+  if (fresh && process.env.CARGO_TARGET_DIR && order.some(({mutant}) => language(mutant.file) === 'rust')) {
     const cache = resolve(root, process.env.CARGO_TARGET_DIR, 'ci');
     if (existsSync(cache)) cpSync(cache, join(target, 'ci'), {recursive: true, preserveTimestamps: true, mode: constants.COPYFILE_FICLONE});
   }
@@ -166,7 +167,7 @@ export function exercise(root: string, work: string, paths: string[], files: Map
     if (report.viable >= budget.fileCount || (report.viable + 1) * report.costMs > budget.fileMs ||
         since + report.costMs >= until) continue;
     const attempt = {file, key, line};
-    state.active = {attempt, since, deadline: until};
+    state.active = {attempt, since, deadline: until, phase: 'baseline'};
     process.send!(state);
     let suite = suites.get(file);
     if (!suite) {
@@ -180,12 +181,16 @@ export function exercise(root: string, work: string, paths: string[], files: Map
       status = suite.checks.length ? suite.run(true) : 'unexercised';
       if (status === 'killed' || status === 'unviable') throw new Error(`Unmodified tests failed for ${file}: ${status}`);
       measured.set(id, status);
+      state.baselines.push([id, status]);
     }
     if (status === 'survived') {
-      const source = files.get(file)!;
       const path = join(work, file);
+      const source = files.get(file) ?? readFileSync(path);
+      files.set(file, source);
       const before = Date.now();
       writeFileSync(path, Buffer.concat([source.subarray(0, start), Buffer.from(replacement), source.subarray(end)]));
+      state.active.phase = 'mutant';
+      process.send!(state);
       status = suite.run(false);
       writeFileSync(path, source);
       report.costMs = Math.max(report.costMs, suite.costMs, Date.now() - before);

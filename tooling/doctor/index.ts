@@ -27,9 +27,9 @@ export function environment(tools: Tool[], inherited: string, cache = cacheRoot(
   for (const tool of tools) {
     if (tool.ok && tool.name !== 'nodeRelease' && tool.path.startsWith(cache + sep)) bins.add(dirname(tool.path));
   }
+  for (const dir of inherited.split(delimiter)) if (dir) bins.add(dir);
   const node = tools.find(tool => tool.ok && tool.name === 'nodeCI');
   if (node) bins.add(dirname(node.path));
-  for (const dir of inherited.split(delimiter)) if (dir) bins.add(dir);
   return {PATH: [...bins].join(delimiter), GOTOOLCHAIN: 'local'};
 }
 
@@ -59,33 +59,42 @@ function executable(path: string) {
   }
 }
 
-function matches(key: Key, versions: Versions, path: string, systemBin: string, cached = false) {
+function runTool(path: string, args: string[], env = process.env, timeout?: number) {
+  return spawnSync(path, args, {encoding: 'utf8', env, timeout});
+}
+
+type Runner = (path: string, args: string[], env?: NodeJS.ProcessEnv, timeout?: number) => {
+  status: number | null; stdout: string; stderr: string; error?: Error;
+};
+type Host = {platform: NodeJS.Platform; systemBin: string; run: Runner};
+
+function matches(key: Key, versions: Versions, path: string, {platform, systemBin, run}: Host, cached = false) {
   const {deb, args} = archives[key];
   if (!executable(path)) return false;
-  const suffix = process.platform === 'win32' ? '.exe' : '';
+  const suffix = platform === 'win32' ? '.exe' : '';
   if (key === 'rust' && !executable(join(dirname(path), `cargo${suffix}`))) return false;
-  if ((key === 'nodeCI' || key === 'nodeRelease') && !npmPath(path)) return false;
+  if ((key === 'nodeCI' || key === 'nodeRelease') && !npmPath(path, platform)) return false;
   if (key === 'xvfb' && !executable(join(dirname(path), 'Xvfb'))) return false;
   if (deb) {
     if (cached) return true;
-    const result = spawnSync('dpkg-query', ['-W', '-f=${Version}', key], {encoding: 'utf8'});
+    const result = run('dpkg-query', ['-W', '-f=${Version}', key]);
     const system = join(systemBin, archives[key].binary);
     return result.status === 0 && result.stdout === versions[key] && existsSync(system) && realpathSync(path) === realpathSync(system);
   }
-  const result = spawnSync(path, args ?? ['--version'], {encoding: 'utf8', env: {...process.env, GOTOOLCHAIN: 'local'}});
+  const result = run(path, args ?? ['--version'], {...process.env, GOTOOLCHAIN: 'local'});
   return result.status === 0 && result.stdout.match(/\d+\.\d+\.\d+/)?.[0] === versions[key];
 }
 
-function provision(key: Key, versions: Versions, cache: string, fix: boolean, systemBin: string) {
+function provision(key: Key, versions: Versions, cache: string, fix: boolean, host: Host) {
   const {deb, binary} = archives[key];
   const version = versions[key];
   const target = join(cache, `${key}-${encodeURIComponent(version)}`);
-  const file = process.platform === 'win32' ? `${binary}.exe` : binary;
+  const file = host.platform === 'win32' ? `${binary}.exe` : binary;
   const path = join(target, deb ? 'usr/bin' : 'bin', file);
   const stamp = join(target, '.sha256');
   const ready = () => {
     try {
-      return readFileSync(stamp, 'utf8') === versions.linuxX64Sha256[key] && matches(key, versions, path, systemBin, true);
+      return readFileSync(stamp, 'utf8') === versions.linuxX64Sha256[key] && matches(key, versions, path, host, true);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
       throw error;
@@ -96,7 +105,7 @@ function provision(key: Key, versions: Versions, cache: string, fix: boolean, sy
       if (!dir) continue;
       const system = join(dir, file);
       if (!existsSync(system)) continue;
-      if (system !== path && matches(key, versions, system, systemBin)) return {name: key, version, path: system, ok: true, problem: null};
+      if (system !== path && matches(key, versions, system, host)) return {name: key, version, path: system, ok: true, problem: null};
       if (key !== 'nodeCI' && key !== 'nodeRelease') break;
     }
     return check(key, version, path, () => {
@@ -116,7 +125,9 @@ function linuxLibc() {
   return 'glibcVersionRuntime' in report.header ? 'glibc' : 'musl';
 }
 
-export function desktopReady(desktop: string, expected: Packages) {
+export function desktopReady(desktop: string, expected: Packages, {platform, arch, detectLibc = linuxLibc}: {
+  platform: NodeJS.Platform; arch: string; detectLibc?: () => string;
+} = process) {
   const modules = join(desktop, 'node_modules');
   const lock = join(modules, '.package-lock.json');
   if (!existsSync(join(modules, '.bin/tsx')) || !existsSync(lock)) return false;
@@ -133,12 +144,12 @@ export function desktopReady(desktop: string, expected: Packages) {
     if (!path) continue;
     if (pkg.optional && !installed[path]) {
       if (!pkg.os && !pkg.cpu && !pkg.libc) continue;
-      if (pkg.os && !pkg.os.includes(process.platform)) continue;
-      if (pkg.cpu && !pkg.cpu.includes(process.arch)) continue;
-      if (process.platform === 'linux') {
+      if (pkg.os && !pkg.os.includes(platform)) continue;
+      if (pkg.cpu && !pkg.cpu.includes(arch)) continue;
+      if (platform === 'linux') {
         const suffix = /-linux-[^-]+-(gnu|musl)$/.exec(path)?.[1];
         const supported = pkg.libc ?? (suffix && [suffix === 'gnu' ? 'glibc' : suffix]);
-        if (supported && !supported.includes(libc ??= linuxLibc())) continue;
+        if (supported && !supported.includes(libc ??= detectLibc())) continue;
       }
       return false;
     }
@@ -148,10 +159,10 @@ export function desktopReady(desktop: string, expected: Packages) {
   return Object.keys(installed).every(path => Object.hasOwn(expected, path));
 }
 
-export function probeLinux(name: string, path: string, env: NodeJS.ProcessEnv) {
+export function probeLinux(name: string, path: string, env: NodeJS.ProcessEnv, run: Runner = runTool) {
   const args = name === 'xvfb' ? ['-a', '/bin/sh', '-c', 'test -S "/tmp/.X11-unix/X${DISPLAY#:}"'] :
     name === 'strace' ? ['-o', '/dev/null', '/bin/true'] : ['-V'];
-  const result = spawnSync(path, args, {env, encoding: 'utf8', timeout: 15_000});
+  const result = run(path, args, env, 15_000);
   if (result.status !== 0) {
     const hint = name === 'xvfb' ? 'Check xauth, libxfont2 and x11-xkb-utils.' :
       name === 'strace' ? 'Check ptrace permissions.' : 'Check X11 runtime libraries.';
@@ -159,12 +170,12 @@ export function probeLinux(name: string, path: string, env: NodeJS.ProcessEnv) {
   }
 }
 
-export function toolchains(versions: Versions, keys: Key[], fix: boolean, systemBin = '/usr/bin') {
+export function toolchains(versions: Versions, keys: Key[], fix: boolean, host: Host = {systemBin: '/usr/bin', platform: process.platform, run: runTool}) {
   const cache = cacheRoot();
-  const tools = keys.map(key => provision(key, versions, cache, fix, systemBin));
+  const tools = keys.map(key => provision(key, versions, cache, fix, host));
   const env = childEnvironment(environment(tools, process.env.PATH ?? '', cache));
   return tools.map((tool, index) => tool.ok && archives[keys[index]].deb
-    ? check(tool.name, tool.version, tool.path, () => probeLinux(tool.name, tool.path, env)) : tool);
+    ? check(tool.name, tool.version, tool.path, () => probeLinux(tool.name, tool.path, env, host.run)) : tool);
 }
 
 export function doctor(root: string, {fix = false} = {}): Report {

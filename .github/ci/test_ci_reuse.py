@@ -17,6 +17,7 @@ class JobReuse(unittest.TestCase):
         for change in [dict(number=7), dict(base={'sha': 'moved'})]:
             self.assertFalse(reuse.same_pr(run, pr | change, repo))
         for change in [dict(event='push'), dict(head_branch='other'), dict(head_repository={'full_name': 'fork'}),
+                       dict(conclusion='success', display_title='Metadata only #4'),
                        dict(conclusion='cancelled'), dict(pull_requests=[])]:
             self.assertFalse(reuse.same_pr(run | change, pr, repo))
 

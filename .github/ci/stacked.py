@@ -1,9 +1,12 @@
 from base64 import b64encode
+from fnmatch import fnmatchcase
 from html import escape
 import json
 import os
+import re
 import subprocess
 from tempfile import TemporaryDirectory
+from time import sleep
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
@@ -73,6 +76,51 @@ def destination(repo, branch, request):
     return branch, live_tip(branch, request)
 
 
+def controls(git):
+    main = 'refs/heads/main'
+    names = git('ls-tree', '-rz', '--name-only', main).split('\0')
+    documents = [name for name in names if name.startswith(('.github/workflows/', '.github/actions/'))
+                 and name.endswith(('.yml', '.yaml'))]
+    if not any(name.startswith('.github/workflows/') for name in documents):
+        raise RuntimeError('Cannot identify trusted workflows on main')
+    sources = [git('show', f'{main}:{name}') for name in documents]
+    for name in names:
+        if name.rsplit('/', 1)[-1] == 'package.json':
+            package = json.loads(git('show', f'{main}:{name}'))
+            sources.extend(package.get('scripts', {}).values())
+    text = '\n'.join(sources).lower().replace('\\\n', '').replace('\\', '/')
+    paths = re.sub(r'\$\{\{[^}]+\}\}|\$\{[^}]+\}|\$\w+', '*', text)
+    patterns = set(re.findall(r'[\w.+-]*[?*][\w.?*+-]*\.[\w.+-]+', paths))
+    for stem, extensions in re.findall(r'([\w.*?-]+\.)\{([\w,]+)\}', paths):
+        patterns.update(stem + extension for extension in extensions.split(','))
+    script_dirs = set(re.findall(r'([\w.+-]+)/[\w.*?+-]+\.(?:[cm]?[jt]s|py|sh|ps1)\b', paths))
+    script_dirs.update(re.findall(r'''uses:\s*['"]?\./(?:[\w.+-]+/)*([\w.+-]+)''', paths))
+
+    def protected(path):
+        parts = path.lower().split('/')
+        name = parts[-1]
+        return (parts[0] == 'tooling' or any(part.startswith('.') or part == 'node_modules' for part in parts)
+                or not re.fullmatch(r'[\w./+-]+', path)
+                or name in ('build.rs', 'go.mod', 'go.sum') or name.startswith(('go.work', 'rust-toolchain', 'cargo.'))
+                or name.endswith(('.json', '.jsonc', '.toml', '.yaml', '.yml', '.ini', '.cfg', '.conf', '.lock'))
+                or re.search(r'(?:lint|config|golangci)(?:rc)?(?:\.|$)', name) is not None
+                or name in text or any(fnmatchcase(name, pattern) for pattern in patterns)
+                or not script_dirs.isdisjoint(parts[:-1]))
+
+    return protected
+
+
+def changed_controls(git, base, head):
+    protected = controls(git)
+    for source in (base, 'refs/heads/main'):
+        diff = git('diff', '--no-renames', '--raw', '-z', source, head, '--').split('\0')
+        for index in range(0, len(diff) - 1, 2):
+            before, after, *_ = diff[index].removeprefix(':').split()
+            if {before, after} - {'000000', '100644'} or protected(diff[index + 1]):
+                return True
+    return False
+
+
 class Objects:
     def __init__(self, folder):
         self.folder = folder
@@ -99,14 +147,9 @@ class Objects:
         self.git('merge-base', '--is-ancestor', base, head)
         if self.git('rev-parse', f'{head}^{{tree}}') != tree:
             raise RuntimeError('Verified merge tree does not match the up-to-date head')
-        controls = ('.github', 'tooling', '.config', '.cargo', '.gitattributes', '.gitmodules', 'package*.json',
-                    'node_modules', '*/node_modules/*', 'go.work*', 'rust-toolchain*',
-                    'Cargo.*', '*/Cargo.toml', '*/build.rs', 'netd/go.*', 'desktop/build', 'desktop/addon',
-                    'desktop/package*.json', 'desktop/tsconfig*.json', 'desktop/.npmrc', '.npmrc')
-        for source in (base, 'refs/heads/main'):
-            if self.git('diff', '--no-renames', '--name-only', source, head, '--', *controls):
-                print('Manual merge required: verification inputs differ from the base or main.')
-                return
+        if changed_controls(self.git, base, head):
+            print('Manual merge required: verification inputs differ from the base or main.')
+            return
         return self.git('commit-tree', tree, '-p', base, '-p', head, '-m', f'Merge {head} into {branch}')
 
     def publish(self, branch, base, commit):
@@ -148,6 +191,17 @@ def labeled(pr, name):
     return any(item['name'] == name for item in pr['labels'])
 
 
+def comment(number, body, request):
+    path = f'issues/{number}/comments'
+    if not any(item['body'] == body for item in pages(request, path)):
+        request('POST', path, body=body)
+
+
+def manual_sync(pr, reason, request):
+    number = pr['number']
+    comment(number, f'Automatic update unavailable: {reason}. Run `node tooling/omgui-dev.mjs task sync {number}`.', request)
+
+
 def notify(pr, base, request):
     number = pr['number']
     files = conflicts(base, pr['head']['sha'])
@@ -158,9 +212,7 @@ def notify(pr, base, request):
     paths = '\n'.join(escape(path) for path in files)
     body = (f'GitHub could not update this branch from its base. Run `node tooling/omgui-dev.mjs task sync {number}`, '
             f'resolve any conflicts and push the result.\n\nConflicting files:\n<pre>{paths}</pre>')
-    path = f'issues/{number}/comments'
-    if not any(comment['body'] == body for comment in pages(request, path)):
-        request('POST', path, body=body)
+    comment(number, body, request)
 
 
 def writable(pr, repo):
@@ -177,9 +229,12 @@ def update(repo, pr, base, request):
         if not request('GET', f'compare/{base}...{head}?per_page=1')['behind_by']:
             return 'current'
         files = request('GET', f'compare/{head}...{base}?per_page=1')['files']
-        if len(files) >= 300 or any(name.startswith('.github/workflows/') for file in files
-                                    for name in (file['filename'], file.get('previous_filename', ''))):
-            print(f"PR #{pr['number']}: sync manually; base changes include workflows or exceed GitHub's file limit.")
+        if len(files) >= 300:
+            manual_sync(pr, "the comparison reached GitHub's 300-file limit", request)
+            return
+        if any(name.startswith('.github/workflows/') for file in files
+               for name in (file['filename'], file.get('previous_filename', ''))):
+            manual_sync(pr, 'the base changes workflows', request)
             return
         try:
             request('PUT', path + '/update-branch', expected_head_sha=head)
@@ -187,16 +242,22 @@ def update(repo, pr, base, request):
         except HTTPError as error:
             if error.code not in (403, 409, 422):
                 raise
+            if error.code == 403:
+                manual_sync(pr, 'GitHub denied the branch update', request)
+                return
             message = json.load(error)['message'].lower()
             if 'workflow' in message:
-                print(f"PR #{pr['number']}: sync manually; workflow write access is intentionally disabled.")
+                manual_sync(pr, 'workflow write access is intentionally disabled', request)
                 return
-            if error.code == 403:
-                raise
             pr = request('GET', path)
             if not writable(pr, repo) or pr['base']['ref'] != branch:
                 return
-            if error.code == 422 and pr['head']['sha'] != head and not attempt:
+            base = live_tip(branch, request)
+            if not base:
+                return
+            if pr['head']['sha'] != head:
+                if attempt:
+                    return
                 continue
             if 'no new commits' in message:
                 return
@@ -238,7 +299,12 @@ def authorized(number, request):
     if not last or last['event'] != 'labeled' or not last['actor']:
         return False
     login = quote(last['actor']['login'], safe='')
-    access = request('GET', f'collaborators/{login}/permission')
+    try:
+        access = request('GET', f'collaborators/{login}/permission')
+    except HTTPError as error:
+        if error.code == 404:
+            return False
+        raise
     return access['permission'] in ('admin', 'write', 'maintain') and access['user']['id'] == last['actor']['id']
 
 
@@ -247,9 +313,16 @@ def cleanup(repo, pr, request):
     head = pr['head']['sha']
     if not branch.startswith('task/') or live_tip(branch, request) != head:
         return
-    merged = request('GET', f"pulls/{pr['number']}")
-    if (not merged['merged_at'] or not local_head(merged, repo) or merged['head']['ref'] != branch or
-            merged['head']['sha'] != head or merged['base']['ref'] != pr['base']['ref']):
+    for delay in (0, 1, 2, 4, 8):
+        if delay:
+            sleep(delay)
+        merged = request('GET', f"pulls/{pr['number']}")
+        if (not local_head(merged, repo) or merged['head']['ref'] != branch or
+                merged['head']['sha'] != head or merged['base']['ref'] != pr['base']['ref']):
+            return
+        if merged['merged_at']:
+            break
+    else:
         return
     for other in pages(request, 'pulls', state='open'):
         if other['base']['ref'] == branch or (local_head(other, repo) and other['head']['ref'] == branch):
@@ -281,16 +354,20 @@ def merge_verified(repo, pr, base, request):
         return 'merged'
 
 
-def refresh(repo, pr, branch, base, advanced, request):
+def retarget(repo, pr, branch, request):
     original = pr['base']['ref']
+    if original == branch:
+        return pr
+    if local_head(pr, repo) and pr['head']['ref'] in ('main', branch):
+        return
     path = f"pulls/{pr['number']}"
-    if original != branch:
-        if local_head(pr, repo) and pr['head']['ref'] in ('main', branch):
-            return
-        pr = request('GET', path)
-        if pr['state'] != 'open' or pr['base']['ref'] != original:
-            return
-        pr = request('PATCH', path, base=branch)
+    pr = request('GET', path)
+    if pr['state'] == 'open' and pr['base']['ref'] == original:
+        return request('PATCH', path, base=branch)
+
+
+def refresh(repo, pr, branch, base, advanced, request):
+    path = f"pulls/{pr['number']}"
     if labeled(pr, 'conflict'):
         pr = request('GET', path)
         if pr['base']['ref'] != branch or pr['state'] != 'open':
@@ -316,11 +393,14 @@ def reconcile(repo, request=api):
             branch, base = destination(repo, pr['base']['ref'], request)
             if not base:
                 continue
-            status = refresh(repo, pr, branch, base, advanced, request)
+            current = retarget(repo, pr, branch, request)
+            if not current:
+                continue
+            status = refresh(repo, current, branch, base, advanced, request)
             if status == 'updated' and branch == 'main':
                 advanced = True
             if status == 'merged':
-                merged.append(pr)
+                merged.append(current)
         except errors as error:
             error.add_note(f"Reconciling PR #{pr.get('number') if isinstance(pr, dict) else 'unknown'}")
             failures.append(error)

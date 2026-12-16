@@ -51,6 +51,11 @@ class ExecutionEvidence(unittest.TestCase):
         tree = b'object\ttooling/test.ts\0'
         keys = flake_keys(tree)
         self.assertEqual(keys, flake_keys(tree + b'object\tREADME.md\0'))
+        self.assertEqual(keys, flake_keys(tree + b'object\t.agents/skills/verify/SKILL.md\0'))
+        self.assertNotEqual(keys['lint'], flake_keys(tree + b'object\ttooling/skills/foo.md\0')['lint'])
+        go = flake_keys(tree + b'object\tnetd/go.mod\0')
+        for scope in ('desktop', 'tooling'):
+            self.assertNotEqual(keys[scope], go[scope])
         for path, scope in [(b'desktop/app/main.ts', 'desktop'), (b'crates/pkg/lib.rs', 'rust')]:
             changed = flake_keys(tree + b'object\t' + path + b'\0')
             self.assertEqual(keys['tooling'], changed['tooling'])

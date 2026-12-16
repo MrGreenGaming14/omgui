@@ -1,6 +1,6 @@
 import {fork, spawnSync} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {copyFileSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -20,7 +20,8 @@ export interface Progress {
   violations: string[];
   results: Result[];
   files: FileReport[];
-  active?: {attempt: Attempt; since: number; deadline: number};
+  baselines: [string, Outcome][];
+  active?: {attempt: Attempt; since: number; deadline: number; phase: 'baseline' | 'mutant'};
   done?: boolean;
   error?: string;
 }
@@ -31,7 +32,7 @@ export async function mutate(root: string, base: string, budget: Budget = limits
   const started = Date.now();
   const deadline = started + budget.prMs;
   const scratch = mkdtempSync(join(tmpdir(), 'omgui-mutation-'));
-  let state: Progress = {mergeBase: '', total: 0, reasons: [], violations: [], results: [], files: []};
+  let state: Progress = {mergeBase: '', total: 0, reasons: [], violations: [], results: [], files: [], baselines: []};
   async function run() {
     const child = fork(new URL('./worker.ts', import.meta.url), [root, base, scratch, JSON.stringify(budget), String(deadline)], {
       cwd: fileURLToPath(new URL('../../desktop/', import.meta.url)), execArgv: ['--import', 'tsx'], detached: process.platform !== 'win32',
@@ -51,6 +52,7 @@ export async function mutate(root: string, base: string, budget: Budget = limits
     let expired = false;
     let interrupted = false;
     function interrupt() {
+      if (interrupted) return;
       interrupted = true;
       stop();
     }
@@ -86,20 +88,22 @@ export async function mutate(root: string, base: string, budget: Budget = limits
     while (await run()) {
       timeout = true;
       const {active, results, files, violations} = state;
-      if (active) {
-        const durationMs = Date.now() - active.since;
-        results.push({...active.attempt, durationMs, status: 'timeout'});
-        const file = files.find(row => row.file === active.attempt.file)!;
-        file.elapsedMs += durationMs;
-        file.sampled++;
-        delete state.active;
-      }
-      if (!active || Date.now() >= deadline) {
+      if (!active) {
         violations.push('Mutation PR deadline exceeded');
         break;
       }
-      if (!files.some(file => file.sampled < file.total && file.viable < budget.fileCount && file.elapsedMs < budget.fileMs)) break;
-      rmSync(join(scratch, 'repo'), {recursive: true, force: true});
+      const {attempt, since, phase} = active;
+      const durationMs = Date.now() - since;
+      const file = files.find(row => row.file === attempt.file)!;
+      const killed = phase === 'mutant';
+      results.push({...attempt, durationMs, status: killed ? 'killed' : 'timeout'});
+      file.elapsedMs += durationMs;
+      file.sampled++;
+      if (killed) file.viable++;
+      delete state.active;
+      if (Date.now() >= deadline || files.reduce((sum, row) => sum + row.viable, 0) >= budget.prCount) break;
+      if (!files.some(row => row !== file && row.sampled < row.total && row.viable < budget.fileCount && row.elapsedMs < budget.fileMs)) break;
+      copyFileSync(join(root, attempt.file), join(scratch, 'repo', attempt.file));
       writeFileSync(join(scratch, 'resume.json'), JSON.stringify(state));
     }
     const {mergeBase, total, files, results, violations} = state;
@@ -113,12 +117,12 @@ export async function mutate(root: string, base: string, budget: Budget = limits
         if (reason) justified.push({key, reason});
         else violations.push(`Survived: ${key}`);
         reasons.delete(key);
-      } else if (status === 'killed' || status === 'unviable') {
+      } else if (status === 'killed') {
         if (reason) violations.push(`${policy}: unused equivalent ${key}`);
         reasons.delete(key);
-      } else violations.push(`${status}: ${key}`);
+      } else if (status === 'timeout') violations.push(`Baseline timed out (infrastructure failure): ${key}`);
+      else if (status !== 'unviable') violations.push(`${status}: ${key}`);
     }
-    for (const key of reasons.keys()) violations.push(`${policy}: unverified equivalent ${key}`);
     for (const file of files) {
       if (file.sampled && !file.viable) violations.push(`No exercised mutations for ${file.file}`);
     }

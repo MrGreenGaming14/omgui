@@ -15,6 +15,7 @@ def api(path):
 
 def same_pr(run, pr, repo):
     return (run['event'] == 'pull_request' and run['conclusion'] in ('failure', 'success')
+            and not run.get('display_title', '').startswith('Metadata only #')
             and run['head_repository'] and run['head_repository']['full_name'] == repo
             and run['head_branch'] == pr['head']['ref']
             and any(p['number'] == pr['number'] and p['base']['sha'] == pr['base']['sha']

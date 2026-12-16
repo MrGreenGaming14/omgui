@@ -10,7 +10,9 @@ permissions: {}
 
 jobs:
   reconcile:
-    if: github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main' &&
+      !startsWith(github.event.workflow_run.display_title, 'Metadata only #')
     timeout-minutes: 12
     environment: queue
     concurrency:

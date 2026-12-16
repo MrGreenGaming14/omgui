@@ -1,6 +1,6 @@
 name: ci
 run-name: >-
-  ${{ github.event_name == 'pull_request' && format('CI #{0} {1} {2}', github.event.pull_request.number, github.sha, github.event.pull_request.base.ref) || format('CI {0} {1}', github.event_name, github.ref_name) }}
+  ${{ github.event.action == 'edited' && !github.event.changes.base && format('Metadata only #{0}', github.event.pull_request.number) || github.event_name == 'pull_request' && format('CI #{0} {1} {2}', github.event.pull_request.number, github.sha, github.event.pull_request.base.ref) || format('CI {0} {1}', github.event_name, github.ref_name) }}
 on:
   push:
     branches: [tai-dev]
@@ -17,12 +17,13 @@ env:
   CI_RUNNERS: '{"linux":"ubuntu-24.04","windows":"windows-latest","macos":"macos-latest"}'
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || (github.ref == 'refs/heads/main' && github.sha) || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || (github.ref == 'refs/heads/main' && github.sha) || github.ref }}${{ github.event.action == 'edited' && !github.event.changes.base && '-metadata' || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base != null) }}
 
 jobs:
   setup:
     name: Plan CI
+    if: github.event.action != 'edited' || github.event.changes.base != null
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -516,7 +517,7 @@ jobs:
 
   coverage:
     needs: [setup, lint, theme, backend, desktop, mutation]
-    if: always()
+    if: always() && (github.event.action != 'edited' || github.event.changes.base != null)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -593,9 +594,9 @@ jobs:
         run: echo 'Verification history unavailable. Check results are unchanged.' >> "$GITHUB_STEP_SUMMARY"
 
   required:
-    name: setup
+    name: ${{ github.event.action == 'edited' && !github.event.changes.base && 'Metadata only' || 'setup' }}
     needs: coverage
-    if: always()
+    if: always() && (github.event.action != 'edited' || github.event.changes.base != null)
     runs-on: ubuntu-24.04
     steps:
       - run: test "${{ needs.coverage.result }}" = success

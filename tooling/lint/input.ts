@@ -23,29 +23,39 @@ function member(node: ts.Node) {
   }
 }
 
-type Role = 'contents' | 'sendCommand' | 'createRequire' | 'require' | undefined;
+type Role = 'contents' | 'ready' | 'sendCommand' | 'createRequire' | 'require' | Role[] | undefined;
 
 function checkInput(file: ts.SourceFile, problems: Problem[], include: (specifier: string) => void) {
   const scopes = [new Map<string, Role>()];
+  function binding(name: string) {
+    for (let i = scopes.length - 1; i >= 0; i--) {
+      if (scopes[i].has(name)) return scopes[i];
+    }
+  }
   function role(name?: string): Role {
-    if (name === 'webContents' || name === 'contents' || name === 'wc') return 'contents';
+    if (name === 'webContents') return 'contents';
+    if (name === 'ready' || name === 'readyWorkbench') return 'ready';
     if (name === 'sendCommand' || name === 'createRequire') return name;
   }
   function source(expression?: ts.Expression): Role {
     if (!expression) return;
     const node = unwrap(expression);
     if (ts.isIdentifier(node)) {
-      for (let i = scopes.length - 1; i >= 0; i--) {
-        if (scopes[i].has(node.text)) return scopes[i].get(node.text);
-      }
-      return role(node.text);
+      const scope = binding(node.text);
+      return scope ? scope.get(node.text) : role(node.text);
     }
     if (ts.isAwaitExpression(node)) return source(node.expression);
+    if (ts.isArrayLiteralExpression(node)) return node.elements.map(source);
+    if (ts.isElementAccessExpression(node) && ts.isNumericLiteral(node.argumentExpression)) {
+      const array = source(node.expression);
+      if (Array.isArray(array)) return array[Number(node.argumentExpression.text)];
+    }
     if (ts.isCallExpression(node)) {
       const callee = unwrap(node.expression);
-      if (source(callee) === 'createRequire') return 'require';
-      if (ts.isIdentifier(callee) && callee.text === 'ready') return 'contents';
-      if ((ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) &&
+      const target = source(callee);
+      if (target === 'createRequire') return 'require';
+      if (target === 'ready') return 'contents';
+      if (node.arguments.length <= 1 && (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) &&
         member(callee) === 'bind' && source(callee.expression) === 'sendCommand') return 'sendCommand';
     }
     return role(member(node));
@@ -54,9 +64,23 @@ function checkInput(file: ts.SourceFile, problems: Problem[], include: (specifie
     const {line} = file.getLineAndCharacterOfPosition(node.getStart(file));
     problems.push([file.fileName, line + 1, `raw ${name} call; use a synchronized action from tooling/driver/ui.mjs`]);
   }
-  function bind(pattern: ts.BindingName, receiver: Role) {
+  function bind(pattern: ts.BindingName | ts.Expression, receiver: Role, assign = false) {
     if (ts.isIdentifier(pattern)) {
-      scopes[scopes.length - 1].set(pattern.text, receiver ?? role(pattern.text));
+      const scope = assign && binding(pattern.text);
+      (scope || scopes[scopes.length - 1]).set(pattern.text, receiver);
+    } else if (ts.isArrayBindingPattern(pattern) || ts.isArrayLiteralExpression(pattern)) {
+      pattern.elements.forEach((element, i) => {
+        if (ts.isOmittedExpression(element)) return;
+        bind(ts.isBindingElement(element) ? element.name : element, Array.isArray(receiver) ? receiver[i] : undefined, assign);
+      });
+    } else if (ts.isObjectLiteralExpression(pattern)) {
+      for (const property of pattern.properties) {
+        if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property)) continue;
+        if (!ts.isIdentifier(property.name) && !ts.isStringLiteralLike(property.name)) continue;
+        const name = property.name.text;
+        if (editing.includes(name) && receiver === 'contents') report(property, name);
+        bind(ts.isPropertyAssignment(property) ? property.initializer : property.name, role(name), assign);
+      }
     } else if (ts.isObjectBindingPattern(pattern)) {
       for (const element of pattern.elements) {
         const name = member(element);
@@ -71,8 +95,11 @@ function checkInput(file: ts.SourceFile, problems: Problem[], include: (specifie
     if (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) {
       const method = member(callee);
       if (method === 'call' || method === 'apply' || method === 'bind') {
-        callee = unwrap(callee.expression);
-        command = node.arguments[1];
+        const receiver = unwrap(callee.expression);
+        const reflect = method === 'apply' && ts.isIdentifier(receiver) && receiver.text === 'Reflect';
+        if (reflect && !node.arguments[0]) return;
+        callee = reflect ? unwrap(node.arguments[0]) : receiver;
+        command = node.arguments[reflect ? 2 : 1];
         if (method === 'bind' && !command) return;
         if (method === 'apply' && command) {
           const args = unwrap(command);
@@ -91,7 +118,10 @@ function checkInput(file: ts.SourceFile, problems: Problem[], include: (specifie
   function visit(node: ts.Node) {
     const scoped = ts.isFunctionLike(node) || ts.isBlock(node);
     if (scoped) scopes.push(new Map());
-    if (ts.isImportSpecifier(node) && node.propertyName?.text === 'createRequire') bind(node.name, 'createRequire');
+    if (ts.isImportSpecifier(node)) bind(node.name, role(node.propertyName?.text ?? node.name.text));
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      bind(unwrap(node.left), source(node.right), true);
+    }
     if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
       const type = node.type && ts.isTypeReferenceNode(node.type) && node.type.typeName;
       const contents = type && (ts.isIdentifier(type) ? type : type.right).text === 'WebContents';

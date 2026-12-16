@@ -159,7 +159,7 @@ export function certify(root: string, base: string, ci = false) {
     const backend = analysis.plan.mutation.some(path => language(path) === 'rust') ? analysis.plan.jobs[`rust:${runners.linux}`]?.key : '';
     appendFileSync(process.env.GITHUB_OUTPUT!, `mutation_helper=${helper}\nmutation_backend=${backend ?? ''}\n`);
     const languages = new Set(analysis.plan.mutation.map(language));
-    if (analysis.plan.mutation.includes(policy) && git(root, 'ls-tree', 'HEAD', '--', policy)) {
+    if (analysis.plan.mutation.length && git(root, 'ls-tree', 'HEAD', '--', policy)) {
       for (const {key} of JSON.parse(git(root, 'show', `HEAD:${policy}`))) {
         languages.add(language(key.split(/:[0-9a-f]{64}:/, 1)[0]));
       }

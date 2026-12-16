@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync} from 'node:fs';
+import {cpSync, existsSync, fstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {delimiter, join} from 'node:path';
 import {test, type TestContext} from 'node:test';
@@ -11,6 +11,7 @@ import {childEnvironment, desktopReady, environment, npmPath, probeLinux, toolch
 import {install, readPins} from './install.ts';
 
 const pins = readPins(fileURLToPath(new URL('../../', import.meta.url)));
+const linux = {platform: 'linux', arch: 'x64'} as const;
 
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'omgui-doctor-'));
@@ -25,16 +26,16 @@ test('doctor diagnoses missing desktop dependencies from a fresh checkout withou
   }
   mkdirSync(join(root, 'desktop/app'));
   mkdirSync(join(root, 'crates'));
-  symlinkSync('../app', join(root, 'desktop/app/directory'));
-  symlinkSync('missing', join(root, 'crates/dangling'));
+  symlinkSync(join(root, 'desktop/app'), join(root, 'desktop/app/directory'), 'junction');
+  symlinkSync(join(root, 'missing'), join(root, 'crates/dangling'), 'junction');
   const result = spawnSync(process.execPath, ['tooling/omgui-dev.mjs', 'doctor', '--json'], {
-    cwd: root, encoding: 'utf8', env: {...process.env, XDG_CACHE_HOME: root, PATH: root},
+    cwd: root, encoding: 'utf8', env: childEnvironment({XDG_CACHE_HOME: root, PATH: root}),
   });
   assert.equal(result.status, 1, result.stderr);
   const report = JSON.parse(result.stdout);
   assert.equal(report.ok, false);
-  for (const [name, message] of [['bundle', /desktop\/app\/directory/], ['addon', /crates\/dangling/]] as const) {
-    assert.match(report.tools.find((tool: {name: string}) => tool.name === name).problem, message);
+  for (const [name, file] of [['bundle', 'desktop/app/directory'], ['addon', 'crates/dangling']]) {
+    assert.ok(report.tools.find((tool: {name: string}) => tool.name === name).problem.endsWith(join(file)));
   }
   assert.match(report.tools.find((tool: {name: string}) => tool.name === 'desktop').problem, /node tooling\/omgui-dev\.mjs doctor --fix/);
   assert.equal(existsSync(join(root, 'desktop/node_modules')), false);
@@ -62,7 +63,7 @@ test('pins follow the module toolchain and reject floating versions', t => {
 
 test('a corrupt download is rejected before extraction or publication', t => {
   const target = join(fixture(t), 'node');
-  assert.throws(() => install('nodeCI', pins, target, () => false, (_, path) => writeFileSync(path, 'corrupt')), /SHA256 mismatch/);
+  assert.throws(() => install('nodeCI', pins, target, () => false, {...linux, fetcher: (_, path) => writeFileSync(path, 'corrupt')}), /SHA256 mismatch/);
   assert.equal(existsSync(target), false);
 });
 
@@ -87,16 +88,14 @@ test('missing packages, changed integrity and stale versions invalidate the inst
   assert.equal(desktopReady(root, expected), false);
 });
 
-test('the desktop lock requires only the native bindings for the running Linux libc', t => {
+for (const [arch, libc] of [['x64', 'gnu'], ['arm64', 'musl']]) test(`the desktop lock requires only Linux ${arch} ${libc} bindings`, t => {
   const root = fixture(t);
   const modules = join(root, 'node_modules');
   const {packages} = JSON.parse(readFileSync(new URL('../../desktop/package-lock.json', import.meta.url), 'utf8'));
-  const report = process.report.getReport();
-  assert.ok('header' in report && report.header && typeof report.header === 'object');
-  const libc = 'glibcVersionRuntime' in report.header ? 'gnu' : 'musl';
+  const host = {...linux, arch, detectLibc: () => libc === 'gnu' ? 'glibc' : 'musl'};
   const installed = Object.create(null);
   for (const [path, pkg] of Object.entries(packages) as [string, {optional?: boolean; os?: string[]; cpu?: string[]}][]) {
-    if (!path || (pkg.optional && (!pkg.os?.includes('linux') || !pkg.cpu?.includes(process.arch)))) continue;
+    if (!path || (pkg.optional && (!pkg.os?.includes('linux') || !pkg.cpu?.includes(arch)))) continue;
     if (path.endsWith(libc === 'gnu' ? '-musl' : '-gnu')) continue;
     installed[path] = pkg;
     mkdirSync(join(root, path), {recursive: true});
@@ -106,12 +105,12 @@ test('the desktop lock requires only the native bindings for the running Linux l
   writeFileSync(join(modules, '.bin/tsx'), '');
   const lock = join(modules, '.package-lock.json');
   writeFileSync(lock, JSON.stringify({packages: installed}));
-  assert.equal(desktopReady(root, packages), true);
+  assert.equal(desktopReady(root, packages, host), true);
   for (const name of ['@rolldown/binding', 'lightningcss']) {
-    const path = `node_modules/${name}-linux-${process.arch}-${libc}`;
+    const path = `node_modules/${name}-linux-${arch}-${libc}`;
     delete installed[path];
     writeFileSync(lock, JSON.stringify({packages: installed}));
-    assert.equal(desktopReady(root, packages), false, path);
+    assert.equal(desktopReady(root, packages, host), false, path);
     installed[path] = packages[path];
   }
 });
@@ -148,25 +147,24 @@ test('source edits, untracked files and incomplete builds invalidate desktop art
 });
 
 test('a broken X server is diagnosed even when the launcher is executable', () => {
-  assert.throws(() => probeLinux('xvfb', '/bin/false', process.env), /libxfont2.*x11-xkb-utils/);
+  assert.throws(() => probeLinux('xvfb', 'xvfb-run', process.env, () => ({status: 1, stdout: '', stderr: 'display unavailable'})),
+    /libxfont2.*x11-xkb-utils.*display unavailable/);
 });
 
 test('empty APT indexes use a checksum-verified snapshot without the Debian epoch', t => {
   const root = fixture(t);
-  const config = join(root, 'apt.conf');
-  const previous = process.env.APT_CONFIG;
-  writeFileSync(config, `Dir::State::lists "${root}/empty/";`);
-  try {
-    process.env.APT_CONFIG = config;
-    assert.throws(() => install('xvfb', pins, join(root, 'display'), () => false, (url, path) => {
+  assert.throws(() => install('xvfb', pins, join(root, 'display'), () => false, {
+    ...linux,
+    apt(pkg) {
+      assert.equal(pkg, `xvfb=${pins.xvfb}`);
+      return undefined;
+    },
+    fetcher(url, path) {
       assert.ok(url.startsWith(pins.ubuntuSnapshot));
       assert.ok(url.endsWith(`/xvfb_${pins.xvfb.split(':').at(-1)}_amd64.deb`));
       writeFileSync(path, 'untrusted snapshot');
-    }), /SHA256 mismatch/);
-  } finally {
-    if (previous === undefined) delete process.env.APT_CONFIG;
-    else process.env.APT_CONFIG = previous;
-  }
+    },
+  }), /SHA256 mismatch/);
 });
 
 test('a valid concurrent publication wins without replacement', t => {
@@ -179,23 +177,38 @@ test('a valid concurrent publication wins without replacement', t => {
   const data = {...pins, linuxX64Sha256: {...pins.linuxX64Sha256, actionlint: digest}};
   mkdirSync(target);
   writeFileSync(join(target, 'stale'), '');
-  const competingLock = () => spawnSync('flock', ['-n', '-E', '87', `${target}.lock`, 'true']).status;
+  let descriptor: number;
+  const options = {
+    ...linux,
+    acquire: process.platform === 'linux' ? undefined : (fd: number) => { descriptor = fd; },
+    fetcher: (_: string, path: string) => writeFileSync(path, archive),
+  };
+  const checkLock = (held: boolean) => {
+    if (process.platform === 'linux') {
+      assert.equal(spawnSync('flock', ['-n', '-E', '87', `${target}.lock`, 'true']).status, held ? 87 : 0);
+    } else if (held) {
+      assert.equal(fstatSync(descriptor).ino, statSync(`${target}.lock`).ino);
+    } else {
+      assert.throws(() => fstatSync(descriptor), {code: 'EBADF'});
+    }
+  };
   const inspect = () => {
-    assert.equal(competingLock(), 87);
+    checkLock(true);
     return existsSync(file) && readFileSync(file, 'utf8') === 'archive member';
   };
   let winner;
-  install('actionlint', data, target, inspect, (_, path) => {
-    install('actionlint', data, target, inspect, (_, second) => writeFileSync(second, archive));
+  install('actionlint', data, target, inspect, {...options, fetcher(url, path) {
+    install('actionlint', data, target, inspect, options);
     winner = statSync(file).ino;
-    writeFileSync(path, archive);
-  });
+    options.fetcher(url, path);
+  }});
   assert.equal(existsSync(join(target, 'stale')), false);
-  assert.equal(competingLock(), 0);
+  checkLock(false);
   assert.throws(() => install('actionlint', data, target, () => {
+    checkLock(true);
     throw new Error('inspection failed');
-  }, (_, path) => writeFileSync(path, archive)), /inspection failed/);
-  assert.equal(competingLock(), 0);
+  }, options), /inspection failed/);
+  checkLock(false);
   assert.equal(statSync(file).ino, winner);
 });
 
@@ -204,17 +217,29 @@ test('merged /usr aliases satisfy Debian package checks', t => {
   const system = join(root, 'usr/bin');
   const alias = join(root, 'bin');
   mkdirSync(system, {recursive: true});
-  symlinkSync('usr/bin', alias);
-  writeFileSync(join(system, 'dpkg-query'), `#!/bin/sh\n[ "$3" = xauth ] && printf %s '${pins.xauth}'\n`, {mode: 0o755});
-  writeFileSync(join(system, 'xauth'), '#!/bin/sh\n[ "$1" = -V ]\n', {mode: 0o755});
+  symlinkSync(system, alias, 'junction');
+  writeFileSync(join(system, 'xauth'), '', {mode: 0o755});
+  const host = {
+    ...linux,
+    systemBin: system,
+    run(path: string, args: string[]) {
+      if (path === 'dpkg-query') {
+        assert.deepEqual(args, ['-W', '-f=${Version}', 'xauth']);
+        return {status: 0, stdout: pins.xauth, stderr: ''};
+      }
+      assert.equal(path, join(alias, 'xauth'));
+      assert.deepEqual(args, ['-V']);
+      return {status: 0, stdout: '', stderr: ''};
+    },
+  };
   const {PATH, XDG_CACHE_HOME} = process.env;
   try {
     process.env.PATH = [alias, system].join(delimiter);
     process.env.XDG_CACHE_HOME = root;
-    const [tool] = toolchains(pins, ['xauth'], false, system);
+    const [tool] = toolchains(pins, ['xauth'], false, host);
     assert.equal(tool.ok, true, tool.problem ?? '');
     assert.equal(tool.path, join(alias, 'xauth'));
-    assert.equal(toolchains({...pins, xauth: '1.0-1'}, ['xauth'], false, system)[0].ok, false);
+    assert.equal(toolchains({...pins, xauth: '1.0-1'}, ['xauth'], false, host)[0].ok, false);
   } finally {
     process.env.PATH = PATH;
     if (XDG_CACHE_HOME === undefined) delete process.env.XDG_CACHE_HOME;
@@ -240,19 +265,19 @@ test('both Node roles search past a nonmatching binary', t => {
   const second = join(root, 'second');
   for (const dir of [first, second]) {
     mkdirSync(dir);
-    symlinkSync('/bin/true', join(dir, 'npm'));
+    writeFileSync(join(dir, 'npm'), '', {mode: 0o755});
+    writeFileSync(join(dir, 'node'), dir === first ? 'v0.0.1' : `v${pins.nodeCI}`, {mode: 0o755});
   }
-  symlinkSync('/bin/false', join(first, 'node'));
-  symlinkSync(process.execPath, join(second, 'node'));
   const path = process.env.PATH;
   const cache = process.env.XDG_CACHE_HOME;
   try {
     process.env.XDG_CACHE_HOME = root;
     process.env.PATH = [first, second].join(delimiter);
-    const version = process.versions.node;
-    const tools = toolchains({...pins, nodeCI: version, nodeRelease: version}, ['nodeCI', 'nodeRelease'], false);
+    const tools = toolchains({...pins, nodeRelease: pins.nodeCI}, ['nodeCI', 'nodeRelease'], false, {
+      ...linux, systemBin: second, run: path => ({status: 0, stdout: readFileSync(path, 'utf8'), stderr: ''}),
+    });
     assert.deepEqual(tools.map(tool => tool.path), [join(second, 'node'), join(second, 'node')]);
-    assert.equal(environment(tools, process.env.PATH).PATH.split(delimiter)[0], second);
+    assert.deepEqual(environment(tools, process.env.PATH).PATH.split(delimiter), [first, second]);
   } finally {
     process.env.PATH = path;
     if (cache === undefined) delete process.env.XDG_CACHE_HOME;
@@ -267,11 +292,10 @@ test('CI Node wins over release and host binaries without losing the inherited s
   const rust = join(cache, 'rust/bin');
   const tools = [tool('nodeRelease', join(cache, 'release/bin/node')), tool('nodeCI', join(ci, 'node')), tool('rust', join(rust, 'rustc')),
     tool('xauth', '/usr/bin/xauth'), {...tool('lean', join(cache, 'broken/bin/lean')), ok: false}];
-  const inherited = ['/local/bin', '/usr/bin'];
+  const inherited = [join('/local', 'bin'), join('/usr', 'bin')];
   const env = environment(tools, [...inherited, ci].join(delimiter), cache);
   assert.deepEqual(env.PATH.split(delimiter), [ci, rust, ...inherited]);
-  const system = [tool('nodeCI', '/usr/bin/node'), tool('rust', join(rust, 'rustc'))];
-  assert.deepEqual(environment(system, '', cache).PATH.split(delimiter), [rust, '/usr/bin']);
-  assert.deepEqual(environment(system, ['', ...inherited, ''].join(delimiter), cache).PATH.split(delimiter),
-    [rust, '/usr/bin', '/local/bin']);
+  const system = [tool('nodeCI', join(inherited[1], 'node')), tool('rust', join(rust, 'rustc'))];
+  assert.deepEqual(environment(system, inherited[0], cache).PATH.split(delimiter), [rust, ...inherited]);
+  assert.deepEqual(environment(system, ['', ...inherited, ''].join(delimiter), cache).PATH.split(delimiter), [rust, ...inherited]);
 });
