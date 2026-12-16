@@ -16,6 +16,7 @@ const {createInterface} = require('node:readline');
 const {basename} = require('node:path');
 if (!process.argv.includes('rpc-ui')) process.exit(0);
 const name = basename(process.argv[1]);
+const supported = name === 'omp-live' || name === 'omp-nostop';
 const write = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
 write({type: 'ready', protocolVersion: 2});
 let live = false;
