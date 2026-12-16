@@ -9,13 +9,13 @@ import unittest
 from unittest.mock import patch
 
 from ci_backend import passed_binaries
-from evidence import Results, history, merge
+from evidence import Results, complete, flake_keys, history, merge, tooling
 
 
 class ExecutionEvidence(unittest.TestCase):
     def test_partial_measurements_never_grant_coverage_or_leak_into_reruns(self):
         metric = dict(name='liveP95', unit='ms', value=205, budget=dict(lt=200))
-        base = dict(platform=sys.platform, stale=False, executed=True, durationMs=321)
+        base = dict(platform=sys.platform, stale=False, executed=True, durationMs=321, tier='runtime')
         results = [base | dict(id='first', file='a', status='passed', metrics=[]),
                    base | dict(id='second', file='b', status='failed', metrics=[metric])]
         with TemporaryDirectory() as directory:
@@ -28,8 +28,49 @@ class ExecutionEvidence(unittest.TestCase):
             desktop.mkdir()
             for attempt, result in enumerate(results, 1):
                 (desktop / f"results-{result['id']}.jsonl").write_text(json.dumps(result | dict(attempt=attempt)) + '\n')
+            (desktop / 'results-partial.jsonl').write_bytes(b'{"attempt":2,\nnull\n')
             history(root, 2)
-            self.assertEqual(json.loads((root / 'results.jsonl').read_bytes()), results[1] | dict(attempt=2))
+            row = json.loads((root / 'results.jsonl').read_bytes())
+            self.assertTrue(row.pop('inputKey'))
+            self.assertEqual(row, results[1] | dict(attempt=2))
+
+    def test_history_reserializes_complete_rows_after_bad_lines_without_joining_files(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job = root / 'coverage-lint'
+            job.mkdir()
+            for number in range(2):
+                row = dict(attempt=1, id='repo.tooling', inputKey=f'plan-{number}')
+                (job / f'results-{number}.jsonl').write_bytes(b'{"attempt":\n' + json.dumps(row).encode())
+            history(root, 1)
+            rows = [json.loads(line) for line in (root / 'results.jsonl').read_bytes().splitlines()]
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]['inputKey'], rows[1]['inputKey'])
+
+    def test_flake_inputs_ignore_unrelated_edits_but_include_the_check_and_runner(self):
+        tree = b'object\ttooling/test.ts\0'
+        keys = flake_keys(tree)
+        self.assertEqual(keys, flake_keys(tree + b'object\tREADME.md\0'))
+        for path, scope in [(b'desktop/app/main.ts', 'desktop'), (b'crates/pkg/lib.rs', 'rust')]:
+            changed = flake_keys(tree + b'object\t' + path + b'\0')
+            self.assertEqual(keys['tooling'], changed['tooling'])
+            self.assertNotEqual(keys[scope], changed[scope])
+            self.assertNotEqual(keys['lint'], changed['lint'])
+        updated = flake_keys(b'other\ttooling/test.ts\0')
+        for scope in keys:
+            self.assertNotEqual(keys[scope], updated[scope])
+
+    def test_tooling_crash_retains_completed_results_without_a_success_receipt(self):
+        counts = dict(total=1, passed=1, failed=0, skipped=0, todo=0, cancelled=0)
+        row = dict(check='first', status='passed', tests=counts, metrics=[])
+        with TemporaryDirectory() as directory, patch.dict(os.environ, RUNNER_TEMP=directory, CI_INPUT_KEY='key',
+                                                         GITHUB_SHA='sha', GITHUB_RUN_ATTEMPT='1'):
+            with self.assertRaises(SystemExit):
+                tooling([sys.executable, '-c', f'print({json.dumps(row)!r}); raise SystemExit(2)'])
+            results = (Path(directory) / 'results.jsonl').read_bytes().splitlines()
+            self.assertEqual([(r['id'], r['status']) for r in map(json.loads, results)],
+                             [('first', 'passed'), ('repo.tooling', 'failed')])
+            self.assertFalse((Path(directory) / 'passed.jsonl').exists())
 
     def test_failure_inside_subtest_fails_enclosing_history_entry(self):
         class Example(unittest.TestCase):
@@ -50,6 +91,18 @@ class ExecutionEvidence(unittest.TestCase):
         observed = []
         list(passed_binaries(events, 'unit', lambda name, *_: observed.append(name)))
         self.assertEqual(len(set(observed)), 2)
+
+    def test_node_evidence_requires_every_case_to_pass(self):
+        counts = dict(total=1, passed=1, failed=0, skipped=0, todo=0, cancelled=0)
+        result = dict(status='passed', tests=counts)
+        self.assertTrue(complete(result))
+        for field in ('skipped', 'todo', 'failed', 'cancelled'):
+            with self.subTest(field=field):
+                self.assertFalse(complete(result | dict(tests=counts | {field: 99, 'total': 100})))
+                self.assertFalse(complete(result | dict(tests=counts | {field: 1})))
+        self.assertFalse(complete(result | dict(tests=counts | dict(total=2))))
+        self.assertFalse(complete(result | dict(tests=counts | dict(total=0, passed=0))))
+        self.assertFalse(complete(result | dict(status='failed')))
 
     def test_one_missing_file_prevents_reuse_of_whole_job(self):
         job = dict(id='unit', job='desktop:linux', selected=True, key='current', receipt='', matrix='current', platform='linux')

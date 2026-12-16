@@ -6,7 +6,7 @@ import {inventory} from './inventory.ts';
 import type {Inventory} from './inventory.ts';
 import {analyze, summary} from './plan.ts';
 import type {Analysis, Plan} from './plan.ts';
-import {platforms} from './platforms.ts';
+import {platforms, python} from './platforms.ts';
 import {reachability} from './reachability.ts';
 
 type Desktop = Plan['desktop'][number];
@@ -37,7 +37,7 @@ function desktopIncludes(row: Desktop, check: Check) {
 
 export function schedule(plan: Plan, ci = false): Schedule {
   const script = fileURLToPath(new URL('../../.github/ci/ci_reuse.py', import.meta.url));
-  return JSON.parse(execFileSync('python3', [script, ci ? 'schedule' : 'preview'], {input: JSON.stringify(plan), encoding: 'utf8'}));
+  return JSON.parse(execFileSync(python, [script, ci ? 'schedule' : 'preview'], {input: JSON.stringify(plan), encoding: 'utf8'}));
 }
 
 export function certificate(raw: Inventory, {plan, paths, catalog}: Analysis, {outputs, reused}: Schedule) {
@@ -116,6 +116,7 @@ export function certificate(raw: Inventory, {plan, paths, catalog}: Analysis, {o
   }
   const excuses = [
     ...raw.rust.manual,
+    ...raw.manual,
     ...raw.rust.unsupported.map(path => ({path, reason: 'Unsupported: cfg excludes every CI runner'})),
   ];
   const items = [...raw.items].map(path => ({path, claim: raw.invalid.has(path) ? '' : claims.get(path) ?? ''}));
@@ -133,7 +134,7 @@ export function certify(root: string, base: string, ci = false) {
   const analysis = analyze(root, base, 'HEAD', {name: ci ? process.env.GITHUB_EVENT_NAME! : 'pull_request', ref: ci ? process.env.GITHUB_REF! : ''});
   const cert = certificate(raw, analysis, schedule(analysis.plan, ci));
   if (ci) {
-    const report = [summary(analysis.plan), `### Manual: ${raw.rust.manual.length}; unsupported: ${raw.rust.unsupported.length}`];
+    const report = [summary(analysis.plan), `### Manual: ${raw.rust.manual.length + raw.manual.length}; unsupported: ${raw.rust.unsupported.length}`];
     for (const {path, reason} of cert.excuses) report.push(`- ${reason}: ${path}`.replace(/[\r\n]/g, ' '));
     appendFileSync(process.env.GITHUB_STEP_SUMMARY!, report.join('\n') + '\n');
   }

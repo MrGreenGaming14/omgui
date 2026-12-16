@@ -109,9 +109,7 @@ test('harnesses defers omp2 by default and probes it only when explicitly reques
   assert.deepEqual(await readdir(dataDir), []);
 });
 
-test('harness retry honors executable edits and resets after the runtime is loaded', {
-  skip: process.platform === 'win32',
-}, async t => {
+if (process.platform !== 'win32') test('harness retry honors executable edits and resets after the runtime is loaded', async t => {
   const root = await realpath(await temporaryDataDir(t));
   const bin = join(root, 'bin');
   const data = join(root, 'data');
@@ -186,9 +184,7 @@ test('harness retry honors executable edits and resets after the runtime is load
   assert.equal(frames.find(frame => frame.method === 'turn/start')?.params.input[0].text, orchard.prompt);
 });
 
-test('caption styling rejects a truncated native handle before calling Windows', {
-  skip: process.platform !== 'win32' && 'caption colours are a Windows window API',
-}, () => {
+if (process.platform === 'win32') test('caption styling rejects a truncated native handle before calling Windows', () => {
   assert.throws(() => binding.themeWindowCaption(Buffer.alloc(1), null, null, null, true), /Invalid native window handle/);
 });
 
@@ -230,9 +226,7 @@ test('invalid send and start arguments are rejected before opening the workspace
   assert.deepEqual(await readdir(dataDir), []);
 });
 
-test('failed native starts never publish a provisional recent session', {
-  skip: process.platform === 'win32',
-}, async t => {
+if (process.platform !== 'win32') test('failed native starts never publish a provisional recent session', async t => {
   const root = await realpath(await temporaryDataDir(t));
   const data = join(root, 'data');
   const home = join(root, 'home');
@@ -299,9 +293,7 @@ setInterval(() => {
   });
 });
 
-test('sent PNGs are inspectable in order without a reply, including after restart', {
-  skip: process.platform === 'win32',
-}, async t => {
+if (process.platform !== 'win32') test('sent PNGs are inspectable in order without a reply, including after restart', async t => {
   const root = await realpath(await temporaryDataDir(t));
   const bin = join(root, 'bin');
   const data = join(root, 'data');
@@ -415,9 +407,7 @@ test('sent PNGs are inspectable in order without a reply, including after restar
   assert.deepEqual(JSON.parse(await transcript(data, orchardId)).messages, orchardMessages, 'Keep the historical marker');
 });
 
-test('a harness exit rejects pending messages and requires reconnect before sending', {
-  skip: process.platform === 'win32',
-}, async t => {
+if (process.platform !== 'win32') test('a harness exit rejects pending messages and requires reconnect before sending', async t => {
   const root = await realpath(await temporaryDataDir(t));
   const data = join(root, 'data');
   const home = join(root, 'home');
@@ -531,9 +521,7 @@ test('a harness exit rejects pending messages and requires reconnect before send
     [feedbackTurn, 'Check the map [Image #1]', orchard.prompt]);
 });
 
-test('busy OMP steers with images before completion and drains queued follow-ups in FIFO order', {
-  skip: process.platform === 'win32',
-}, async t => {
+if (process.platform !== 'win32') test('busy OMP steers with images before completion and drains queued follow-ups in FIFO order', async t => {
   const root = await realpath(await temporaryDataDir(t));
   const data = join(root, 'data');
   const home = join(root, 'home');
@@ -984,9 +972,7 @@ test('runtime-built state cannot exceed tile value nesting limits', async t => {
   await assert.rejects(runUserTile(dataDir, instance('nested'), null, event), /nesting exceeds/);
 });
 
-test('general file attachments stage privately, keep PNG attachments separate, project safely, and clean up on rejection or withdrawal', {
-  skip: process.platform === 'win32',
-}, async t => {
+if (process.platform !== 'win32') test('general file attachments stage privately, keep PNG attachments separate, project safely, and clean up on rejection or withdrawal', async t => {
   const root = await realpath(await temporaryDataDir(t));
   const bin = join(root, 'bin');
   const data = join(root, 'data');
