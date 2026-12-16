@@ -125,6 +125,11 @@ test('keeps changed check files and referenced fixtures narrow but includes shar
   assert.deepEqual(ids(catalog, {affected: [driver]}), ['alpha.quota', 'alpha.restart', 'beta.details', ...statics]);
   assert.deepEqual(ids(catalog, {affected: ['tooling/cli/index.ts']}), statics);
   assert.deepEqual(ids(catalog, {affected: [sharedUI]}), ['alpha.quota', 'alpha.restart', 'beta.details', ...statics, 'ui.panel']);
+  const hostImport = fixture(t, {
+    [quota]: script, [details]: script, [`${beta}/host/service.ts`]: '',
+    'desktop/app/host/main.ts': "import '../../features/beta/host/service.ts';",
+  });
+  assert.deepEqual(ids(discover(hostImport), {affected: [`${beta}/host/service.ts`], tiers: ['runtime']}), ['alpha.quota', 'beta.details']);
   const full = ['alpha.binding', 'alpha.quota', 'alpha.restart', 'alpha.unrelated', 'beta.details', ...statics, 'ui.panel'];
   assert.deepEqual(ids(catalog, {affected: ['crates/unowned/src/lib.rs']}), full);
   assert.deepEqual(ids(catalog, {affected: ['desktop/package.json']}), full);

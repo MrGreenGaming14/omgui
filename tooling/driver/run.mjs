@@ -53,21 +53,36 @@ async function verify({root, env, electron}) {
   assert.ok(launches, 'Scenario did not exercise Electron');
 }
 
+async function outcomes(instance) {
+  try {
+    await verify(instance);
+    return paths.map(check => ({check, status: 'passed'}));
+  } catch (error) {
+    console.error(error);
+    const active = check.group && await readFile(join(instance.root, 'current-check'), 'utf8').catch(cause => {
+      if (cause.code !== 'ENOENT') throw cause;
+    });
+    return scenarioResults(paths, active, error.message);
+  }
+}
+
 const instance = await isolate();
+let results;
 try {
-  await verify(instance);
-  for (const [index, check] of paths.entries()) {
-    console.log(JSON.stringify({check, status: 'passed', metrics: measurements(instance.root, files[index])}));
-  }
-} catch (error) {
-  console.error(error);
-  const active = check.group && await readFile(join(instance.root, 'current-check'), 'utf8').catch(cause => {
-    if (cause.code !== 'ENOENT') throw cause;
-  });
-  for (const [index, result] of scenarioResults(paths, active, error.message).entries()) {
-    console.log(JSON.stringify({...result, metrics: measurements(instance.root, files[index])}));
-  }
-  process.exitCode = 1;
+  results = await outcomes(instance);
+  for (const [index, result] of results.entries()) measurements(instance.root, files[index], result);
 } finally {
-  await rm(instance.root, {recursive: true, force: true});
+  try {
+    await rm(instance.root, {recursive: true, force: true});
+  } catch (error) {
+    console.error(error);
+    for (const result of results ?? []) {
+      result.status = 'failed';
+      result.message = [result.message, `Teardown failed: ${error.message}`].filter(Boolean).join('; ');
+    }
+  }
+}
+for (const result of results) {
+  if (result.status === 'failed') process.exitCode = 1;
+  console.log(JSON.stringify(result));
 }

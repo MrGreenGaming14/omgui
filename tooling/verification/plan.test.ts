@@ -203,6 +203,9 @@ test('desktop planning separates a native file edit, native dependencies, runtim
   const addon = commit({'crates/native_dep/src/lib.rs': 'pub const EDIT: bool = true;'});
   assert.deepEqual(plan(root, ui, addon, pr).desktop.map(row => [row.platform, row.native, row.runtime_files]),
     platforms.map(({platform}) => [platform, 'full', platform === 'linux' ? [canary] : []]));
+  const importer = commit({[otherNative]: `import './${linuxNative.split('/').pop()}';`});
+  const importedTest = commit({[linuxNative]: "import './helper.mjs'; export const platforms = ['linux']; export const caseId = 3;"});
+  assert.deepEqual(plan(root, importer, importedTest, pr).desktop.map(row => row.native), platforms.map(() => 'full'));
 });
 
 test('full runs schedule every desktop check for its declared platform and the Rust workspace on every runner', t => {

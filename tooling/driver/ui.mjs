@@ -59,6 +59,11 @@ async function inPage(action, args, input) {
   };
   const userTileFor = tile => (document.querySelector(`[data-detached-tile="${tile}"]`) ??
     document.querySelector(`[data-active-tile="${tile}"]`))?.querySelector('.tile-mount');
+  const scopedButton = (label, region) => {
+    const scope = region === null ? document : (typeof region === 'string' ? page[region] :
+      region.userTile ? userTileFor(region.userTile) : paneFor(region.pane)) ?? null;
+    return button(label, scope);
+  };
   let stable, hitPoint;
   const point = (target, coordinates) => {
     if (!ready(target)) return null;
@@ -70,26 +75,25 @@ async function inPage(action, args, input) {
     const location = measure(target.getBoundingClientRect());
     if (!location) return null;
     const x = Math.round(location.x), y = Math.round(location.y);
-    const hit = document.elementFromPoint(x, y);
-    if (!target.contains(hit)) return null;
+    if (!target.contains(document.elementFromPoint(x, y))) return null;
     stable = () => {
       if (!ready(target)) return false;
       const next = measure(target.getBoundingClientRect());
-      return next && Math.round(next.x) === x && Math.round(next.y) === y && document.elementFromPoint(x, y) === hit;
+      return next && Math.round(next.x) === x && Math.round(next.y) === y && target.contains(document.elementFromPoint(x, y));
     };
     return hitPoint = {x, y};
   };
   if (input && !document.hasFocus()) return null;
   const page = {attachmentDialog, author, button, commandPalette, composer, dialog, field, harness, hasMessage, headingIs, main, menu, name, nav,
     notes, notesCloseDialog, paneFor, paneIds, paneRect, point, projectDialog, ready, resetDialog, sessionPicker, settings, settingsField, tabFor, tileCatalog,
-    transcript, userTileFor, visible};
+    scopedButton, transcript, userTileFor, visible};
   let result = await action(page, ...args);
   if (input === 'pointer') {
     if (result?.nodeType === Node.ELEMENT_NODE) result = point(result);
     if (!result || result !== hitPoint) return null;
   } else if (input) {
     const target = result;
-    const available = input === 'tab' ? visible : ready;
+    const available = input === 'press' ? visible : ready;
     if (target?.nodeType !== Node.ELEMENT_NODE || !available(target)) return null;
     if (input === 'type' && !(target.isContentEditable || target.matches('input, textarea') && !target.readOnly)) return null;
     if (input === 'focus' && document.activeElement !== target) target.focus({preventScroll: true});
@@ -158,11 +162,27 @@ function buttonEvent(contents, type, point) {
   contents.sendInputEvent({type, button: 'left', clickCount: 1, ...point});
 }
 
-export async function click(contents, description, locate, options = {}) {
-  const point = await pointerTarget(contents, description, locate, options);
+function clickPoint(contents, description, point, options) {
+  options.onDispatch?.();
   buttonEvent(contents, 'mouseDown', point);
   buttonEvent(contents, 'mouseUp', point);
   return afterInput(contents, `clicking ${description}`, options);
+}
+
+export async function click(contents, description, locate, options = {}) {
+  const point = await pointerTarget(contents, description, locate, options);
+  return clickPoint(contents, description, point, options);
+}
+
+export async function clickRemote(contents, description, call, objectId) {
+  const {result, exceptionDetails} = await call('Runtime.callFunctionOn', {
+    objectId, functionDeclaration: `function () { return (${inPage})(() => this, [], 'pointer'); }`,
+    awaitPromise: true, returnByValue: true,
+  });
+  if (exceptionDetails) throw new Error(result.description ?? exceptionDetails.text);
+  if (!result.value) return false;
+  await clickPoint(contents, description, result.value, {});
+  return true;
 }
 
 export async function hover(contents, description, locate, options = {}) {
@@ -192,14 +212,16 @@ export async function wheel(contents, description, locate, {deltaX = 0, deltaY},
     const point = await pointerTarget(contents, description, locate, options);
     await connection.sendCommand('Input.dispatchMouseEvent', {type: 'mouseWheel', ...point, deltaX, deltaY});
   } finally {
-    if (attach && connection.isAttached()) connection.detach();
+    if (attach && !contents.isDestroyed() && connection.isAttached()) connection.detach();
   }
   return afterInput(contents, `scrolling ${description}`, options);
 }
 
 export async function press(contents, keyCode, {in: locate, description = 'the intended element', args = [],
   modifiers = [], char = keyCode === 'Enter' ? '\r' : undefined, ...options}) {
-  await waitPage(contents, `keyboard focus on ${description} before pressing ${keyCode}`, locate, args, keyCode === 'Tab' ? 'tab' : 'press');
+  const input = keyCode === 'Enter' || keyCode === 'Space' ? 'activate' : 'press';
+  await waitPage(contents, `keyboard focus on ${description} before pressing ${keyCode}`, locate, args, input);
+  options.onDispatch?.();
   contents.sendInputEvent({type: 'keyDown', keyCode, modifiers});
   if (char !== undefined) contents.sendInputEvent({type: 'char', keyCode: char, modifiers});
   contents.sendInputEvent({type: 'keyUp', keyCode, modifiers});
@@ -229,13 +251,10 @@ export async function focusWindow(window, options = {}) {
 const selectorTarget = (_, selector) => document.querySelector(selector);
 const composerTarget = ({composer}) => composer;
 const activeTarget = () => document.activeElement;
-const buttonTarget = (page, label, region) => {
-  const scope = region === null ? document : (typeof region === 'string' ? page[region] :
-    region.userTile ? page.userTileFor(region.userTile) : page.paneFor(region.pane)) ?? null;
-  return page.button(label, scope);
-};
+const buttonTarget = (page, label, scope) => page.scopedButton(label, scope);
+const buttonReady = (page, label, scope) => page.ready(page.scopedButton(label, scope));
 const buttonFocused = (page, label, scope) => {
-  const target = page.button(label, scope === null ? document : page[scope] ?? null);
+  const target = page.scopedButton(label, scope);
   return page.ready(target) && document.hasFocus() && document.activeElement === target;
 };
 
@@ -257,8 +276,7 @@ export function clickTab(contents, tile, options = {}) {
 
 export async function focusButtonByKeyboard(contents, title, scope, options = {}) {
   const args = [title, scope ?? null];
-  await expectPage(contents, `the ${title} control`, (page, label, scope) =>
-    page.ready(page.button(label, scope === null ? document : page[scope] ?? null)), ...args);
+  await expectPage(contents, `the ${title} control`, buttonReady, ...args);
   const tabStops = await evaluate(contents, ({visible}) => [...document.querySelectorAll(
     'button, a[href], input, select, textarea, [tabindex]')].filter(visible).length + 2);
   for (let steps = 0; steps <= tabStops; steps++) {
@@ -276,7 +294,7 @@ export async function chooseByKeyboard(contents, title, scope = 'menu', options 
 export async function chooseFromPicker(contents, scope, query, label, options = {}) {
   const search = (page, scope) => page[scope]?.querySelector('input');
   await type(contents, `the ${scope} search field`, search, query, {
-    args: [scope], until: (page, label, scope) => page.ready(page.button(label, page[scope] ?? null)), untilArgs: [label, scope],
+    args: [scope], until: buttonReady, untilArgs: [label, scope],
   });
   await press(contents, 'Down', {in: search, args: [scope], until: buttonFocused, untilArgs: [label, scope]});
   return press(contents, 'Enter', {...options, in: buttonTarget, description: label, args: [label, scope]});

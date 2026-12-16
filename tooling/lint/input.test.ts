@@ -44,6 +44,75 @@ test('input lint follows shared helpers and checks fixtures without banning stri
   ]);
 });
 
+test('editing checks follow WebContents receivers through bindings, casts and indirect calls', () => {
+  const path = 'desktop/features/chat/verify/chat.ts';
+  const text = [
+    'const {webContents: view} = window;',
+    'const {paste: run, ["copy"]: clone} = view;',
+    '(view.cut as any).call(view);',
+    'const select = (view as any).selectAll;',
+    'window.webContents["replace"].call(view, text);',
+    'const target = view;',
+    'target.pasteAndMatchStyle();',
+    'target.delete();',
+    'target.undo();',
+    'target.redo();',
+    'function edit(page: Electron.WebContents) { page.replaceMisspelling(word); }',
+    'function other(target: Map<string, string>) { target.delete(key); }',
+    'location.replace(url); buffer.copy(dest); data.delete(key); history.undo();',
+    'const {copy, paste, replace} = options; copy(); paste(); replace(text);',
+  ].join('\n');
+  const {problems} = scan([path], () => text, {comments: false, input: true, root: '.'});
+  assert.deepEqual(problems.map(([, line, message]) => [line, message.split(' ')[1]]), [
+    [2, 'copy'], [2, 'paste'], [3, 'cut'], [4, 'selectAll'], [5, 'replace'], [7, 'pasteAndMatchStyle'],
+    [8, 'delete'], [9, 'undo'], [10, 'redo'], [11, 'replaceMisspelling'],
+  ]);
+});
+
+test('CDP command aliases reject input and dynamic commands but allow literal inspection', () => {
+  const path = 'desktop/features/chat/verify/chat.ts';
+  const text = [
+    'const {sendCommand: send} = contents.debugger;',
+    'send("Input.dispatchMouseEvent", params);',
+    '(cdp.sendCommand as any).call(cdp, "Input.insertText", params);',
+    'cdp.sendCommand(command, params);',
+    'const invoke = cdp["sendCommand"].bind(cdp);',
+    'invoke(`Input.${action}`);',
+    'send.apply(cdp, ["Input.dispatchKeyEvent", params]);',
+    'send("DOM.getDocument"); invoke("DOM.getBoxModel");',
+    'cdp.sendCommand.call(cdp, "Runtime.evaluate" as const, params);',
+  ].join('\n');
+  const {problems} = scan([path], () => text, {comments: false, input: true, root: '.'});
+  assert.deepEqual(problems.map(([, line, message]) => [line, message.split(' ')[1]]), [
+    [2, 'Input.dispatchMouseEvent'], [3, 'Input.insertText'], [4, 'sendCommand'], [6, 'sendCommand'],
+    [7, 'Input.dispatchKeyEvent'],
+  ]);
+});
+
+test('scenario traversal resolves relative URLs and createRequire helpers outside verification roots', () => {
+  const files: Record<string, string> = {
+    'desktop/features/chat/verify/chat.mjs': 'import "../../../shared/start.mjs";',
+    'desktop/shared/start.mjs': [
+      'import {createRequire as loader} from "node:module";',
+      'const load = loader(import.meta.url);',
+      'load("./required.cjs");',
+      'createRequire(import.meta.url)("./direct.cjs");',
+      'new URL("helper.mjs?query", import.meta.url);',
+      'new URL("https://example.org/remote.mjs", import.meta.url);',
+      'import "package.mjs";',
+    ].join('\n'),
+    'desktop/shared/direct.cjs': 'contents.paste();',
+    'desktop/shared/helper.mjs': 'contents.undo();',
+    'desktop/shared/required.cjs': 'contents.redo();',
+    'desktop/shared/package.mjs': 'contents.copy();',
+    'desktop/shared/remote.mjs': 'contents.cut();',
+  };
+  const {problems} = scan(Object.keys(files), path => files[path], {comments: false, input: true, root: '.'});
+  assert.deepEqual(problems.map(([path]) => path), [
+    'desktop/shared/direct.cjs', 'desktop/shared/helper.mjs', 'desktop/shared/required.cjs',
+  ]);
+});
+
 test('input lint ignores data, synchronized calls, and code outside verification', () => {
   const files: Record<string, string> = {
     'desktop/features/chat/verify/chat.mjs': [
