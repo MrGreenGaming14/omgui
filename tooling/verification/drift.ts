@@ -8,6 +8,7 @@ import {cargoWorkspace} from './discovery-cargo.ts';
 import {git, snapshot, tree} from './discovery-git.ts';
 import type {TreeEntry} from './discovery-git.ts';
 import {consumersOf} from './graph.ts';
+import {platforms} from './platforms.ts';
 
 const policy = '.github/ci/verification-removals.json';
 
@@ -48,7 +49,7 @@ function inventory(root: string, catalog: Catalog, files: Iterable<string>, carg
   }
   for (const check of catalog.checks) {
     const key: CheckKey = ['desktop', check.id, check.tier];
-    for (const platform of check.platforms ?? ['linux', 'win32']) add(key, platform, check.file);
+    for (const platform of check.platforms ?? platforms.map(runner => runner.node)) add(key, platform, check.file);
     if (check.tier !== 'static') index(desktopChecks, check.file, key);
   }
   for (const [from, readers] of catalog.graph.reverse) {

@@ -8,6 +8,7 @@ import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import ci_reuse
+from evidence import record
 
 ROOT = Path(__file__).resolve().parents[2]
 ARCHIVE = 'backend.tar.zst'
@@ -125,6 +126,32 @@ def run_omp_smoke(bundle, run, env):
                    env={**env, 'OMGUI_TEST_OMP': str(exe)}, check=True)
 
 
+def passed_binaries(events, stage):
+    for line in events:
+        event = json.loads(line)
+        if event['type'] != 'suite' or event['event'] != 'ok' or not event['passed'] or event['filtered_out']:
+            continue
+        info = event['nextest']
+        if (info['kind'] == 'test') == (stage == 'integration'):
+            yield f"cargo:{info['crate']}:{stage}s:{info['test_binary']}"
+
+
+def empty_units(cargo, binaries, passed, env):
+    packages = {p['id']: p['name'] for p in cargo['packages']}
+    for binary in binaries['rust-binaries'].values():
+        if binary['kind'] == 'test':
+            continue
+        name = f"cargo:{packages[binary['package-id']]}:units:{binary['binary-name']}"
+        if name in passed:
+            continue
+        exe = binary['binary-path']
+        listing = subprocess.check_output([exe, '--list', '--format', 'terse'], env=env)
+        if not listing.strip():
+            output = subprocess.check_output([exe], env=env)
+            if b'test result: ok. 0 passed; 0 failed; 0 ignored;' in output:
+                yield name
+
+
 def run_archive(bundle, stage, plan):
     with ZipFile(bundle / NEXTEST_ZIP) as tool:
         exe = Path(tool.extract(NEXTEST_BIN, bundle))
@@ -137,7 +164,9 @@ def run_archive(bundle, stage, plan):
     metadata = target / 'nextest'
     cargo = metadata / 'cargo-metadata.json'
     binaries = metadata / 'binaries-metadata.json'
-    check_archive_metadata(ROOT, json.loads(cargo.read_bytes()), json.loads(binaries.read_bytes()))
+    workspace = json.loads(cargo.read_bytes())
+    builds = json.loads(binaries.read_bytes())
+    check_archive_metadata(ROOT, workspace, builds)
     env = os.environ.copy()
     for name, path in runtime_paths(plan).items():
         require_executable(path)
@@ -149,9 +178,14 @@ def run_archive(bundle, stage, plan):
     run = (*nextest, 'run', '--cargo-metadata', cargo, '--binaries-metadata', binaries,
            '--workspace-remap', ROOT, '--target-dir-remap', target, '--no-fail-fast')
     unit = stage == 'unit'
-    result = subprocess.run((*run, '-E', 'not kind(test)' if unit else 'kind(test)',
-                             '--no-tests', 'fail' if unit and plan['packages'] == 'all' else 'warn'), env=env)
-    if unit and plan['omp']:
-        run_omp_smoke(bundle, run, env)
+    command = (*run, '-E', 'not kind(test)' if unit else 'kind(test)', '--message-format', 'libtest-json-plus',
+               '--no-tests', 'fail' if unit and plan['packages'] == 'all' else 'warn')
+    with subprocess.Popen(command, stdout=subprocess.PIPE, env={**env, 'NEXTEST_EXPERIMENTAL_LIBTEST_JSON': '1'}) as result:
+        passed = set(passed_binaries(result.stdout, stage))
     if result.returncode:
         raise SystemExit(result.returncode)
+    if unit and plan['omp']:
+        run_omp_smoke(bundle, run, env)
+    if unit:
+        passed.update(empty_units(workspace, builds, passed, env))
+    record(passed)

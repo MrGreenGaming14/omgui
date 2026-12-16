@@ -1,3 +1,4 @@
+import {globSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {run} from 'node:test';
 import type {TestEvent} from 'node:test/reporters';
@@ -15,6 +16,10 @@ interface FileResult {
 
 const [tier, verbosity, ...paths] = process.argv.slice(2);
 if (tier === 'unit') delete process.env.TSX_TSCONFIG_PATH;
+if (tier === 'tooling') {
+  process.env.TSX_TSCONFIG_PATH = resolve('../tooling/tsconfig.json');
+  for (const path of globSync('tooling/**/*.test.ts', {cwd: '..'})) paths.push(path.replaceAll('\\', '/'));
+}
 const files = new Map<string, FileResult>();
 for (const file of paths) files.set(resolve('..', file), {file, skippedSuite: false, output: ''});
 
@@ -25,7 +30,7 @@ function log(file: FileResult, text: string) {
 const stream = run({
   concurrency: true,
   files: [...files.keys()],
-  execArgv: tier === 'unit' ? ['--import', 'tsx'] : [],
+  execArgv: tier === 'native' ? [] : ['--import', 'tsx'],
 });
 for await (const event of stream as AsyncIterable<TestEvent>) {
   if (!event.data || !('file' in event.data) || !event.data.file) continue;

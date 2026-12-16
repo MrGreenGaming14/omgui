@@ -1,19 +1,20 @@
 import {createHash} from 'node:crypto';
-import {appendFileSync, mkdtempSync, readFileSync, rmSync, statSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync, statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {discover, isNativeTestFile, select} from './catalog.ts';
+import type {Catalog} from './catalog.ts';
 import {cargoWorkspace} from './discovery-cargo.ts';
 import type {Workspace} from './discovery-cargo.ts';
 import {git, snapshot, tree} from './discovery-git.ts';
 import {consumersOf, inputMatcher, inputsOf, product} from './graph.ts';
+import {linux, platforms} from './platforms.ts';
 
 interface RustJob {packages: string[] | 'all'; netd: boolean; stub: boolean; omp: boolean}
 
 interface DesktopJob {
   os: string;
-  platform: 'linux' | 'windows';
+  platform: string;
   typecheck: boolean;
   units: boolean;
   unit_files: string[];
@@ -36,10 +37,16 @@ export interface Plan {
   jobs: Record<string, {key: string}>;
 }
 
+export interface Analysis {
+  plan: Plan;
+  paths: string[];
+  catalog: Catalog;
+  base: string;
+  rustRoots: [string, string][];
+}
+
 type Event = {name: string; ref: string};
 
-const linux = 'ubuntu-24.04';
-const windows = 'windows-latest';
 const addonDir = 'desktop/addon';
 const desktopManifest = /^desktop\/package[^/]*\.json$/;
 const rootInput = /^(?:Cargo\.(?:toml|lock)$|rust-toolchain[^/]*$|go\.(?:work[^/]*|mod|sum)$|package[^/]*\.json$|omgui-dev$|\.gitattributes$|\.(?:cargo|config)\/)/;
@@ -92,7 +99,8 @@ function requirements(cargo: Workspace, names: string[] | 'all'): RustJob {
 
 function selectRust(cargo: Workspace, paths: string[], full: boolean, reasons: string[]) {
   const rust: Record<string, RustJob> = {};
-  if (!cargo.packages.size) return rust;
+  const rustRoots: [string, string][] = [];
+  if (!cargo.packages.size) return {rust, rustRoots};
   const buildChange = paths.find(path => cargoManifest.test(path) || rustBuildInput.test(path) || (rustInput(path) && !cargo.owner(path)));
   const all = full || buildChange !== undefined;
   if (!full && buildChange) reasons.push(`Full Rust workspace: ${buildChange}`);
@@ -101,19 +109,22 @@ function selectRust(cargo: Workspace, paths: string[], full: boolean, reasons: s
     for (const path of paths) {
       if (isNativeTestFile(path) || path === `${addonDir}/build.mjs`) continue;
       const name = cargo.owner(path);
-      if (name) affected.add(name);
+      if (name) rustRoots.push([path, name]);
     }
     for (const pkg of cargo.packages.values()) {
       const inputs = inputMatcher(pkg.inputs);
-      if (paths.some(path => inputs(path) || (pkg.netd && goInput.test(path)) ||
-        pkg.dependencies.some(dep => !cargo.directories.has(dep.directory) && path.startsWith(`${dep.directory}/`)))) {
-        affected.add(pkg.name);
+      for (const path of paths) {
+        if (inputs(path) || (pkg.netd && goInput.test(path)) ||
+          pkg.dependencies.some(dep => !cargo.directories.has(dep.directory) && path.startsWith(`${dep.directory}/`))) {
+          rustRoots.push([path, pkg.name]);
+        }
       }
     }
+    for (const [, name] of rustRoots) affected.add(name);
     for (const name of affected) for (const consumer of cargo.reverse.get(name) ?? []) affected.add(consumer);
   }
   if (all || affected.size) rust[linux] = requirements(cargo, all ? 'all' : [...affected].sort());
-  return rust;
+  return {rust, rustRoots};
 }
 
 function windowsChanged(root: string, snapshotRoot: string, base: string, paths: string[]) {
@@ -136,6 +147,10 @@ function windowsChanged(root: string, snapshotRoot: string, base: string, paths:
 }
 
 export function plan(root: string, base: string, head: string, event: Event): Plan {
+  return analyze(root, base, head, event).plan;
+}
+
+export function analyze(root: string, base: string, head: string, event: Event): Analysis {
   root = resolve(root);
   const commit = revision(root, head);
   const files = tree(root, commit);
@@ -163,8 +178,12 @@ export function plan(root: string, base: string, head: string, event: Event): Pl
     snapshot(root, files, temp);
     const catalog = discover(temp);
     const cargo = cargoWorkspace(temp, files.keys(), temp, paths);
-    const rust = selectRust(cargo, paths, full, reasons);
-    if (rust[linux] && (full || windowsChanged(root, temp, from, paths))) rust[windows] = rust[linux];
+    const {rust, rustRoots} = selectRust(cargo, paths, full, reasons);
+    if (rust[linux]) {
+      for (const {platform, os} of platforms) {
+        if (platform !== 'windows' || full || windowsChanged(root, temp, from, paths)) rust[os] = rust[linux];
+      }
+    }
     const desktopFull = full || paths.some(path => desktopManifest.test(path));
     const addon = cargo.directories.get(addonDir);
     const addonInputs = buildInputs(cargo, cargo.closure(addon ? [addon] : [], false), false);
@@ -192,7 +211,7 @@ export function plan(root: string, base: string, head: string, event: Event): Pl
     const desktop: DesktopJob[] = [];
     const lint = full || paths.length > 0;
     const theme = full || paths.some(path => themeInput.test(path));
-    const go = full || paths.some(path => goInput.test(path)) ? [linux, windows] : [];
+    const go = full || paths.some(path => goInput.test(path)) ? platforms.map(({os}) => os) : [];
     const jobs: Plan['jobs'] = {};
 
     function key(job: string, entry: unknown, includes: (path: string) => boolean) {
@@ -218,10 +237,10 @@ export function plan(root: string, base: string, head: string, event: Event): Pl
     const editedNative = paths.length === 1 && isNativeTestFile(paths[0]) && files.has(paths[0]) ? paths[0] : undefined;
     const fullNative = desktopFull || addonChanged || (!editedNative && ([...reached].some(isNativeTestFile)));
     const products = paths.filter(product);
-    if (!desktopFull && products.length) {
-      for (const check of select(catalog, {tiers: ['runtime', 'lifecycle'], affected: products})) reached.add(check.file);
-    }
-    for (const [platform, os, platformId] of [['linux', linux, 'linux'], ['windows', windows, 'win32']] as const) {
+    const productRuntime = !desktopFull && products.length ?
+      select(catalog, {tiers: ['runtime', 'lifecycle'], affected: products}).map(check => check.file) : [];
+    for (const file of productRuntime) reached.add(file);
+    for (const {platform, os, node: platformId} of platforms) {
       const nativeChecks = select(catalog, {tiers: ['native'], platform: platformId});
       const native = fullNative ? 'full' : editedNative && nativeChecks.some(check => check.file === editedNative)
         ? editedNative.slice('desktop/'.length) : 'none';
@@ -252,13 +271,14 @@ export function plan(root: string, base: string, head: string, event: Event): Pl
         ((row.units || row.typecheck) && desktopConfig.test(path)));
     }
     if (!reasons.length) reasons.push(paths.length ? `${paths.length} changed paths` : 'No changed paths');
-    return {full, reasons, lint, theme, go, rust, desktop, jobs};
+    const plan: Plan = {full, reasons, lint, theme, go, rust, desktop, jobs};
+    return {plan, paths, catalog, base: from, rustRoots};
   } finally {
     rmSync(temp, {recursive: true, force: true});
   }
 }
 
-function summary(result: Plan) {
+export function summary(result: Plan) {
   return [
     '### Verification plan', '', ...result.reasons.map(reason => `- ${reason.replace(/[\r\n]/g, ' ')}`), '',
     '| Job | Checks |', '| --- | --- |',
@@ -273,14 +293,3 @@ function summary(result: Plan) {
   ].join('\n');
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [base, head] = process.argv.slice(2);
-  if (base === undefined || !head) throw new Error('Usage: plan.ts <base> <head>');
-  const result = plan(fileURLToPath(new URL('../../', import.meta.url)), base, head, {
-    name: process.env.GITHUB_EVENT_NAME ?? 'pull_request', ref: process.env.GITHUB_REF ?? '',
-  });
-  const markdown = summary(result);
-  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n`);
-  else process.stderr.write(`${markdown}\n`);
-  process.stdout.write(`${JSON.stringify(result)}\n`);
-}

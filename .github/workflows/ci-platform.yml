@@ -55,8 +55,16 @@ jobs:
           go-version-file: netd/go.mod
           cache-dependency-path: netd/go.sum
       - name: Test omgui-netd with the race detector
-        working-directory: netd
-        run: go test -race -count=1 -tags omgui_netd_test ./...
+        env:
+          CI_INPUT_KEY: ${{ fromJSON(inputs.go_key)[matrix.os] }}
+          PYTHONUTF8: '1'
+        run: python .github/ci/ci_go.py test
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: coverage-go-${{ matrix.os }}
+          path: ${{ runner.temp }}/passed.jsonl
+          if-no-files-found: error
+          overwrite: true
       - name: Enforce SSH agent-only authentication (lint action v9)
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a
         with:

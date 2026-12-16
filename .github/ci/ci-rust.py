@@ -10,6 +10,7 @@ import re
 import subprocess
 
 import ci_backend as backend
+from evidence import record
 
 DESKTOP_DEPS = re.compile(r"^(?:(?:iced|wgpu)(?:[-_]\S*)?|winit) v")
 
@@ -114,8 +115,21 @@ def main():
             selected = set(packages)
             packages = [pkg["name"] for pkg in workspace()["packages"] if pkg["name"] in selected
                         and any(target["doctest"] for target in pkg["targets"])]
+        passed = []
         if packages:
-            subprocess.run(("cargo", "test", "--locked", "--profile", "ci", "--doc", *package_args(packages)), check=True)
+            command = ("cargo", "test", "--color", "never", "--locked", "--profile", "ci", "--doc", *package_args(packages))
+            with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8") as proc:
+                target = None
+                for line in proc.stdout:
+                    print(line, end="")
+                    if match := re.fullmatch(r"Doc-tests (\S+)", line.strip()):
+                        target = match[1]
+                    elif target and line.startswith("test result: ok."):
+                        passed.append("doctest:" + target)
+                        target = None
+            if proc.returncode:
+                raise SystemExit(proc.returncode)
+        record(passed)
     elif args.archive_to:
         backend.archive(args.archive_to, ["--locked", "--cargo-profile", "ci", *package_args(packages)], plan)
     else:

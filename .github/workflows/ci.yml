@@ -8,12 +8,16 @@ on:
 permissions:
   contents: read
 
+env:
+  CI_RUNNERS: '{"linux":"ubuntu-24.04","windows":"windows-latest"}'
+
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || (github.ref == 'refs/heads/main' && github.sha) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   setup:
+    name: Plan CI
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -77,20 +81,41 @@ jobs:
           ./omgui-dev audit --base "$BASE" | tee "$RUNNER_TEMP/audit.json"
           echo "observe=$(jq -c .changedChecks "$RUNNER_TEMP/audit.json")" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/rust
-      - name: Plan CI and reuse successful jobs with matching inputs
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: netd/go.mod
+          cache-dependency-path: netd/go.sum
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: lean
+        with:
+          path: ${{ runner.temp }}/lean.tar.zst
+          key: lean-linux-4.21.0-455c6df09d5b
+      - name: Verify coverage of the scheduled jobs and reused receipts
         id: plan
-        working-directory: desktop
         shell: bash
         env:
           BASE: ${{ steps.diff.outputs.base }}
-          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          npx --no-install tsx --tsconfig ../tooling/tsconfig.json ../tooling/verification/plan.ts "$BASE" "$HEAD" > "$RUNNER_TEMP/ci-plan.json"
-          python3 ../.github/ci/ci_reuse.py "$RUNNER_TEMP/ci-plan.json" >> "$GITHUB_OUTPUT"
+          source .github/ci/lean.sh
+          ./omgui-dev certify --ci --base "$BASE" > "$RUNNER_TEMP/coverage.json"
+          lean --run .github/ci/Coverage.lean --plan "$RUNNER_TEMP/coverage.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: coverage-plan
+          path: ${{ runner.temp }}/coverage.json
+          if-no-files-found: error
+          overwrite: true
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.lean.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/lean.tar.zst
+          key: ${{ steps.lean.outputs.cache-primary-key }}
 
   lint:
     needs: setup
+    env:
+      CI_INPUT_KEY: ${{ needs.setup.outputs.lint_key }}
     if: needs.setup.outputs.lint == 'true'
     permissions:
       contents: read
@@ -108,16 +133,31 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
         working-directory: desktop
-      - name: Check CI archive and reuse contracts
-        run: python3 -m unittest discover -s .github/ci
-      - name: Enforce workflow security policy
-        run: node --test desktop/build/check-workflows.test.mjs
-      - run: npm run test:tooling
+      - name: Check CI archive, evidence and reuse contracts
+        run: python3 .github/ci/evidence.py unittest
+      - name: Check release attempt isolation
+        run: python3 .github/ci/evidence.py command .github/ci/test-release-attempt.sh bash .github/ci/test-release-attempt.sh
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/lean.tar.zst
+          key: lean-linux-4.21.0-455c6df09d5b
+      - name: Check tooling
+        shell: bash
         working-directory: desktop
+        run: |
+          source ../.github/ci/lean.sh
+          npx --no-install tsc -p ../tooling
+          node --experimental-strip-types ../tooling/verification/result-tests.ts tooling quiet | python3 ../.github/ci/evidence.py tooling
       - run: npm run --silent omgui-dev -- verify --all --plan
         working-directory: desktop
-      - run: npm run lint
+      - run: python3 ../.github/ci/evidence.py command lint npm run lint
         working-directory: desktop
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: coverage-lint
+          path: ${{ runner.temp }}/passed.jsonl
+          if-no-files-found: error
+          overwrite: true
 
   theme:
     needs: setup
@@ -138,8 +178,16 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
         working-directory: desktop
-      - run: npm run theme:check
+      - run: python3 ../.github/ci/evidence.py command theme npm run theme:check
+        env:
+          CI_INPUT_KEY: ${{ needs.setup.outputs.theme_key }}
         working-directory: desktop
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: coverage-theme
+          path: ${{ runner.temp }}/passed.jsonl
+          if-no-files-found: error
+          overwrite: true
 
   backend:
     needs: setup
@@ -172,6 +220,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       NATIVE_TESTS: ${{ matrix.native }}
+      CI_INPUT_KEY: ${{ matrix.key }}
+      PYTHONUTF8: '1'
       OMGUI_OBSERVE_FILES: ${{ matrix.platform == 'linux' && needs.setup.outputs.observe || '[]' }}
       OMGUI_NO_SYSTEM_NOTIFICATIONS: '1'
       ADDON_PROFILE: ci
@@ -212,7 +262,7 @@ jobs:
           path: ${{ runner.temp }}/omgui-timings.json
       - run: npm run postinstall
         if: matrix.smoke
-      - run: npm run typecheck
+      - run: python ../.github/ci/evidence.py command typecheck npm run typecheck
         if: matrix.typecheck
       - name: Run desktop units
         if: matrix.units
@@ -225,7 +275,7 @@ jobs:
             npm run --silent omgui-dev -- verify --files "${tests[@]}" --tier unit
           else
             npm run --silent omgui-dev -- verify --all --tier unit
-          fi
+          fi | python ../.github/ci/evidence.py verify
       - name: Fingerprint the CI native addon
         if: matrix.addon
         id: addon-key
@@ -269,8 +319,8 @@ jobs:
           else
             read -ra tests <<< "$NATIVE_TESTS"
             npm run --silent omgui-dev -- verify --files "${tests[@]}"
-          fi
-      - run: npm run build
+          fi | python ../.github/ci/evidence.py verify
+      - run: python ../.github/ci/evidence.py command bundle npm run build
         if: matrix.bundle
       - name: Run affected desktop scenarios
         if: matrix.smoke
@@ -278,7 +328,13 @@ jobs:
         env:
           OMGUI_SMOKE_NO_SANDBOX: '1'
           RUNTIME_FILES: ${{ join(matrix.runtime_files, ' ') }}
-        run: npx --no-install tsx --tsconfig ../tooling/tsconfig.json ../tooling/verification/shards.ts
+        run: npx --no-install tsx --tsconfig ../tooling/tsconfig.json ../tooling/verification/shards.ts | python ../.github/ci/evidence.py verify
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: coverage-desktop-${{ matrix.platform }}
+          path: ${{ runner.temp }}/passed.jsonl
+          if-no-files-found: error
+          overwrite: true
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.timings.outcome == 'success' && steps.timings.outputs.cache-hit != 'true'
         with:
@@ -304,4 +360,49 @@ jobs:
         working-directory: .
         shell: bash
         run: bash .github/ci/sccache-stats.sh
+
+  coverage:
+    needs: [setup, lint, theme, backend, desktop]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: coverage-*
+          path: ${{ runner.temp }}/coverage
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/lean.tar.zst
+          key: lean-linux-4.21.0-455c6df09d5b
+      - name: Prove execution coverage and reject incomplete certificates
+        shell: bash
+        run: |
+          source .github/ci/lean.sh
+          python3 .github/ci/evidence.py finish "$RUNNER_TEMP/coverage" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: verified-jobs
+          path: ${{ runner.temp }}/coverage/verified.json
+          if-no-files-found: error
+          overwrite: true
+      - name: Require all scheduled jobs to succeed
+        if: always()
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+          PLAN: ${{ needs.setup.result }}
+        run: |
+          test "$PLAN" = success
+          jq -e 'all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS"
+
+  required:
+    name: setup
+    needs: coverage
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.coverage.result }}" = success
 

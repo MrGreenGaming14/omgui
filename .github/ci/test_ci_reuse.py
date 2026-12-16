@@ -49,7 +49,10 @@ class JobReuse(unittest.TestCase):
             f'backend / Go ({WINDOWS})': ['Inputs go-linux'],
         }
         older = {linux + 'Compile': ['Inputs rust-windows'], linux + 'Integration tests': []}
-        outputs, _ = reuse.schedule(plan, [(7, receipt), (6, older)])
+        verified = {f'rust:{LINUX}:units': 'rust-linux', f'rust:{WINDOWS}:units': 'rust-windows',
+                    f'rust:{WINDOWS}:integrations': 'rust-windows', 'desktop:windows': 'desktop-windows',
+                    f'go:{LINUX}': 'go-linux'}
+        outputs, _ = reuse.schedule(plan, [(7, receipt, verified), (6, older, {})])
         self.assertEqual(outputs['rust_os'], [LINUX])
         self.assertEqual(outputs['rust_done'], [f'units:{LINUX}'])
         self.assertEqual(outputs['rust_sources'], {LINUX: [7]})
@@ -57,7 +60,7 @@ class JobReuse(unittest.TestCase):
         self.assertEqual(outputs['desktop'], [linux_desktop | {'key': 'desktop-linux'}])
         self.assertTrue(outputs['lint'])
         self.assertFalse(outputs['theme'])
-        cold, _ = reuse.schedule(plan, [])
+        cold, _ = reuse.schedule(plan, [(7, receipt, {})])
         self.assertEqual(cold['rust_os'], [LINUX, WINDOWS])
         self.assertEqual(cold['rust_plan'], {LINUX: linux_rust, WINDOWS: windows_rust})
         self.assertEqual(cold['rust_done'], [])

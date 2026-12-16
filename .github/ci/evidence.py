@@ -1,0 +1,113 @@
+import inspect
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import unittest
+
+
+def record(passed):
+    data = dict(key=os.environ['CI_INPUT_KEY'], platform=os.environ['RUNNER_OS'].lower(), passed=sorted(passed))
+    with (Path(os.environ['RUNNER_TEMP']) / 'passed.jsonl').open('a', encoding='utf8') as output:
+        print(json.dumps(data), file=output)
+
+
+class Results(unittest.TextTestResult):
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        path = Path(inspect.getfile(type(test))).resolve().relative_to(Path.cwd()).as_posix()
+        self.passed.add(path)
+
+    def startTestRun(self):
+        self.passed = set()
+
+
+def verify():
+    text = sys.stdin.read()
+    print(text, end='')
+    report = json.loads(text)
+    record(r['file'] for r in report['results'] if r['status'] == 'passed' and r['executed']
+           and r['platform'] == sys.platform and not r['stale'])
+
+
+def merge(cert, reports):
+    passed = {}
+    for report in reports:
+        passed.setdefault((report['platform'], report['key']), set()).update(report['passed'])
+    verified = {}
+    for o in cert['obligations']:
+        o['ran'] = False
+        if not o['selected'] or o['receipt'] and o['receipt'] == o['key']:
+            continue
+        missing = set(o['expected']) - passed.get((o['platform'], o['key']), set())
+        o['ran'] = bool(o['key'] and o['expected'] and o['matrix'] == o['key'] and not missing)
+        if missing:
+            print(f"Missing evidence: {o['id']}: {', '.join(sorted(missing))}", file=sys.stderr)
+        if not o['ran']:
+            verified[o['job']] = None
+        else:
+            verified.setdefault(o['job'], o['key'])
+    return {job: key for job, key in verified.items() if key}
+
+
+def mutants(cert):
+    items = cert['inventory']
+    claimed = next(i for i in items if i['claim'])
+    yield 'claim', cert | {'inventory': [i | {'claim': ''} if i is claimed else i for i in items]}
+    obligations = cert['obligations']
+    marked = set(cert['marked'])
+    reached = next((o for o in obligations if o['node'] in marked), obligations[0])
+    yield 'selection', cert | {
+        'changed': [*cert['changed'], reached['node']], 'marked': [*marked, reached['node']], 'full': False,
+        'obligations': [o | {'selected': False} if o is reached else o for o in obligations],
+    }
+    selected = next((o for o in obligations if o['selected']), reached)
+    yield 'evidence', cert | {'obligations': [o | {'selected': True, 'ran': False, 'receipt': ''} if o is selected else o for o in obligations]}
+    full = [o | {'selected': False} if o['platform'] == 'windows' else o for o in obligations if o['selected'] or o['platform'] == 'windows']
+    ids = {o['id'] for o in full}
+    yield 'windows', cert | {'full': True, 'changed': [], 'marked': [], 'obligations': full,
+                             'inventory': [i for i in items if not i['claim'] or i['claim'] in ids]}
+
+
+def finish(root):
+    cert = json.loads((root / 'coverage-plan' / 'coverage.json').read_bytes())
+    reports = (json.loads(line) for path in root.glob('coverage-*/passed.jsonl') for line in path.read_bytes().splitlines())
+    verified = merge(cert, reports)
+    (root / 'verified.json').write_text(json.dumps(verified), encoding='utf8')
+    path = root / 'executed.json'
+    path.write_text(json.dumps(cert), encoding='utf8')
+    paths = []
+    for name, mutant in mutants(cert):
+        file = root / f'drop-{name}.json'
+        file.write_text(json.dumps(mutant), encoding='utf8')
+        paths.append(file)
+    subprocess.run(['lean', '--run', '.github/ci/Coverage.lean', path, *paths], check=True)
+
+
+if __name__ == '__main__':
+    match sys.argv[1:]:
+        case ['command', name, *cmd]:
+            subprocess.run([shutil.which(cmd[0]), *cmd[1:]], check=True)
+            record([name])
+        case ['unittest']:
+            suite = unittest.defaultTestLoader.discover('.github/ci')
+            result = unittest.TextTestRunner(resultclass=Results).run(suite)
+            if not result.wasSuccessful():
+                raise SystemExit(1)
+            record(result.passed)
+        case ['verify']:
+            verify()
+        case ['tooling']:
+            passed = []
+            for line in sys.stdin:
+                print(line, end='')
+                test = json.loads(line)
+                if test['status'] == 'passed' and test['tests']['passed']:
+                    passed.append(test['check'])
+            record(passed)
+        case ['finish', directory]:
+            finish(Path(directory))
+        case _:
+            raise SystemExit('Expected a runner or finish')

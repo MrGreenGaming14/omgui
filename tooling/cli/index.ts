@@ -4,6 +4,7 @@ import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import {commands, control} from '../driver/control.mjs';
 import {discover, select} from '../verification/catalog.ts';
+import {certify} from '../verification/certificate.ts';
 import {drift} from '../verification/drift.ts';
 import {applyObservations, auditObservations, tracingAvailable} from '../verification/observe.ts';
 import {optimize, tiers} from '../verification/optimize.ts';
@@ -22,6 +23,7 @@ const help = {
     Estimates launches and the critical path from local timings. Unmeasured costs are modeled.
     verify uses the same batches. Timing data can reorder work but cannot remove checks.`,
   plan: 'plan [--base <ref>] — preview CI checks for HEAD against origin/main or the given base',
+  certify: 'certify [--base <ref>] [--ci] — emit a Lean coverage certificate for HEAD; --ci publishes the scheduled jobs with receipt reuse',
   features: 'features — list feature directories and registered checks',
   dependencies: 'dependencies <feature> — production imports and their reverse edges',
   coverage: `coverage [feature|feature.behavior] [--tier <name> | --max-tier <name>] [--check]
@@ -67,7 +69,7 @@ async function main() {
     base: {type: 'string'}, tier: {type: 'string', multiple: true}, 'max-tier': {type: 'string'},
     plan: {type: 'boolean'}, check: {type: 'boolean'}, files: {type: 'boolean'}, dark: {type: 'boolean'},
     verbose: {type: 'boolean'}, artifacts: {type: 'string'}, observe: {type: 'boolean'},
-    diff: {type: 'string'},
+    diff: {type: 'string'}, ci: {type: 'boolean'},
   }});
   const [cmd, target, ...extra] = positionals;
   if (cmd && !Object.hasOwn(help, cmd)) throw new Error(`Unknown command ${cmd}. Run omgui-dev --help.`);
@@ -78,12 +80,13 @@ async function main() {
       'Use --instance <name> for a separate workspace. Commands return JSON.\n\n' + Object.values(help).join('\n'));
   }
   const inspectFeature = cmd === 'inspect' && !['focus', 'windows', 'text', 'input'].includes(target);
-  const live = !['features', 'dependencies', 'coverage', 'verify', 'audit', 'plan', 'optimize'].includes(cmd) && !inspectFeature;
+  const live = !['features', 'dependencies', 'coverage', 'verify', 'audit', 'plan', 'certify', 'optimize'].includes(cmd) && !inspectFeature;
   for (const option of Object.keys(values)) {
     if (option === 'json') continue;
     if (option === 'instance' && live) continue;
     if (option === 'dry-run' && cmd === 'cleanup') continue;
     if ((cmd === 'audit' || cmd === 'plan') && option === 'base') continue;
+    if (cmd === 'certify' && (option === 'base' || option === 'ci')) continue;
     if (cmd === 'coverage' && (option === 'check' || option === 'diff')) continue;
     if (cmd === 'coverage' && (option === 'tier' || option === 'max-tier')) continue;
     if (cmd === 'optimize' && ['base', 'affected', 'plan', 'tier', 'max-tier'].includes(option)) continue;
@@ -95,11 +98,15 @@ async function main() {
     if (cmd === 'doctor' && !output.ready) process.exitCode = 1;
     return output;
   }
-  if ((extra.length && !values.files) || (['features', 'audit', 'plan'].includes(cmd) && target)) {
+  if ((extra.length && !values.files) || (['features', 'audit', 'plan', 'certify'].includes(cmd) && target)) {
     throw new Error(`Usage: ${help[cmd as keyof typeof help]}`);
   }
   const base = values.base ?? 'origin/main';
   if (cmd === 'plan') return plan(root, base, 'HEAD', {name: 'pull_request', ref: ''});
+  if (cmd === 'certify') {
+    process.stdout.write(`${JSON.stringify(certify(root, base, values.ci))}\n`);
+    return;
+  }
   const catalog = discover(root);
   const {features, checks} = catalog;
   if (cmd === 'audit') {

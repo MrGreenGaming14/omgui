@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
-import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
+import {writeFileSync} from 'node:fs';
+import {join} from 'node:path';
 import {test} from 'node:test';
-import type {TestContext} from 'node:test';
 import {plan} from './plan.ts';
+import {repository} from './repository.ts';
 
 const linux = 'ubuntu-24.04';
 const windows = 'windows-latest';
@@ -18,31 +16,6 @@ const runtime = `${app}/verify/linked.runtime.mjs`;
 const canary = `${app}/verify/canary.runtime.mjs`;
 const product = `${app}/renderer/screen.ts`;
 const unit = `${app}/renderer/screen.test.ts`;
-
-function repository(t: TestContext, initial: Record<string, string>) {
-  const root = mkdtempSync(join(tmpdir(), 'omgui-plan-test-'));
-  t.after(() => rmSync(root, {recursive: true, force: true}));
-  function git(...args: string[]) {
-    return execFileSync('git', ['-c', 'user.name=Planner test', '-c', 'user.email=plan@example.test', '-c', 'commit.gpgsign=false', ...args], {
-      cwd: root, encoding: 'utf8',
-    }).trim();
-  }
-  git('init', '--quiet', '--initial-branch=main', '--template=');
-  function commit(files: Record<string, string | null>) {
-    for (const [file, text] of Object.entries(files)) {
-      const path = join(root, file);
-      if (text === null) rmSync(path);
-      else {
-        mkdirSync(dirname(path), {recursive: true});
-        writeFileSync(path, text);
-      }
-    }
-    git('add', '--all');
-    git('commit', '--quiet', '-m', 'Fixture');
-    return git('rev-parse', 'HEAD');
-  }
-  return {root, base: commit(initial), commit};
-}
 
 const workspace = (addon = false) => `[workspace]\nresolver = "2"\nmembers = ["crates/*"${addon ? ', "desktop/addon"' : ''}]\n`;
 const manifest = (name: string) => `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n`;

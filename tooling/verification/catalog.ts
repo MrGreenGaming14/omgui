@@ -4,6 +4,7 @@ import ts from 'typescript';
 import {consumersOf, featureOf, importGraph, parseSource, product} from './graph.ts';
 import type {Graph} from './graph.ts';
 import {fixtureFile, scriptFile, standaloneTest} from './discovery-tests.ts';
+import {platforms as runners} from './platforms.ts';
 
 export type Tier = 'static' | 'unit' | 'native' | 'runtime' | 'lifecycle';
 
@@ -45,7 +46,7 @@ const addonFile = 'desktop/addon/test.mjs';
 export function isNativeTestFile(file: string) {
   return nativeFile.test(file) || file === addonFile;
 }
-const platforms = ['linux', 'win32'];
+const platforms = runners.map(({node}) => node);
 const staticChecks: Check[] = ['lint', 'tooling', 'typecheck'].map(behavior => ({
   id: `repo.${behavior}`, feature: 'repo', tier: 'static', file: 'desktop/package.json',
 }));
@@ -131,7 +132,7 @@ function checkMetadata(file: ts.SourceFile, tier: Tier) {
           if (!ts.isArrayLiteralExpression(initializer) || !initializer.elements.length) throw invalid('platforms must be a non-empty literal array');
           const supported = new Set<string>();
           for (const entry of initializer.elements) {
-            if (!ts.isStringLiteral(entry) || !platforms.includes(entry.text) || supported.has(entry.text)) throw invalid('platforms must contain unique linux or win32 values');
+            if (!ts.isStringLiteral(entry) || !platforms.includes(entry.text) || supported.has(entry.text)) throw invalid(`platforms must contain unique ${platforms.join(' or ')} values`);
             supported.add(entry.text);
           }
           metadata.platforms = [...supported];

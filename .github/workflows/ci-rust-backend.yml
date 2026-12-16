@@ -23,6 +23,7 @@ permissions:
 
 env:
   CI_RUST_PLAN: ${{ inputs.rust_plan }}
+  CI_INPUT_KEY: ${{ inputs.rust_key }}
   BACKEND_PR: ${{ github.event.pull_request.number }}
   CARGO_INCREMENTAL: '0'
   CARGO_TARGET_DIR: target
@@ -121,6 +122,13 @@ jobs:
       - name: Run backend doctests
         if: runner.os == 'Linux'
         run: python .github/ci/ci-rust.py doctests --skip-dependency-check
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: runner.os == 'Linux'
+        with:
+          name: coverage-doctests-${{ inputs.os }}
+          path: ${{ runner.temp }}/passed.jsonl
+          if-no-files-found: error
+          overwrite: true
       - name: Upload the backend test archive
         id: upload
         if: steps.plan.outputs.artifact == ''
@@ -180,3 +188,10 @@ jobs:
       - name: Run the backend test stage without compiling
         if: env.REUSED_SUITE != 'true'
         run: python .github/ci/ci-rust.py backend --run-from "$RUNNER_TEMP/backend-tests" --stage "${{ matrix.stage.suite }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: env.REUSED_SUITE != 'true'
+        with:
+          name: coverage-rust-${{ inputs.os }}-${{ matrix.stage.suite }}
+          path: ${{ runner.temp }}/passed.jsonl
+          if-no-files-found: error
+          overwrite: true

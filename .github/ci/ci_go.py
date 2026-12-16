@@ -1,0 +1,60 @@
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+def suites(root):
+    yield 'omgui_netd_test', './...'
+    if (root / 'internal/tailscale').is_dir():
+        yield 'omgui_netd_test,no_tsnet', './internal/tailscale'
+
+
+def inventory(root, platforms):
+    for platform in platforms:
+        for tags, scope in suites(root):
+            packages = subprocess.check_output([
+                'go', 'list', '-race', '-test', '-tags', tags, '-json=Dir,ImportPath,TestGoFiles,XTestGoFiles', scope,
+            ], cwd=root, encoding='utf-8', env={**os.environ, 'GOOS': platform, 'CGO_ENABLED': '1'})
+            decoder = json.JSONDecoder()
+            offset = 0
+            while offset < len(packages):
+                pkg, offset = decoder.raw_decode(packages, offset)
+                while offset < len(packages) and packages[offset].isspace():
+                    offset += 1
+                if ' [' in pkg['ImportPath']:
+                    continue
+                for key in ('TestGoFiles', 'XTestGoFiles'):
+                    for name in pkg.get(key, []):
+                        path = Path(pkg['Dir'], name).relative_to(root.parent).as_posix()
+                        yield dict(platform=platform, path=path, suite=f"go:{tags}:{pkg['ImportPath']}")
+
+
+def run(root):
+    from evidence import record
+    for tags, scope in suites(root):
+        args = ['go', 'test', '-race', '-count=1', '-bench=.', '-benchtime=1x', '-json', '-tags', tags, scope]
+        passed = set()
+        with subprocess.Popen(args, cwd=root, stdout=subprocess.PIPE, encoding='utf-8') as proc:
+            for line in proc.stdout:
+                event = json.loads(line)
+                if 'Output' in event:
+                    print(event['Output'], end='')
+                name = f"go:{tags}:{event['Package']}"
+                if event['Action'] == 'pass':
+                    passed.add(name + ':' + event['Test'] if 'Test' in event else name)
+                elif match := re.match(r'^(Benchmark\w+)(?:/\S+)?(?:-\d+)?\s+\d+\s+', event.get('Output', '')):
+                    passed.add(name + ':' + match[1])
+        if proc.returncode:
+            raise SystemExit(proc.returncode)
+        record(passed)
+
+
+if __name__ == '__main__':
+    root = Path.cwd() / 'netd'
+    if sys.argv[1:] == ['test']:
+        run(root)
+    else:
+        print(json.dumps(list(inventory(root, sys.argv[1:]))))

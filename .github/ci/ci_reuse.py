@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 from urllib.parse import urlencode
 
 
@@ -49,10 +50,16 @@ def history(event):
                 continue
             if subprocess.run(['git', 'diff', '--quiet', head, current, '--', '.github']).returncode:
                 continue
+            with tempfile.TemporaryDirectory() as folder:
+                download = subprocess.run(['gh', 'run', 'download', str(run['id']), '--name', 'verified-jobs', '--dir', folder],
+                                          timeout=15, stdout=subprocess.DEVNULL)
+                if download.returncode:
+                    continue
+                verified = json.loads((Path(folder) / 'verified.json').read_bytes())
             jobs = api(f"runs/{run['id']}/jobs?per_page=100")['jobs']
             passed = {job['name']: [step['name'] for step in job['steps'] if step['conclusion'] == 'success']
                       for job in jobs if job['conclusion'] == 'success' and job['head_sha'] == head}
-            receipts.append((run['id'], passed))
+            receipts.append((run['id'], passed, verified))
     except (subprocess.SubprocessError, json.JSONDecodeError, KeyError) as error:
         print(f'::warning::CI history unavailable; running without reuse: {error}', file=sys.stderr)
         return base, []
@@ -64,13 +71,14 @@ def schedule(plan, receipts):
     outputs = {'rust_plan': plan['rust'], 'rust': bool(plan['rust'])}
     decisions = []
 
-    def matching(key, job):
-        receipt = 'Inputs ' + keys[key]
-        return (run for run, jobs in receipts if receipt in jobs.get(job, ()))
+    def matching(key, job, stage):
+        return ((run, step.removeprefix('Inputs ')) for run, jobs, verified in receipts
+                if stage is None or verified.get(key + stage) == keys[key]
+                for step in jobs.get(job, ()) if step == 'Inputs ' + keys[key])
 
-    def needed(key, job):
-        run = next(matching(key, job), None)
-        decisions.append((job, run))
+    def needed(key, job, stage=''):
+        run, receipt = next(matching(key, job, stage), (None, None))
+        decisions.append((job, run, key + stage, receipt))
         return run is None
 
     for name in ('lint', 'theme'):
@@ -85,11 +93,11 @@ def schedule(plan, receipts):
         key = f'rust:{os}'
         prefix = f'backend / Rust backend ({os}) / '
         stages = {'units': 'Unit and binary tests', 'integrations': 'Integration tests'}
-        complete = [name for name, stage in stages.items() if not needed(key, prefix + stage)]
+        complete = [name for name, stage in stages.items() if not needed(key, prefix + stage, ':' + name)]
         if len(complete) < len(stages):
             pending.append(os)
             done.extend(f'{name}:{os}' for name in complete)
-            sources[os] = list(matching(key, prefix + 'Compile'))
+            sources[os] = [run for run, _ in matching(key, prefix + 'Compile', None)]
     outputs['rust_os'] = pending
     outputs['rust_done'] = done
     outputs['rust_sources'] = sources
@@ -102,20 +110,25 @@ def schedule(plan, receipts):
 
 
 def main():
-    path = Path(os.environ['RUNNER_TEMP']) / 'ci-receipts.json'
+    path = Path(os.environ.get('RUNNER_TEMP', '.')) / 'ci-receipts.json'
     if sys.argv[1] == 'history':
         base, receipts = history(json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes()))
         path.write_text(json.dumps(receipts), encoding='utf-8')
         print('base=' + base)
         return
-    plan = json.loads(Path(sys.argv[1]).read_bytes())
-    outputs, decisions = schedule(plan, json.loads(path.read_bytes()))
-    for key, value in outputs.items():
-        print(f'{key}={value if isinstance(value, str) else json.dumps(value, separators=(",", ":"))}')
-    count = sum(run is not None for _, run in decisions)
+    preview = sys.argv[1] == 'preview'
+    outputs, decisions = schedule(json.load(sys.stdin), [] if preview else json.loads(path.read_bytes()))
+    reused = {name: key for _, run, name, key in decisions if run is not None}
+    print(json.dumps(dict(outputs=outputs, reused=reused)))
+    if preview:
+        return
+    with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+        for key, value in outputs.items():
+            print(f'{key}={value if isinstance(value, str) else json.dumps(value, separators=(",", ":"))}', file=output)
+    count = len(reused)
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
         print(f'### Successful jobs reused: {count}/{len(decisions)}', file=summary)
-        for job, run in decisions:
+        for job, run, _, _ in decisions:
             if run:
                 url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{run}"
                 print(f'- {job}: [matching inputs]({url})', file=summary)

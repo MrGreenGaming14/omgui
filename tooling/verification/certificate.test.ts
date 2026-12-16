@@ -1,0 +1,172 @@
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {certificate, schedule} from './certificate.ts';
+import {inventory} from './inventory.ts';
+import {analyze} from './plan.ts';
+import {repository} from './repository.ts';
+
+const proof = fileURLToPath(new URL('../../.github/ci/Coverage.lean', import.meta.url));
+const pr = {name: 'pull_request', ref: ''};
+const windows = 'windows-latest';
+const unit = 'desktop/app/panel.test.ts';
+const source = 'desktop/app/input.ts';
+const desktop = {[unit]: `import './input.js';`, [source]: 'export const input = 0;'};
+const cargo = {
+  'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n',
+  'crates/fresh/Cargo.toml': '[package]\nname = "fresh"\nversion = "0.1.0"\n',
+  'crates/fresh/src/lib.rs': '#[test] fn unit() {}',
+  'crates/fresh/tests/added.rs': '#[test] fn integration() {}',
+};
+const lean = spawnSync('lean', ['--version']).error ? {skip: 'Lean required; run in CI setup'} : {};
+
+function check(root: string, cert: unknown, failure?: RegExp, final = false) {
+  const path = join(root, 'coverage.json');
+  writeFileSync(path, JSON.stringify(cert));
+  const result = spawnSync('lean', ['--run', proof, ...final ? [] : ['--plan'], path], {encoding: 'utf8'});
+  assert.equal(result.status, failure ? 1 : 0, result.stderr + result.stdout);
+  if (failure) assert.match(result.stderr, failure);
+}
+
+test('a new workspace package has both unit and integration target claims', t => {
+  const {root, base, commit} = repository(t, desktop);
+  commit(cargo);
+  const analysis = analyze(root, base, 'HEAD', pr);
+  const cert = certificate(inventory(root), analysis, schedule(analysis.plan));
+  assert.deepEqual(cert.inventory.filter(item => item.path.startsWith('crates/')), [
+    {path: 'crates/fresh/src/lib.rs', claim: 'linux cargo:fresh:units'},
+    {path: 'crates/fresh/tests/added.rs', claim: 'linux cargo:fresh:integrations'},
+  ]);
+  if (!lean.skip) check(root, cert);
+});
+
+test('unknown test conventions and orphan scenario helpers fail with their paths', lean, t => {
+  const {root} = repository(t, {'other/new-spec.rb': '', 'desktop/features/demo/verify/orphan.mjs': ''});
+  const analysis = analyze(root, '', 'HEAD', pr);
+  const cert = certificate(inventory(root), analysis, schedule(analysis.plan));
+  check(root, cert, /Unclaimed test: desktop\/features\/demo\/verify\/orphan.mjs\nUnclaimed test: other\/new-spec.rb/);
+});
+
+test('an import-reachable unit missing on one platform fails selection', lean, t => {
+  const {root, base, commit} = repository(t, desktop);
+  commit({[source]: 'export const input = 1;'});
+  const analysis = analyze(root, base, 'HEAD', pr);
+  analysis.plan.desktop.find(row => row.os === windows)!.units = false;
+  check(root, certificate(inventory(root), analysis, schedule(analysis.plan)), /Not selected: windows desktop\/app\/panel.test.ts/);
+});
+
+test('a full run requires Windows Rust even without changed paths', lean, t => {
+  const {root} = repository(t, cargo);
+  const analysis = analyze(root, '', 'HEAD', pr);
+  delete analysis.plan.rust[windows];
+  check(root, certificate(inventory(root), analysis, schedule(analysis.plan)), /Not selected: windows cargo:fresh:integrations/);
+});
+
+test('dropping a selected stage from the matrix requires a matching stage receipt', lean, t => {
+  const {root} = repository(t, cargo);
+  const analysis = analyze(root, '', 'HEAD', pr);
+  const raw = inventory(root);
+  const matrix = schedule(analysis.plan);
+  matrix.outputs.rust_done.push(`units:${windows}`);
+  const job = `rust:${windows}`;
+  const stage = `${job}:units`;
+  matrix.reused[stage] = 'stale';
+  assert.throws(() => certificate(raw, analysis, matrix), /Not wired: windows cargo:fresh:units/);
+  matrix.reused[stage] = analysis.plan.jobs[job].key;
+  check(root, certificate(raw, analysis, matrix));
+});
+
+test('removing one desktop check from a scheduled job fails wiring', lean, t => {
+  const {root} = repository(t, desktop);
+  const analysis = analyze(root, '', 'HEAD', pr);
+  const matrix = schedule(analysis.plan);
+  matrix.outputs.desktop.find(row => row.os === windows)!.unit_files = ['desktop/app/other.test.ts'];
+  assert.throws(() => certificate(inventory(root), analysis, matrix), /Not wired: windows desktop\/app\/panel.test.ts/);
+});
+
+test('losing the planner roots does not erase independent ownership or fixture edges', lean, t => {
+  const input = 'crates/omgui-util/src/zz.rs';
+  const {root, base, commit} = repository(t, {
+    ...cargo,
+    'crates/omgui-util/Cargo.toml': '[package]\nname = "omgui-util"\nversion = "0.1.0"\n',
+    'crates/omgui-util/src/lib.rs': 'mod zz;',
+    [input]: '',
+  });
+  commit({[input]: 'pub const VALUE: u8 = 2;'});
+  const analysis = analyze(root, base, 'HEAD', pr);
+  analysis.rustRoots.length = 0;
+  analysis.plan.rust = {};
+  const cert = certificate(inventory(root), analysis, schedule(analysis.plan));
+  assert.ok(!cert.marked.includes('windows:cargo:omgui-util'));
+  check(root, cert, /Not selected: linux cargo:omgui-util:units/);
+});
+
+test('a removed platform conditional still requires that platform on a PR', lean, t => {
+  const file = 'crates/fresh/src/lib.rs';
+  const {root, base, commit} = repository(t, {...cargo, [file]: '#[cfg(unix)] pub fn unix() {}'});
+  commit({[file]: 'pub fn portable() {}'});
+  const analysis = analyze(root, base, 'HEAD', pr);
+  delete analysis.plan.rust[windows];
+  check(root, certificate(inventory(root), analysis, schedule(analysis.plan)), /Not selected: windows cargo:fresh:units/);
+});
+
+test('prefixes, unimported modules, build tags and tests without conventional names cannot disappear', lean, t => {
+  const unclaimed = {
+    'foo/test_bar.py': '', 'scripts/test-thing.sh': '', '.github/ci/test-foo.py': 'assert False',
+    'foo/bar_test.py': '', 'web/hidden.ts': `import {it} from 'node:test'; it('fails', () => {});`,
+    'web/foo.test.ts': '', 'tools/gox/x_test.go': 'package gox', 'other/hidden.go': 'package p\nfunc TestMissed() {}',
+    'crates/fresh/src/orphan.rs': '#[tokio::test] async fn missed() {}',
+    'crates/fresh/tests/ignored.rs': '#[test] #[ignore] fn missed() {}',
+    'netd/sub/x_test.go': 'package x', 'netd/hidden_test.go': '//go:build unavailable\n\npackage netd\n',
+  };
+  const {root} = repository(t, {
+    ...cargo, ...unclaimed, 'netd/go.mod': 'module example.org/netd\ngo 1.22\n',
+    'crates/fresh/src/lib.rs': 'const SOURCE: &str = include_str!("orphan.rs");',
+    'netd/sub/go.mod': 'module example.org/sub\ngo 1.22\n', 'netd/main.go': 'package netd',
+    'netd/platform_windows_test.go': 'package netd\nimport "testing"\nfunc TestPlatform(t *testing.T) {}',
+  });
+  const analysis = analyze(root, '', 'HEAD', pr);
+  const cert = certificate(inventory(root), analysis, schedule(analysis.plan));
+  assert.deepEqual(cert.inventory.filter(i => !i.claim).map(i => i.path).sort(), Object.keys(unclaimed).sort());
+  assert.match(cert.inventory.find(i => i.path.endsWith('platform_windows_test.go'))!.claim, /^windows go:/);
+  check(root, cert, /Unclaimed test: netd\/hidden_test.go/);
+});
+
+test('only explicit, nonblank reasons can excuse tests outside the CI runner set', lean, t => {
+  const manual = 'crates/fresh/tests/live.rs';
+  const other = 'crates/fresh/tests/other.rs';
+  const {root} = repository(t, {
+    ...cargo,
+    [manual]: 'const INPUT: &str = "mod example;"; #[test] #[ignore = "requires credentials"] fn live() {}',
+    [other]: '#![cfg(target_os = "plan9")]\n#[test] fn special() {}',
+  });
+  const analysis = analyze(root, '', 'HEAD', pr);
+  const cert = certificate(inventory(root), analysis, schedule(analysis.plan));
+  assert.deepEqual(cert.excuses.map(e => e.path), [`${manual}::live`, other]);
+  assert.ok(!cert.obligations.some(o => o.expected.some(id => /:(live|other)$/.test(id))));
+  check(root, cert);
+  cert.excuses[0].reason = ' ';
+  check(root, cert, /Unclaimed test: crates\/fresh\/tests\/live.rs::live/);
+});
+
+test('Lean checks new runner and platform identifiers without a language or platform registry', lean, t => {
+  const {root} = repository(t, desktop);
+  const analysis = analyze(root, 'HEAD', 'HEAD', pr);
+  const cert = certificate(inventory(root), analysis, schedule(analysis.plan));
+  const id = 'plan9 zig';
+  const path = 'src/extra.zig';
+  cert.inventory.push({path, claim: id});
+  cert.changed.push(path);
+  cert.edges.push([path, id]);
+  cert.marked.push(path, id);
+  const job = {id, node: id, platform: 'plan9', job: 'zig', key: 'hash', matrix: 'hash', selected: true, expected: [path], receipt: '', ran: true};
+  cert.obligations.push(job);
+  check(root, cert, undefined, true);
+  job.ran = false;
+  check(root, cert, /Not executed: plan9 zig/, true);
+  job.receipt = job.key;
+  check(root, cert, undefined, true);
+});

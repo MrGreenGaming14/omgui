@@ -13,7 +13,10 @@ export function standaloneTest(root: string, path: string) {
   if (fixtureFile.test(path)) return false;
   if (testFilename.test(path)) return true;
   if (!scriptFile.test(path)) return false;
-  const text = readFileSync(join(root, path), 'utf8');
+  return registersTests(path, readFileSync(join(root, path), 'utf8'));
+}
+
+export function registersTests(path: string, text: string, includeFactories = false) {
   if (!/(?:node:test|vitest|bun:test|@playwright\/test|@jest\/globals|mocha)/.test(text)) return false;
   const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest);
   const functions = new Set<string>();
@@ -57,7 +60,7 @@ export function standaloneTest(root: string, path: string) {
   }
   function visit(node: ts.Node): true | undefined {
     if (ts.isCallExpression(node) && registers(node.expression)) return true;
-    if (!ts.isFunctionLike(node)) return ts.forEachChild(node, visit);
+    if (includeFactories || !ts.isFunctionLike(node)) return ts.forEachChild(node, visit);
   }
   return Boolean(visit(file));
 }
