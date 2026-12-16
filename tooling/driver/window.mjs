@@ -45,6 +45,7 @@ async function start() {
         if (first.group) writeFileSync(join(root, 'current-check'), String(index));
         await check.run({window, electron, root, complete, metric: reporter(root, files[index])});
       }
+      if (first.group) writeFileSync(join(root, 'current-check'), '');
       if (first.ownsQuit) return;
       if (process.env.OMGUI_SCREENSHOT && !window.isDestroyed()) await screenshot(window.webContents);
       complete();

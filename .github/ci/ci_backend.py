@@ -172,6 +172,11 @@ def empty_units(cargo, binaries, passed, env):
                 yield name
 
 
+def add_host_libraries(env, libdir, system):
+    variable = {'Windows': 'PATH', 'Darwin': 'DYLD_FALLBACK_LIBRARY_PATH'}.get(system, 'LD_LIBRARY_PATH')
+    env[variable] = os.pathsep.join(filter(None, (str(libdir), env.get(variable))))
+
+
 def run_archive(bundle, stage, plan):
     with ZipFile(bundle / NEXTEST_ZIP) as tool:
         exe = Path(tool.extract(NEXTEST_BIN, bundle))
@@ -193,8 +198,7 @@ def run_archive(bundle, stage, plan):
         env[name] = str(path)
     libdir = metadata / 'libdirs' / 'host'
     if libdir.is_dir():
-        variable = 'PATH' if os.name == 'nt' else 'LD_LIBRARY_PATH'
-        env[variable] = os.pathsep.join(filter(None, (str(libdir), env.get(variable))))
+        add_host_libraries(env, libdir, platform.system())
     run = (*nextest, 'run', '--cargo-metadata', cargo, '--binaries-metadata', binaries,
            '--workspace-remap', ROOT, '--target-dir-remap', target, '--no-fail-fast')
     unit = stage == 'unit'

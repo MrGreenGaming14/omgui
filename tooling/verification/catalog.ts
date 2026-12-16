@@ -250,6 +250,9 @@ function affected(catalog: Catalog, paths: string[]) {
       if (feature && features.has(feature) && product(file)) {
         owners.add(feature);
         hasConsumer = true;
+      } else if (!feature && product(file)) {
+        sharedRuntime = true;
+        hasConsumer = true;
       }
     }
     const feature = featureOf(path);

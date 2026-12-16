@@ -1,5 +1,5 @@
 import {setTimeout as delay} from 'node:timers/promises';
-import {click as clickTarget, clickAndType, clickButton, evaluate, expectPage, focusElement, press, type, waitFor} from './ui.mjs';
+import {click as clickTarget, clickAndType, clickButton, clickRemote, evaluate, expectPage, focusElement, press, type, waitFor} from './ui.mjs';
 
 const actionable = new Set(['button', 'toggleButton', 'tab', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio',
   'checkbox', 'radio', 'switch', 'combobox', 'textbox', 'searchbox', 'option', 'slider', 'treeitem', 'listbox', 'disclosureTriangle']);
@@ -54,14 +54,20 @@ export function click(contents, name, role) {
   return debuggerCommand(contents, async call => {
     const {root} = await call('DOM.getDocument', {depth: 0});
     const description = `${role ?? 'control'} named ${JSON.stringify(name)}`;
-    const target = await waitFor(async () => {
+    return waitFor(async () => {
       const {nodes} = await call('Accessibility.queryAXTree', {backendNodeId: root.backendNodeId, accessibleName: name, role});
       const hits = [];
+      const frame = contents.mainFrame;
       try {
         for (const node of nodes) {
           const type = node.role?.value;
           if (node.ignored || !node.backendDOMNodeId || (!role && !actionable.has(type))) continue;
-          const {object} = await call('DOM.resolveNode', {backendNodeId: node.backendDOMNodeId, objectGroup: 'omgui-click'});
+          const {object} = await call('DOM.resolveNode', {backendNodeId: node.backendDOMNodeId, objectGroup: 'omgui-click'})
+            .catch(error => {
+              if (error.message.includes('No node with given id found')) return {};
+              throw error;
+            });
+          if (!object) return null;
           if (!object.objectId) continue;
           const {result} = await call('Runtime.callFunctionOn', {
             objectId: object.objectId, functionDeclaration: isClickable.toString(), returnByValue: true,
@@ -70,21 +76,18 @@ export function click(contents, name, role) {
         }
         if (!hits.length) return null;
         if (hits.length > 1) throw new Error(`Multiple visible controls are named ${JSON.stringify(name)} (${hits.map(hit => hit.type).join(', ')}). Specify a role or narrow the view.`);
-        await call('Runtime.callFunctionOn', {
-          objectId: hits[0].id, functionDeclaration: 'function () { globalThis.omguiAXClickTarget = this; }',
-        });
-        return hits[0].type;
+        if (await clickRemote(contents, description, call, hits[0].id)) return {clicked: name, role: hits[0].type};
+        return null;
       } finally {
-        await call('Runtime.releaseObjectGroup', {objectGroup: 'omgui-click'});
+        if (!contents.isDestroyed()) {
+          try {
+            await call('Runtime.releaseObjectGroup', {objectGroup: 'omgui-click'});
+          } catch (error) {
+            if (!contents.isDestroyed() && !frame.isDestroyed() && !frame.detached) throw error;
+          }
+        }
       }
     }, () => `No clickable ${description}. Run snapshot to inspect accessible names and roles.`);
-    const frame = contents.mainFrame;
-    try {
-      await clickTarget(contents, description, () => globalThis.omguiAXClickTarget);
-      return {clicked: name, role: target};
-    } finally {
-      if (!frame.isDestroyed() && !frame.detached) await evaluate(contents, () => delete globalThis.omguiAXClickTarget);
-    }
   });
 }
 

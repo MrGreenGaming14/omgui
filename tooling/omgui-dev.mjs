@@ -11,7 +11,11 @@ const args = process.argv[2] === 'doctor'
     join(root, 'tooling/cli/index.ts'), ...process.argv.slice(2)];
 const child = spawn(process.execPath, args, {stdio: 'inherit'});
 
-const forward = signal => child.kill(signal);
+const groupSignals = new Set(['SIGINT', 'SIGHUP']);
+const forward = signal => {
+  if (process.platform === 'win32' || (groupSignals.has(signal) && process.stdin.isTTY)) return;
+  child.kill(signal);
+};
 const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 for (const signal of signals) process.on(signal, forward);
 child.once('exit', (code, signal) => {

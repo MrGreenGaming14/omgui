@@ -1,11 +1,19 @@
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from ci_backend import check_archive_metadata, dependency_build_outputs, omp_asset, prior_archive
+from ci_backend import add_host_libraries, check_archive_metadata, dependency_build_outputs, omp_asset, prior_archive
 
 
 class ArchiveMetadataTests(unittest.TestCase):
+    def test_direct_unit_executables_find_archived_libraries_before_existing_paths(self):
+        for system, key in (('Darwin', 'DYLD_FALLBACK_LIBRARY_PATH'), ('Linux', 'LD_LIBRARY_PATH'), ('Windows', 'PATH')):
+            with self.subTest(system=system):
+                env = {key: 'existing'}
+                add_host_libraries(env, Path('host'), system)
+                self.assertEqual(env, {key: os.pathsep.join(('host', 'existing'))})
+
     def test_each_runner_gets_its_own_pinned_omp_binary(self):
         self.assertEqual(omp_asset('Linux', 'x86_64')[0], 'omp-linux-x64')
         self.assertEqual(omp_asset('Windows', 'AMD64')[0], 'omp-windows-x64.exe')
