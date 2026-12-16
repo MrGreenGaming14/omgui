@@ -46,6 +46,8 @@ async function exerciseWorkbenchReset(window, phase) {
       return chat && decisions && chat.bottom <= decisions.top + 1 && chat.height;
     });
     await resizeBetween(contents, 'chat', 'decisions', {x: 0, y: 56});
+    await expectPage(contents, 'the divider drag to resize the Chat pane', ({paneRect}, height) =>
+      paneRect('chat')?.height > height + 30, before);
     await clickButton(contents, 'Arrange layout', {pane: 'decisions'});
     await chooseByKeyboard(contents, 'Move tile here');
     await chooseByKeyboard(contents, 'Composer');
