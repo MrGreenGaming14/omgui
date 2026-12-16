@@ -45,13 +45,15 @@ function packagedFixture(t, platform = process.platform) {
 
 test('executable validation requires an absolute platform executable', t => {
   const root = temporary(t);
-  const name = process.platform === 'win32' ? 'omgui.exe' : 'omgui';
-  const executable = join(root, name);
-  assert.equal(validateExecutablePath(executable), resolve(executable));
-  assert.throws(() => validateExecutablePath('relative/omgui'), /absolute/);
-  assert.throws(() => validateExecutablePath(join(root, 'electron')), /Expected the extracted/);
-  assert.throws(() => validateExecutablePath(''), /Usage/);
-  assert.throws(() => validateExecutablePath(executable, 'darwin'), /Windows and Linux/);
+  for (const platform of ['linux', 'win32']) {
+    const name = platform === 'win32' ? 'omgui.exe' : 'omgui';
+    const executable = join(root, name);
+    assert.equal(validateExecutablePath(executable, platform), resolve(executable));
+    assert.throws(() => validateExecutablePath(`relative/${name}`, platform), /absolute/);
+    assert.throws(() => validateExecutablePath(join(root, platform === 'win32' ? 'electron.exe' : 'electron'), platform), /Expected the extracted/);
+    assert.throws(() => validateExecutablePath('', platform), /Usage/);
+  }
+  assert.throws(() => validateExecutablePath(join(root, 'omgui'), 'darwin'), /Windows and Linux/);
 });
 
 test('packaged inspection requires the manifest, main, preload, renderer and native addon', async t => {
