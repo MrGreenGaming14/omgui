@@ -5,6 +5,8 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import type {Result} from './run.ts';
 
+export type Timing = Pick<Result, 'tier' | 'platform' | 'file' | 'durationMs' | 'executed' | 'batch' | 'tests'>;
+
 interface Entry {
   result: Result;
   input: string | null;
@@ -80,7 +82,33 @@ export function openHistory(root: string) {
   };
 }
 
-export function readHistory(root: string): Record<string, Result> {
+export function timings(root: string): Record<string, Timing> {
+  const path = process.env.OMGUI_TIMINGS;
+  if (!path) return history(root, false);
+  try {
+    const data = JSON.parse(readFileSync(path, 'utf8'));
+    if (data && typeof data === 'object' && !Array.isArray(data) &&
+        Object.values(data).every(row => row && typeof row === 'object')) return data;
+  } catch (error) {
+    if (!missing(error) && !(error instanceof SyntaxError)) throw error;
+  }
+  return Object.create(null);
+}
+
+export function saveTimings(previous: Record<string, Timing>, results: Result[]) {
+  const path = process.env.OMGUI_TIMINGS;
+  if (!path) return;
+  for (const {id, tier, platform, file, durationMs, executed, batch, status} of results) {
+    if (status === 'passed') previous[id] = {tier, platform, file, durationMs, executed, batch};
+  }
+  writeFileSync(path, JSON.stringify(previous));
+}
+
+export function readHistory(root: string) {
+  return history(root, true);
+}
+
+function history(root: string, freshness: boolean): Record<string, Result> {
   const history: Record<string, Result> = Object.create(null);
   const path = directory(root);
   let files;
@@ -91,12 +119,12 @@ export function readHistory(root: string): Record<string, Result> {
     throw error;
   }
   if (!files.length) return history;
-  const workspace = workspaceFingerprint(root);
+  const workspace = freshness ? workspaceFingerprint(root) : undefined;
   const inputs = new Map<string, string | null>();
   for (const file of files) {
     const {result, input, workspace: original}: Entry = JSON.parse(readFileSync(join(path, file), 'utf8'));
     result.stale = result.platform !== process.platform || original !== workspace;
-    if (!result.stale) {
+    if (freshness && !result.stale) {
       if (!inputs.has(result.file)) inputs.set(result.file, fingerprint(join(root, result.file)));
       result.stale = input !== inputs.get(result.file);
     }

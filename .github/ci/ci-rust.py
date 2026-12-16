@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 
+import ci_backend as backend
 import ci_integrations as integrations
 
 DESKTOP_DEPS = re.compile(r"^(?:(?:iced|wgpu)(?:[-_]\S*)?|winit) v")
@@ -57,17 +58,25 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-only", action="store_true", help="check dependencies without building")
     mode.add_argument("--cache-key", action="store_true", help="emit the native addon cache key for Actions")
-    mode.add_argument("--compile-to", type=Path, help="build tests and write nextest binary metadata for later execution")
+    mode.add_argument("--prepare", action="store_true", help="emit backend build inputs for Actions")
+    mode.add_argument("--archive-to", type=Path, help="compile backend tests to a nextest archive")
+    mode.add_argument("--run-from", type=Path, help="run a backend test stage from a nextest archive")
+    parser.add_argument("--stage", choices=("unit", "integration"))
     parser.add_argument("--skip-dependency-check", action="store_true",
                         help="the Linux workspace job checks all targets and features separately")
     args = parser.parse_args()
-    if args.compile_to and args.suite != "backend":
-        parser.error("--compile-to requires a nextest suite")
+    if (args.prepare or args.archive_to or args.run_from) and args.suite != "backend":
+        parser.error("archive options require the backend suite")
+    if (args.run_from is None) != (args.stage is None):
+        parser.error("--run-from and --stage must be used together")
     if args.cache_key and args.suite != "addon":
         parser.error("--cache-key requires the addon suite")
     if args.skip_dependency_check and (args.check_only or args.suite == "addon"):
         parser.error("cannot skip the only requested dependency check")
     os.chdir(integrations.ROOT)
+    if args.run_from:
+        backend.run_archive(args.run_from, args.stage)
+        return
 
     if args.suite == "addon":
         if args.cache_key:
@@ -105,39 +114,41 @@ def main():
     if os.name == "nt":
         targets = integrations.windows_targets(targets, metadata)
     requirements = integrations.runtime_requirements(tests, packages, targets)
-    actions = args.suite == "backend" and args.compile_to and "GITHUB_OUTPUT" in os.environ
-    if requirements["stub"]:
-        suffix = ".exe" if os.name == "nt" else ""
-        target_dir = Path(os.environ.get("CARGO_TARGET_DIR", "target"))
-        stub = (target_dir / "ci" / f"omgui-sandbox-stub{suffix}").resolve()
-        if actions:
-            with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
-                print(f"OMGUI_SANDBOX_STUB={stub}", file=env)
-        else:
-            subprocess.run(("cargo", "build", "--locked", "--profile", "ci", "-p", "omgui-sandbox-stub"), check=True)
-            os.environ["OMGUI_SANDBOX_STUB"] = str(stub)
-
-    if actions:
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            for name, needed in requirements.items():
-                print(f"{name}={str(needed).lower()}", file=output)
-            if requirements["stub"]:
-                key = artifact_key(metadata or integrations.workspace(), "omgui-sandbox-stub", "ci")
-                print("stub_key=" + key, file=output)
     names = sorted({key.split(":")[1] for key in targets})
     if packages is None and os.name != "nt":
         names = ["*"]
     build = ["--locked", "--cargo-profile", "ci", "--lib", "--bins", *selection]
     for name in names:
         build.extend(("--test", name))
-    if args.compile_to:
-        with args.compile_to.open("wb") as metadata:
-            subprocess.run(("cargo", "nextest", "list", "--list-type", "binaries-only",
-                            "--message-format", "json", *build), stdout=metadata, check=True)
-        binaries = json.loads(args.compile_to.read_bytes())["rust-binaries"]
-        actual = {key.replace("::", ":", 1) for key, binary in binaries.items() if binary["kind"] == "test"}
-        integrations.check_targets(targets, actual)
+
+    full = packages is None
+    if args.prepare:
+        paths = backend.runtime_paths(requirements)
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            for name, needed in requirements.items():
+                print(f"{name}={str(needed).lower()}", file=output)
+            if requirements["stub"]:
+                key = artifact_key(metadata or integrations.workspace(), "omgui-sandbox-stub", "ci")
+                print("stub_key=" + key, file=output)
+                print(f"stub_path={paths['OMGUI_SANDBOX_STUB']}", file=output)
+            if requirements["netd"]:
+                print(f"netd_path={paths['OMGUI_NETD']}", file=output)
+            if pr := os.getenv("BACKEND_PR"):
+                key = backend.cache_key(build, targets, requirements, full, pr)
+                print("cache_key=" + key, file=output)
+                runs = json.loads(os.environ["RUST_SOURCES"]).get(os.environ["PLATFORM"], [])
+                if hit := backend.prior_archive(key, runs):
+                    print(f"source={hit[0]}", file=output)
+                    print(f"artifact={hit[1]}", file=output)
+    elif args.archive_to:
+        backend.archive(args.archive_to, build, targets, requirements, full)
     else:
+        if requirements["stub"]:
+            suffix = ".exe" if os.name == "nt" else ""
+            target_dir = Path(os.environ.get("CARGO_TARGET_DIR", "target"))
+            stub = (target_dir / "ci" / f"omgui-sandbox-stub{suffix}").resolve()
+            subprocess.run(("cargo", "build", "--locked", "--profile", "ci", "-p", "omgui-sandbox-stub"), check=True)
+            os.environ["OMGUI_SANDBOX_STUB"] = str(stub)
         subprocess.run(("cargo", "nextest", "run", "--no-fail-fast", *build), check=True)
 
 if __name__ == "__main__":

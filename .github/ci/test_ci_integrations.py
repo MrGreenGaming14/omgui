@@ -20,8 +20,8 @@ class ElectronSelection(unittest.TestCase):
     def setUpClass(cls):
         cls.metadata = ci.workspace()
 
-    def select(self, *paths, mode='select'):
-        return electron.select(paths, self.metadata, 'pull_request', '', mode)
+    def select(self, *paths, mode='select', native_inputs=None):
+        return electron.select(paths, self.metadata, 'pull_request', '', mode, native_inputs)
 
     def test_desktop_only_keeps_unit_checks_without_the_addon(self):
         paths = ['desktop/features/theme/renderer/theme.css', 'desktop/app/shared/bridge.ts',
@@ -34,12 +34,14 @@ class ElectronSelection(unittest.TestCase):
             self.assertEqual(native.command(platform, 'select'), 'none')
 
     def test_shared_fixtures_run_every_reader(self):
-        for path in ('desktop/features/images/verify/image.mjs', 'tooling/driver/fixtures/chat.mjs',
-                     'tooling/driver/fixtures/codex.mjs'):
-            self.assertEqual(set(self.select(path).command('linux', 'select').split()),
+        paths = ['desktop/features/images/verify/image.mjs', 'tooling/driver/fixtures/chat.mjs',
+                 'tooling/driver/fixtures/codex.mjs', 'crates/omgui-bus/tests/fixtures/journal/s/log']
+        native_inputs = classification.catalog(paths)['native']
+        for path in paths[:-1]:
+            self.assertEqual(set(self.select(path, native_inputs=native_inputs).command('linux', 'select').split()),
                              {'addon/test.mjs', 'features/images/native/local-image.test.mjs',
                               'features/projects/native/project-root.test.mjs'})
-        self.assertEqual(set(self.select('crates/omgui-bus/tests/fixtures/journal/s/log').command('windows', 'select').split()),
+        self.assertEqual(set(self.select(paths[-1], native_inputs=native_inputs).command('windows', 'select').split()),
                          {'addon/test.mjs', 'features/projects/native/sidebar-projects.test.mjs',
                           'features/sessions/native/sidebar-sessions.test.mjs'})
 
@@ -100,7 +102,7 @@ class ElectronSelection(unittest.TestCase):
 
     def test_missing_metadata_cannot_skip_the_addon(self):
         with patch.object(ci, 'workspace', side_effect=OSError):
-            jobs, _, _, native = scope(['crates/omgui-app/src/lib.rs'], ci.inventory(), 'pull_request', '', 'select')
+            jobs, _, _, native = scope(['crates/omgui-app/src/lib.rs'], ci.inventory(metadata=self.metadata), 'pull_request', '', 'select')
         self.assertIn('electron', jobs)
         self.assertEqual(native.command('windows', 'select'), 'full')
 
@@ -112,7 +114,7 @@ class ElectronSelection(unittest.TestCase):
 
     def test_summary_explains_platform_decisions_and_escapes_git_paths(self):
         path = 'desktop/features/diff/host/projectDiff.ts'
-        native = self.select(path)
+        native = self.select(path, native_inputs=classification.catalog([path])['native'])
         summary = '\n'.join(driver['native_summary'](native, 'select'))
         self.assertIn(f'Run: {path} | Run: {path}', summary)
         self.assertIn('Skip: No changed dependency or input', summary)
@@ -123,15 +125,16 @@ class ElectronSelection(unittest.TestCase):
         paths = ['desktop/features/diff/host/projectDiff.ts', 'desktop/features/notes/native/notes.test.mjs',
                  electron.FILES + 'linux.rs', 'desktop/features/theme/renderer/theme.css']
         shared_tests = {'features/notes/native/notes.test.mjs', 'features/diff/native/project-diff.test.mjs'}
+        native_inputs = classification.catalog(paths)['native']
         for order in (paths, paths[::-1]):
-            self.assertEqual(set(self.select(*order).command('linux', 'select').split()),
+            self.assertEqual(set(self.select(*order, native_inputs=native_inputs).command('linux', 'select').split()),
                              shared_tests | {'features/files/native/project-files.test.mjs'})
-            self.assertEqual(set(self.select(*order).command('windows', 'select').split()), shared_tests)
+            self.assertEqual(set(self.select(*order, native_inputs=native_inputs).command('windows', 'select').split()), shared_tests)
             for shared in ('desktop/package-lock.json', 'desktop/addon/build.mjs',
                            'desktop/features/notes/native/new.test.mjs', 'desktop/addon/src/runtime.rs',
                            'crates/omgui-settings/src/lib.rs', '.github/workflows/ci.yml'):
                 with self.subTest(shared=shared):
-                    self.assertEqual(self.select(*order, shared).command('linux', 'select'), 'full')
+                    self.assertEqual(self.select(*order, shared, native_inputs=native_inputs).command('linux', 'select'), 'full')
 
     def test_tooling_and_selection_changes_need_no_product_builds(self):
         paths = ['tooling/cli/index.ts', 'tooling/verification/catalog.ts', 'tooling/lint/imports.ts',
@@ -163,8 +166,8 @@ class ElectronSelection(unittest.TestCase):
         self.assertFalse(lean(after, before))
 
     def test_desktop_matrix_only_provisions_consumed_artifacts(self):
-        def plan(*paths):
-            jobs, _, _, native = scope(paths, ci.inventory(), 'pull_request', '', 'select')
+        def plan(*paths, native_inputs=None):
+            jobs, _, _, native = scope(paths, ci.inventory(), 'pull_request', '', 'select', native_inputs=native_inputs)
             self.assertNotIn('rust', jobs)
             return {row['platform']: row for row in electron.matrix(paths, native, 'select', 'base')}
 
@@ -194,7 +197,8 @@ class ElectronSelection(unittest.TestCase):
         self.assertTrue(all(rows['linux'][key] for key in ('bundle', 'addon', 'smoke')))
         self.assertEqual(rows['linux']['native'], 'none')
         self.assertEqual(plan(unit, css, native), plan(native, css, unit))
-        rows = plan('desktop/features/diff/host/projectDiff.ts')
+        diff = 'desktop/features/diff/host/projectDiff.ts'
+        rows = plan(diff, native_inputs=classification.catalog([diff])['native'])
         self.assertTrue(rows['linux']['bundle'])
         self.assertFalse(rows['windows']['bundle'])
         for row in rows.values():
@@ -226,6 +230,33 @@ class ElectronSelection(unittest.TestCase):
 
 
 class ClassificationCoverage(unittest.TestCase):
+    def test_new_native_test_is_scheduled_for_its_fixture_and_unreviewed_bindings(self):
+        fixture = 'test-data/profile.json'
+        binding = electron.FILES + 'windows.rs'
+        file = 'desktop/features/future/native/roundtrip.test.mjs'
+        helper = 'desktop/features/future/native/profile.mjs'
+        unit = 'desktop/features/future/shared/roundtrip.test.ts'
+        check = {'file': file, 'tier': 'native'}
+        graph = {'checks': [check, {'file': unit, 'tier': 'unit'}],
+                 'edges': [(fixture, helper), (helper, file), (fixture, unit)]}
+        paths = [fixture, binding]
+        actual = electron.native_files() | {file}
+        with patch.object(electron, 'native_files', return_value=actual):
+            native = electron.select([fixture], None, 'pull_request', '', 'select', {fixture: [file]})
+            for platform in electron.PLATFORMS:
+                self.assertEqual(native.command(platform, 'select'), file.removeprefix('desktop/'))
+            native = electron.select([binding], None, 'pull_request', '', 'select')
+            self.assertNotIn(file.removeprefix('desktop/'), native.command('linux', 'select').split())
+            self.assertIn(file.removeprefix('desktop/'), native.command('windows', 'select').split())
+        rows = electron.matrix([fixture], None, 'select', 'base', unit_input=True)
+        self.assertTrue(all(row['units'] and not row['addon'] for row in rows))
+        self.assertEqual({row['platform'] for row in rows}, set(electron.PLATFORMS))
+        cert = classification.Certificate(paths)
+        cert.desktop(graph, rows)
+        marked = set(cert.export()['marked'])
+        self.assertTrue({platform + ':' + file for platform in electron.PLATFORMS} <= marked)
+        self.assertFalse({platform + ':' + file for platform in electron.PLATFORMS} & cert.selected)
+
     def test_cycle_and_shared_dependency_require_both_consumers(self):
         cert = classification.Certificate(['src'])
         cert.edges['file:src'].add('shared')
@@ -386,12 +417,19 @@ class IntegrationSelection(unittest.TestCase):
 
     def test_unreviewed_target_keeps_cargo_coverage(self):
         package = next(p for p in self.metadata['packages'] if p['name'] == 'omgui-app')
-        new = {'name': 'another', 'kind': ['test'],
-               'src_path': str(Path(package['manifest_path']).parent / 'tests/another.rs')}
-        packages = [p if p != package else p | {'targets': [*p['targets'], new]} for p in self.metadata['packages']]
-        selected, _ = ci.select(self.tests | {'omgui-app:another': {}}, self.metadata | {'packages': packages},
-                                ['crates/omgui-harness/src/claude/driver.rs'])
-        self.assertIn('omgui-app:another', selected)
+        with tempfile.TemporaryDirectory(dir=self.metadata['workspace_root']) as directory:
+            source = Path(directory) / 'another.rs'
+            source.write_text('const TEXT: &str = include_str!("example.txt");', encoding='utf-8')
+            fixture = source.with_name('example.txt')
+            fixture.write_text('fixture', encoding='utf-8')
+            new = {'name': 'another', 'kind': ['test'], 'src_path': str(source)}
+            packages = [p if p != package else p | {'targets': [*p['targets'], new]} for p in self.metadata['packages']]
+            metadata = self.metadata | {'packages': packages}
+            tests = ci.inventory(metadata=metadata)
+            for path in ['crates/omgui-harness/src/claude/driver.rs', 'crates/omgui-app/tests/common/mod.rs',
+                         fixture.relative_to(metadata['workspace_root']).as_posix()]:
+                selected, _ = ci.select(tests, metadata, [path])
+                self.assertIn('omgui-app:another', selected)
 
     def test_bad_review_cannot_suppress_tests(self):
         packages = {Path(p['manifest_path']).parent: p['name'] for p in self.metadata['packages']}

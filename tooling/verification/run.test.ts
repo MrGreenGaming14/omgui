@@ -123,9 +123,13 @@ test('runtime isolation, nonzero exits and missing reports are reflected per che
   const unsupported = {...check('unsupported', 'runtime', ''), platforms: [process.platform === 'linux' ? 'win32' : 'linux']};
   const executed = await run(root, [lifecycle, first, isolated, failed, blocked, missing, unsupported], {artifacts: 'screenshots'});
   const invocations = readFileSync(join(root, 'invocations.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.deepEqual(invocations, [[first.file, failed.file, blocked.file], [isolated.file], [missing.file], [lifecycle.file]]);
+  assert.deepEqual(invocations.slice(0, -1).sort(), [[first.file, failed.file, blocked.file], [isolated.file], [missing.file]].sort());
+  assert.deepEqual(invocations.at(-1), [lifecycle.file]);
   const history = results(root);
   assert.equal(history[first.id].status, 'passed');
+  assert.equal(history[first.id].batch?.size, 3);
+  assert.deepEqual(history[first.id].batch, history[failed.id].batch);
+  assert.notEqual(history[first.id].batch?.id, history[isolated.id].batch?.id);
   assert.equal(history[failed.id].status, 'failed');
   assert.match(history[failed.id].message ?? '', /assertion failed/);
   assert.match(history[failed.id].output ?? '', /driver diagnostic/);

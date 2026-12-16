@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { parse } from 'yaml';
 
+export const verificationInputs = ['.github/workflows/', '.github/actions/', 'netd/go.mod'];
+
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const sha = /^[\w.-]+\/[\w.-]+(?:\/[\w./-]+)?@[0-9a-f]{40}$/;
 const exact = /^\d+\.\d+\.\d+$/;

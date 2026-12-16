@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {join} from 'node:path';
 import {renderer} from '../../../../tooling/driver/isolation.mjs';
-import {clickButton, expectPage, mouseClick, screenshot} from '../../../../tooling/driver/ui.mjs';
+import {clickAndType, clickButton, expectPage, screenshot} from '../../../../tooling/driver/ui.mjs';
 
 async function exerciseSandboxProviders(window, dialog) {
   const {webContents: contents} = window;
@@ -25,14 +25,7 @@ async function exerciseSandboxProviders(window, dialog) {
   }
   assert.deepEqual(before.runs, []);
   const disk = join(process.env.OMGUI_SMOKE_ROOT, 'sample guest disk.raw');
-  const diskPoint = await expectPage(contents, 'the QEMU disk input', ({point}) =>
-    point(document.querySelector('[aria-label="Sandbox"] input[name="vmDisk"]')));
-  mouseClick(contents, diskPoint);
-  await expectPage(contents, 'focus in the QEMU disk input', () =>
-    document.activeElement === document.querySelector('[aria-label="Sandbox"] input[name="vmDisk"]'));
-  await contents.insertText(disk);
-  await expectPage(contents, 'the typed QEMU disk path', (_, path) =>
-    document.querySelector('[aria-label="Sandbox"] input[name="vmDisk"]')?.value === path, disk);
+  await clickAndType(contents, '[aria-label="Sandbox"] input[name="vmDisk"]', disk);
 
   const reviews = [];
   let accept = false;

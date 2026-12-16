@@ -1,7 +1,9 @@
 """Backend integration contracts. Target IDs are Cargo package:test pairs."""
 from collections import defaultdict, deque
+from functools import cache
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -16,7 +18,7 @@ def rust_input(path):
         ADDON_DIR + '/test.mjs', ADDON_DIR + '/build.mjs', 'crates/omgui-theme/tools/astryx-tokens.mjs',
     }
 
-def inventory(registry=REGISTRY):
+def inventory(registry=REGISTRY, metadata=None):
     tests = {}
     for entry in json.loads(registry.read_text(encoding='utf-8')):
         key = entry['id']
@@ -36,13 +38,37 @@ def inventory(registry=REGISTRY):
                     not (source.is_dir() if path.endswith('/') else source.is_file())):
                 raise ValueError(f'{key}: missing or invalid input {path!r} (directories end in /)')
         tests[key] = entry
+    if metadata is None:
+        metadata = workspace()
+    for key, paths in inferred_inputs(metadata):
+        entry = tests.setdefault(key, {'id': key})
+        if paths:
+            entry['inferred'] = paths
     return tests
+
+def inferred_inputs(metadata):
+    root = Path(metadata['workspace_root'])
+    for package in metadata['packages']:
+        for target in package['targets']:
+            if 'test' not in target['kind']:
+                continue
+            source = Path(target['src_path'])
+            paths = set()
+            for match in re.finditer(r'\binclude(?:_str|_bytes)?!\s*\(\s*"([^"\\]+)"', source.read_text(encoding='utf-8')):
+                path = (source.parent / match[1]).resolve()
+                if path.is_relative_to(root) and path.is_file():
+                    paths.add(path.relative_to(root).as_posix())
+            yield f"{package['name']}:{target['name']}", sorted(paths)
 
 def readers(tests, path):
     for key, entry in tests.items():
-        if any(path == p or (p.endswith('/') and path.startswith(p)) for p in entry.get('inputs', [])):
+        if path in entry.get('inferred', ()) or declared(entry, path):
             yield key
 
+def declared(entry, path):
+    return any(path == p or (p.endswith('/') and path.startswith(p)) for p in entry.get('inputs', ()))
+
+@cache
 def workspace():
     return json.loads(subprocess.check_output(
         ['cargo', 'metadata', '--format-version=1', '--locked', '--no-deps'], cwd=ROOT, encoding='utf-8'))
@@ -175,10 +201,11 @@ def select(tests, metadata, paths, skipped=None):
         relative = (root / path).relative_to(directory).as_posix()
         if relative.startswith(('tests/', 'fixtures/')):
             units.add(owner)
-            if not inputs:
-                for key in tests:
-                    if key.startswith(owner + ':'):
-                        selected[key] = f'shared test input: {path}'
+            if path not in sources.values():
+                explicit = any(declared(tests[key], path) for key in inputs)
+                for key, entry in tests.items():
+                    if key.startswith(owner + ':') and (not explicit or 'covers' not in entry):
+                        selected.setdefault(key, f'shared test input: {path}')
         elif behavior := behaviors.get(root / path):
             scoped[owner].add(behavior)
         else:
@@ -263,3 +290,10 @@ def runtime_requirements(tests, packages, targets):
         'omp': 'omgui-mcp:mcp' in targets,
         'integrations': bool(targets),
     }
+
+if __name__ == '__main__':
+    metadata = json.loads(subprocess.check_output([
+        'cargo', 'metadata', '--format-version=1', '--no-deps', '--offline', '--locked', '--manifest-path', sys.argv[1],
+    ]))
+    metadata['fixtures'] = dict(inferred_inputs(metadata))
+    json.dump(metadata, sys.stdout)

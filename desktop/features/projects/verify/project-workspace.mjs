@@ -38,7 +38,7 @@ export async function seedProjectWorktrees(root, env) {
 }
 
 export async function exerciseProjectWorkspace(window, dialog, consent, ui, root, restart) {
-  const {clickButton, clickTab, expectPage, focusButtonByKeyboard, mouseClick, pressKey, protocolFrames, screenshot, typeMessage, waitFor} = ui;
+  const {clickAndType, clickButton, clickTab, expectPage, focusButtonByKeyboard, mouseClick, pressKey, protocolFrames, screenshot, typeMessage, waitFor} = ui;
   const contents = window.webContents;
   const original = join(root, 'orchard');
   const stationFolder = join(root, 'station');
@@ -111,10 +111,7 @@ export async function exerciseProjectWorkspace(window, dialog, consent, ui, root
     const create = async (name, folder, entry) => {
       await focusButtonByKeyboard(contents, 'New project', 'projectDialog');
       pressKey(contents, 'Enter');
-      const nameField = await expectPage(contents, 'the project name field', ({point}) =>
-        point(document.querySelector('[aria-label="New project"] input')));
-      mouseClick(contents, nameField);
-      await contents.insertText(name);
+      await clickAndType(contents, '[aria-label="New project"] input', name);
       nextFolder = {title: 'Choose a project folder', folder};
       await clickButton(contents, 'Choose…', 'projectDialog');
       await clickButton(contents, 'Create project', 'projectDialog');

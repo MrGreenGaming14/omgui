@@ -2,9 +2,9 @@ import {readFileSync, statSync} from 'node:fs';
 import {join, posix} from 'node:path';
 import ts from 'typescript';
 import {references} from '../lint/imports.ts';
+import {declaredInputs, literalInputs} from './discovery-inputs.ts';
+import {fixtureFile, scriptFile, testFilename} from './discovery-tests.ts';
 
-const source = /\.(?:[cm]?[jt]s|[jt]sx)$/;
-const test = /(?:^|[/.])test\.(?:[cm]?[jt]s|[jt]sx)$/;
 const extensions = ['.ts', '.tsx', '.d.ts', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.json', '.css'];
 const substitutions: Record<string, string[]> = {
   '.js': ['.ts', '.tsx', '.d.ts', '.js'],
@@ -25,7 +25,7 @@ export function featureOf(path: string) {
 
 export function product(path: string) {
   return /^(?:desktop\/(?:app|ui|assets)\/|desktop\/features\/[^/]+\/(?!native\/|verify\/))/.test(path)
-    && !test.test(path) && !/\/(?:__tests__|__fixtures__|tests?|fixtures)\//.test(path);
+    && !testFilename.test(path) && !fixtureFile.test(path) && !/\/(?:__tests__|tests?)\//.test(path);
 }
 
 export function parseSource(root: string, path: string) {
@@ -35,7 +35,7 @@ export function parseSource(root: string, path: string) {
 export function importGraph(root: string, files: Set<string>, features: string[], scenarios: Map<string, ts.SourceFile>): Graph {
   const reverse = new Map<string, Set<string>>();
   const direct = new Map(features.map(feature => [feature, new Set<string>()]));
-  const pending = new Set([...files].filter(path => source.test(path)));
+  const pending = new Set([...files].filter(path => scriptFile.test(path)));
   const stats = new Map<string, number>();
 
   function kind(path: string) {
@@ -92,14 +92,30 @@ export function importGraph(root: string, files: Set<string>, features: string[]
   if (scenarios.size && kind(driver) === 1) pending.add(driver);
   for (const from of pending) {
     const file = scenarios.get(from) ?? parseSource(root, from);
-    references(file, (_line, specifier, _typeOnly, url) => {
-      for (const input of resolve(from, specifier, url)) {
-        edge(from, input);
-        if (source.test(input) && !/\/(?:node_modules|dist)\//.test(input) && !pending.has(input) && kind(input) === 1) {
-          pending.add(input);
-        }
+    function add(input: string) {
+      if (input === from) return;
+      edge(from, input);
+      if (scriptFile.test(input) && !/\/(?:node_modules|dist)\//.test(input) && !pending.has(input) && kind(input) === 1) {
+        pending.add(input);
       }
+    }
+    function reference(specifier: string, url = false) {
+      for (const input of resolve(from, specifier, url)) add(input);
+    }
+    references(file, (_line, specifier, _typeOnly, url) => reference(specifier, url));
+    declaredInputs(file, path => {
+      const directory = path.endsWith('/');
+      const type = kind(directory ? path.slice(0, -1) : path);
+      if ((type === 2 && !directory) || (type === 1 && directory)) {
+        throw new Error(`${from}: verificationInputs path ${JSON.stringify(path)} must end in / only for directories`);
+      }
+      add(path);
     });
+    literalInputs(file, scenarios.has(from) ? [''] : testFilename.test(from) ? ['desktop'] : ['desktop', ''], (path, directory) => {
+      if (path !== '.' && path !== './' && path !== '..' && !path.startsWith('../')) {
+        add((directory || kind(path) === 2) && !path.endsWith('/') ? `${path}/` : path);
+      }
+    }, reference);
   }
   return {reverse, dependencies: Object.fromEntries([...direct].map(([feature, deps]) => [feature, [...deps].sort()]))};
 }

@@ -100,6 +100,16 @@ export function mouseClick(contents, point) {
   contents.sendInputEvent({type: 'mouseUp', button: 'left', clickCount: 1, ...point});
 }
 
+export async function clickAndType(contents, selector, text) {
+  mouseClick(contents, await expectPage(contents, `a clickable ${selector}`, ({point}, selector) =>
+    point(document.querySelector(selector)), selector));
+  await expectPage(contents, `focus in ${selector}`, (_, selector) =>
+    document.hasFocus() && document.activeElement === document.querySelector(selector), selector);
+  await contents.insertText(text);
+  await expectPage(contents, `typed text in ${selector}`, (_, selector, text) =>
+    document.querySelector(selector)?.value === text, selector, text);
+}
+
 export async function clickButton(contents, title, scope) {
   const point = await expectPage(contents, `a clickable ${JSON.stringify(title)} button`, (page, label, region) => {
     const target = region === null ? document : (typeof region === 'string' ? page[region] :
@@ -265,6 +275,6 @@ export async function traceScrollReversal(contents) {
 }
 
 export const tileUI = {
-  appData, chooseByKeyboard, clickButton, clickTab, evaluate, expectPage, mouseClick, pressKey, screenshot,
+  appData, chooseByKeyboard, clickAndType, clickButton, clickTab, evaluate, expectPage, mouseClick, pressKey, screenshot,
   selectSession, typeMessage, waitFor,
 };

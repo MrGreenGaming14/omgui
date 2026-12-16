@@ -3,6 +3,7 @@ import {join, posix} from 'node:path';
 import ts from 'typescript';
 import {consumersOf, featureOf, importGraph, parseSource, product} from './graph.ts';
 import type {Graph} from './graph.ts';
+import {fixtureFile, scriptFile, standaloneTest} from './discovery-tests.ts';
 
 export type Tier = 'static' | 'unit' | 'native' | 'runtime' | 'lifecycle';
 
@@ -36,6 +37,7 @@ const segment = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/;
 const scenarioName = /^(.*)\.(runtime|lifecycle)\.([^.]+)$/;
 const outcome = /^desktop\/features\/([^/]+)\/verify\/(.+)$/;
 const unitFile = /^(desktop\/(?:app|ui|features\/[^/]+))\/(.*)\.test\.tsx?$/;
+const buildTest = /^(desktop\/build)\/(.*)\.test\.mjs$/;
 const nativeFile = /^(desktop\/features\/[^/]+)\/(native\/[^/]+)\.test\.mjs$/;
 const addonFile = 'desktop/addon/test.mjs';
 const platforms = ['linux', 'win32'];
@@ -152,7 +154,7 @@ export function discover(root: string): Catalog {
   const files = desktopFiles(root);
   const features = entries(root, 'desktop/features').filter(entry => entry.isDirectory()).map(entry => entry.name);
   for (const feature of features) {
-    if (!featureId.test(feature) || ['addon', 'app', 'repo', 'ui'].includes(feature)) throw new Error(`desktop/features/${feature}: invalid or reserved feature id`);
+    if (!featureId.test(feature) || ['addon', 'app', 'build', 'repo', 'ui'].includes(feature)) throw new Error(`desktop/features/${feature}: invalid or reserved feature id`);
   }
   const checks: Check[] = staticChecks.map(check => ({...check}));
   const ids = new Map(checks.map(check => [check.id, check.file]));
@@ -167,7 +169,7 @@ export function discover(root: string): Catalog {
   }
   function infer(file: string, area: string, path: string, tier: 'unit' | 'native') {
     const feature = posix.basename(area);
-    const qualifiers = path.split('/');
+    const qualifiers = path.split('/').filter(part => part !== '__tests__');
     const behavior = qualifiers.pop()!;
     if (![behavior, ...qualifiers].every(part => segment.test(part))) throw new Error(`${file}: invalid check id`);
     const check: Check = {id: `${feature}.${behavior}`, feature, tier, file};
@@ -175,22 +177,28 @@ export function discover(root: string): Catalog {
     inferred.push({check, qualifiers: qualifiers.length ? qualifiers : [tier]});
   }
   for (const file of files) {
+    if (fixtureFile.test(file)) continue;
     const scenario = outcome.exec(file);
-    const match = scenario && scenarioName.exec(scenario[2]);
-    if (scenario && match) {
-      const [, feature] = scenario;
+    const match = scenarioName.exec(posix.basename(file));
+    if (match && (scenario || scriptFile.test(file))) {
       const [, behavior, tier, extension] = match;
-      if (!segment.test(behavior) || extension !== 'mjs') throw new Error(`${file}: expected <behavior>.${tier}.mjs directly in verify/`);
+      if (!scenario || scenario[2] !== posix.basename(file) || !segment.test(behavior) || extension !== 'mjs') {
+        throw new Error(`${file}: expected <behavior>.${tier}.mjs directly in a feature's verify/`);
+      }
+      const [, feature] = scenario;
       const parsed = parseSource(root, file);
       add({id: `${feature}.${behavior}`, feature, tier: tier as 'runtime' | 'lifecycle', file, ...scenarioMetadata(parsed)});
       scenarios.set(file, parsed);
       continue;
     }
-    const unit = unitFile.exec(file);
+    const unit = unitFile.exec(file) ?? buildTest.exec(file);
     const native = nativeFile.exec(file);
     if (unit) infer(file, unit[1], unit[2], 'unit');
     else if (native) infer(file, native[1], native[2], 'native');
     else if (file === addonFile) infer(file, 'desktop/addon', 'test', 'native');
+    else if (standaloneTest(root, file)) {
+      throw new Error(`${file}: unclassified desktop test; use *.test.ts[x] under app/, ui/ or features/, *.test.mjs under build/ or directly in a feature's native/, or addon/test.mjs`);
+    }
   }
   for (const file of linuxOnly) {
     if (!files.has(file)) throw new Error(`Missing native check: ${file}`);
@@ -253,7 +261,7 @@ function affected(catalog: Catalog, paths: string[]) {
     const feature = featureOf(path);
     const sharedProduct = !feature && product(path);
     if (sharedProduct) sharedRuntime = true;
-    if (hasConsumer || unitFile.test(path) || nativeFile.test(path) || path === addonFile) continue;
+    if (hasConsumer || unitFile.test(path) || buildTest.test(path) || nativeFile.test(path) || path === addonFile) continue;
     if (feature && features.has(feature)) {
       const area = /^desktop\/features\/[^/]+\/(verify|native)\//.exec(path)?.[1];
       if (area === 'verify' && scenarioName.test(posix.basename(path))) continue;

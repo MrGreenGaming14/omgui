@@ -8,7 +8,7 @@ import type {TranscriptActivityPreview} from '../../../app/shared/api';
 import {useReducedMotion} from '../../../ui/motion';
 import {paintTerminalRange} from '../../terminal/renderer/terminalOutputText';
 import {parseTerminalOutput, type TerminalOutput} from '../../terminal/renderer/terminalPalette';
-import {type PreviewReveal, updatePreviewReveal} from './toolPreviewModel';
+import {previewFollowPosition, type PreviewReveal, updatePreviewReveal} from './toolPreviewModel';
 
 const revealIntervalMs = 42;
 
@@ -247,17 +247,17 @@ const PlainOutput = memo(function PlainOutput({output}: {output: string}) {
   </pre>;
 });
 
-function followTail(element: HTMLElement) {
-  element.scrollTop = Number.MAX_SAFE_INTEGER;
-}
-
 function ToolViewport({label, live, children}: {label: string; live: boolean; children: ReactNode}) {
   const viewport = useRef<HTMLDivElement>(null);
   const contents = useRef<HTMLDivElement>(null);
-  const onResize = useRef(live ? followTail : undefined);
+  const lastTail = useRef(live ? 0 : undefined);
   useLayoutEffect(() => {
     const element = viewport.current!;
-    const resize = new ResizeObserver(() => onResize.current?.(element));
+    const resize = new ResizeObserver(() => {
+      if (lastTail.current === undefined) return;
+      element.scrollTop = Number.MAX_SAFE_INTEGER;
+      lastTail.current = element.scrollTop;
+    });
     resize.observe(contents.current!);
     resize.observe(element);
     return () => resize.disconnect();
@@ -265,8 +265,7 @@ function ToolViewport({label, live, children}: {label: string; live: boolean; ch
 
   return <VStack ref={viewport} gap={0} className="transcript-activity-preview" role="region"
     aria-label={label} tabIndex={0} onScroll={event => {
-      const {scrollHeight, scrollTop, clientHeight} = event.currentTarget;
-      onResize.current = scrollHeight - scrollTop - clientHeight <= 1 ? followTail : undefined;
+      lastTail.current = previewFollowPosition(lastTail.current, event.currentTarget);
     }}>
     <VStack ref={contents} gap={0} className="transcript-activity-preview-content">
       {children}

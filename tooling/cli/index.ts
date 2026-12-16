@@ -3,16 +3,31 @@ import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import {commands, control} from '../driver/control.mjs';
-import type {Tier} from '../verification/catalog.ts';
 import {discover, select} from '../verification/catalog.ts';
+import {drift} from '../verification/drift.ts';
+import {applyObservations, auditObservations, tracingAvailable} from '../verification/observe.ts';
+import {optimize, tiers} from '../verification/optimize.ts';
+import {prove} from '../verification/prove.ts';
+import {timings} from '../verification/result-state.ts';
 import {coverage, results, run} from '../verification/run.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const tiers: Tier[] = ['static', 'unit', 'native', 'runtime', 'lifecycle'];
 const help = {
+  audit: `audit [--base <ref>] — check registration, observed file reads and coverage drift from origin/main
+    Missing observations are reported separately. To trace a check on Linux, run verify <id> --observe.
+    For dynamic reads, export const verificationInputs = ['repo/path', 'fixtures/'] from the check.
+    Intentional removals: .github/ci/verification-removals.json is an array of {key, reason}.
+    Use the exact key from requiredJustifications. Prior reasons may be removed; they never waive a new loss.`,
+  optimize: `optimize --plan [feature|feature.behavior | --affected [--base <ref>]] [--tier <name> | --max-tier <name>]
+    Estimates launches and the critical path from local timings. Unmeasured costs are modeled.
+    verify uses the same batches. Timing data can reorder work but cannot remove checks.`,
+  prove: `prove [--base <ref>] [--head <ref>] — verify CI selection and scheduler parity with Lean 4.21 on PATH
+    Defaults to origin/main and HEAD. Uses the current checkout for discovery and the two commits for changes.`,
   features: 'features — list feature directories and registered checks',
   dependencies: 'dependencies <feature> — production imports and their reverse edges',
   coverage: `coverage [feature|feature.behavior] [--tier <name> | --max-tier <name>] [--check]
+    coverage --diff <ref> [--check] — compare obligation and dependency changes across platforms;
+    --check fails for unjustified losses. This compares registrations, not historical execution.
     Counts registered checks for this platform and selection, not lines of code.
     A test file counts once, not once per assertion. Runtime and lifecycle checks count by behavior.
     executed counts current runs, including failures. Stale, skipped and unrun checks do not count.
@@ -22,6 +37,7 @@ const help = {
     --plan                    show selected checks without running them
     --tier <name>             only this tier (repeatable)
     --max-tier <name>         stop after this tier: ${tiers.join(' < ')}
+    --observe                 trace tracked inputs per selected check (Linux with strace)
     --artifacts <directory>   retain runtime screenshots
     --dark                    request a dark Electron theme
     --verbose                 stream diagnostics to stderr
@@ -31,7 +47,7 @@ const help = {
 };
 
 function changed(base: string) {
-  const git = (...args: string[]) => execFileSync('git', args, {cwd: root, encoding: 'utf8'});
+  const git = (...args: string[]) => execFileSync('git', args, {cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024});
   const commit = git('rev-parse', '--verify', '--end-of-options', `${base}^{commit}`).trim();
   const ancestor = git('merge-base', commit, 'HEAD').trim();
   const tracked = git('diff', '--no-renames', '--name-only', '-z', ancestor, '--');
@@ -51,7 +67,8 @@ async function main() {
     'dry-run': {type: 'boolean'}, all: {type: 'boolean'}, failed: {type: 'boolean'}, affected: {type: 'boolean'},
     base: {type: 'string'}, tier: {type: 'string', multiple: true}, 'max-tier': {type: 'string'},
     plan: {type: 'boolean'}, check: {type: 'boolean'}, files: {type: 'boolean'}, dark: {type: 'boolean'},
-    verbose: {type: 'boolean'}, artifacts: {type: 'string'},
+    verbose: {type: 'boolean'}, artifacts: {type: 'string'}, observe: {type: 'boolean'},
+    diff: {type: 'string'}, head: {type: 'string'},
   }});
   const [cmd, target, ...extra] = positionals;
   if (cmd && !Object.hasOwn(help, cmd)) throw new Error(`Unknown command ${cmd}. Run omgui-dev --help.`);
@@ -62,14 +79,17 @@ async function main() {
       'Use --instance <name> for a separate workspace. Commands return JSON.\n\n' + Object.values(help).join('\n'));
   }
   const inspectFeature = cmd === 'inspect' && !['focus', 'windows', 'text', 'input'].includes(target);
-  const live = !['features', 'dependencies', 'coverage', 'verify'].includes(cmd) && !inspectFeature;
+  const live = !['features', 'dependencies', 'coverage', 'verify', 'audit', 'prove', 'optimize'].includes(cmd) && !inspectFeature;
   for (const option of Object.keys(values)) {
     if (option === 'json') continue;
     if (option === 'instance' && live) continue;
     if (option === 'dry-run' && cmd === 'cleanup') continue;
-    if (option === 'check' && cmd === 'coverage') continue;
-    if ((option === 'tier' || option === 'max-tier') && cmd === 'coverage') continue;
-    if (cmd === 'verify' && option !== 'check' && option !== 'instance') continue;
+    if (cmd === 'prove' && (option === 'base' || option === 'head')) continue;
+    if (cmd === 'audit' && option === 'base') continue;
+    if (cmd === 'coverage' && (option === 'check' || option === 'diff')) continue;
+    if (cmd === 'coverage' && (option === 'tier' || option === 'max-tier')) continue;
+    if (cmd === 'optimize' && ['base', 'affected', 'plan', 'tier', 'max-tier'].includes(option)) continue;
+    if (cmd === 'verify' && !['check', 'instance', 'diff', 'head'].includes(option)) continue;
     throw new Error(`--${option} is not valid for ${cmd}. Run omgui-dev ${cmd} --help.`);
   }
   if (live) {
@@ -77,11 +97,28 @@ async function main() {
     if (cmd === 'doctor' && !output.ready) process.exitCode = 1;
     return output;
   }
-  if ((extra.length && !(cmd === 'verify' && values.files)) || (cmd === 'features' && target)) {
+  if ((extra.length && !values.files) || (['features', 'audit', 'prove'].includes(cmd) && target)) {
     throw new Error(`Usage: ${help[cmd as keyof typeof help]}`);
   }
+  const base = values.base ?? 'origin/main';
+  if (cmd === 'prove') return prove(root, base, values.head ?? 'HEAD');
   const catalog = discover(root);
   const {features, checks} = catalog;
+  if (cmd === 'audit') {
+    const comparison = drift(root, catalog, base);
+    const observations = auditObservations(root, catalog);
+    const violations = [...comparison.violations, ...observations.violations];
+    if (violations.length) process.exitCode = 1;
+    const paths = new Set(changed(comparison.mergeBase));
+    const changedChecks = checks.filter(c => c.tier !== 'static' && paths.has(c.file)).map(c => c.file);
+    return {features: features.length, registered: checks.length, comparison, observations, changedChecks, violations};
+  }
+  if (values.diff !== undefined) {
+    if (target || values.tier || values['max-tier']) throw new Error(`Usage: ${help.coverage}`);
+    const comparison = drift(root, catalog, values.diff);
+    if (values.check && comparison.violations.length) process.exitCode = 1;
+    return comparison;
+  }
   if (cmd === 'features') return features.map(feature => ({feature, checks: checks.filter(c => c.feature === feature).length}));
   if (cmd === 'dependencies' || cmd === 'inspect') {
     if (!features.includes(target)) throw new Error(`Unknown feature ${target ?? ''}. Run omgui-dev features.`);
@@ -99,25 +136,43 @@ async function main() {
     if (values.check && (!selected.length || report.passed !== selected.length)) process.exitCode = 1;
     return report;
   }
-  if ([target, values.all, values.affected, values.failed].filter(Boolean).length !== 1 ||
-      (values.base !== undefined && !values.affected) || (values.files && !target)) {
-    throw new Error(`Usage: ${help.verify}`);
+  const all = values.all || (cmd === 'optimize' && !target && !values.affected);
+  if ([target, all, values.affected, values.failed].filter(Boolean).length !== 1 ||
+      (values.base !== undefined && !values.affected) || (values.files && !target) || (cmd === 'optimize' && !values.plan)) {
+    throw new Error(`Usage: ${cmd === 'optimize' ? help.optimize : help.verify}`);
   }
-  const affected = values.affected ? changed(values.base ?? 'origin/main') : undefined;
+  const affected = values.affected ? changed(base) : undefined;
   const failed = values.failed ? Object.values(results(root)).filter(r => r.status === 'failed').map(r => r.id) : undefined;
   const files = values.files ? new Set([target, ...extra].map(path => path.startsWith('desktop/') ? path : `desktop/${path}`)) : undefined;
-  const candidates = select(catalog, {target: files ? undefined : target, all: values.all || values.files, affected, failed,
-    tiers: filter, platform: process.platform});
+  const options = {target: files ? undefined : target, all: all || values.files, affected, failed,
+    tiers: filter, platform: process.platform};
+  const candidates = select(catalog, options);
+  if (affected?.length) {
+    const learned = new Set(applyObservations(root, catalog, affected));
+    if (learned.size) {
+      for (const check of candidates) learned.add(check);
+      candidates.length = 0;
+      for (const check of select(catalog, {...options, affected: undefined})) if (learned.has(check)) candidates.push(check);
+    }
+  }
   const selected = files ? candidates.filter(check => files.has(check.file)) : candidates;
   if (files) {
     for (const check of selected) files.delete(check.file);
     if (files.size) throw new Error(`No matching checks: ${[...files].join(', ')}`);
   }
-  if (values.plan || values['dry-run']) return {affected, checks: selected};
+  const changedChecks = new Set<string>(JSON.parse(process.env.OMGUI_OBSERVE_FILES ?? '[]'));
+  const observe = new Set(selected.filter(c => c.tier !== 'static' && (values.observe || changedChecks.has(c.file))).map(c => c.id));
+  if (values.plan || values['dry-run']) {
+    const {batches, ...plan} = optimize(selected, timings(root), observe);
+    return {affected, checks: selected, ...plan, batches: batches.map(batch => batch.map(check => check.id))};
+  }
+  if (observe.size && !tracingAvailable()) throw new Error('File observation requires Linux and a working strace installation.');
   if (values.dark) process.env.OMGUI_DEV_DARK = '1';
-  const executed = await run(root, selected, {verbose: values.verbose, artifacts: values.artifacts && resolve(values.artifacts)});
-  if (executed.some(r => r.status === 'failed') || (selected.length && !executed.some(r => r.status === 'passed'))) process.exitCode = 1;
-  return {results: executed};
+  const executed = await run(root, selected, {observe, verbose: values.verbose, artifacts: values.artifacts && resolve(values.artifacts)});
+  const observations = observe.size ? auditObservations(root, {...catalog, checks: selected.filter(c => observe.has(c.id))}) : undefined;
+  if (observations?.violations.length || executed.some(r => r.status === 'failed') ||
+      (selected.length && !executed.some(r => r.status === 'passed'))) process.exitCode = 1;
+  return {results: executed, observations};
 }
 
 main().then(value => {

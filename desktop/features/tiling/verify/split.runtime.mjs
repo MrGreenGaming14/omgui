@@ -3,7 +3,7 @@ import {once} from 'node:events';
 import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {renderer, shellQuote} from '../../../../tooling/driver/isolation.mjs';
-import {waitFor, ready, chooseByKeyboard, clickButton, clickTab, expectPage, mouseClick, pressKey, screenshot, focusButtonByKeyboard, chooseFromPicker} from '../../../../tooling/driver/ui.mjs';
+import {waitFor, ready, chooseByKeyboard, clickAndType, clickButton, clickTab, expectPage, pressKey, screenshot, focusButtonByKeyboard, chooseFromPicker} from '../../../../tooling/driver/ui.mjs';
 import {protocolFrames} from '../../../../tooling/driver/fixtures/journal.mjs';
 import {protocolLog} from '../../../../tooling/driver/fixtures/codex.mjs';
 
@@ -163,10 +163,10 @@ async function exercisePaneSplitMenu(window, BrowserWindow) {
     tile, title, action);
   }
   await clickTab(contents, 'screen.models');
-  mouseClick(contents, await expectPage(contents, 'a clickable Models catalog search field', ({point}) =>
-    point(document.querySelector('[aria-label="Models"] input[type="search"]'))));
-  await contents.insertText('retain-search');
+  await clickAndType(contents, '[aria-label="Models"] input[type="search"]', 'retain-search');
   await clickTab(contents, 'chat');
+  await expectPage(contents, 'Chat selected before returning to Models', ({tabFor}) =>
+    tabFor('chat')?.getAttribute('aria-selected') === 'true');
   await clickTab(contents, 'screen.models');
   await expectPage(contents, 'the Models draft survives switching tabs', () =>
     document.querySelector('[aria-label="Models"] input[type="search"]')?.value === 'retain-search');
