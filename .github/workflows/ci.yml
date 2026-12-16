@@ -59,7 +59,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_INTEGRATIONS: ${{ vars.CI_INTEGRATIONS }}
         run: python3 .github/ci/ci_reuse.py history >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@v4
+      - name: Set up Node (v4)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22.24.0'
           cache: npm
@@ -76,7 +77,7 @@ jobs:
           set -euo pipefail
           ./omgui-dev audit --base "$BASE" | tee "$RUNNER_TEMP/audit.json"
           echo "observe=$(jq -c .changedChecks "$RUNNER_TEMP/audit.json")" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         id: lean
         with:
           path: ${{ runner.temp }}/lean.tar.zst
@@ -102,7 +103,7 @@ jobs:
           jq -er '.classification, .scheduler' "$dir/proof.json"
           python3 .github/ci/ci_reuse.py "$dir/proof.json" >> "$GITHUB_OUTPUT"
           echo "Lean toolchain cache: ${{ steps.lean.outputs.cache-hit == 'true' && 'hit' || 'miss' }}" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.lean.outputs.cache-hit != 'true'
         with:
           path: ${{ runner.temp }}/lean.tar.zst
@@ -111,10 +112,12 @@ jobs:
   lint:
     needs: setup
     if: needs.setup.outputs.lint == 'true'
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     steps:
       - name: Inputs ${{ needs.setup.outputs.lint_key }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - name: Set up Node (v4)
@@ -127,6 +130,8 @@ jobs:
         working-directory: desktop
       - name: Check selection contracts and registrations
         run: python3 -m unittest discover -s .github/ci
+      - name: Enforce workflow security policy
+        run: node --test desktop/build/check-workflows.test.mjs
       - name: Validate native test inputs
         shell: bash
         run: python3 .github/ci/ci_electron.py | node desktop/build/check-native-inputs.mjs
@@ -145,8 +150,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Inputs ${{ needs.setup.outputs.theme_key }}
-        uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - name: Set up Node (v4)
@@ -199,7 +203,7 @@ jobs:
         working-directory: desktop
     steps:
       - name: Inputs ${{ matrix.key }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
@@ -222,7 +226,7 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y strace
           fi
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         id: timings
         if: matrix.units || matrix.smoke || matrix.native != 'none'
         with:
@@ -276,7 +280,7 @@ jobs:
         run: node addon/build.mjs --profile "${{ env.ADDON_PROFILE }}"
       - name: Save the exact addon within this PR's merge ref
         if: github.event_name == 'pull_request' && matrix.addon && steps.addon.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           key: ${{ steps.addon-key.outputs.key }}
           path: desktop/native
@@ -299,7 +303,7 @@ jobs:
           OMGUI_SMOKE_NO_SANDBOX: '1'
           RUNTIME_FILES: ${{ join(matrix.runtime_files, ' ') }}
         run: npx --no-install tsx --tsconfig ../tooling/tsconfig.json ../tooling/verification/shards.ts
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.timings.outcome == 'success' && steps.timings.outputs.cache-hit != 'true'
         with:
           key: ${{ steps.telemetry.outputs.key }}

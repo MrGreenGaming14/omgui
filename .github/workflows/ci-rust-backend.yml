@@ -17,6 +17,10 @@ on:
         type: string
         default: '{}'
 
+permissions:
+  contents: read
+  actions: read
+
 env:
   CI_RUST_PLAN: ${{ github.event_name == 'pull_request' && inputs.rust_plan || 'full' }}
   BACKEND_PR: ${{ github.event.pull_request.number }}
@@ -38,7 +42,7 @@ jobs:
       source: ${{ steps.plan.outputs.source }}
     steps:
       - name: Inputs ${{ inputs.rust_key }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
@@ -71,7 +75,7 @@ jobs:
       - name: Restore the sandbox stub
         if: steps.plan.outputs.artifact == '' && steps.plan.outputs.stub == 'true'
         id: stub
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ steps.plan.outputs.stub_path }}
           key: ${{ steps.plan.outputs.stub_key }}
@@ -80,18 +84,19 @@ jobs:
         run: cargo build --locked --profile ci -p omgui-sandbox-stub
       - name: Cache the sandbox stub
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.stub.outcome == 'success' && steps.stub.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ steps.plan.outputs.stub_path }}
           key: ${{ steps.plan.outputs.stub_key }}
       - name: Restore the test-tagged omgui-netd
         if: steps.plan.outputs.artifact == '' && steps.plan.outputs.netd == 'true'
         id: netd
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ steps.plan.outputs.netd_path }}
           key: netd-test-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('netd/**', 'go.work', 'go.work.sum', '.gitattributes', '.github/workflows/ci-rust-backend.yml') }}
-      - uses: actions/setup-go@v5
+      - name: Set up Go (v5)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         if: steps.netd.outcome == 'success' && steps.netd.outputs.cache-hit != 'true'
         with:
           go-version-file: netd/go.mod
@@ -103,7 +108,7 @@ jobs:
           NETD: ${{ steps.plan.outputs.netd_path }}
       - name: Cache the test-tagged omgui-netd
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.netd.outcome == 'success' && steps.netd.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ steps.plan.outputs.netd_path }}
           key: ${{ steps.netd.outputs.cache-primary-key }}
@@ -121,7 +126,7 @@ jobs:
       - name: Upload the backend test archive
         id: upload
         if: steps.plan.outputs.artifact == ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ${{ steps.plan.outputs.cache_key || format('backend-tests-{0}', inputs.os) }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/backend-tests/*
@@ -156,11 +161,13 @@ jobs:
       - name: Report an empty integration plan
         if: env.RUN_SUITE == 'false' && env.REUSED_SUITE == 'false'
         run: echo 'No integration targets selected on this platform.' >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/checkout@v4
+      - name: Checkout (v4)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         if: env.RUN_SUITE == 'true'
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - name: Download the exact backend test archive (v4)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         if: env.RUN_SUITE == 'true'
         with:
           artifact-ids: ${{ needs.compile.outputs.artifact || '0' }}

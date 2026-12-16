@@ -44,7 +44,7 @@ jobs:
         os: ${{ fromJSON(inputs.go_os) }}
     steps:
       - name: Inputs ${{ inputs.go_key }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - name: Set up Go (v5)
@@ -65,6 +65,9 @@ jobs:
   rust:
     if: inputs.rust && toJSON(fromJSON(inputs.rust_os)) != '[]'
     name: Rust backend (${{ matrix.os }})
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
