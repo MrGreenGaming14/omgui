@@ -94,9 +94,13 @@ export async function exerciseAskForm(window, {clickButton, evaluate, expectPage
   await expectNoReply();
   await screenshot(contents, 'required-open');
 
-  const notes = await expectPage(contents, 'an editable Notes field', ({main, point}) =>
-    point([...main.querySelectorAll('textarea')].find(node => [...node.labels].some(label => label.textContent.trim() === 'Notes'))));
-  mouseClick(contents, notes);
+  async function focusNotes() {
+    mouseClick(contents, await expectPage(contents, 'an editable Notes field', ({main, point}) =>
+      point([...main.querySelectorAll('textarea')].find(node => [...node.labels].some(label => label.textContent.trim() === 'Notes')))));
+    await expectPage(contents, 'keyboard focus in Notes', () =>
+      [...document.activeElement.labels ?? []].some(label => label.textContent.trim() === 'Notes'));
+  }
+  await focusNotes();
   contents.sendInputEvent({type: 'keyDown', keyCode: '2'});
   contents.sendInputEvent({type: 'char', keyCode: '2'});
   contents.sendInputEvent({type: 'keyUp', keyCode: '2'});
@@ -116,7 +120,7 @@ export async function exerciseAskForm(window, {clickButton, evaluate, expectPage
       document.activeElement === button('Arrange layout', paneFor('chat')) && !main.querySelector('input[type="radio"]:checked'));
   await expectNoReply();
 
-  mouseClick(contents, notes);
+  await focusNotes();
   pressKey(contents, 'Tab', ['shift']);
   await expectPage(contents, 'the required radio group reached by keyboard', ({main}) => {
     const active = document.activeElement;
