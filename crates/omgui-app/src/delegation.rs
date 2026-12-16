@@ -163,6 +163,7 @@ pub(crate) struct Interop {
     pub host: Option<Arc<HttpHost>>,
     resources: Option<resources::Resources>,
     callers: HashMap<String, CallCtx>,
+    projects: HashMap<String, Option<String>>,
     send: mpsc::Sender<Request>,
     pub(crate) starting: Option<Starting>,
     pub live: HashMap<String, Child>,
@@ -174,7 +175,7 @@ pub(crate) struct Interop {
 
 impl Interop {
     fn new(send: mpsc::Sender<Request>, data: &Path) -> Self {
-        Self { host: None, resources: resources::Resources::configured(data), callers: Default::default(), send, starting: None, live: HashMap::new(), idle: HashMap::new(), pending: HashMap::new(), launches: HashMap::new(), session_tools: Default::default() }
+        Self { host: None, resources: resources::Resources::configured(data), callers: Default::default(), projects: Default::default(), send, starting: None, live: HashMap::new(), idle: HashMap::new(), pending: HashMap::new(), launches: HashMap::new(), session_tools: Default::default() }
     }
 
     fn child(&self, id: &str) -> Option<&Child> {
@@ -433,6 +434,7 @@ impl Interop {
             mcp,
         };
         self.callers.insert(ctx.session_id.clone(), ctx.clone());
+        self.projects.insert(ctx.session_id.clone(), config.project.clone());
         if mcp && let Some(host) = &self.host {
             host.forget(&ctx.session_id);
             config.mcp_servers.push(host.spec("loa", "loa", &host.token(ctx)));
@@ -444,6 +446,7 @@ impl Interop {
 
     fn forget(&mut self, session: &str) {
         self.callers.remove(session);
+        self.projects.remove(session);
         if let Some(resources) = &mut self.resources { resources.forget(session); }
         if let Some(host) = &self.host { host.forget(session); }
     }

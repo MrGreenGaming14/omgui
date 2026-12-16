@@ -4,14 +4,15 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, Weak, atomic::{AtomicU64, Ordering}};
 
+use futures::FutureExt;
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts_base::tools::{ToolSpec, supports_session_subagent};
+use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec, interop_tool, supports_session_subagent};
 use omgui_contracts_harness::{Adapter, Answer, AvailabilityStatus, Capabilities, Prompt, SessionConfig};
 use omgui_core::{Dom, JobStatus, NodeId, TurnStatus, attr};
 use omgui_jam::board::Boards;
 use omgui_jam::run::RunStore;
 use omgui_mcp::{HttpHost, ToolServer};
-use omgui_settings::app::ConfigStore;
+use omgui_settings::app::{ConfigStore, ProjectTools};
 use omgui_util::{LockExt, error::{Errc, Error}};
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc, watch};
@@ -161,6 +162,45 @@ impl Runtime<'_> {
             Err(error) => { self.notify(format!("{title}: {error}")); None }
         }
     }
+}
+
+fn canonical_tool(name: &str) -> &str {
+    if let Some(rest) = name.strip_prefix("loa/").or_else(|| name.strip_prefix("loa__")) { return rest; }
+    if let Some(rest) = name.strip_prefix("loa_").filter(|rest| !rest.is_empty() && !rest.starts_with('_')) { return rest; }
+    interop_tool(name).unwrap_or(name)
+}
+
+fn interop_tool_disabled(project: &ProjectTools, disabled: &[String], tool: &str) -> bool {
+    let bare = canonical_tool(tool);
+    let matches = |name: &str| name == tool || canonical_tool(name) == bare;
+    disabled.iter().any(|name| matches(name))
+        || project.disabled_tools.iter().any(|name| matches(name))
+        || project.disabled_mcp_tools.get("loa").is_some_and(|tools| tools.iter().any(|name| matches(name)))
+}
+
+fn scope_interop_tool(tool: &mut ToolSpec, app: &Application, session: &str, project: Option<String>) {
+    let run = Arc::clone(&tool.run);
+    let weak = Arc::downgrade(&app.0);
+    let name = tool.name.clone();
+    let session = session.to_owned();
+    tool.run = Arc::new(move |ctx: CallCtx, args: serde_json::Value| {
+        let (weak, name, session, project, run) = (weak.clone(), name.clone(), session.clone(), project.clone(), Arc::clone(&run));
+        async move {
+            let Some(app) = weak.upgrade() else { return Err(Error::new(Errc::Closed, "the application is closed")) };
+            let app = Application(app);
+            if ctx.session_id != session {
+                return Err(Error::new(Errc::PermissionDenied, format!("tool `{name}` belongs to a different session")));
+            }
+            let config = app.config().load().map_err(|_| Error::new(Errc::PermissionDenied, "tool settings are unavailable"))?;
+            let settings = config.project_tools(project.as_deref().unwrap_or_default());
+            let disabled = omgui_mcp::session_disabled_tools(&settings);
+            if interop_tool_disabled(&settings, &disabled, &name) {
+                return Err(Error::new(Errc::PermissionDenied, format!("tool `{name}` is disabled in this project")));
+            }
+            let output: ToolOutput = run(ctx, args).await?;
+            Ok(output)
+        }.boxed()
+    });
 }
 
 type Job = Box<dyn FnOnce(Application) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
@@ -324,13 +364,24 @@ impl Application {
         let mut tools = self.interop_tools();
         tools.push(child_decisions::question_spec(&self.0.orchestration.state.locked().interop.send));
         let app = Arc::downgrade(&self.0);
-        ToolServer::new(tools, "loa").with_tool_filter(move |name, ctx| match name {
-            "subagent" => ctx.and_then(|ctx| ctx.harness.as_deref()).is_some_and(supports_session_subagent),
-            "task_question" => ctx.is_some_and(|ctx| app.upgrade().is_some_and(|app| {
+        ToolServer::new(tools, "loa").with_tool_filter(move |name, ctx| {
+            let (Some(ctx), Some(app)) = (ctx, app.upgrade()) else { return false };
+            let project = {
                 let state = app.orchestration.state.locked();
-                state.interop.live.contains_key(&ctx.session_id) || state.interop.idle.contains_key(&ctx.session_id)
-            })),
-            _ => true,
+                if !state.interop.callers.contains_key(&ctx.session_id) { return false; }
+                match name {
+                    "subagent" if !ctx.harness.as_deref().is_some_and(supports_session_subagent) => return false,
+                    "task_question" if !(state.interop.live.contains_key(&ctx.session_id)
+                        || state.interop.idle.contains_key(&ctx.session_id)) => return false,
+                    _ => {}
+                }
+                state.interop.projects.get(&ctx.session_id).cloned().flatten()
+            };
+            let app = Application(app);
+            let Ok(config) = app.config().load() else { return false };
+            let settings = config.project_tools(project.as_deref().unwrap_or_default());
+            let disabled = omgui_mcp::session_disabled_tools(&settings);
+            !interop_tool_disabled(&settings, &disabled, name)
         })
     }
     pub fn set_interop_host(&self, host: Arc<HttpHost>) { self.0.orchestration.state.locked().interop.host = Some(host); }
@@ -408,12 +459,20 @@ impl Application {
         }
         let mut state = self.0.orchestration.state.locked();
         state.interop.register(config, harness, caps, parent);
+        let disabled = omgui_mcp::session_disabled_tools(&project);
+        if !config.allowed_tools.is_empty() {
+            config.allowed_tools.retain(|name| !interop_tool_disabled(&project, &disabled, name));
+        }
         let use_mcp = state.interop.host.is_some() && (caps.mcp_servers
             || !delegated && harness == "omp" && caps.has(omgui_contracts_harness::Feature::McpPluginDirs));
         if caps.host_tools && !use_mcp {
-            let tools = if delegated && state.interop.live.contains_key(&config.session_id) {
+            let mut tools = if delegated && state.interop.live.contains_key(&config.session_id) {
                 state.interop.delegated_tools(harness)
             } else { state.interop.session_tools(harness) };
+            tools.retain(|tool| !interop_tool_disabled(&project, &disabled, &tool.name));
+            for tool in &mut tools {
+                scope_interop_tool(tool, self, &config.session_id, config.project.clone());
+            }
             config.host_tools.extend(tools);
         }
     }

@@ -237,6 +237,29 @@ fn omp_allows_read_only_host_tools_and_still_asks_for_the_rest() {
 }
 
 #[test]
+fn disabled_host_tools_are_removed_from_discovery_and_denied_in_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let tool = |name: &str, read_only| ToolSpec {
+        name: name.into(), description: String::new(), input_schema: json!({}), read_only, destructive: false,
+        run: std::sync::Arc::new(|_, _| Box::pin(async { Ok(omgui_contracts_base::tools::ToolOutput::text("")) })),
+    };
+    let session = SessionConfig {
+        session_id: "s1".into(),
+        host_tools: vec![tool("board_post", true), tool("delegate", false)],
+        disabled_tools: vec!["mcp__loa__board_post".into(), "loa/delegate".into()],
+        ..Default::default()
+    };
+    let config = OmpAdapterConfig { memory: MemoryMode::OmpMemory, ..OmpAdapterConfig::new("owner", dir.path()) };
+    let opts = config.spawn_options(&session, None).unwrap();
+    assert!(opts.host_tools.is_empty());
+    assert!(overlays(&opts.args).is_empty());
+    let settings = json!({"tools.approvalMode":{"value":"yolo"},"tools.approval":{"value":{}},"bash.patterns":{"value":[]}});
+    let (_, policy) = writable_policy(&settings, AccessLevel::Edits, &session).unwrap();
+    assert_eq!(policy["tools"]["approval"]["board_post"], "deny");
+    assert_eq!(policy["tools"]["approval"]["delegate"], "deny");
+}
+
+#[test]
 fn omp_routes_host_delegate_to_native_tasks_by_default_only_outside_capped_access() {
     let dir = tempfile::tempdir().unwrap();
     let config = OmpAdapterConfig { memory: MemoryMode::OmpMemory, ..OmpAdapterConfig::new("owner", dir.path()) };

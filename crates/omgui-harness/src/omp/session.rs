@@ -13,7 +13,7 @@ use omgui_contracts_account::{McpServerSpec, McpTransport};
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, OMP_REWIND_TODOS_ATTR, OmpRewindTodo, ProbeFlights, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
 use omgui_contracts_harness::{AvailabilityStatus, NativeWorkerConfig, NativeWorkerStatus};
-use omgui_contracts_base::tools::{CallCtx, ToolSpec};
+use omgui_contracts_base::tools::{CallCtx, ToolSpec, interop_tool};
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
@@ -63,7 +63,7 @@ impl OmpAdapterConfig {
         opts.ready_timeout = self.ready_timeout;
         opts.cwd = Some(session.cwd.clone());
         opts.env = session.env.iter().map(|(k, v)| (k.into(), v.into())).collect();
-        opts.host_tools = session.host_tools.clone();
+        opts.host_tools = session.host_tools.iter().filter(|tool| !host_tool_disabled(&session.disabled_tools, &tool.name)).cloned().collect();
         opts.ctx = CallCtx { session_id: session.session_id.clone(), ..Default::default() };
         if session.app_plan {
             opts.args.extend(SANDBOX_FLAGS.map(OsString::from));
@@ -77,7 +77,7 @@ impl OmpAdapterConfig {
         let id: String = session.session_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
         let id = if id.is_empty() { "session" } else { id.as_str() };
         if session.delegated_access.is_none() {
-            let approvals = host_approvals(&session.host_tools, None);
+            let approvals = host_approvals(&session.host_tools, None, &session.disabled_tools);
             if !approvals.is_empty() {
                 arg("--config", write_state_file(&self.state_dir, &format!("tool-approvals-{id}.yml"), &json!({"tools": {"approval": approvals}}).to_string())?.into());
             }
@@ -211,6 +211,17 @@ fn tool_disabled(disabled: &[String], tool: &str) -> bool {
     disabled.iter().any(|off| off == tool || tool == "task" && off == "subagent")
 }
 
+fn canonical_tool(name: &str) -> &str {
+    if let Some(rest) = name.strip_prefix("loa/").or_else(|| name.strip_prefix("loa__")) { return rest; }
+    if let Some(rest) = name.strip_prefix("loa_").filter(|rest| !rest.is_empty() && !rest.starts_with('_')) { return rest; }
+    interop_tool(name).unwrap_or(name)
+}
+
+fn host_tool_disabled(disabled: &[String], tool: &str) -> bool {
+    let bare = canonical_tool(tool);
+    disabled.iter().any(|name| name == tool || canonical_tool(name) == bare)
+}
+
 fn enabled_builtins(disabled: &[String]) -> Vec<&'static str> {
     DEFAULT_TOOLS.iter().copied().filter(|tool| !tool_disabled(disabled, tool)).collect()
 }
@@ -235,10 +246,10 @@ fn drop_unavailable_tools(opts: &mut SpawnOptions, stderr: &str) -> bool {
     true
 }
 
-fn host_approvals(tools: &[ToolSpec], inherited: Option<&serde_json::Map<String, Json>>) -> serde_json::Map<String, Json> {
+fn host_approvals(tools: &[ToolSpec], inherited: Option<&serde_json::Map<String, Json>>, disabled: &[String]) -> serde_json::Map<String, Json> {
     tools.iter().filter_map(|tool| {
         let name = tool.name.as_str();
-        (tool.read_only && !tool.destructive && !DEFAULT_TOOLS.contains(&name)
+        (tool.read_only && !tool.destructive && !DEFAULT_TOOLS.contains(&name) && !host_tool_disabled(disabled, name)
             && !inherited.is_some_and(|policies| policies.contains_key(name)))
             .then(|| (tool.name.clone(), json!("allow")))
     }).collect()
@@ -374,9 +385,11 @@ fn writable_policy(config: &Json, access: AccessLevel, session: &SessionConfig) 
     if patterns.iter().any(|rule| is_allow(&rule["approval"])) {
         return fail(Errc::Unsupported, "OMP can't cap Bash allow patterns without changing ordered restrictions; remove the allow rules to delegate Ask or Edits access");
     }
-    let mut approvals = host_approvals(&session.host_tools, Some(inherited));
+    let mut approvals = host_approvals(&session.host_tools, Some(inherited), &session.disabled_tools);
     approvals.extend(inherited.iter().filter(|(_, value)| is_allow(value)).map(|(name, _)| (name.clone(), Json::Null)));
     approvals.extend(session.disabled_tools.iter().map(|name| (name.clone(), json!("deny"))));
+    approvals.extend(session.host_tools.iter().filter(|tool| host_tool_disabled(&session.disabled_tools, &tool.name))
+        .map(|tool| (tool.name.clone(), json!("deny"))));
     if tool_disabled(&session.disabled_tools, "task") {
         approvals.insert("task".into(), json!("deny"));
     }
@@ -579,6 +592,9 @@ impl OmpAdapter {
             config.host_tools.clear();
             config.mcp_servers.clear();
         }
+        if !config.disabled_tools.is_empty() {
+            config.host_tools.retain(|tool| !host_tool_disabled(&config.disabled_tools, &tool.name));
+        }
         if config.sandbox_only {
             if config.delegated_access.is_some() {
                 return fail(Errc::PermissionDenied, "a sandbox worker can't also be a delegated session");
@@ -609,6 +625,7 @@ impl OmpAdapter {
         if let Some(tools) = &plan_tools && !tools.is_empty() {
             options.args.push(tools_arg(tools));
         }
+        let mut read_only_native: Option<Vec<&'static str>> = None;
         let policy_file = if config.app_plan {
             Some(add_config(&mut options, &self.config.state_dir, &sandbox_policy(&[]))?)
         } else if config.sandbox_only {
@@ -654,16 +671,21 @@ impl OmpAdapter {
             }
             match access {
                 AccessLevel::ReadOnly => {
+                    let mut reads: Vec<&'static str> = Vec::new();
                     if same_policy && exact_reads && settings.as_ref().is_some_and(Json::is_object) {
-                        let reads: Vec<_> = READ_TOOLS.iter().copied().filter(|name| !config.disabled_tools.iter().any(|off| off.as_str() == *name)).collect();
+                        reads = READ_TOOLS.iter().copied().filter(|name| !config.disabled_tools.iter().any(|off| off.as_str() == *name)).collect();
                         if !reads.is_empty() { options.args.push(tools_arg(&reads)); }
                     }
+                    read_only_native = Some(reads);
                     let inherited = settings.as_ref().and_then(|settings| settings["tools.approval"]["value"].as_object());
-                    let mut approvals = inherited.map(|policies| host_approvals(&config.host_tools, Some(policies))).unwrap_or_default();
+                    let mut approvals = inherited.map(|policies| host_approvals(&config.host_tools, Some(policies), &config.disabled_tools)).unwrap_or_default();
                     for tool in config.host_tools.iter().filter(|tool| !tool.read_only || tool.destructive) {
                         if inherited.and_then(|policies| policies.get(&tool.name)).is_some_and(is_allow) {
                             approvals.insert(tool.name.clone(), json!("prompt"));
                         }
+                    }
+                    for tool in config.host_tools.iter().filter(|tool| host_tool_disabled(&config.disabled_tools, &tool.name)) {
+                        approvals.insert(tool.name.clone(), json!("deny"));
                     }
                     let cached = settings.as_ref().is_some_and(|settings| settings["tools.approvalMode"]["value"] == "always-ask-cached");
                     let mode = if cached { "always-ask-cached" } else { "always-ask" };
@@ -743,29 +765,41 @@ impl OmpAdapter {
                 return Err(error);
             }
         };
-        if config.sandbox_only || config.app_plan {
+        let delegated_read_only = config.delegated_access == Some(AccessLevel::ReadOnly);
+        if config.sandbox_only || config.app_plan || delegated_read_only {
             let Some(dumped) = state.extra.get("dumpTools").and_then(Json::as_array) else {
                 drop(events);
                 client.kill();
                 client.shutdown(self.config.shutdown_grace).await;
                 return fail(Errc::Unsupported, if config.app_plan {
                     "OMP didn't report its active tools, so Plan mode's read-only roster can't be verified"
-                } else {
+                } else if config.sandbox_only {
                     "OMP didn't report its active tools, so a sandbox worker's tool isolation can't be verified"
+                } else {
+                    "OMP didn't report its active tools, so a delegated read-only session's tool roster can't be verified"
                 });
             };
+            let mut permitted = Vec::new();
+            if delegated_read_only {
+                permitted.extend(config.host_tools.iter().map(|tool| tool.name.as_str()));
+                if let Some(reads) = &read_only_native { permitted.extend(reads.iter().copied()); }
+            }
             if let Some(name) = if config.app_plan {
                 plan_tools.as_deref().and_then(|tools| unexpected_roster_tool(dumped, tools))
-            } else {
+            } else if config.sandbox_only {
                 unexpected_tool(dumped, &config.host_tools).map(str::to_owned)
+            } else {
+                unexpected_roster_tool(dumped, &permitted)
             } {
                 drop(events);
                 client.kill();
                 client.shutdown(self.config.shutdown_grace).await;
                 return fail(Errc::PermissionDenied, if config.app_plan {
                     format!("OMP offered `{name}` in Plan mode, which allows only read tools")
-                } else {
+                } else if config.sandbox_only {
                     format!("OMP offered `{name}` to a sandbox-only worker")
+                } else {
+                    format!("OMP offered `{name}` to a read-only delegated session")
                 });
             }
         }

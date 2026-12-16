@@ -237,10 +237,12 @@ impl SandboxService {
         let available: Vec<String> = offered.iter().map(|(kind, describe)| format!("- {kind}: {describe}")).collect();
         let description = format!(
             "Run a task as a worker agent whose commands and file operations happen inside a sandbox; its model \
-             calls stay on this host. Returns the worker's final message. With isolation (the workspace must be a \
-             git repository) the worker works on an isolated checkout and the result carries `patch`, a unified \
-             diff of its changes, while the workspace stays untouched. Without isolation the worker changes the \
-             workspace itself.\nSandbox providers for this session:\n{}",
+             calls stay on this host. Returns the worker's final message. The provider decides operating-system \
+             containment; `isolation` separately controls where changes land. Isolation is on by default: the \
+             workspace must be a Git repository, the worker works on an isolated checkout, and the result carries \
+             `patch`, a unified diff of its changes, while the workspace stays untouched. If isolation is \
+             unavailable the run is refused with no workspace changes; pass `isolation: false` explicitly to write \
+             directly to the workspace. Direct writes are never selected implicitly.\nSandbox providers for this session:\n{}",
             available.join("\n")
         );
         let kinds: Vec<SandboxKind> = offered.into_iter().map(|(kind, _)| kind).collect();
@@ -259,11 +261,26 @@ impl SandboxService {
             }
         });
         spec.input_schema["properties"]["kind"]["enum"] = serde_json::json!(kinds);
+        if let Some(isolation) = spec.input_schema.pointer_mut("/properties/isolation") {
+            isolation["default"] = serde_json::json!(true);
+            isolation["description"] = serde_json::json!(
+                "Use an isolated Git checkout and return a patch. Defaults to true; omitted isolation is refused when the workspace is not a Git repository. Set `isolation: false` explicitly to write directly to the workspace."
+            );
+        }
         if lock_options && let Some(properties) = spec.input_schema.get_mut("properties").and_then(serde_json::Value::as_object_mut) {
             properties.remove("options");
         }
         Some(spec)
     }
+}
+
+fn default_isolation() -> bool { true }
+
+fn isolation_refusal(error: Error) -> Error {
+    Error::new(Errc::Unsupported, format!(
+        "isolation needs a Git repository and a usable checkout: {}; set `isolation: false` to write directly to the workspace, or run in a Git repository. Checkout isolation is separate from OS containment",
+        error.msg
+    ))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -273,7 +290,7 @@ struct SandboxTaskArgs {
     kind: SandboxKind,
     #[serde(default)]
     options: SandboxOptions,
-    #[serde(default)]
+    #[serde(default = "default_isolation")]
     isolation: bool,
     agent: Option<String>,
     model_role: Option<String>,
@@ -322,7 +339,7 @@ impl Task {
         let worker = format!("{}-sandbox-{started:x}-{run}", self.template.session_id);
         let (parent, workspace) = (self.template.session_id.clone(), self.template.cwd.clone());
         let (kind, task, isolated) = (args.kind, args.task.clone(), args.isolation);
-        let identity = isolated.then(|| CheckoutIdentity::capture(&workspace)).transpose();
+        let identity = isolated.then(|| CheckoutIdentity::capture(&workspace).map_err(isolation_refusal)).transpose();
         let (identity, refused) = match identity {
             Ok(identity) => (identity, None),
             Err(error) => (None, Some(error)),
@@ -369,8 +386,9 @@ impl Task {
         }
         let checkout = if args.isolation {
             let cwd = self.template.cwd.clone();
-            Some(tokio::task::spawn_blocking(move || IsolatedCheckout::create(&cwd)).await
-                .map_err(|e| Error::new(Errc::Io, format!("creating isolated checkout: {e}")))??)
+            let created = tokio::task::spawn_blocking(move || IsolatedCheckout::create(&cwd)).await
+                .map_err(|e| Error::new(Errc::Io, format!("creating isolated checkout: {e}")))?;
+            Some(created.map_err(isolation_refusal)?)
         } else {
             None
         };
@@ -397,9 +415,9 @@ impl Task {
             let final_message = self.run_worker(sandbox_tools(&client), &worker, harness_dir.path(), args).await?;
             self.check_cancel()?;
             if let Some(base) = &base {
-                self.interruptible(sync::copy_out(&client, workspace, base)).await?;
+                self.interruptible(sync::copy_out_checked(&client, workspace, base, || self.check_cancel())).await?;
             }
-            self.interruptible(client.shutdown()).await?;
+            client.shutdown().await?;
             let patch = checkout.as_ref().map(IsolatedCheckout::patch).transpose()?.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
             Ok::<_, Error>(SandboxTaskResult { session_id: worker, final_message, patch })
         }
