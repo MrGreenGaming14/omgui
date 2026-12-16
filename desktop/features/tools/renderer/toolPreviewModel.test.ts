@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {filePreviewLineCounts, type PreviewReveal, updatePreviewReveal} from './toolPreviewModel';
+import {filePreviewLineCounts, previewFollowPosition, type PreviewReveal, updatePreviewReveal} from './toolPreviewModel';
+
+test('a delayed scroll event after another streamed row keeps following until the reader scrolls up', () => {
+  const viewport = {scrollTop: 200, scrollHeight: 320, clientHeight: 100};
+  const tail = previewFollowPosition(200, viewport);
+  assert.equal(tail, 200);
+  viewport.scrollTop = 150;
+  const paused = previewFollowPosition(tail, viewport);
+  assert.equal(paused, undefined);
+  viewport.scrollTop = 220;
+  assert.equal(previewFollowPosition(paused, viewport), 220);
+});
 
 const prefixes = (reveal: PreviewReveal) =>
   (reveal.steps ?? [reveal.end]).map(end => reveal.text.slice(0, end));

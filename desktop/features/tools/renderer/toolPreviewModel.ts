@@ -4,6 +4,12 @@ const lexicalToken = /\s*(?:[\p{L}\p{M}\p{N}_]+|[^\s])?\s*/uy;
 const maxAnimatedLength = 1_024;
 const maxRevealSteps = 9;
 
+export function previewFollowPosition(lastTail: number | undefined, viewport: Pick<HTMLElement, 'scrollTop' | 'scrollHeight' | 'clientHeight'>) {
+  const top = viewport.scrollTop;
+  if (top === lastTail) return top;
+  return viewport.scrollHeight - top - viewport.clientHeight <= 1 ? top : undefined;
+}
+
 export interface PreviewReveal {
   text: string;
   animate: boolean;
