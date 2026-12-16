@@ -15,7 +15,7 @@ async function boot() {
   const stateFile = process.env.OMGUI_INTERACTIVE_STATE;
   const address = process.env.OMGUI_INTERACTIVE_SOCKET;
   if (!process.versions.electron || process.env.OMGUI_INTERACTIVE !== '1' || !root || !token || !stateFile || !address) {
-    throw new Error('Launch the isolated Electron driver through omgui-dev.');
+    throw new Error('Launch the isolated Electron driver through node tooling/omgui-dev.mjs.');
   }
   const started = await processStart(process.pid);
   await waitFor(async () => {
