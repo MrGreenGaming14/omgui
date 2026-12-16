@@ -32,20 +32,97 @@ export interface RustInventory {
   manualOnly: Set<string>;
 }
 
-const testAttribute = /#\s*\[\s*(?:\w+::)*test\b/;
-const moduleAttribute = /#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/;
-const ignore = /#\s*\[\s*ignore\s*=\s*"((?:[^"\\]|\\.)*)"\s*\]/;
-const literal = /'(?:\\.|[^'\\\n])'|\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|(\binclude(?:_str|_bytes)?\s*!\s*\(\s*)?(?:b?r(#*)"([\s\S]*?)"\2|"((?:[^"\\]|\\[\s\S])*)")/g;
-const syntax = new RegExp(`#!?\\s*\\[[^\\]]*\\]|${literal.source}`, 'g');
+const literal = /'(?:\\.|[^'\\\n])'|\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|(\binclude(?:_str|_bytes)?\s*!\s*\(\s*)?(?:\b[bc]?r(#*)"([\s\S]*?)"\2|"((?:[^"\\]|\\[\s\S])*)")/g;
+const runners = platforms.map(({platform}) => platform);
 
-function supportedPlatforms(attributes: string) {
-  return platforms.filter(({platform}) => {
-    for (const [, cfg] of attributes.matchAll(/#!?\s*\[\s*cfg\s*\(\s*([^\]\n]+?)\s*\)\s*\]/g)) {
-      const os = /^target_os\s*=\s*"(\w+)"$/.exec(cfg)?.[1];
-      if (os && os !== platform || cfg === 'unix' && platform === 'windows' || cfg === 'windows' && platform !== 'windows') return false;
+interface Meta {
+  name: string;
+  value?: string;
+  args: Meta[];
+}
+
+const escapes: Record<string, string> = {n: '\n', r: '\r', t: '\t'};
+
+function stringValue(token: string) {
+  if (!token.startsWith('"')) return token.slice(token.indexOf('"') + 1, token.lastIndexOf('"'));
+  return token.slice(1, -1).replace(/\\(?:[nrt]|x[0-7][\da-fA-F]|u\{[\da-fA-F_]+\}|["\\])/g, escape => {
+    if (escape[1] === 'u') return String.fromCodePoint(parseInt(escape.slice(3, -1).replaceAll('_', ''), 16));
+    if (escape[1] === 'x') return String.fromCharCode(parseInt(escape.slice(2), 16));
+    return escapes[escape[1]] ?? escape[1];
+  });
+}
+
+function meta(input: string, strings: string[]): Meta {
+  const name = /^[\w:]+/.exec(input)?.[0] ?? '';
+  const index = /=\s*"(\d+)"$/.exec(input)?.[1];
+  const value = index === undefined ? undefined : stringValue(strings[Number(index)]);
+  const args: Meta[] = [];
+  const open = input.indexOf('(');
+  if (open !== -1) {
+    let depth = 0;
+    let start = open + 1;
+    for (let i = start; i < input.length; i++) {
+      if (input[i] === '(') depth++;
+      else if (depth && input[i] === ')') depth--;
+      else if (!depth && (input[i] === ',' || input[i] === ')')) {
+        const arg = input.slice(start, i).trim();
+        if (arg) args.push(meta(arg, strings));
+        start = i + 1;
+      }
     }
-    return true;
-  }).map(({platform}) => platform);
+  }
+  return {name, value, args};
+}
+
+function matches({name, value, args}: Meta, platform: string): boolean | undefined {
+  if (name === 'test' || name === 'true') return true;
+  if (name === 'false') return false;
+  if (name === 'unix') return platform !== 'windows';
+  if (name === 'windows') return platform === 'windows';
+  if (name === 'target_os') return value === platform;
+  if (name === 'target_family') return value === (platform === 'windows' ? 'windows' : 'unix');
+  if (name === 'not') {
+    const result = matches(args[0], platform);
+    return result === undefined ? undefined : !result;
+  }
+  if (name === 'any' || name === 'all') {
+    const any = name === 'any';
+    let result: boolean | undefined = !any;
+    for (const arg of args) {
+      const match = matches(arg, platform);
+      if (match === any) return any;
+      if (match === undefined) result = undefined;
+    }
+    return result;
+  }
+}
+
+function attributes(text: string, strings: string[]) {
+  const attrs: Meta[] = [];
+  for (const [, input] of text.matchAll(/#!?\s*\[\s*([^\]]+)\]/g)) {
+    if (/^(?:cfg|cfg_attr|ignore|(?:\w+::)*test)\b/.test(input)) attrs.push(meta(input.trim(), strings));
+  }
+  return attrs;
+}
+
+function evaluate(attrs: Meta[], platform: string) {
+  let enabled = true;
+  let test = false;
+  let ignored = false;
+  const reasons: string[] = [];
+  function apply(attr: Meta, certain: boolean) {
+    if (attr.name === 'cfg_attr') {
+      const condition = matches(attr.args[0], platform);
+      if (condition !== false) for (let i = 1; i < attr.args.length; i++) apply(attr.args[i], certain && condition === true);
+    } else if (attr.name === 'cfg') {
+      if (certain && matches(attr.args[0], platform) === false) enabled = false;
+    } else if (attr.name === 'ignore') {
+      ignored ||= certain;
+      reasons.push(attr.value?.trim() ?? '');
+    } else if (/(?:^|::)test$/.test(attr.name)) test = true;
+  }
+  for (const attr of attrs) apply(attr, true);
+  return {enabled, test, ignored, reasons};
 }
 
 export function rustInventory(root: string, files: Set<string>): RustInventory {
@@ -54,7 +131,7 @@ export function rustInventory(root: string, files: Set<string>): RustInventory {
   const targets: Target[] = [];
   const dependencies: {pkg: string; directory: string; dev: boolean}[] = [];
   const binaries = new Map<string, string>();
-  const source = new Map<string, {contents: string; code: string}>();
+  const source = new Map<string, {contents: string; code: string; strings: string[]; supported: string[]; automatic: Set<string>}>();
   const tests = new Set<string>();
   const manual: RustInventory['manual'] = [];
   const unsupported: string[] = [];
@@ -64,29 +141,51 @@ export function rustInventory(root: string, files: Set<string>): RustInventory {
   for (const path of files) {
     if (!path.endsWith('.rs')) continue;
     const contents = readFileSync(join(root, path), 'utf8');
-    const text = contents.replace(syntax, token => token.startsWith('#') ? token : ' ');
-    source.set(path, {contents, code: text});
-    if (!testAttribute.test(text) && !moduleAttribute.test(text)) continue;
-    tests.add(path);
-    let automatic = false;
-    let ignored = false;
-    let excluded = false;
-    for (const [, attrs, name] of text.matchAll(/((?:#\s*\[[^\]]+\]\s*)+)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)/g)) {
-      if (!testAttribute.test(attrs)) continue;
-      if (!supportedPlatforms(attrs).length) {
-        excluded = true;
-        unsupported.push(`${path}::${name}`);
-      } else if (!/#\s*\[\s*ignore\b/.test(attrs)) automatic = true;
+    const strings: string[] = [];
+    const code = contents.replace(literal, (token, include, _hashes, raw, quoted) => {
+      if (include) return include;
+      if (raw === undefined && quoted === undefined) return ' ';
+      return `"${strings.push(token) - 1}"`;
+    });
+    const inner = attributes(/^\s*(?:#!\s*\[[^\]]*\]\s*)*/.exec(code)![0], strings);
+    const supported = inner.length ? runners.filter(platform => evaluate(inner, platform).enabled) : runners;
+    const automatic = new Set<string>();
+    source.set(path, {contents, code, strings, supported, automatic});
+    if (!/\btest\b/.test(code)) continue;
+    let found = false;
+    const scopes = [supported];
+    for (const [token, attrs, module, name] of code.matchAll(/((?:#\s*\[[^\]]+\]\s*)+)(?:pub(?:\([^)]*\))?\s+)?(?:(mod\s+\w+\s*\{)|(?:async\s+)?fn\s+(\w+))|[{}]/g)) {
+      const parent = scopes[scopes.length - 1];
+      if (token === '{') scopes.push(parent);
+      else if (token === '}') scopes.pop();
       else {
-        const reason = ignore.exec(attrs)?.[1].trim();
-        if (!reason) invalid.add(path);
-        else {
-          ignored = true;
-          manual.push({path: `${path}::${name}`, reason: `Manual: ${reason}`});
+        const items = attributes(attrs, strings);
+        if (module) {
+          scopes.push(parent.filter(platform => evaluate(items, platform).enabled));
+          continue;
         }
+        const reasons = new Set<string>();
+        let available = false;
+        let test = false;
+        for (const platform of runners) {
+          const state = evaluate(items, platform);
+          if (!state.test) continue;
+          test = true;
+          if (!state.enabled || !parent.includes(platform)) continue;
+          available = true;
+          if (!state.ignored) automatic.add(platform);
+          for (const reason of state.reasons) reasons.add(reason);
+        }
+        if (!test) continue;
+        tests.add(path);
+        found = true;
+        if (!available && supported.length) unsupported.push(`${path}::${name}`);
+        if (reasons.has('')) invalid.add(path);
+        else if (reasons.size) manual.push({path: `${path}::${name}`, reason: `Manual: ${[...reasons].join('; ')}`});
       }
     }
-    if ((ignored || excluded) && !automatic && !invalid.has(path) && !/\bmod\s+\w+\s*;/.test(text)) manualOnly.add(path);
+    if (/#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/.test(code)) tests.add(path);
+    if (found && !automatic.size && supported.length && !invalid.has(path) && !/\bmod\s+\w+\s*;|\binclude\s*!/.test(code)) manualOnly.add(path);
   }
   if (files.has('Cargo.toml')) {
     const metadata: Metadata = JSON.parse(execFileSync('cargo', ['metadata', '--format-version=1', '--no-deps', '--offline', '--locked'], {cwd: root, encoding: 'utf8'}));
@@ -102,8 +201,7 @@ export function rustInventory(root: string, files: Set<string>): RustInventory {
         owners.set(path, pkg.name);
         if (target.kind.includes('bin')) binaries.set(target.name, pkg.name);
         if (!target.test && !target.doctest) continue;
-        const text = source.get(path)?.code ?? '';
-        const supported = supportedPlatforms(text.match(/#!\s*\[[^\]]*\]/g)?.join('') ?? '');
+        const supported = source.get(path)?.supported ?? runners;
         const binary = target.test && !manualOnly.has(path);
         if (!supported.length && !invalid.has(path)) unsupported.push(path);
         else if (binary || target.doctest) {
@@ -138,14 +236,15 @@ export function rustInventory(root: string, files: Set<string>): RustInventory {
     for (let dir = posix.dirname(path); dir !== '.' && !folders.has(dir); dir = posix.dirname(dir)) folders.add(dir);
   }
   const byPackage = new Map([...directories].map(([dir, pkg]) => [pkg, dir]));
-  for (const [path, {contents, code}] of source) {
+  for (const [path, {contents, code, strings}] of source) {
     const pkg = owner(path);
     if (!pkg) continue;
     const dir = posix.dirname(path);
     const crate = byPackage.get(pkg)!;
     const imports = new Set<string>();
     const refs = new Set<string>();
-    for (const [, override, name] of code.matchAll(/(?:#\[path\s*=\s*"([^"]+)"\]\s*)?(?:pub(?:\([^)]*\))?\s+)?\bmod\s+(\w+)\s*;/g)) {
+    for (const [, index, name] of code.matchAll(/(?:#\[path\s*=\s*"(\d+)"\]\s*)?(?:pub(?:\([^)]*\))?\s+)?\bmod\s+(\w+)\s*;/g)) {
+      const override = index === undefined ? undefined : stringValue(strings[Number(index)]);
       const base = /\/(?:lib|main|mod)\.rs$/.test(path) || owners.has(path) ? dir : path.slice(0, -3);
       for (const candidate of override ? [posix.join(dir, override)] : [posix.join(base, `${name}.rs`), posix.join(base, name, 'mod.rs')]) {
         if (source.has(candidate)) imports.add(candidate);
@@ -176,13 +275,16 @@ export function rustInventory(root: string, files: Set<string>): RustInventory {
   for (const target of targets) {
     const id = `cargo:${target.pkg}:${target.stage}`;
     const reachable = new Set([target.path]);
+    const automatic = new Set<string>();
     for (const path of reachable) {
       claims.set(path, id);
+      if (target.stage === 'integrations') for (const platform of source.get(path)?.automatic ?? []) automatic.add(platform);
       if (target.binary) for (const child of modules.get(path) ?? []) reachable.add(child);
       for (const input of references.get(path) ?? []) {
         if (!input.endsWith('.rs')) claims.set(input, id);
       }
     }
+    if (automatic.size) target.platforms = target.platforms.filter(platform => automatic.has(platform));
   }
   return {directories, dependencies, owner, helpers, daemon, references, tests, targets, claims, invalid, manual, unsupported, manualOnly};
 }
