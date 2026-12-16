@@ -1,0 +1,93 @@
+import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {dirname, join} from 'node:path';
+import type pins from '../toolchains.json';
+
+export type Key = keyof typeof pins.linuxX64Sha256;
+export type Versions = typeof pins & {go: string};
+
+export function readPins(root: string): Versions {
+  const data: typeof pins = JSON.parse(readFileSync(join(root, 'tooling/toolchains.json'), 'utf8'));
+  const mod = readFileSync(join(root, data.goMod), 'utf8');
+  const go = /^toolchain\s+go(\S+)/m.exec(mod)?.[1] ?? /^go\s+(\S+)/m.exec(mod)?.[1];
+  if (!go) throw new Error(`Missing Go version in ${data.goMod}`);
+  const versions = {...data, go};
+  for (const key of Object.keys(archives) as Key[]) {
+    const exact = archives[key].deb ? /^[\d][\w.+:~-]+$/ : /^\d+\.\d+\.\d+$/;
+    if (!exact.test(versions[key]) || !/^[a-f0-9]{64}$/.test(data.linuxX64Sha256[key])) throw new Error(`Invalid pin for ${key}`);
+  }
+  return versions;
+}
+
+type Archive = {binary: string; url?: string; deb?: boolean; flat?: boolean; strip?: boolean; args?: string[]};
+const node = {binary: 'node', url: 'https://nodejs.org/dist/v{version}/node-v{version}-linux-x64.tar.xz'};
+const github = 'https://github.com';
+export const archives: Record<Key, Archive> = {
+  nodeCI: node,
+  nodeRelease: node,
+  rust: {binary: 'rustc', url: 'https://static.rust-lang.org/dist/rust-{version}-x86_64-unknown-linux-gnu.tar.xz'},
+  go: {binary: 'go', url: 'https://go.dev/dl/go{version}.linux-amd64.tar.gz', args: ['version']},
+  lean: {binary: 'lean'},
+  nextest: {binary: 'cargo-nextest', flat: true, args: ['nextest', '--version'],
+    url: `${github}/nextest-rs/nextest/releases/download/cargo-nextest-{version}/cargo-nextest-{version}-x86_64-unknown-linux-gnu.tar.gz`},
+  mutants: {binary: 'cargo-mutants', flat: true, args: ['mutants', '--version'],
+    url: `${github}/sourcefrog/cargo-mutants/releases/download/v{version}/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz`},
+  actionlint: {binary: 'actionlint', flat: true, args: ['-version'],
+    url: `${github}/rhysd/actionlint/releases/download/v{version}/actionlint_{version}_linux_amd64.tar.gz`},
+  golangciLint: {binary: 'golangci-lint', flat: true, strip: true,
+    url: `${github}/golangci/golangci-lint/releases/download/v{version}/golangci-lint-{version}-linux-amd64.tar.gz`},
+  sccache: {binary: 'sccache', flat: true, strip: true,
+    url: `${github}/mozilla/sccache/releases/download/v{version}/sccache-v{version}-x86_64-unknown-linux-musl.tar.gz`},
+  xvfb: {binary: 'xvfb-run', deb: true},
+  xauth: {binary: 'xauth', deb: true},
+  strace: {binary: 'strace', deb: true},
+};
+
+function download(url: string, file: string) {
+  execFileSync('curl', ['--fail', '--silent', '--show-error', '--location', '--proto', '=https', '--output', file, url]);
+}
+
+function verify(path: string, expected: string) {
+  const hash = createHash('sha256');
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  const fd = openSync(path, 'r');
+  try {
+    let n;
+    while ((n = readSync(fd, buffer)) > 0) hash.update(buffer.subarray(0, n));
+  } finally {
+    closeSync(fd);
+  }
+  if (hash.digest('hex') !== expected) throw new Error(`SHA256 mismatch for ${path}`);
+}
+
+export function install(key: Key, versions: Versions, target: string, fetcher = download) {
+  if (process.platform !== 'linux' || process.arch !== 'x64') throw new Error('Automatic downloads require Linux x64');
+  const {deb, flat, strip, url} = archives[key];
+  mkdirSync(dirname(target), {recursive: true});
+  const stage = mkdtempSync(`${target}.`);
+  const prefix = join(stage, 'prefix');
+  const digest = versions.linuxX64Sha256[key];
+  try {
+    mkdirSync(prefix);
+    if (deb) {
+      execFileSync('apt-get', ['download', `${key}=${versions[key]}`], {cwd: stage});
+      const file = join(stage, readdirSync(stage).find(name => name.endsWith('.deb'))!);
+      verify(file, digest);
+      execFileSync('dpkg-deb', ['-x', file, prefix]);
+    } else {
+      const file = join(stage, 'archive');
+      fetcher((url ?? versions.leanUrl).replaceAll('{version}', versions[key]), file);
+      verify(file, digest);
+      const directory = key === 'rust' ? join(stage, 'rust') : flat ? join(prefix, 'bin') : prefix;
+      mkdirSync(directory, {recursive: true});
+      execFileSync('tar', ['-xf', file, '-C', directory, ...(!flat || strip ? ['--strip-components=1'] : [])]);
+      if (key === 'rust') execFileSync(join(directory, 'install.sh'), [`--prefix=${prefix}`, '--disable-ldconfig',
+        '--components=rustc,rust-std-x86_64-unknown-linux-gnu,cargo,clippy-preview,rustfmt-preview']);
+    }
+    writeFileSync(join(prefix, '.sha256'), digest);
+    renameSync(prefix, target);
+  } finally {
+    rmSync(stage, {recursive: true, force: true});
+  }
+}

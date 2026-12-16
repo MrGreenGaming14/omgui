@@ -1,4 +1,8 @@
 #!/bin/sh
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+if [ "${1:-}" = doctor ]; then
+  shift
+  exec node --experimental-strip-types "$root/tooling/doctor/cli.ts" "$@"
+fi
 exec "$root/desktop/node_modules/.bin/tsx" --tsconfig "$root/tooling/tsconfig.json" "$root/tooling/cli/index.ts" "$@"
