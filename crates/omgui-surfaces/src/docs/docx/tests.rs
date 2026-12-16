@@ -1,4 +1,5 @@
 use super::*;
+use proptest::prelude::*;
 use docx_rs::{
     AbstractNumbering, BreakType, Docx, IndentLevel, Level, LevelJc, LevelText, NumberFormat, Numbering,
     NumberingId, PageMargin, Start, Style, StyleType, TableCell, TableRow,
@@ -33,8 +34,7 @@ fn body_typography_changes_layout_without_changing_headings() {
     assert!(doc.render(pages.len() - 1, 1.0, &Fonts::none(), &opts).is_ok());
 }
 
-#[test]
-fn a_document_round_trips_to_outline_text_pages_and_pixels() {
+static DOCUMENT: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
     let level = |l: usize, format: &str, text: &str| {
         Level::new(l, Start::new(1), NumberFormat::new(format), LevelText::new(text), LevelJc::new("left"))
     };
@@ -65,7 +65,28 @@ fn a_document_round_trips_to_outline_text_pages_and_pixels() {
         .add_paragraph(para("Deep").style("Heading3"));
     let mut bytes = std::io::Cursor::new(Vec::new());
     docx.build().pack(&mut bytes).unwrap();
-    let doc = DocxDoc::parse(bytes.get_ref()).unwrap();
+    bytes.into_inner()
+});
+
+proptest! {
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn parses_arbitrary_bytes(bytes in prop::collection::vec(any::<u8>(), 0..4096)) {
+        let _ = DocxDoc::parse(&bytes);
+    }
+
+    #[test]
+    fn parses_corrupted_document(index in 0..DOCUMENT.len(), mask in 1..=u8::MAX) {
+        let mut bytes = DOCUMENT.clone();
+        bytes[index] ^= mask;
+        let _ = DocxDoc::parse(&bytes);
+    }
+}
+
+#[test]
+fn a_document_round_trips_to_outline_text_pages_and_pixels() {
+    let doc = DocxDoc::parse(&DOCUMENT).unwrap();
 
     assert_eq!(doc.text(), "Intro\nplain strong em\tx\nfirst\nsub\nsecond\na1\tb1\nDetails\n\n\nDeep");
     let paragraphs: Vec<&Paragraph> =

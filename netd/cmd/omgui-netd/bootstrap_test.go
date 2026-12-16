@@ -14,7 +14,7 @@ const (
 	testSecret = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
 )
 
-func bootstrapLine(t *testing.T, b bootstrap) string {
+func bootstrapLine(t testing.TB, b bootstrap) string {
 	t.Helper()
 	data, err := json.Marshal(b)
 	if err != nil {
@@ -38,18 +38,19 @@ func TestReadBootstrapValid(t *testing.T) {
 	}
 }
 
+var bootstrapErrors = []struct {
+	name string
+	in   string
+}{
+	{"empty stdin", ""},
+	{"blank line", "\n"},
+	{"not json", "hello\n"},
+	{"unknown field", `{"pipe":"x","secret":"y","extra":1}` + "\n"},
+	{"two values", `{} {}` + "\n"},
+}
+
 func TestReadBootstrapErrors(t *testing.T) {
-	tests := []struct {
-		name string
-		in   string
-	}{
-		{"empty stdin", ""},
-		{"blank line", "\n"},
-		{"not json", "hello\n"},
-		{"unknown field", `{"pipe":"x","secret":"y","extra":1}` + "\n"},
-		{"two values", `{} {}` + "\n"},
-	}
-	for _, tt := range tests {
+	for _, tt := range bootstrapErrors {
 		t.Run(tt.name, func(t *testing.T) {
 			r := bufio.NewReader(strings.NewReader(tt.in))
 			if _, err := readBootstrap(r); err == nil {
