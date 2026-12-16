@@ -37,6 +37,7 @@ const segment = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/;
 const scenarioName = /^(.*)\.(runtime|lifecycle)\.([^.]+)$/;
 const outcome = /^desktop\/features\/([^/]+)\/verify\/(.+)$/;
 const unitFile = /^(desktop\/(?:app|ui|features\/[^/]+))\/(.*)\.test\.tsx?$/;
+const buildTest = /^(desktop\/build)\/(.*)\.test\.mjs$/;
 const nativeFile = /^(desktop\/features\/[^/]+)\/(native\/[^/]+)\.test\.mjs$/;
 const addonFile = 'desktop/addon/test.mjs';
 const platforms = ['linux', 'win32'];
@@ -153,7 +154,7 @@ export function discover(root: string): Catalog {
   const files = desktopFiles(root);
   const features = entries(root, 'desktop/features').filter(entry => entry.isDirectory()).map(entry => entry.name);
   for (const feature of features) {
-    if (!featureId.test(feature) || ['addon', 'app', 'repo', 'ui'].includes(feature)) throw new Error(`desktop/features/${feature}: invalid or reserved feature id`);
+    if (!featureId.test(feature) || ['addon', 'app', 'build', 'repo', 'ui'].includes(feature)) throw new Error(`desktop/features/${feature}: invalid or reserved feature id`);
   }
   const checks: Check[] = staticChecks.map(check => ({...check}));
   const ids = new Map(checks.map(check => [check.id, check.file]));
@@ -190,13 +191,13 @@ export function discover(root: string): Catalog {
       scenarios.set(file, parsed);
       continue;
     }
-    const unit = unitFile.exec(file);
+    const unit = unitFile.exec(file) ?? buildTest.exec(file);
     const native = nativeFile.exec(file);
     if (unit) infer(file, unit[1], unit[2], 'unit');
     else if (native) infer(file, native[1], native[2], 'native');
     else if (file === addonFile) infer(file, 'desktop/addon', 'test', 'native');
     else if (standaloneTest(root, file)) {
-      throw new Error(`${file}: unclassified desktop test; use *.test.ts[x] under app/, ui/ or features/, *.test.mjs directly in a feature's native/, or addon/test.mjs`);
+      throw new Error(`${file}: unclassified desktop test; use *.test.ts[x] under app/, ui/ or features/, *.test.mjs under build/ or directly in a feature's native/, or addon/test.mjs`);
     }
   }
   for (const file of linuxOnly) {
@@ -260,7 +261,7 @@ function affected(catalog: Catalog, paths: string[]) {
     const feature = featureOf(path);
     const sharedProduct = !feature && product(path);
     if (sharedProduct) sharedRuntime = true;
-    if (hasConsumer || unitFile.test(path) || nativeFile.test(path) || path === addonFile) continue;
+    if (hasConsumer || unitFile.test(path) || buildTest.test(path) || nativeFile.test(path) || path === addonFile) continue;
     if (feature && features.has(feature)) {
       const area = /^desktop\/features\/[^/]+\/(verify|native)\//.exec(path)?.[1];
       if (area === 'verify' && scenarioName.test(posix.basename(path))) continue;

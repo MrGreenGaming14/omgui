@@ -12,7 +12,7 @@
     "build:native": "node addon/build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "npm run test:unit && npm run test:native",
-    "test:unit": "node --import tsx --test \"{app,features,ui}/**/*.test.{ts,tsx}\"",
+    "test:unit": "node --import tsx --test \"{app,features,ui}/**/*.test.{ts,tsx}\" \"build/**/*.test.mjs\"",
     "test:native": "node --test addon/test.mjs \"features/*/native/*.test.mjs\"",
     "build": "node build/build.mjs && npx --no -- astryx doctor --built dist/renderer",
     "dev": "node build/build.mjs && electron . --omgui-fast-refresh",

@@ -171,6 +171,16 @@ test('validates explicit inputs before they can broaden selection', t => {
   assert.throws(() => ids(discover(root), {affected: ['fixtures/input']}), /must end in \/ only for directories/);
 });
 
+test('a packaging script change selects its Node unit tests without loading the native addon', t => {
+  const root = fixture(t, {
+    'desktop/build/manifest.mjs': 'export const name = "app";',
+    'desktop/build/manifest.test.mjs': "import './manifest.mjs';",
+    [native]: '',
+  });
+  const catalog = discover(root);
+  assert.deepEqual(ids(catalog, {affected: ['desktop/build/manifest.mjs'], tiers: ['unit', 'native']}), ['build.manifest']);
+});
+
 test('reports unclassified standalone tests without treating fixtures or test factories as checks', t => {
   for (const [file, text] of [
     ['desktop/app/regr.spec.ts', ''],

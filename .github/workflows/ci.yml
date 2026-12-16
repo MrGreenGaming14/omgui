@@ -20,7 +20,15 @@ jobs:
       actions: read
     outputs:
       rust: ${{ steps.scope.outputs.rust }}
-      go: ${{ steps.scope.outputs.go }}
+      rust_os: ${{ steps.scope.outputs.rust_os }}
+      rust_done: ${{ steps.scope.outputs.rust_done }}
+      rust_sources: ${{ steps.scope.outputs.rust_sources }}
+      go_os: ${{ steps.scope.outputs.go_os }}
+      rust_key: ${{ steps.scope.outputs.rust_key }}
+      go_key: ${{ steps.scope.outputs.go_key }}
+      lint: ${{ steps.scope.outputs.lint }}
+      lint_key: ${{ steps.scope.outputs.lint_key }}
+      theme_key: ${{ steps.scope.outputs.theme_key }}
       desktop: ${{ steps.scope.outputs.desktop }}
       theme: ${{ steps.scope.outputs.theme }}
       rust_plan: ${{ steps.scope.outputs.rust_plan }}
@@ -44,26 +52,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Resolve comparison base
+      - name: Resolve the last green ancestor and completed jobs
         id: diff
-        shell: bash
         env:
-          BEFORE: ${{ github.event.before }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          base="$BEFORE"
-          if [[ -n "$PR" ]]; then
-            base="$PR_BASE"
-            if [[ -n "$BEFORE" ]] && git merge-base --is-ancestor "$PR_BASE" "$BEFORE" &&
-              gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$BEFORE&event=pull_request&status=success" \
-                --jq '.workflow_runs[].pull_requests[].number' | grep -Fx "$PR" >/dev/null; then
-              base="$BEFORE"
-            fi
-          fi
-          echo "base=$base" >> "$GITHUB_OUTPUT"
+          CI_INTEGRATIONS: ${{ vars.CI_INTEGRATIONS }}
+        run: python3 .github/ci/ci_reuse.py history >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -81,7 +75,8 @@ jobs:
           set -euo pipefail
           ./omgui-dev audit --base "$BASE" | tee "$RUNNER_TEMP/audit.json"
           echo "observe=$(jq -c .changedChecks "$RUNNER_TEMP/audit.json")" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: lean
         with:
           path: ${{ runner.temp }}/lean.tar.zst
           key: lean-linux-4.21.0-455c6df09d5b
@@ -104,13 +99,21 @@ jobs:
           tar --zstd -xf "$archive" --strip-components=1 -C "$dir"
           PATH="$dir/bin:$PATH" ./omgui-dev prove --base "$BASE" --head "$HEAD" > "$dir/proof.json"
           jq -er '.classification, .scheduler' "$dir/proof.json"
-          jq -er '.plan' "$dir/proof.json" >> "$GITHUB_OUTPUT"
+          python3 .github/ci/ci_reuse.py "$dir/proof.json" >> "$GITHUB_OUTPUT"
+          echo "Lean toolchain cache: ${{ steps.lean.outputs.cache-hit == 'true' && 'hit' || 'miss' }}" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/cache/save@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.lean.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/lean.tar.zst
+          key: ${{ steps.lean.outputs.cache-primary-key }}
 
   lint:
     needs: setup
+    if: needs.setup.outputs.lint == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - name: Inputs ${{ needs.setup.outputs.lint_key }}
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -121,7 +124,7 @@ jobs:
       - run: npm ci --ignore-scripts
         working-directory: desktop
       - name: Check selection contracts and registrations
-        run: python3 -m unittest discover -s .github/ci -p test_ci_integrations.py
+        run: python3 -m unittest discover -s .github/ci
       - name: Validate native test inputs
         shell: bash
         run: python3 .github/ci/ci_electron.py | node desktop/build/check-native-inputs.mjs
@@ -137,7 +140,8 @@ jobs:
     if: needs.setup.outputs.theme == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - name: Inputs ${{ needs.setup.outputs.theme_key }}
+        uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -150,11 +154,20 @@ jobs:
 
   backend:
     needs: setup
-    if: needs.setup.outputs.rust == 'true' || needs.setup.outputs.go == 'true'
+    if: needs.setup.outputs.rust_os != '[]' || needs.setup.outputs.go_os != '[]'
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/ci-platform.yml
     with:
-      rust: ${{ needs.setup.outputs.rust == 'true' }}
-      go: ${{ needs.setup.outputs.go == 'true' }}
+      rust: ${{ needs.setup.outputs.rust_os != '[]' }}
+      go: ${{ needs.setup.outputs.go_os != '[]' }}
+      rust_os: ${{ needs.setup.outputs.rust_os }}
+      rust_done: ${{ needs.setup.outputs.rust_done }}
+      rust_sources: ${{ needs.setup.outputs.rust_sources }}
+      go_os: ${{ needs.setup.outputs.go_os }}
+      rust_key: ${{ needs.setup.outputs.rust_key }}
+      go_key: ${{ needs.setup.outputs.go_key }}
       rust_plan: ${{ needs.setup.outputs.rust_plan }}
 
   desktop:
@@ -175,7 +188,8 @@ jobs:
       run:
         working-directory: desktop
     steps:
-      - uses: actions/checkout@v4
+      - name: Inputs ${{ matrix.key }}
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
@@ -188,16 +202,20 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
       - name: Prepare verification telemetry
+        id: telemetry
         shell: bash
         run: |
           echo "OMGUI_TIMINGS=$RUNNER_TEMP/omgui-timings.json" >> "$GITHUB_ENV"
+          echo "key=desktop-timings-v1-$RUNNER_OS-$(date -u +%F)" >> "$GITHUB_OUTPUT"
           if [[ "$OMGUI_OBSERVE_FILES" != '[]' ]] && ! command -v strace >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y strace
           fi
       - uses: actions/cache/restore@v4
+        id: timings
+        if: matrix.units || matrix.smoke || matrix.native != 'none'
         with:
-          key: desktop-timings-v1-${{ runner.os }}-${{ github.sha }}
+          key: ${{ steps.telemetry.outputs.key }}
           restore-keys: desktop-timings-v1-${{ runner.os }}-
           path: ${{ runner.temp }}/omgui-timings.json
       - run: npm run postinstall
@@ -231,12 +249,12 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           key: ${{ steps.addon-key.outputs.key }}
-          path: desktop/native/omgui_app.node
+          path: desktop/native
       - uses: ./.github/actions/rust/cache
         if: matrix.addon && steps.addon.outputs.cache-hit != 'true'
         with:
-          cache-key: electron-addon-ci
-          save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          cache-key: backend-ci
+          save-cache: 'false'
           trusted: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
       - name: Check standalone native addon dependencies for all targets
@@ -245,6 +263,12 @@ jobs:
         run: python .github/ci/ci-rust.py addon --check-only
       - if: matrix.addon && steps.addon.outputs.cache-hit != 'true'
         run: node addon/build.mjs --profile "${{ env.ADDON_PROFILE }}"
+      - name: Save the exact addon within this PR's merge ref
+        if: github.event_name == 'pull_request' && matrix.addon && steps.addon.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.addon-key.outputs.key }}
+          path: desktop/native
       - name: Run native integration tests
         if: env.NATIVE_TESTS != 'none'
         shell: bash
@@ -263,22 +287,27 @@ jobs:
         env:
           OMGUI_SMOKE_NO_SANDBOX: '1'
           RUNTIME_FILES: ${{ join(matrix.runtime_files, ' ') }}
-        run: |
-          read -ra tests <<< "$RUNTIME_FILES"
-          display=()
-          if [[ "$RUNNER_OS" == Linux ]]; then display=(xvfb-run -a); fi
-          "${display[@]}" npm run --silent omgui-dev -- verify --files "${tests[@]}"
+        run: npx --no-install tsx --tsconfig ../tooling/tsconfig.json ../tooling/verification/shards.ts
       - uses: actions/cache/save@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.units || matrix.smoke || matrix.native != 'none')
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.timings.outcome == 'success' && steps.timings.outputs.cache-hit != 'true'
         with:
-          key: desktop-timings-v1-${{ runner.os }}-${{ github.sha }}
+          key: ${{ steps.telemetry.outputs.key }}
           path: ${{ runner.temp }}/omgui-timings.json
       - name: Save tested native addon
         if: env.NATIVE_TESTS != 'none' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.addon.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           key: ${{ steps.addon-key.outputs.key }}
-          path: desktop/native/omgui_app.node
+          path: desktop/native
+      - name: Report desktop cache hits
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '### Desktop caches'
+            echo "Native addon: ${{ matrix.addon && (steps.addon.outputs.cache-hit == 'true' && 'hit' || 'miss') || 'not needed' }}"
+            echo "Timing history: ${{ steps.timings.outputs.cache-matched-key && 'hit' || 'cold' }}"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Report Rust compiler cache stats
         if: always() && env.RUSTC_WRAPPER == 'sccache'
         working-directory: .

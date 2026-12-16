@@ -10,10 +10,12 @@ import sys
 import ci_classification as classification
 import ci_electron as electron
 import ci_integrations as integrations
+import ci_reuse
 
 ALL = {'rust', 'go', 'electron', 'theme'}
 FULL_RUST = {
     '.github/workflows/ci.yml', '.github/workflows/ci-platform.yml', '.github/workflows/release.yml',
+    '.github/workflows/ci-rust-backend.yml', '.github/ci/ci_backend.py',
     '.gitattributes', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'rust-toolchain.toml',
     '.github/ci/ci-rust.py', '.github/ci/integration-tests.json', '.github/ci/sccache-stats.sh',
     '.github/ci/integration-behaviors.json',
@@ -175,6 +177,10 @@ def main():
         print(f'{job}={str(job in jobs).lower()}')
     print('desktop=' + json.dumps(rows))
     print('rust_plan=' + plan)
+    if os.getenv('GITHUB_ACTIONS') == 'true':
+        tree = subprocess.check_output(['git', 'ls-tree', '-rz', args.head], cwd=integrations.ROOT)
+        keys = ci_reuse.fingerprints(tree, classify, tests, graph, rows, plan, 'rust' in jobs)
+        print('inputs=' + json.dumps(keys))
     lines = []
     if rows:
         lines.extend(['### Desktop checks', '', '| Platform | Typecheck | Units | Bundle | Electron smoke |',
