@@ -60,7 +60,7 @@ test('document edits update actual project rules, preserve line endings, and rej
   assert.deepEqual(await read(), {text: '', revision: null});
 });
 
-test('project documents never follow directory or leaf symlinks across the approved root', {skip: process.platform === 'win32'}, async t => {
+if (process.platform !== 'win32') test('project documents never follow directory or leaf symlinks across the approved root', async t => {
   const dir = await fixture(t);
   const project = join(dir, 'project');
   const outside = join(dir, 'outside');

@@ -45,12 +45,12 @@ for await (const event of stream as AsyncIterable<TestEvent>) {
       if (file) log(file, event.data.message);
       break;
     case 'test:pass':
-      if (file && event.data.details.type === 'suite' && (event.data.skip !== undefined || event.data.todo !== undefined)) {
-        file.skippedSuite = true;
-      }
-      break;
     case 'test:fail': {
-      if (event.data.skip !== undefined || event.data.todo !== undefined) break;
+      if (event.data.skip !== undefined || event.data.todo !== undefined) {
+        if (file && event.data.details.type === 'suite') file.skippedSuite = true;
+        break;
+      }
+      if (event.type === 'test:pass') break;
       const {name, details: {error}} = event.data;
       const cause = error.cause ?? error;
       const diagnostic = `${name}\n${inspect(cause, {depth: 3, colors: false})}\n`;
@@ -67,16 +67,16 @@ for await (const event of stream as AsyncIterable<TestEvent>) {
 
 for (const {file, summary, skippedSuite, failure, output} of files.values()) {
   const counts = summary?.counts;
-  let status: 'failed' | 'passed' | 'skipped';
+  let status: 'failed' | 'passed';
   let message: string | undefined;
   if (failure || summary?.success === false) {
     status = 'failed';
     message = failure ?? 'Node reported a test failure';
-  } else if (counts?.passed) {
-    status = 'passed';
   } else if (counts?.skipped || counts?.todo || skippedSuite) {
-    status = 'skipped';
-    message = 'All test cases were skipped or marked todo';
+    status = 'failed';
+    message = 'Test cases or suites were skipped or marked todo';
+  } else if (counts?.passed && counts.passed === counts.tests) {
+    status = 'passed';
   } else {
     status = 'failed';
     message = 'No test cases ran';

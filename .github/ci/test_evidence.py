@@ -2,10 +2,22 @@ import json
 import unittest
 
 from ci_backend import passed_binaries
-from evidence import merge
+from evidence import complete, merge
 
 
 class ExecutionEvidence(unittest.TestCase):
+    def test_node_evidence_requires_every_case_to_pass(self):
+        counts = dict(total=1, passed=1, failed=0, skipped=0, todo=0, cancelled=0)
+        result = dict(status='passed', tests=counts)
+        self.assertTrue(complete(result))
+        for field in ('skipped', 'todo', 'failed', 'cancelled'):
+            with self.subTest(field=field):
+                self.assertFalse(complete(result | dict(tests=counts | {field: 99, 'total': 100})))
+                self.assertFalse(complete(result | dict(tests=counts | {field: 1})))
+        self.assertFalse(complete(result | dict(tests=counts | dict(total=2))))
+        self.assertFalse(complete(result | dict(tests=counts | dict(total=0, passed=0))))
+        self.assertFalse(complete(result | dict(status='failed')))
+
     def test_one_missing_file_prevents_reuse_of_whole_job(self):
         job = dict(id='unit', job='desktop:linux', selected=True, key='current', receipt='', matrix='current', platform='linux')
         a = job | dict(expected=['a.test.ts'])

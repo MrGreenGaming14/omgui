@@ -24,12 +24,31 @@ class Results(unittest.TextTestResult):
         self.passed = set()
 
 
+def complete(result):
+    counts = result.get('tests')
+    return (result['status'] == 'passed' and counts is not None
+            and counts['total'] == counts['passed'] > 0
+            and all(counts[key] == 0 for key in ('failed', 'skipped', 'todo', 'cancelled')))
+
+
+def tooling():
+    passed = []
+    for line in sys.stdin:
+        print(line, end='')
+        test = json.loads(line)
+        if not complete(test):
+            raise SystemExit(f"Incomplete tooling test: {test['check']}")
+        passed.append(test['check'])
+    record(passed)
+
+
 def verify():
     text = sys.stdin.read()
     print(text, end='')
     report = json.loads(text)
     record(r['file'] for r in report['results'] if r['status'] == 'passed' and r['executed']
-           and r['platform'] == sys.platform and not r['stale'])
+           and r['platform'] == sys.platform and not r['stale']
+           and (r['tier'] not in ('unit', 'native') or complete(r)))
 
 
 def merge(cert, reports):
@@ -94,19 +113,13 @@ if __name__ == '__main__':
         case ['unittest']:
             suite = unittest.defaultTestLoader.discover('.github/ci')
             result = unittest.TextTestRunner(resultclass=Results).run(suite)
-            if not result.wasSuccessful():
+            if not result.wasSuccessful() or result.skipped or result.expectedFailures:
                 raise SystemExit(1)
             record(result.passed)
         case ['verify']:
             verify()
         case ['tooling']:
-            passed = []
-            for line in sys.stdin:
-                print(line, end='')
-                test = json.loads(line)
-                if test['status'] == 'passed' and test['tests']['passed']:
-                    passed.append(test['check'])
-            record(passed)
+            tooling()
         case ['finish', directory]:
             finish(Path(directory))
         case _:

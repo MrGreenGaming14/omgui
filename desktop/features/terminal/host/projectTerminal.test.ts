@@ -7,7 +7,7 @@ import {test, type TestContext} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {ProjectTerminalHost} from './projectTerminal';
 
-const linux = {skip: process.platform !== 'linux' && 'project terminals start only on Linux; the refusal elsewhere is tested below'};
+const linux = process.platform === 'linux';
 const owner = 5;
 const harbor = 'harbor-chat';
 const ferry = 'ferry-chat';
@@ -41,7 +41,7 @@ async function waitForOutput(host: ProjectTerminalHost, session: string, handle:
   return all;
 }
 
-test('each explicitly started terminal stays in its own project, and cwd survives submissions', linux, async t => {
+if (linux) test('each explicitly started terminal stays in its own project, and cwd survives submissions', async t => {
   const {host, roots} = await fixture(t);
   const first = await host.start(owner, harbor, 'first', () => roots.harbor, async root => {
     assert.equal(root, roots.harbor);
@@ -61,7 +61,7 @@ test('each explicitly started terminal stays in its own project, and cwd survive
   assert.doesNotMatch(await waitForOutput(host, ferry, 'second', /Dock opens at 09:15/), /07:30/);
 });
 
-test('start requires explicit consent, including while a valid project is awaiting confirmation', linux, async t => {
+if (linux) test('start requires explicit consent, including while a valid project is awaiting confirmation', async t => {
   const {host, roots} = await fixture(t);
   const requested = new EventEmitter();
   const decline = new AbortController();
@@ -80,7 +80,7 @@ test('start requires explicit consent, including while a valid project is awaiti
   assert.throws(() => host.read(owner, harbor, 'first'), /not open/);
 });
 
-test('the shell does not inherit startup hooks from the desktop environment', linux, async t => {
+if (linux) test('the shell does not inherit startup hooks from the desktop environment', async t => {
   const {host, dir, roots} = await fixture(t);
   const startup = join(dir, 'startup.sh');
   await writeFile(startup, 'echo startup-hook-ran\n');
@@ -100,7 +100,7 @@ test('the shell does not inherit startup hooks from the desktop environment', li
   assert.doesNotMatch(output, /startup-hook-ran/);
 });
 
-test('cancelling a pending confirmation discards late consent without cancelling a replacement', linux, async t => {
+if (linux) test('cancelling a pending confirmation discards late consent without cancelling a replacement', async t => {
   const {host, roots} = await fixture(t);
   const requested = new EventEmitter();
   const lateConsent = new AbortController();
@@ -123,7 +123,7 @@ test('cancelling a pending confirmation discards late consent without cancelling
   await waitForOutput(host, ferry, 'new', /Dock opens at 09:15/);
 });
 
-test('window loss cancels root lookup before the native confirmation can open', linux, async t => {
+if (linux) test('window loss cancels root lookup before the native confirmation can open', async t => {
   const {host, roots} = await fixture(t);
   const lookup = new AbortController();
   const pending = host.start(owner, harbor, 'old', async () => {
@@ -135,7 +135,7 @@ test('window loss cancels root lookup before the native confirmation can open', 
   assert.equal((await pending).state, 'cancelled');
 });
 
-test('terminal capabilities cannot be read, fed, or closed by another window, chat, or handle', linux, async t => {
+if (linux) test('terminal capabilities cannot be read, fed, or closed by another window, chat, or handle', async t => {
   const {host, roots} = await fixture(t);
   await host.start(owner, harbor, 'first', () => roots.harbor, allow);
   const wrong: [number, string, string][] = [[owner + 1, harbor, 'first'], [owner, ferry, 'first'], [owner, harbor, 'another']];
@@ -153,7 +153,7 @@ test('terminal capabilities cannot be read, fed, or closed by another window, ch
   assert.doesNotMatch(output, /unauthorized-command|pasted-command|second-command/);
 });
 
-test('unavailable or replaced directories fail rather than opening at a different path', linux, async t => {
+if (linux) test('unavailable or replaced directories fail rather than opening at a different path', async t => {
   const {host, dir, roots} = await fixture(t);
   const noDialog = async () => assert.fail('do not request consent for an unavailable directory');
   for (const invalid of ['.', join(dir, 'missing'), join(roots.harbor, 'docs', 'departures.txt')]) {
@@ -172,7 +172,7 @@ test('unavailable or replaced directories fail rather than opening at a differen
   assert.throws(() => host.read(owner, harbor, 'replaced'), /not open/);
 });
 
-test('closing a window terminates its running shell rather than only hiding output', linux, async t => {
+if (linux) test('closing a window terminates its running shell rather than only hiding output', async t => {
   const {host, roots} = await fixture(t);
   await host.start(owner, harbor, 'first', () => roots.harbor, allow);
   await host.submit(owner, harbor, 'first', 'echo "shell-pid=$$"; sleep 60');
@@ -190,7 +190,7 @@ test('closing a window terminates its running shell rather than only hiding outp
   assert.fail('the closed window still owns a live shell');
 });
 
-test('a platform without pinned cwd support cannot start an unpinned shell', {skip: process.platform === 'linux'}, async () => {
+if (!linux) test('a platform without pinned cwd support cannot start an unpinned shell', async () => {
   const host = new ProjectTerminalHost();
   await assert.rejects(host.start(owner, harbor, 'first', () => assert.fail('unexpected root lookup'), allow),
     /unavailable on this platform/);
