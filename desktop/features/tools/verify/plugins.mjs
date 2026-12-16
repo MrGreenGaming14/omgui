@@ -9,7 +9,7 @@ const exec = promisify(execFile);
 const projectNames = ['Orchard', 'Station'];
 
 export async function exercisePlugins(window, dialog, native, data, ui) {
-  const {clickButton, expectPage, mouseClick, pressKey, screenshot} = ui;
+  const {clickAndType, clickButton, expectPage, mouseClick, pressKey, screenshot} = ui;
   const {webContents: contents} = window;
   contents.on('console-message', event => {
     if (event.level === 'error') console.error('Gallery renderer:', event.message);
@@ -124,17 +124,19 @@ export async function exercisePlugins(window, dialog, native, data, ui) {
     const installMs = Math.round(performance.now() - installStart);
     await probe('v1');
     await clickButton(contents, 'Refresh plugins');
-    const search = await expectPage(contents, 'the shared gallery search', ({point}) =>
-      point(document.querySelector('.tools-search')));
-    mouseClick(contents, search);
-    await contents.insertText('not-the-fixture');
+    await clickAndType(contents, '.tools-search', 'not-the-fixture');
     await expectPage(contents, 'search filters the configured row', () =>
       document.querySelector('.tools-search')?.value === 'not-the-fixture' && !document.querySelector('.tools-plugin-row'));
     pressKey(contents, 'A', ['control']);
+    await expectPage(contents, 'the full search query selected for replacement', () => {
+      const input = document.querySelector('.tools-search');
+      return input === document.activeElement && input.selectionStart === 0 && input.selectionEnd === input.value.length;
+    });
     await contents.insertText('v1.js');
     await text('search finds the configured plugin by name', 'configured; load not verified');
     pressKey(contents, 'A', ['control']);
     pressKey(contents, 'Backspace');
+    await expectPage(contents, 'the gallery search cleared', () => document.querySelector('.tools-search')?.value === '');
     await select('State', 'configured');
     await openRow('v1.js', 'project');
     await text('OpenCode native toggle limitation', 'Disable unavailable');

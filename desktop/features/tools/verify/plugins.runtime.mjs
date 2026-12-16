@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
 import {addon, appData} from '../../../../tooling/driver/isolation.mjs';
-import {ready, clickButton, expectPage, mouseClick, pressKey, screenshot} from '../../../../tooling/driver/ui.mjs';
+import {ready, tileUI} from '../../../../tooling/driver/ui.mjs';
 import {exercisePlugins} from './plugins.mjs';
 
 export async function verify({open, env}) {
@@ -18,6 +18,5 @@ export async function verify({open, env}) {
 
 export async function run({window, electron: {dialog}}) {
   await ready(window);
-  return exercisePlugins(window, dialog, addon(), appData(),
-    {clickButton, expectPage, mouseClick, pressKey, screenshot});
+  return exercisePlugins(window, dialog, addon(), appData(), tileUI);
 }
