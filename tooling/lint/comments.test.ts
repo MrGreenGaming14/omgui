@@ -80,11 +80,19 @@ test('prose documents are rejected outside fixtures', () => {
     assert.deepEqual(problems(path), [[path, 0, 'prose document; delete it']]);
   }
   assert.deepEqual(problems('crates/x/tests/fixtures/notes.md'), []);
-  for (const path of ['AGENTS.md', 'README.md', 'tooling/skills/verify.md', 'tooling/skills/ci/plan.md']) {
+  for (const path of ['AGENTS.md', 'README.md', 'SECURITY.md', 'tooling/skills/verify.md', 'tooling/skills/ci/plan.md']) {
     assert.deepEqual(problems(path), []);
   }
-  for (const path of ['desktop/AGENTS.md', 'docs/README.md', 'tooling/skills.md', 'tooling/skills/notes.rst']) {
+  for (const path of ['desktop/AGENTS.md', 'docs/README.md', 'docs/SECURITY.md', 'tooling/skills.md', 'tooling/skills/notes.rst']) {
     assert.notDeepEqual(problems(path), []);
+  }
+});
+
+test('only the exact GitHub CODEOWNERS file is recognized and its comments remain banned', () => {
+  assert.deepEqual(lines('.github/CODEOWNERS', '* @MrGreenGaming14\n/crates/omgui-updater/ @MrGreenGaming14\n'), []);
+  assert.deepEqual(lines('.github/CODEOWNERS', '# owner\n* @MrGreenGaming14\n'), [1]);
+  for (const path of ['CODEOWNERS', 'docs/CODEOWNERS', '.github/CODEOWNERS.example']) {
+    assert.match(problems(path, '# owner\n')[0][2], /no comment rule/);
   }
 });
 

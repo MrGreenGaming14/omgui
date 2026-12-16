@@ -24,7 +24,8 @@ export function rule(path: string) {
   const name = posix.basename(path), ext = posix.extname(path).toLowerCase();
   if (path.split('/').includes('fixtures') || ['Cargo.lock', 'package-lock.json', 'go.sum'].includes(name) ||
     path === 'crates/omgui-ci-features/Cargo.toml' || path === 'AGENTS.md' || path === 'README.md' ||
-    /^tooling\/skills\/.+\.md$/.test(path)) return;
+    path === 'SECURITY.md' || /^tooling\/skills\/.+\.md$/.test(path)) return;
+  if (path === '.github/CODEOWNERS') return 'hash';
   if (/^\.(?:md|mdx|markdown|rst|adoc|asciidoc)$/.test(ext)) return 'document';
   if (/^\.(?:png|webp|gif|jpe?g|ico|icns|svg|ttf|woff2?|pptx|webm|mp4|bin|db|jsonl)$/.test(ext)) return;
   if (name.startsWith('LICENSE') && (!ext || ext === '.txt')) return;
