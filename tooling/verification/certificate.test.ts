@@ -50,6 +50,14 @@ test('skipped and todo registrations cannot claim coverage alongside passing cas
   assert.deepEqual(cert.excuses, [{path: `${unit}::optional`, reason: 'Manual: External CLI required'}]);
 });
 
+test('a changed model requires formal verification independently of the schedule', t => {
+  const {root, base, commit} = repository(t, desktop);
+  const analysis = analyze(root, base, commit({'formal/Grants.lean': 'def expiry := 1'}), pr);
+  check(root, certificate(inventory(root), analysis, schedule(analysis.plan)));
+  analysis.plan.formal = false;
+  check(root, certificate(inventory(root), analysis, schedule(analysis.plan)), /Not selected: linux formal/);
+});
+
 test('changing the coverage proof is rejected with the data-only alternative', t => {
   const proof = '.github/ci/Coverage.lean';
   const {root, base, commit} = repository(t, {...desktop, [proof]: 'def main : IO Unit := pure ()\n'});

@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync, statSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {delimiter, dirname, join, sep} from 'node:path';
-import {archives, install, readPins, type Key, type Versions} from './install.ts';
+import {archives, install, readPins, sha256, type Key, type Versions} from './install.ts';
 import {buildInputs, ensureBuild} from './build.ts';
 
 type Tool = {name: string; version: string; path: string; ok: boolean; problem: string | null};
@@ -25,7 +25,7 @@ function cacheRoot() {
 export function environment(tools: Tool[], inherited: string, cache = cacheRoot()) {
   const bins = new Set<string>();
   for (const tool of tools) {
-    if (tool.ok && tool.name !== 'nodeRelease' && tool.path.startsWith(cache + sep)) bins.add(dirname(tool.path));
+    if (tool.ok && tool.name !== 'nodeRelease' && !archives[tool.name as Key]?.file && tool.path.startsWith(cache + sep)) bins.add(dirname(tool.path));
   }
   for (const dir of inherited.split(delimiter)) if (dir) bins.add(dir);
   const node = tools.find(tool => tool.ok && tool.name === 'nodeCI');
@@ -82,6 +82,7 @@ function matches(key: Key, versions: Versions, path: string, {platform, systemBi
     return result.status === 0 && result.stdout === versions[key] && existsSync(system) && realpathSync(path) === realpathSync(system);
   }
   const result = run(path, args ?? ['--version'], {...process.env, GOTOOLCHAIN: 'local'});
+  if (key === 'java') return result.status === 0 && result.stderr.match(/Temurin-(\d+\.\d+\.\d+\+\d+)\b/)?.[1] === versions[key];
   return result.status === 0 && result.stdout.match(/\d+\.\d+\.\d+/)?.[0] === versions[key];
 }
 
@@ -90,10 +91,11 @@ function provision(key: Key, versions: Versions, cache: string, fix: boolean, ho
   const version = versions[key];
   const target = join(cache, `${key}-${encodeURIComponent(version)}`);
   const file = host.platform === 'win32' ? `${binary}.exe` : binary;
-  const path = join(target, deb ? 'usr/bin' : 'bin', file);
+  const path = archives[key].file ? join(target, binary) : join(target, deb ? 'usr/bin' : 'bin', file);
   const stamp = join(target, '.sha256');
   const ready = () => {
     try {
+      if (archives[key].file) return sha256(path) === versions.linuxX64Sha256[key];
       return readFileSync(stamp, 'utf8') === versions.linuxX64Sha256[key] && matches(key, versions, path, host, true);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
@@ -101,7 +103,7 @@ function provision(key: Key, versions: Versions, cache: string, fix: boolean, ho
     }
   };
   if (!ready()) {
-    for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+    for (const dir of archives[key].file ? [] : (process.env.PATH ?? '').split(delimiter)) {
       if (!dir) continue;
       const system = join(dir, file);
       if (!existsSync(system)) continue;
@@ -180,7 +182,7 @@ export function toolchains(versions: Versions, keys: Key[], fix: boolean, host: 
 
 export function doctor(root: string, {fix = false} = {}): Report {
   const versions = readPins(root);
-  const keys = (Object.keys(archives) as Key[]).filter(key => process.platform === 'linux' || !(archives[key].deb || key === 'lean'));
+  const keys = (Object.keys(archives) as Key[]).filter(key => process.platform === 'linux' || !(archives[key].deb || ['lean', 'java', 'tla'].includes(key)));
   const tools = toolchains(versions, keys, fix);
   const env = environment(tools, process.env.PATH ?? '');
   const desktop = join(root, 'desktop');

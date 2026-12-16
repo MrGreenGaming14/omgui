@@ -17,7 +17,7 @@ export function readPins(root: string): Versions {
     if (!/^https:\/\/[^\s/]+\/\S+$/.test(url)) throw new Error(`Expected HTTPS download URL: ${url}`);
   }
   for (const key of Object.keys(archives) as Key[]) {
-    const exact = archives[key].deb ? /^[\d][\w.+:~-]+$/ : /^\d+\.\d+\.\d+$/;
+    const exact = archives[key].deb ? /^[\d][\w.+:~-]+$/ : key === 'java' ? /^\d+\.\d+\.\d+\+\d+$/ : /^\d+\.\d+\.\d+$/;
     if (typeof versions[key] !== 'string' || !exact.test(versions[key]) || !/^[a-f0-9]{64}$/.test(data.linuxX64Sha256[key])) {
       throw new Error(`Invalid pin for ${key}`);
     }
@@ -25,7 +25,7 @@ export function readPins(root: string): Versions {
   return versions;
 }
 
-type Archive = {binary: string; url?: string; deb?: string; flat?: boolean; strip?: boolean; args?: string[]};
+type Archive = {binary: string; url?: string; deb?: string; flat?: boolean; strip?: boolean; file?: true; args?: string[]};
 const node = {binary: 'node', url: 'https://nodejs.org/dist/v{version}/node-v{version}-linux-x64.tar.xz'};
 const github = 'https://github.com';
 export const archives: Record<Key, Archive> = {
@@ -34,6 +34,9 @@ export const archives: Record<Key, Archive> = {
   rust: {binary: 'rustc', url: 'https://static.rust-lang.org/dist/rust-{version}-x86_64-unknown-linux-gnu.tar.xz'},
   go: {binary: 'go', url: 'https://dl.google.com/go/go{version}.linux-amd64.tar.gz', args: ['version']},
   lean: {binary: 'lean'},
+  java: {binary: 'java', args: ['-version'],
+    url: `${github}/adoptium/temurin21-binaries/releases/download/jdk-{version}/OpenJDK21U-jre_x64_linux_hotspot_{build}.tar.gz`},
+  tla: {binary: 'tla2tools.jar', file: true, url: `${github}/tlaplus/tlaplus/releases/download/v{version}/tla2tools.jar`},
   nextest: {binary: 'cargo-nextest', flat: true, args: ['nextest', '--version'],
     url: `${github}/nextest-rs/nextest/releases/download/cargo-nextest-{version}/cargo-nextest-{version}-x86_64-unknown-linux-gnu.tar.gz`},
   mutants: {binary: 'cargo-mutants', flat: true, args: ['mutants', '--version'],
@@ -63,7 +66,7 @@ function download(url: string, file: string) {
   }
 }
 
-function verify(path: string, expected: string) {
+export function sha256(path: string) {
   const hash = createHash('sha256');
   const buffer = Buffer.allocUnsafe(1024 * 1024);
   const fd = openSync(path, 'r');
@@ -73,7 +76,11 @@ function verify(path: string, expected: string) {
   } finally {
     closeSync(fd);
   }
-  if (hash.digest('hex') !== expected) throw new Error(`SHA256 mismatch for ${path}`);
+  return hash.digest('hex');
+}
+
+function verify(path: string, expected: string) {
+  if (sha256(path) !== expected) throw new Error(`SHA256 mismatch for ${path}`);
 }
 
 function aptDownload(pkg: string, cwd: string) {
@@ -115,19 +122,24 @@ export function install(key: Key, versions: Versions, target: string, ready: () 
       execFileSync('dpkg-deb', ['-x', file, prefix]);
     } else {
       const file = join(stage, 'archive');
-      fetcher((url ?? versions.leanUrl).replaceAll('{version}', versions[key]), file);
+      const version = versions[key];
+      fetcher((url ?? versions.leanUrl).replaceAll('{version}', encodeURIComponent(version)).replace('{build}', version.replace('+', '_')), file);
       verify(file, digest);
-      const directory = key === 'rust' || key === 'pyflakes' ? join(stage, key) : flat ? join(prefix, 'bin') : prefix;
-      mkdirSync(directory, {recursive: true});
-      execFileSync('tar', ['-xf', file, '-C', directory, ...(!flat || strip ? ['--strip-components=1'] : [])]);
-      if (key === 'pyflakes') {
-        mkdirSync(join(prefix, 'bin'));
-        execFileSync('python3', ['-m', 'zipapp', directory, '-m', 'pyflakes.api:main', '-p', '/usr/bin/python3', '-o', join(prefix, 'bin/pyflakes')]);
+      if (archives[key].file) {
+        renameSync(file, join(prefix, archives[key].binary));
+      } else {
+        const directory = key === 'rust' || key === 'pyflakes' ? join(stage, key) : flat ? join(prefix, 'bin') : prefix;
+        mkdirSync(directory, {recursive: true});
+        execFileSync('tar', ['-xf', file, '-C', directory, ...(!flat || strip ? ['--strip-components=1'] : [])]);
+        if (key === 'pyflakes') {
+          mkdirSync(join(prefix, 'bin'));
+          execFileSync('python3', ['-m', 'zipapp', directory, '-m', 'pyflakes.api:main', '-p', '/usr/bin/python3', '-o', join(prefix, 'bin/pyflakes')]);
+        }
+        if (key === 'rust') execFileSync(join(directory, 'install.sh'), [`--prefix=${prefix}`, '--disable-ldconfig',
+          '--components=rustc,rust-std-x86_64-unknown-linux-gnu,cargo,clippy-preview,rustfmt-preview']);
       }
-      if (key === 'rust') execFileSync(join(directory, 'install.sh'), [`--prefix=${prefix}`, '--disable-ldconfig',
-        '--components=rustc,rust-std-x86_64-unknown-linux-gnu,cargo,clippy-preview,rustfmt-preview']);
     }
-    writeFileSync(join(prefix, '.sha256'), digest);
+    if (!archives[key].file) writeFileSync(join(prefix, '.sha256'), digest);
     const lock = openSync(`${target}.lock`, 'a');
     try {
       acquire(lock);
