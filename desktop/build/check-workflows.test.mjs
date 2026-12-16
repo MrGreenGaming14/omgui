@@ -4,7 +4,6 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { parse } from 'yaml';
-import { readPins } from '../../tooling/doctor/install.ts';
 
 export const verificationInputs = ['.github/workflows/', '.github/actions/', '.github/ci/lean.sh', 'tooling/toolchains.json', 'netd/go.mod'];
 
@@ -161,8 +160,8 @@ test('repository workflows and composite actions enforce release security policy
   const lean = readFileSync(resolve(root, '.github/ci/lean.sh'), 'utf8');
   checkPins('.github/ci/lean.sh', lean);
   assert.match(lean, /^\s*curl .*--proto ['"]?=https['"]? /m);
-  const pins = readPins(root);
-  checkDocuments(documents, readFileSync(resolve(root, pins.goMod), 'utf8'));
+  const { goMod } = JSON.parse(readFileSync(resolve(root, 'tooling/toolchains.json'), 'utf8'));
+  checkDocuments(documents, readFileSync(resolve(root, goMod), 'utf8'));
 });
 
 test('pin consumers require a preceding unconditional toolchains step in the same job', () => {
