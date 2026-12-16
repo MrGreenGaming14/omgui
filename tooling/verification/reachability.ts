@@ -79,7 +79,7 @@ export function reachability(raw: Inventory, paths: string[], catalog: Catalog) 
     if (!product || /\/(?:__tests__|tests?|__fixtures__|fixtures)\/|(?:^|[/._-])(?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$/i.test(file)) continue;
     edge(file, 'job:bundle');
     if (product[1]) edge(file, `feature:${product[1]}`);
-    else if (changes.has(file)) edge(file, 'job:runtime');
+    else edge(file, 'job:runtime');
   }
   edge('job:desktop', 'job:typecheck');
   edge('job:desktop', 'job:bundle');

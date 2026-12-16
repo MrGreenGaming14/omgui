@@ -6,7 +6,7 @@ import {inventory} from './inventory.ts';
 import type {Inventory} from './inventory.ts';
 import {analyze, summary} from './plan.ts';
 import type {Analysis, Plan} from './plan.ts';
-import {platforms} from './platforms.ts';
+import {platforms, python} from './platforms.ts';
 import {reachability} from './reachability.ts';
 
 type Desktop = Plan['desktop'][number];
@@ -37,7 +37,7 @@ function desktopIncludes(row: Desktop, check: Check) {
 
 export function schedule(plan: Plan, ci = false): Schedule {
   const script = fileURLToPath(new URL('../../.github/ci/ci_reuse.py', import.meta.url));
-  return JSON.parse(execFileSync('python3', [script, ci ? 'schedule' : 'preview'], {input: JSON.stringify(plan), encoding: 'utf8'}));
+  return JSON.parse(execFileSync(python, [script, ci ? 'schedule' : 'preview'], {input: JSON.stringify(plan), encoding: 'utf8'}));
 }
 
 export function certificate(raw: Inventory, {plan, paths, catalog}: Analysis, {outputs, reused}: Schedule) {
