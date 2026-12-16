@@ -73,6 +73,7 @@ export async function isolate() {
       XDG_RUNTIME_DIR: join(root, 'runtime'),
       HTTPS_PROXY: 'http://127.0.0.1:1',
       HTTP_PROXY: 'http://127.0.0.1:1',
+      OMGUI_NODE_KEY_STORE: 'file',
       DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
       DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
     };

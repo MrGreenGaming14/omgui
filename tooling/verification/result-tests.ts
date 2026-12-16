@@ -15,6 +15,7 @@ interface FileResult {
 
 const [tier, verbosity, ...paths] = process.argv.slice(2);
 if (tier === 'unit') delete process.env.TSX_TSCONFIG_PATH;
+if (tier === 'native') process.env.OMGUI_NODE_KEY_STORE = 'file';
 const files = new Map<string, FileResult>();
 for (const file of paths) files.set(resolve('..', file), {file, skippedSuite: false, output: ''});
 
