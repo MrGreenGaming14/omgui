@@ -54,11 +54,6 @@ async function exerciseFeedback(window) {
     !transcript.querySelector('.queued-bubble') && composer.value.includes('Keep this note too') &&
     !composer.value.includes('Sent') && document.body.innerText.includes('The queued message was withdrawn.'));
   await screenshot(contents, 'button-withdrawn');
-  await expectPage(contents, 'the withdrawal notice to finish entering', ({button, ready}) => {
-    const dismiss = button('Dismiss notification');
-    return ready(dismiss) && !document.getAnimations().some(animation =>
-      animation.effect?.target?.contains(dismiss) && animation.playState === 'running');
-  });
   await clickButton(contents, 'Dismiss notification');
   await expectPage(contents, 'the withdrawal notice to clear the composer', () =>
     !document.body.innerText.includes('The queued message was withdrawn.'));
@@ -96,9 +91,9 @@ async function exerciseFeedback(window) {
   assert.equal((await protocolFrames()).filter(frame => frame.method === 'thread/resume').length, 1,
     'Sending while disconnected must not resume the harness');
   await clickButton(contents, 'Reconnect', 'main');
-  await expectPage(contents, 'reconnected, with the restored draft still unsent', ({button, composer, main, ready}, prompt) =>
+  await expectPage(contents, 'reconnected, with the restored draft still unsent', ({button, composer, main, ready, sessionPicker}, prompt) =>
     composer.value === prompt && !button('Reconnect', main) && !main.innerText.includes('Session disconnected:') &&
-    !button('Reconnecting…', main) && ready(button('Send', main)), orchard.prompt);
+    !button('Reconnecting…', main) && ready(sessionPicker('Chat mode')) && ready(button('Send', main)), orchard.prompt);
   assert.equal((await protocolFrames()).filter(frame => frame.method === 'turn/start').length, 1,
     'Reconnecting must not send the restored draft');
   await clickButton(contents, 'Send', 'main');

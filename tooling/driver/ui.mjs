@@ -59,17 +59,29 @@ function inPage(action, args) {
   };
   const userTileFor = tile => (document.querySelector(`[data-detached-tile="${tile}"]`) ??
     document.querySelector(`[data-active-tile="${tile}"]`))?.querySelector('.tile-mount');
+  let stable;
   const point = target => {
     if (!ready(target)) return null;
     target.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
     const rect = target.getBoundingClientRect();
     const x = Math.round(rect.left + rect.width / 2);
     const y = Math.round(rect.top + rect.height / 2);
-    return target.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
+    if (!target.contains(document.elementFromPoint(x, y))) return null;
+    stable = () => {
+      const next = target.getBoundingClientRect();
+      return ready(target) && Math.round(next.left + next.width / 2) === x &&
+        Math.round(next.top + next.height / 2) === y && target.contains(document.elementFromPoint(x, y));
+    };
+    return {x, y};
   };
-  return action({attachmentDialog, author, button, commandPalette, composer, dialog, field, harness, hasMessage, headingIs, main, menu, name, nav,
+  const result = action({attachmentDialog, author, button, commandPalette, composer, dialog, field, harness, hasMessage, headingIs, main, menu, name, nav,
     notes, notesCloseDialog, paneFor, paneIds, paneRect, point, projectDialog, ready, resetDialog, sessionPicker, settings, settingsField, tabFor, tileCatalog,
     transcript, userTileFor, visible}, ...args);
+  if (!result || !stable) return result;
+  return new Promise(resolve => requestAnimationFrame(() => {
+    if (!stable()) return resolve(null);
+    requestAnimationFrame(() => resolve(stable() ? result : null));
+  }));
 }
 
 export function evaluate(contents, action, ...args) {
