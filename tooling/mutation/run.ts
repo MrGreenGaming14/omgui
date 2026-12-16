@@ -45,7 +45,7 @@ export function exercise(root: string, work: string, paths: string[], files: Map
   const suites = new Map<string, Suite>();
   const previous = timings(root);
   const target = join(work, 'target');
-  const env: NodeJS.ProcessEnv = {...process.env, NODE_TEST_CONTEXT: undefined, CARGO_TARGET_DIR: target};
+  const env: NodeJS.ProcessEnv = {...process.env, NODE_TEST_CONTEXT: undefined, CARGO_TARGET_DIR: target, CARGO_TERM_COLOR: 'never'};
   const options = {cwd: work, env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024} as const;
   let cargo: Workspace | undefined;
   let catalog: Catalog | undefined;
