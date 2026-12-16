@@ -28,7 +28,6 @@ export function rule(path: string) {
   if (/^\.(?:png|webp|gif|jpe?g|ico|icns|svg|ttf|woff2?|pptx|webm|mp4|bin|db|jsonl)$/.test(ext)) return;
   if (name.startsWith('LICENSE') && (!ext || ext === '.txt')) return;
   if (name === 'go.mod') return 'go';
-  if (path === 'omgui-dev') return 'shell';
   if (name === '.gitignore' || name === '.gitattributes') return 'hash';
   return Object.hasOwn(languages, ext) ? languages[ext as keyof typeof languages] : 'unknown';
 }

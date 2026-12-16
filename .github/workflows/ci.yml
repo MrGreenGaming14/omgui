@@ -78,7 +78,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          ./omgui-dev audit --base "$BASE" | tee "$RUNNER_TEMP/audit.json"
+          node tooling/omgui-dev.mjs audit --base "$BASE" | tee "$RUNNER_TEMP/audit.json"
           echo "observe=$(jq -c .changedChecks "$RUNNER_TEMP/audit.json")" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/rust
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
@@ -98,7 +98,7 @@ jobs:
         run: |
           set -euo pipefail
           source .github/ci/lean.sh
-          ./omgui-dev certify --ci --base "$BASE" > "$RUNNER_TEMP/coverage.json"
+          node tooling/omgui-dev.mjs certify --ci --base "$BASE" > "$RUNNER_TEMP/coverage.json"
           lean --run .github/ci/Coverage.lean --plan "$RUNNER_TEMP/coverage.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -148,8 +148,7 @@ jobs:
           source ../.github/ci/lean.sh
           npx --no-install tsc -p ../tooling
           node --experimental-strip-types ../tooling/verification/result-tests.ts tooling quiet | python3 ../.github/ci/evidence.py tooling
-      - run: npm run --silent omgui-dev -- verify --all --plan
-        working-directory: desktop
+      - run: node tooling/omgui-dev.mjs verify --all --plan
       - run: python3 ../.github/ci/evidence.py command lint npm run lint
         working-directory: desktop
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -243,6 +242,9 @@ jobs:
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
+      - run: node tooling/omgui-dev.mjs features --json
+        if: matrix.platform == 'windows'
+        working-directory: .
       - name: Prepare verification telemetry
         id: telemetry
         shell: bash
@@ -266,16 +268,17 @@ jobs:
         if: matrix.typecheck
       - name: Run desktop units
         if: matrix.units
+        working-directory: .
         shell: bash
         env:
           UNIT_FILES: ${{ join(matrix.unit_files, ' ') }}
         run: |
           if [[ -n "$UNIT_FILES" ]]; then
             read -ra tests <<< "$UNIT_FILES"
-            npm run --silent omgui-dev -- verify --files "${tests[@]}" --tier unit
+            node tooling/omgui-dev.mjs verify --files "${tests[@]}" --tier unit
           else
-            npm run --silent omgui-dev -- verify --all --tier unit
-          fi | python ../.github/ci/evidence.py verify
+            node tooling/omgui-dev.mjs verify --all --tier unit
+          fi | python .github/ci/evidence.py verify
       - name: Fingerprint the CI native addon
         if: matrix.addon
         id: addon-key
@@ -312,14 +315,15 @@ jobs:
           path: desktop/native
       - name: Run native integration tests
         if: env.NATIVE_TESTS != 'none'
+        working-directory: .
         shell: bash
         run: |
           if [[ "$NATIVE_TESTS" == full ]]; then
-            npm run --silent omgui-dev -- verify --all --tier native
+            node tooling/omgui-dev.mjs verify --all --tier native
           else
             read -ra tests <<< "$NATIVE_TESTS"
-            npm run --silent omgui-dev -- verify --files "${tests[@]}"
-          fi | python ../.github/ci/evidence.py verify
+            node tooling/omgui-dev.mjs verify --files "${tests[@]}"
+          fi | python .github/ci/evidence.py verify
       - run: python ../.github/ci/evidence.py command bundle npm run build
         if: matrix.bundle
       - name: Run affected desktop scenarios

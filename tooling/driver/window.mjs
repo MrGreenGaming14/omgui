@@ -8,7 +8,7 @@ import {ready, screenshot} from './ui.mjs';
 const electron = require('electron');
 const {app, Menu} = electron;
 const root = process.env.OMGUI_SMOKE_ROOT;
-assert.ok(root && process.env.OMGUI_CHECK_FILES, 'Use omgui-dev verify to launch an isolated check');
+assert.ok(root && process.env.OMGUI_CHECK_FILES, 'Use node tooling/omgui-dev.mjs verify to launch an isolated check');
 const profile = join(root, 'electron');
 app.disableHardwareAcceleration();
 app.setPath('userData', profile);
