@@ -32,7 +32,10 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       draft: ${{ steps.release.outputs.draft }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout (v4)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
       - id: release
         name: Pick the release
         shell: bash
@@ -79,6 +82,8 @@ jobs:
     name: Package release (${{ matrix.os }}-x64)
     needs: setup
     if: needs.setup.outputs.channel != ''
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -88,8 +93,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       RELEASE_VERSION: ${{ needs.setup.outputs.version }}
+      GOTOOLCHAIN: local
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout (v4)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
@@ -99,13 +106,15 @@ jobs:
           save-cache: 'true'
           trusted: 'false'
           sccache: 'false'
-      - uses: actions/setup-go@v5
+      - name: Set up Go (v5)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
           go-version-file: netd/go.mod
           cache-dependency-path: netd/go.sum
-      - uses: actions/setup-node@v4
+      - name: Set up Node (v4)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '24'
+          node-version: '24.24.0'
       - run: npm ci
         working-directory: desktop
       - name: Set release workspace version
@@ -133,8 +142,8 @@ jobs:
         run: >-
           cargo test --locked --release -p omgui-updater --lib
           electron::tests::real_archive_is_accepted_by_the_updater -- --ignored --exact
-      - name: Upload staged app release archive
-        uses: actions/upload-artifact@v4
+      - name: Upload staged app release archive (v4)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: omgui-release-${{ matrix.os }}-x64-${{ github.run_attempt }}
           path: |
@@ -145,7 +154,7 @@ jobs:
 
   publish:
     needs: [checks, setup, package]
-    if: needs.setup.outputs.channel != ''
+    if: github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main' && needs.setup.outputs.channel != ''
     permissions:
       contents: write
       id-token: write

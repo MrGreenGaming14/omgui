@@ -14,6 +14,8 @@ on:
         description: Leave a stable release as a draft to publish by hand
         type: boolean
         default: false
+permissions:
+  contents: read
 jobs:
   publish:
     if: github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main'
@@ -42,10 +44,13 @@ jobs:
             echo "::error::Release v$VERSION already exists"
             exit 1
           fi
-      - uses: actions/checkout@v4
+      - name: Checkout (v4)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+          persist-credentials: false
+      - name: Download same-attempt archives (v4)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         continue-on-error: true
         with:
           path: artifacts
@@ -63,8 +68,9 @@ jobs:
             sha256sum --check "$asset.sha256"
             sha256sum "$asset" > "$asset.sha256"
           done
-      - id: attest
-        uses: actions/attest@v4
+      - name: Attest both packages (v4.2.2)
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
           subject-path: |
             dist/omgui-linux-x64.tar.gz

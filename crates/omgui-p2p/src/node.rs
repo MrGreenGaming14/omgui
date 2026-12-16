@@ -1,4 +1,4 @@
-use crate::auth::{GrantInfo, GrantService};
+use crate::auth::{Clock, GrantInfo, GrantService};
 use crate::discovery::{Availability, NearbyPeer};
 use crate::peers_db::{DiscoverySource, PeerDirectory, PeerInfo};
 use crate::protocols::extra::AddedProtocol;
@@ -17,7 +17,6 @@ use omgui_trust::{Action, GrantId, GrantSpec, GrantStore, KeySource, NodeIdentit
 use omgui_util::LockExt;
 use omgui_util::error::{Context, Errc, Error, Result, fail};
 use omgui_util::exec::which;
-use omgui_util::time::now_ms;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -167,6 +166,15 @@ fn web_mode(mode: TailscaleMode, builtin: &BuiltinTailscaleState, system_install
 
 impl Node {
     pub fn open(config: NodeConfig, identity: &NodeIdentity, key_source: KeySource, library: Arc<Library>, grants: Arc<GrantStore>) -> Result<Self> {
+        Self::open_with_clock_inner(config, identity, key_source, library, grants, Clock::system())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_with_clock(config: NodeConfig, identity: &NodeIdentity, key_source: KeySource, library: Arc<Library>, grants: Arc<GrantStore>, clock: Clock) -> Result<Self> {
+        Self::open_with_clock_inner(config, identity, key_source, library, grants, clock)
+    }
+
+    fn open_with_clock_inner(config: NodeConfig, identity: &NodeIdentity, key_source: KeySource, library: Arc<Library>, grants: Arc<GrantStore>, clock: Clock) -> Result<Self> {
         std::fs::create_dir_all(&config.data_dir).with_context(|| config.data_dir.display())?;
         let key = identity.public_key();
         let tailscale = system_tailscale(config.tailscale.mode);
@@ -174,7 +182,7 @@ impl Node {
         let status = NodeStatus { key, name: config.name.clone(), app_version: config.app_version.clone(), key_source, endpoint: Endpoint::Stopped, mdns, tailscale, builtin_tailscale: BuiltinTailscaleState::Stopped };
         Ok(Self(Arc::new(Inner {
             peers: PeerDirectory::open(&config.data_dir.join("peers.sqlite"))?,
-            grants: GrantService::new(grants, identity.clone(), config.renew_margin_ms),
+            grants: GrantService::with_clock(grants, identity.clone(), config.renew_margin_ms, clock),
             sessions: Sessions::new(library),
             remote: Mutex::default(),
             tailscale: tokio::sync::Mutex::new(config.tailscale.clone()),
@@ -185,6 +193,8 @@ impl Node {
             events: broadcast::channel(256).0,
         })))
     }
+
+    pub(crate) fn now_ms(&self) -> i64 { self.0.grants.access.now_ms() }
 
     pub fn key(&self) -> NodeId { self.0.key }
     pub fn config(&self) -> &NodeConfig { &self.0.config }
@@ -459,7 +469,7 @@ impl Node {
     }
 
     pub async fn issue_grant(&self, holder: &str, scopes: Vec<Scope>, until_ms: Option<i64>, reshare: bool) -> Result<GrantId> {
-        let (holder, now) = (Self::parse_key(holder)?, now_ms());
+        let (holder, now) = (Self::parse_key(holder)?, self.now_ms());
         let ttl_ms = until_ms.map_or(omgui_trust::DEFAULT_TTL_MS, |until| (until - now).min(omgui_trust::DEFAULT_TTL_MS));
         let grants = &self.0.grants;
         let issued = grants.store.issue(&grants.identity, holder, GrantSpec { scopes, ttl_ms, reshare, until_ms }, now)?;
@@ -469,7 +479,7 @@ impl Node {
     }
 
     pub async fn renew_grant(&self, id: &GrantId, until_ms: Option<i64>) -> Result<()> {
-        let issued = self.0.grants.store.extend(&self.0.grants.identity, id, until_ms, now_ms())?;
+        let issued = self.0.grants.store.extend(&self.0.grants.identity, id, until_ms, self.now_ms())?;
         self.changed();
         self.deliver(issued.holder, id, issued.token).await;
         Ok(())
@@ -477,7 +487,7 @@ impl Node {
 
     pub async fn revoke_grant(&self, id: &GrantId) -> Result<()> {
         let grants = &self.0.grants;
-        grants.store.revoke(&grants.key(), id, now_ms())?;
+        grants.store.revoke(&grants.key(), id, self.now_ms())?;
         grants.undelivered.locked().remove(id);
         self.changed();
         let holder = grants.store.issued()?.into_iter().find(|g| &g.id == id).map(|g| g.holder);
@@ -507,7 +517,7 @@ impl Node {
         let waiting: HashSet<GrantId> = grants.undelivered.locked().clone();
         let holder = peer;
         for record in grants.store.issued().unwrap_or_default().into_iter().filter(|g| g.holder == holder && waiting.contains(&g.id) && g.revoked_ms.is_none()) {
-            match grants.store.extend(&grants.identity, &record.id, record.until_ms, now_ms()) {
+            match grants.store.extend(&grants.identity, &record.id, record.until_ms, self.now_ms()) {
                 Ok(fresh) => self.deliver(peer, &record.id, fresh.token).await,
                 Err(error) => {
                     tracing::debug!(id = %record.id, %error, "waiting grant can no longer be delivered");
@@ -520,7 +530,7 @@ impl Node {
     pub async fn renew_due(&self) -> Vec<(GrantId, Result<i64>)> {
         let grants = &self.0.grants;
         let key = grants.key();
-        let renew = grants.store.renew_due(&key, grants.renew_margin_ms, now_ms(), |issuer, id| control::renew(self.clone(), issuer, id));
+        let renew = grants.store.renew_due(&key, grants.renew_margin_ms, self.now_ms(), |issuer, id| control::renew(self.clone(), issuer, id));
         let outcomes = renew.await.unwrap_or_default();
         if !outcomes.is_empty() {
             self.changed();
@@ -569,9 +579,10 @@ impl Node {
     pub async fn open_stream(&self, peer: NodeId, name: &'static str, version: u32) -> Result<Stream> { extra::open(self, peer, name, version).await }
 
     fn live_received(&self) -> impl Iterator<Item = (NodeId, Vec<Scope>)> {
-        let now = now_ms();
+        let now = self.now_ms();
         let grants = self.0.grants.store.received_all().unwrap_or_default();
-        grants.into_iter().filter(move |g| g.live(now)).filter_map(|g| Some((g.root, g.scopes().unwrap_or_default())))
+        let store = Arc::clone(&self.0.grants.store);
+        grants.into_iter().filter(move |g| g.live(now) && !store.is_revoked(&g.id)).filter_map(|g| Some((g.root, g.scopes().unwrap_or_default())))
     }
 
     pub fn granting_peers(&self, (resource, action): &(Resource, Action)) -> Vec<NodeId> {
