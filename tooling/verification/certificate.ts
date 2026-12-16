@@ -1,6 +1,7 @@
 import {execFileSync} from 'node:child_process';
 import {appendFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
+import {language} from '../mutation/discover.ts';
 import type {Check} from './catalog.ts';
 import {inventory} from './inventory.ts';
 import type {Inventory} from './inventory.ts';
@@ -14,6 +15,7 @@ interface Schedule {
   outputs: {
     lint: boolean; lint_key: string;
     theme: boolean; theme_key: string;
+    mutation_key: string;
     go_os: string[]; go_key: Record<string, string>;
     rust_os: string[]; rust_key: Record<string, string>; rust_plan: Plan['rust']; rust_done: string[];
     desktop: (Desktop & {key: string})[];
@@ -53,6 +55,10 @@ export function certificate(raw: Inventory, {plan, paths, catalog}: Analysis, {o
     obligations.push({id: instance, node, selected, key, matrix, job: job + stage, platform, expected, ran: false, receipt});
     if (!jobs.has(id)) jobs.set(id, instance);
     return instance;
+  }
+  if (plan.mutation.length) {
+    obligation('mutation', 'job:mutation', 'linux', 'mutation', true, outputs.mutation_key);
+    for (const path of plan.mutation) graph.get(path)?.add('job:mutation');
   }
   const lint = [...raw.items].filter(path => /^tooling\/.+\.test\.ts$|^\.github\/ci\/test[_A-Za-z0-9]*\.py$/.test(path) || path === '.github/ci/test-release-attempt.sh');
   obligation('lint', 'job:lint', 'linux', 'lint', plan.lint, outputs.lint ? outputs.lint_key : '', ['lint', ...lint]);
@@ -130,9 +136,14 @@ export function certificate(raw: Inventory, {plan, paths, catalog}: Analysis, {o
 
 export function certify(root: string, base: string, ci = false) {
   const raw = inventory(root);
-  const analysis = analyze(root, base, 'HEAD', {name: ci ? process.env.GITHUB_EVENT_NAME! : 'pull_request', ref: ci ? process.env.GITHUB_REF! : ''});
+  const analysis = analyze(root, base, 'HEAD', ci
+    ? {name: process.env.GITHUB_EVENT_NAME!, ref: process.env.GITHUB_REF!, mutationBase: process.env.MUTATION_BASE}
+    : {name: 'pull_request', ref: ''});
   const cert = certificate(raw, analysis, schedule(analysis.plan, ci));
   if (ci) {
+    for (const kind of ['go', 'rust']) {
+      appendFileSync(process.env.GITHUB_OUTPUT!, `mutation_${kind}=${analysis.plan.mutation.some(path => language(path) === kind)}\n`);
+    }
     const report = [summary(analysis.plan), `### Manual: ${raw.rust.manual.length}; unsupported: ${raw.rust.unsupported.length}`];
     for (const {path, reason} of cert.excuses) report.push(`- ${reason}: ${path}`.replace(/[\r\n]/g, ' '));
     appendFileSync(process.env.GITHUB_STEP_SUMMARY!, report.join('\n') + '\n');

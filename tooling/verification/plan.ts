@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
+import {language, policy} from '../mutation/discover.ts';
 import {discover, isNativeTestFile, select} from './catalog.ts';
 import type {Catalog} from './catalog.ts';
 import {cargoWorkspace} from './discovery-cargo.ts';
@@ -31,6 +32,7 @@ export interface Plan {
   reasons: string[];
   lint: boolean;
   theme: boolean;
+  mutation: string[];
   go: string[];
   rust: Record<string, RustJob>;
   desktop: DesktopJob[];
@@ -43,7 +45,7 @@ export interface Analysis {
   catalog: Catalog;
 }
 
-type Event = {name: string; ref: string};
+type Event = {name: string; ref: string; mutationBase?: string};
 
 const addonDir = 'desktop/addon';
 const desktopManifest = /^desktop\/package[^/]*\.json$/;
@@ -92,7 +94,7 @@ function requirements(cargo: Workspace, names: string[] | 'all'): RustJob {
   return {packages: names, netd, stub, omp};
 }
 
-function selectRust(cargo: Workspace, paths: string[], full: boolean, reasons: string[]) {
+export function selectRust(cargo: Workspace, paths: string[], full: boolean, reasons: string[]) {
   if (!cargo.packages.size) return;
   if (full) return requirements(cargo, 'all');
   const buildChange = paths.find(path => cargoManifest.test(path) || rustBuildInput.test(path) || (rustInput(path) && !cargo.owner(path)));
@@ -192,6 +194,14 @@ export function analyze(root: string, base: string, head: string, event: Event):
       jobs[job] = {key: hash.digest('hex')};
     }
 
+    const mutationBase = event.mutationBase || base;
+    const mutation: string[] = [];
+    if (mutationBase && (event.name === 'pull_request' || event.name === 'merge_group')) {
+      const inputs = mutationBase === base ? paths : git(root, 'diff', '--name-only', '--no-renames', '-z',
+        `${revision(root, mutationBase)}...${commit}`, '--').split('\0');
+      for (const input of inputs) if (language(input) || input === policy) mutation.push(input);
+      if (mutation.length) key('mutation', revision(root, mutationBase), () => true);
+    }
     if (lint) key('lint', lint, () => true);
     if (theme) key('theme', theme, path => themeInput.test(path));
     for (const os of go) key(`go:${os}`, os, path => goInput.test(path));
@@ -243,7 +253,7 @@ export function analyze(root: string, base: string, head: string, event: Event):
         ((row.units || row.typecheck) && desktopConfig.test(path)));
     }
     if (!reasons.length) reasons.push(paths.length ? `${paths.length} changed paths` : 'No changed paths');
-    const plan: Plan = {full, reasons, lint, theme, go, rust, desktop, jobs};
+    const plan: Plan = {full, reasons, lint, theme, mutation, go, rust, desktop, jobs};
     return {plan, paths, catalog};
   } finally {
     rmSync(temp, {recursive: true, force: true});
@@ -256,6 +266,7 @@ export function summary(result: Plan) {
     '| Job | Checks |', '| --- | --- |',
     ...(result.lint ? ['| Lint | Repository |'] : []),
     ...(result.theme ? ['| Theme | Generated tokens |'] : []),
+    ...(result.mutation.length ? [`| Mutation | ${result.mutation.length} changed inputs |`] : []),
     ...result.go.map(os => `| Go (${os}) | Daemon |`),
     ...Object.entries(result.rust).map(([os, entry]) => `| Rust (${os}) | ${entry.packages === 'all' ? 'Workspace' : entry.packages.join(', ')} |`),
     ...result.desktop.map(row => `| Desktop (${row.platform}) | ${[

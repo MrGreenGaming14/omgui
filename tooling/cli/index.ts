@@ -3,6 +3,7 @@ import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import {commands, control} from '../driver/control.mjs';
+import {mutate} from '../mutation/index.ts';
 import {discover, select} from '../verification/catalog.ts';
 import {certify} from '../verification/certificate.ts';
 import {drift} from '../verification/drift.ts';
@@ -14,6 +15,9 @@ import {coverage, results, run} from '../verification/run.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const help = {
+  mutate: `mutate [--base <ref>] [--json] — sample changed Rust, Go and desktop JS/TS lines against origin/main.
+    Runs affected desktop units, planned Cargo packages and daemon suites. Surviving mutations fail.
+    For genuine equivalents, add {key, reason} to .github/ci/mutation-equivalents.json.`,
   audit: `audit [--base <ref>] — check registration, observed file reads and coverage drift from origin/main
     Missing observations are reported separately. To trace a check on Linux, run verify <id> --observe.
     For dynamic reads, export const verificationInputs = ['repo/path', 'fixtures/'] from the check.
@@ -78,6 +82,18 @@ async function main() {
     if (cmd) return console.log(help[cmd as keyof typeof help]);
     return console.log('omgui-dev — isolated desktop development and verification\n' +
       'Use --instance <name> for a separate workspace. Commands return JSON.\n\n' + Object.values(help).join('\n'));
+  }
+  if (cmd === 'mutate') {
+    if (target || Object.keys(values).some(option => option !== 'base' && option !== 'json')) throw new Error(`Usage: ${help.mutate}`);
+    try {
+      const report = mutate(root, values.base ?? 'origin/main');
+      if (!report.ok) process.exitCode = 1;
+      return report;
+    } catch (error) {
+      if (!values.json || !(error instanceof Error)) throw error;
+      process.exitCode = 1;
+      return {ok: false, error: error.message};
+    }
   }
   const inspectFeature = cmd === 'inspect' && !['focus', 'windows', 'text', 'input'].includes(target);
   const live = !['features', 'dependencies', 'coverage', 'verify', 'audit', 'plan', 'certify', 'optimize'].includes(cmd) && !inspectFeature;

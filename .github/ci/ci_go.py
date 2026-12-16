@@ -32,7 +32,7 @@ def inventory(root, platforms):
                         yield dict(platform=platform, path=path, suite=f"go:{tags}:{pkg['ImportPath']}")
 
 
-def run(root):
+def run(root, evidence=True):
     from evidence import record
     for tags, scope in suites(root):
         args = ['go', 'test', '-race', '-count=1', '-bench=.', '-benchtime=1x', '-json', '-tags', tags, scope]
@@ -49,12 +49,13 @@ def run(root):
                     passed.add(name + ':' + match[1])
         if proc.returncode:
             raise SystemExit(proc.returncode)
-        record(passed)
+        if evidence:
+            record(passed)
 
 
 if __name__ == '__main__':
     root = Path.cwd() / 'netd'
-    if sys.argv[1:] == ['test']:
-        run(root)
+    if sys.argv[1:] in (['test'], ['mutation']):
+        run(root, sys.argv[1] == 'test')
     else:
         print(json.dumps(list(inventory(root, sys.argv[1:]))))
