@@ -159,7 +159,8 @@ export function createObserver(root: string) {
 function implicitInput(check: Check, path: string) {
   return path === 'desktop/package.json'
     || (path === 'desktop/tsconfig.json' && check.tier === 'unit')
-    || (path === 'tooling/verification/result-tests.ts' && (check.tier === 'unit' || check.tier === 'native'));
+    || ((path === 'tooling/verification/result-tests.ts' || path === 'tooling/driver/metric.mjs') &&
+      (check.tier === 'unit' || check.tier === 'native'));
 }
 
 export interface ObservationAudit {

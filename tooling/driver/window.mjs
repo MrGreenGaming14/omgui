@@ -3,6 +3,7 @@ import {writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {require} from './isolation.mjs';
+import {reporter} from './metric.mjs';
 import {ready, screenshot} from './ui.mjs';
 
 const electron = require('electron');
@@ -42,7 +43,7 @@ async function start() {
       if (first.group) await ready(window);
       for (const [index, check] of checks.entries()) {
         if (first.group) writeFileSync(join(root, 'current-check'), String(index));
-        await check.run({window, electron, root, complete});
+        await check.run({window, electron, root, complete, metric: reporter(root, files[index])});
       }
       if (first.ownsQuit) return;
       if (process.env.OMGUI_SCREENSHOT && !window.isDestroyed()) await screenshot(window.webContents);

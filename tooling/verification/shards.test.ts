@@ -15,7 +15,7 @@ function timing(check: Check, durationMs: number, id = check.id, size = 1): Timi
 }
 
 function result(check: Check, status: Result['status']): Result {
-  return {...check, ...timing(check, 2), status, executed: status !== 'skipped', stale: false,
+  return {...check, ...timing(check, 2), status, executed: status !== 'skipped', stale: false, metrics: [],
     finishedAt: '2026-01-01T00:00:00.000Z'};
 }
 
