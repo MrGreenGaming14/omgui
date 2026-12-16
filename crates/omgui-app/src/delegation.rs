@@ -678,6 +678,12 @@ fn delegate_prompt(app: &Runtime, parent: &str, args: &Delegate, role: &str) -> 
     text
 }
 
+fn append_target_tool_rules(text: &mut String, harness: &str, access: AccessLevel, commands: Option<&[String]>) {
+    if harness == "antigravity" {
+        omgui_harness::antigravity::append_delegated_tool_rules(text, access, commands);
+    }
+}
+
 fn mark_board_join(app: &mut Runtime, parent: &str, args: &Delegate, id: &str) {
     if let Some(root) = jam::root_of(app, parent) {
         let label = jam::label_slug(args.role.as_deref().or(args.title.as_deref()).unwrap_or("agent"));
@@ -883,7 +889,8 @@ fn start_job(
     {
         config.env.insert("TOKIO_WORKER_THREADS".into(), "4".into());
     }
-    let text = make_prompt(app, &id, role)?;
+    let mut text = make_prompt(app, &id, role)?;
+    append_target_tool_rules(&mut text, &args.harness, access, config.delegated_commands.as_deref());
     let prompt = Prompt { text, by: if graph { "jam" } else { "delegate" }.into(), ..Default::default() };
     let review = child_launch_review(adapter.as_ref(), &config.cwd, access)?;
     let decision = (!review.is_empty()).then(|| launch_review::raise(app, &writer, parent_id, &args.harness, &review)).transpose()?;

@@ -110,7 +110,9 @@ impl Policy {
         Self {
             access: config.delegated_access.filter(|access| *access != AccessLevel::Ask),
             armed: true,
-            rules: if config.delegated_access == Some(AccessLevel::Full) { patterns(config.delegated_commands.as_deref()) } else { Vec::new() },
+            rules: if config.delegated_access == Some(AccessLevel::Full) {
+                command_rules(config.delegated_commands.as_deref()).map(|(_, rule)| rule).collect()
+            } else { Vec::new() },
         }
     }
 
@@ -221,11 +223,27 @@ fn lookalike(c: char) -> bool {
     matches!(c, '\u{2018}' | '\u{2019}' | '\u{201C}' | '\u{201D}' | '\u{2013}' | '\u{2014}' | '\u{2015}')
 }
 
-fn patterns(commands: Option<&[String]>) -> Vec<Rule> {
-    match commands {
-        None => DEFAULT_COMMANDS.iter().filter_map(|command| Rule::new(command)).collect(),
-        Some(commands) => commands.iter().filter_map(|command| Rule::new(command)).collect(),
+fn command_rules(commands: Option<&[String]>) -> impl Iterator<Item = (&str, Rule)> {
+    DEFAULT_COMMANDS.iter().copied().filter(move |_| commands.is_none())
+        .chain(commands.into_iter().flatten().map(String::as_str))
+        .filter_map(|command| Rule::new(command).map(|rule| (command, rule)))
+}
+
+pub fn append_delegated_tool_rules(prompt: &mut String, access: AccessLevel, commands: Option<&[String]>) {
+    prompt.push_str("\n\nAntigravity tool rules:\n\
+        - Stay inside the workspace. Use the file viewer to read, `git ls-files` to list, and `git grep -n` to search. Avoid PowerShell cmdlets, `find`, `dir`, and `findstr` for these tasks.\n\
+        - Run one command at a time, without pipes, chaining, or redirection.");
+    if access != AccessLevel::Full { return; }
+
+    prompt.push_str("\n- Full access command allow list (normal path and argument checks still apply):");
+    let mut any = false;
+    for (command, _) in command_rules(commands).filter(|(_, rule)| !rule.rest.is_empty()) {
+        use std::fmt::Write as _;
+        let _ = write!(prompt, "\n  - {command:?}");
+        any = true;
     }
+    if !any { prompt.push_str(" none."); }
+    prompt.push_str("\n- Commands outside this list wait for the user's approval.");
 }
 
 fn tokens(line: &str) -> Option<Vec<String>> {

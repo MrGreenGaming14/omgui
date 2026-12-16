@@ -2,6 +2,42 @@ use super::*;
 use omgui_bus::NodeKey;
 use omgui_harness::testing::ScriptedAdapter;
 
+#[test]
+fn delegated_tool_rules_are_antigravity_only() {
+    let mut prompt = "Search the repository".to_owned();
+    append_target_tool_rules(&mut prompt, "omp", AccessLevel::Full, None);
+    assert_eq!(prompt, "Search the repository");
+    for access in [AccessLevel::ReadOnly, AccessLevel::Ask, AccessLevel::Edits] {
+        let mut prompt = "Search the repository".to_owned();
+        append_target_tool_rules(&mut prompt, "antigravity", access, None);
+        assert!(prompt.contains("Antigravity tool rules:"));
+        assert!(prompt.contains("`git ls-files`") && prompt.contains("`git grep -n`"));
+        assert!(!prompt.contains("Full access command allow list"));
+    }
+}
+
+#[test]
+fn delegated_tool_rules_list_full_access_defaults() {
+    let mut prompt = String::new();
+    append_target_tool_rules(&mut prompt, "antigravity", AccessLevel::Full, None);
+    assert!(prompt.contains("  - \"git ls-files\"\n"));
+    assert!(prompt.contains("  - \"cargo test\"\n"));
+    assert!(prompt.contains("Commands outside this list wait"));
+}
+
+#[test]
+fn delegated_tool_rules_use_the_custom_allow_list_instead_of_defaults() {
+    let mut prompt = String::new();
+    let commands = ["git status".into(), "cargo check".into()];
+    append_target_tool_rules(&mut prompt, "antigravity", AccessLevel::Full, Some(&commands));
+    let listed: Vec<_> = prompt.lines().filter_map(|line| line.strip_prefix("  - ")).collect();
+    assert_eq!(listed, ["\"git status\"", "\"cargo check\""]);
+
+    let mut prompt = String::new();
+    append_target_tool_rules(&mut prompt, "antigravity", AccessLevel::Full, Some(&[]));
+    assert!(prompt.contains("allow list (normal path and argument checks still apply): none."));
+}
+
 #[tokio::test]
 async fn explicit_reads_leave_only_unclaimed_results_for_automatic_delivery() {
     let dir = tempfile::tempdir().unwrap();
