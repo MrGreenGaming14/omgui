@@ -27,7 +27,6 @@ export const commands = {
   console: 'console [count]',
   cleanup: 'cleanup',
   status: 'status',
-  doctor: 'doctor',
 };
 
 const entry = fileURLToPath(new URL('./interactive.mjs', import.meta.url));
@@ -325,7 +324,6 @@ export async function control(root, args, options = {}) {
   if (!Object.hasOwn(commands, name)) throw new Error(`Unknown interactive command ${JSON.stringify(name)}. See --help.`);
   const parsed = argumentsFor(args);
   if (options.dryRun && name !== 'cleanup') throw new Error('--dry-run is only supported for cleanup.');
-  if (name === 'doctor') return doctor();
   if (process.platform !== 'linux') throw new Error('Interactive Electron control requires Linux. Use doctor for requirements.');
   const instance = options.instance ?? 'default';
   if (typeof instance !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(instance)) {

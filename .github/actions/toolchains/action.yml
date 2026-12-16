@@ -1,0 +1,37 @@
+name: Resolve toolchains
+description: Read the shared pins before setting up build tools.
+outputs:
+  nodeCI:
+    description: Node for verification
+    value: ${{ steps.read.outputs.nodeCI }}
+  nodeRelease:
+    description: Node for packaging
+    value: ${{ steps.read.outputs.nodeRelease }}
+  rust:
+    description: Rust toolchain
+    value: ${{ steps.read.outputs.rust }}
+  nextest:
+    description: Cargo Nextest
+    value: ${{ steps.read.outputs.nextest }}
+  mutants:
+    description: Cargo Mutants
+    value: ${{ steps.read.outputs.mutants }}
+  goMod:
+    description: Go version file
+    value: ${{ steps.read.outputs.goMod }}
+  golangciLint:
+    description: Go linter
+    value: ${{ steps.read.outputs.golangciLint }}
+  sccache:
+    description: Rust compilation cache
+    value: ${{ steps.read.outputs.sccache }}
+  leanKey:
+    description: Lean archive cache key
+    value: ${{ steps.read.outputs.leanKey }}
+runs:
+  using: composite
+  steps:
+    - id: read
+      shell: bash
+      run: |
+        jq -r '(. + {leanKey: ("lean-linux-" + .lean + "-" + .linuxX64Sha256.lean)}) | to_entries[] | select(.value | type == "string") | "\(.key)=\(.value)"' "$GITHUB_WORKSPACE/tooling/toolchains.json" >> "$GITHUB_OUTPUT"

@@ -106,15 +106,17 @@ jobs:
           save-cache: 'true'
           trusted: 'false'
           sccache: 'false'
+      - uses: ./.github/actions/toolchains
+        id: pins
       - name: Set up Go (v5)
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
-          go-version-file: netd/go.mod
+          go-version-file: ${{ steps.pins.outputs.goMod }}
           cache-dependency-path: netd/go.sum
       - name: Set up Node (v4)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '24.24.0'
+          node-version: ${{ steps.pins.outputs.nodeRelease }}
       - run: npm ci
         working-directory: desktop
       - name: Set release workspace version

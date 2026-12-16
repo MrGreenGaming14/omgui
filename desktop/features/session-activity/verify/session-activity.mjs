@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import {access, appendFile, readFile, writeFile} from 'node:fs/promises';
-import {release} from 'node:os';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -442,7 +441,7 @@ function timelineTarget() {
   return document.querySelector('[data-session-activity] [data-activity-timeline]');
 }
 
-async function exerciseScale(contents, {clickButton, clickTab, evaluate, expectPage, press, waitFor}, requests,
+async function exerciseScale(contents, {clickButton, clickTab, evaluate, expectPage, metric, press, waitFor}, requests,
   {start, send, settled, timeline, expandProject, focusTimeline}) {
   const id = await start();
   let previous = {turn: null, revision: '0'};
@@ -470,7 +469,7 @@ async function exerciseScale(contents, {clickButton, clickTab, evaluate, expectP
   const loadStart = performance.now();
   await clickButton(contents, scaleTitle, 'nav', {until: observe, untilArgs: ['row', first.id]});
   const loaded = await initial;
-  const loadMs = loaded.at - loadStart;
+  metric('initialLoad', loaded.at - loadStart, {unit: 'ms'});
   assert.ok(loaded.painted, 'The first row of the full 10k projection must paint');
   await expectPage(contents, 'the renderer reports the full 10,000 records', (_, count) => {
     const tree = document.querySelector('[data-activity-timeline]');
@@ -485,7 +484,7 @@ async function exerciseScale(contents, {clickButton, clickTab, evaluate, expectP
   await press(contents, 'End', {in: timelineTarget, until: observe, untilArgs: ['row', last.id]});
   await press(contents, 'Enter', {in: timelineTarget, until: observe, untilArgs: ['selected', last.id]});
   const navigated = await keyboard;
-  const keyMs = navigated.at - keyStart;
+  metric('keyboardEnd', navigated.at - keyStart, {unit: 'ms'});
   assert.ok(navigated.painted, 'End must paint the last row of the 10k timeline');
   await expectPage(contents, 'the 10k view displays the worker’s initial context', observe, 'context', contextStart, contextWindow);
   let peak = Math.max(loaded.peak, navigated.peak);
@@ -501,18 +500,15 @@ async function exerciseScale(contents, {clickButton, clickTab, evaluate, expectP
     assert.ok(result.painted, `Worker context sample ${sample} never painted`);
     peak = Math.max(peak, result.peak);
   }
+  samples.sort((a, b) => a - b);
+  const p95 = samples[Math.ceil(samples.length * 0.95) - 1];
+  metric('liveP95', p95, {unit: 'ms', budget: {lt: {default: 200, win32: 350}}});
+  metric('peakRows', peak, {unit: 'rows', budget: {lte: 100}});
   assert.ok(requests.slice(firstRequest).some(read => read.id === id && read.revision !== null), 'The live update must use a timeline cursor');
   const changed = await timeline(id, large.revision);
   assert.equal(changed.reset, false);
   assert.ok(changed.rows.length < 10 && changed.rows.some(row => row.id === last.id && row.context?.used === contextStart + sampleCount),
     'The live metadata must patch the existing worker, not rescan the 10k projected rows');
-  samples.sort((a, b) => a - b);
-  const p95 = samples[Math.ceil(samples.length * 0.95) - 1];
-  console.log(`Session Activity 10k rows on ${process.platform} ${release()} ${process.arch}: initial ${loadMs.toFixed(1)} ms, ` +
-    `keyboard End ${keyMs.toFixed(1)} ms, live p95 ${p95.toFixed(1)} ms (${samples.length} samples), peak ${peak} mounted rows`);
-  assert.ok(peak <= 100, `Mounted ${peak} rows; budget is 100`);
-  const budget = process.platform === 'win32' ? 350 : 200;
-  assert.ok(p95 < budget, `Live update p95 was ${p95.toFixed(1)} ms; budget is under ${budget} ms`);
 
   const withoutReads = async (sample, description) => {
     const count = () => requests.filter(read => read.id === id).length;
