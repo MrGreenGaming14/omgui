@@ -88,6 +88,17 @@ test('uses the merge base and gates only platform and still-relevant desktop cov
   assert.deepEqual(justified.justifiedRemovals, approvals);
 });
 
+test('reads CI policy files from the base snapshot with their contents', t => {
+  const {root, write, commit} = repository(t);
+  write({
+    [scenario]: 'export const platforms = [\'linux\']; export async function run() {}',
+    '.github/ci/native-exclusions.json': '{"linux": []}',
+  });
+  commit();
+  const diff = drift(root, discover(root), 'HEAD');
+  assert.deepEqual(diff.removedObligations, []);
+});
+
 test('reports lost coverage through a move and does not reuse historical justifications', t => {
   const {root, write, commit} = repository(t);
   write({
