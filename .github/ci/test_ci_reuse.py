@@ -35,13 +35,13 @@ class JobReuse(unittest.TestCase):
 
     def test_success_on_a_different_pr_or_base_is_not_evidence(self):
         repo = 'test/project'
-        pr = dict(number=4, base={'sha': 'base'}, head={'sha': 'previous'})
+        pr = dict(number=4, base={'sha': 'base'}, head={'sha': 'current', 'ref': 'topic'})
         run = dict(event='pull_request', conclusion='failure', head_repository={'full_name': repo},
-                   head_sha='previous', pull_requests=[pr])
+                   head_sha='previous', head_branch='topic', pull_requests=[pr])
         self.assertTrue(reuse.same_pr(run, pr, repo))
         for change in [dict(number=7), dict(base={'sha': 'moved'})]:
             self.assertFalse(reuse.same_pr(run, pr | change, repo))
-        for change in [dict(event='push'), dict(head_sha='other'), dict(head_repository={'full_name': 'fork'}),
+        for change in [dict(event='push'), dict(head_branch='other'), dict(head_repository={'full_name': 'fork'}),
                        dict(conclusion='cancelled'), dict(pull_requests=[])]:
             self.assertFalse(reuse.same_pr(run | change, pr, repo))
 
