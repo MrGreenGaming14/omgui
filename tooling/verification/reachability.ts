@@ -1,20 +1,8 @@
-import {readFileSync} from 'node:fs';
-import {join, posix} from 'node:path';
+import {posix} from 'node:path';
 import type {Catalog} from './catalog.ts';
-import {git} from './discovery-git.ts';
 import type {Inventory} from './inventory.ts';
 
-function windowsRelevant({root, files}: Inventory, paths: string[], base: string) {
-  if (paths.some(path => /win32|windows[^/]*$|(?:^|\/)windows\/|(?:^|\/)Cargo\.(?:toml|lock)$/i.test(path))) return true;
-  const candidates = paths.filter(path => /\.(?:rs|toml)$/.test(path));
-  const relevant = /\bcfg(?:_attr)?\s*!?\s*\([^;\]{}]*\b(?:windows|unix|target_os|target_family)\b|^\s*\[target\.\s*['"]cfg\(|\b(?:std::os::(?:unix|windows)\b|(?:libc|windows(?:_sys)?)::)/m;
-  if (candidates.some(path => files.has(path) && relevant.test(readFileSync(join(root, path), 'utf8')))) return true;
-  if (!base || !candidates.length) return false;
-  const previous = new Set(git(root, 'ls-tree', '-rz', '--name-only', base).split('\0'));
-  return candidates.some(path => previous.has(path) && relevant.test(git(root, 'show', `${base}:${path}`)));
-}
-
-export function reachability(raw: Inventory, paths: string[], base: string, catalog: Catalog) {
+export function reachability(raw: Inventory, paths: string[], catalog: Catalog) {
   const graph = new Map<string, Set<string>>();
   function edge(input: string, node: string) {
     const next = graph.get(input);
@@ -22,7 +10,6 @@ export function reachability(raw: Inventory, paths: string[], base: string, cata
     else graph.set(input, new Set([node]));
   }
   const {rust} = raw;
-  const windows = windowsRelevant(raw, paths, base);
   const changes = new Set(paths);
   const dirs = new Set<string>();
   for (const path of paths) {
@@ -40,10 +27,7 @@ export function reachability(raw: Inventory, paths: string[], base: string, cata
   for (const pkg of rust.daemon) edge('job:go', `cargo:${pkg}`);
   const addon = rust.directories.get('desktop/addon');
   if (addon) edge(`build:${addon}`, 'job:addon');
-  for (const pkg of rust.directories.values()) {
-    edge('job:rust', `cargo:${pkg}`);
-    if (windows) edge(`cargo:${pkg}`, `windows:cargo:${pkg}`);
-  }
+  for (const pkg of rust.directories.values()) edge('job:rust', `cargo:${pkg}`);
   for (const [file, refs] of rust.references) {
     const pkg = rust.owner(file)!;
     for (const ref of refs) {

@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {mkdtempSync, readFileSync, rmSync, statSync} from 'node:fs';
+import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {discover, isNativeTestFile, select} from './catalog.ts';
@@ -8,7 +8,7 @@ import {cargoWorkspace} from './discovery-cargo.ts';
 import type {Workspace} from './discovery-cargo.ts';
 import {git, snapshot, tree} from './discovery-git.ts';
 import {consumersOf, inputMatcher, inputsOf, product} from './graph.ts';
-import {linux, platforms} from './platforms.ts';
+import {platforms} from './platforms.ts';
 
 interface RustJob {packages: string[] | 'all'; netd: boolean; stub: boolean; omp: boolean}
 
@@ -41,8 +41,6 @@ export interface Analysis {
   plan: Plan;
   paths: string[];
   catalog: Catalog;
-  base: string;
-  rustRoots: [string, string][];
 }
 
 type Event = {name: string; ref: string};
@@ -57,9 +55,6 @@ const goInput = /^(?:netd\/)|(?:\.go|(?:^|\/)go\.(?:mod|sum))$/;
 const themeInput = /^(?:crates\/omgui-theme\/|desktop\/package[^/]*\.json$)/;
 const tsFile = /\.(?:[cm]?ts|tsx)$/;
 const desktopConfig = /^desktop\/tsconfig[^/]*\.json$/;
-const platformPath = /win32|windows[^/]*$|(?:^|\/)windows\//i;
-const platformConditional = /\bcfg(?:_attr)?\s*!?\s*\([^;\]{}]*\b(?:windows|unix|target_os|target_family)\b|^\s*\[target\.\s*['"]cfg\(/m;
-const platformApi = /\b(?:std::os::(?:windows|unix)\b|(?:windows(?:_sys)?|libc)::)/;
 const rustInput = (path: string) => path.endsWith('.rs') || path.startsWith('crates/');
 const bundleInput = (path: string) => product(path) || (/^desktop\/build\//.test(path) && !path.endsWith('.test.mjs')) || desktopConfig.test(path);
 
@@ -98,52 +93,29 @@ function requirements(cargo: Workspace, names: string[] | 'all'): RustJob {
 }
 
 function selectRust(cargo: Workspace, paths: string[], full: boolean, reasons: string[]) {
-  const rust: Record<string, RustJob> = {};
-  const rustRoots: [string, string][] = [];
-  if (!cargo.packages.size) return {rust, rustRoots};
+  if (!cargo.packages.size) return;
+  if (full) return requirements(cargo, 'all');
   const buildChange = paths.find(path => cargoManifest.test(path) || rustBuildInput.test(path) || (rustInput(path) && !cargo.owner(path)));
-  const all = full || buildChange !== undefined;
-  if (!full && buildChange) reasons.push(`Full Rust workspace: ${buildChange}`);
+  if (buildChange) {
+    reasons.push(`Full Rust workspace: ${buildChange}`);
+    return requirements(cargo, 'all');
+  }
   const affected = new Set<string>();
-  if (!all) {
-    for (const path of paths) {
-      if (isNativeTestFile(path) || path === `${addonDir}/build.mjs`) continue;
-      const name = cargo.owner(path);
-      if (name) rustRoots.push([path, name]);
-    }
-    for (const pkg of cargo.packages.values()) {
-      const inputs = inputMatcher(pkg.inputs);
-      for (const path of paths) {
-        if (inputs(path) || (pkg.netd && goInput.test(path)) ||
-          pkg.dependencies.some(dep => !cargo.directories.has(dep.directory) && path.startsWith(`${dep.directory}/`))) {
-          rustRoots.push([path, pkg.name]);
-        }
-      }
-    }
-    for (const [, name] of rustRoots) affected.add(name);
-    for (const name of affected) for (const consumer of cargo.reverse.get(name) ?? []) affected.add(consumer);
+  for (const path of paths) {
+    if (isNativeTestFile(path) || path === `${addonDir}/build.mjs`) continue;
+    const name = cargo.owner(path);
+    if (name) affected.add(name);
   }
-  if (all || affected.size) rust[linux] = requirements(cargo, all ? 'all' : [...affected].sort());
-  return {rust, rustRoots};
-}
-
-function windowsChanged(root: string, snapshotRoot: string, base: string, paths: string[]) {
-  if (paths.some(path => cargoManifest.test(path) || platformPath.test(path))) return true;
-  const candidates = paths.filter(path => /\.(?:rs|toml)$/.test(path));
-  if (!candidates.length) return false;
-  function conditional(dir: string, path: string) {
-    const file = join(dir, path);
-    if (!statSync(file, {throwIfNoEntry: false})?.isFile()) return false;
-    const source = readFileSync(file, 'utf8');
-    return platformConditional.test(source) || platformApi.test(source);
+  for (const pkg of cargo.packages.values()) {
+    if (affected.has(pkg.name)) continue;
+    const inputs = inputMatcher(pkg.inputs);
+    if (paths.some(path => inputs(path) || (pkg.netd && goInput.test(path)) ||
+      pkg.dependencies.some(dep => !cargo.directories.has(dep.directory) && path.startsWith(`${dep.directory}/`)))) {
+      affected.add(pkg.name);
+    }
   }
-  if (candidates.some(path => conditional(snapshotRoot, path))) return true;
-  const previous = tree(root, base);
-  const changed = new Set(candidates);
-  for (const file of previous.keys()) if (!changed.has(file)) previous.delete(file);
-  const before = join(snapshotRoot, '.plan-base');
-  snapshot(root, previous, before);
-  return candidates.some(path => conditional(before, path));
+  for (const name of affected) for (const consumer of cargo.reverse.get(name) ?? []) affected.add(consumer);
+  if (affected.size) return requirements(cargo, [...affected].sort());
 }
 
 export function plan(root: string, base: string, head: string, event: Event): Plan {
@@ -156,12 +128,11 @@ export function analyze(root: string, base: string, head: string, event: Event):
   const files = tree(root, commit);
   const reasons: string[] = [];
   let paths: string[] = [];
-  let from = '';
   if (!base || /^0+$/.test(base)) {
     reasons.push('No base revision');
   } else {
     try {
-      from = revision(root, base);
+      const from = revision(root, base);
       paths = git(root, 'diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--name-only', '-z', from, commit, '--')
         .split('\0').filter(Boolean);
     } catch {
@@ -170,6 +141,7 @@ export function analyze(root: string, base: string, head: string, event: Event):
   }
   if (event.name === 'push' && event.ref === 'refs/heads/main') reasons.push('Push to main');
   if (event.name === 'workflow_dispatch') reasons.push('Manual dispatch');
+  if (event.name === 'release' || event.ref.startsWith('refs/tags/')) reasons.push('Release');
   const globalChange = paths.find(path => fullInput.test(path) || rootInput.test(path));
   if (globalChange) reasons.push(`Global input: ${globalChange}`);
   const full = reasons.length > 0;
@@ -178,12 +150,8 @@ export function analyze(root: string, base: string, head: string, event: Event):
     snapshot(root, files, temp);
     const catalog = discover(temp);
     const cargo = cargoWorkspace(temp, files.keys(), temp, paths);
-    const {rust, rustRoots} = selectRust(cargo, paths, full, reasons);
-    if (rust[linux]) {
-      for (const {platform, os} of platforms) {
-        if (platform !== 'windows' || full || windowsChanged(root, temp, from, paths)) rust[os] = rust[linux];
-      }
-    }
+    const rust: Plan['rust'] = {};
+    const rustJob = selectRust(cargo, paths, full, reasons);
     const desktopFull = full || paths.some(path => desktopManifest.test(path));
     const addon = cargo.directories.get(addonDir);
     const addonInputs = buildInputs(cargo, cargo.closure(addon ? [addon] : [], false), false);
@@ -227,11 +195,15 @@ export function analyze(root: string, base: string, head: string, event: Event):
     if (lint) key('lint', lint, () => true);
     if (theme) key('theme', theme, path => themeInput.test(path));
     for (const os of go) key(`go:${os}`, os, path => goInput.test(path));
-    for (const [os, entry] of Object.entries(rust)) {
-      const closure = cargo.closure(entry.packages === 'all' ? cargo.packages.keys() : entry.packages, true);
+    if (rustJob) {
+      const closure = cargo.closure(rustJob.packages === 'all' ? cargo.packages.keys() : rustJob.packages, true);
       const inputs = buildInputs(cargo, closure, true);
-      key(`rust:${os}`, entry, path => inputs(path) || cargoManifest.test(path) ||
-        (entry.netd && goInput.test(path)) || (entry.packages === 'all' && rustInput(path)));
+      const includes = (path: string) => inputs(path) || cargoManifest.test(path) ||
+        (rustJob.netd && goInput.test(path)) || (rustJob.packages === 'all' && rustInput(path));
+      for (const {os} of platforms) {
+        rust[os] = rustJob;
+        key(`rust:${os}`, rustJob, includes);
+      }
     }
 
     const editedNative = paths.length === 1 && isNativeTestFile(paths[0]) && files.has(paths[0]) ? paths[0] : undefined;
@@ -272,7 +244,7 @@ export function analyze(root: string, base: string, head: string, event: Event):
     }
     if (!reasons.length) reasons.push(paths.length ? `${paths.length} changed paths` : 'No changed paths');
     const plan: Plan = {full, reasons, lint, theme, go, rust, desktop, jobs};
-    return {plan, paths, catalog, base: from, rustRoots};
+    return {plan, paths, catalog};
   } finally {
     rmSync(temp, {recursive: true, force: true});
   }

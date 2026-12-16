@@ -202,12 +202,14 @@ test('rejects malformed or missing scenario promises during discovery', t => {
     [{[quota]: 'export default async function run() {}'}, /missing.*run/],
     [{[quota]: 'export function run() {}'}, /run must be an async function/],
     [{[quota]: `${script}\nexport const platforms = ['linux', 'linux'];`}, /platforms.*unique/],
+    [{[quota]: `${script}\nexport const platforms = ['darwin'];`}, /platforms.*unique/],
+    [{[restart]: `${script}\nexport const platforms = ['darwin'];`}, /platforms.*unique/],
     [{[quota]: `${script}\nexport const platforms = process.platform === 'linux' ? ['linux'] : ['win32'];`}, /platforms.*literal array/],
     [{[quota]: `${script}\nexport let group = 'account';`}, /group.*exported const/],
     [{[quota]: `${script}\nexport function group() { return 'account'; }`}, /invalid group export/],
     [{[`${alpha}/verify/bad id.runtime.mjs`]: script}, /expected <behavior>/],
     [{[quota]: script, [`${alpha}/verify/quota.lifecycle.mjs`]: script}, /duplicate check id alpha.quota/i],
-    [{[native]: "export const platforms = ['windows'];"}, /platforms.*unique linux or win32/],
+    [{[native]: "export const platforms = ['windows'];"}, /platforms.*unique/],
   ];
   for (const [files, message] of cases) assert.throws(() => discover(fixture(t, files)), message);
 });

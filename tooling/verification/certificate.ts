@@ -40,8 +40,8 @@ export function schedule(plan: Plan, ci = false): Schedule {
   return JSON.parse(execFileSync('python3', [script, ci ? 'schedule' : 'preview'], {input: JSON.stringify(plan), encoding: 'utf8'}));
 }
 
-export function certificate(raw: Inventory, {plan, paths, catalog, base}: Analysis, {outputs, reused}: Schedule) {
-  const graph = reachability(raw, paths, base, catalog);
+export function certificate(raw: Inventory, {plan, paths, catalog}: Analysis, {outputs, reused}: Schedule) {
+  const graph = reachability(raw, paths, catalog);
   const obligations: Obligation[] = [];
   const claims = new Map<string, string>();
   const jobs = new Map<string, string>();
@@ -66,12 +66,12 @@ export function certificate(raw: Inventory, {plan, paths, catalog, base}: Analys
       claims.set(path, id);
     }
     for (const name of raw.rust.directories.values()) {
-      const node = platform === 'windows' ? `windows:cargo:${name}` : `cargo:${name}`;
+      const node = `cargo:${name}`;
       const includes = (packages?: string[] | 'all') => packages === 'all' || !!packages?.includes(name);
       for (const stage of ['units', 'integrations']) {
         const targets = raw.rust.targets.filter(t => t.pkg === name && t.stage === stage && t.platforms.includes(platform));
         if (!targets.length) continue;
-        const id = `cargo:${name}:${stage}`;
+        const id = `${node}:${stage}`;
         const expected = targets.filter(t => t.binary).map(t => `${id}:${t.name}`);
         if (platform === 'linux') for (const t of targets) if (t.doctest) expected.push(`doctest:${t.name}`);
         const runs = outputs.rust_os.includes(os) && !outputs.rust_done.includes(`${stage}:${os}`) && includes(outputs.rust_plan[os]?.packages);

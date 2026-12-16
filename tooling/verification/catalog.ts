@@ -1,6 +1,7 @@
 import {existsSync, readdirSync} from 'node:fs';
 import {join, posix} from 'node:path';
 import ts from 'typescript';
+import {isolationPlatforms} from '../driver/isolation.mjs';
 import {consumersOf, featureOf, importGraph, parseSource, product} from './graph.ts';
 import type {Graph} from './graph.ts';
 import {fixtureFile, scriptFile, standaloneTest} from './discovery-tests.ts';
@@ -46,7 +47,8 @@ const addonFile = 'desktop/addon/test.mjs';
 export function isNativeTestFile(file: string) {
   return nativeFile.test(file) || file === addonFile;
 }
-const platforms = runners.map(({node}) => node);
+const nativePlatforms = runners.map(({node}) => node);
+const scenarioPlatforms = nativePlatforms.filter(node => isolationPlatforms.includes(node));
 const staticChecks: Check[] = ['lint', 'tooling', 'typecheck'].map(behavior => ({
   id: `repo.${behavior}`, feature: 'repo', tier: 'static', file: 'desktop/package.json',
 }));
@@ -71,6 +73,7 @@ function desktopFiles(root: string) {
 
 function checkMetadata(file: ts.SourceFile, tier: Tier) {
   const native = tier === 'native';
+  const platforms = native ? nativePlatforms : scenarioPlatforms;
   const metadata: Pick<Check, 'platforms' | 'group' | 'addonCanary'> = {platforms: native ? [...platforms] : ['linux']};
   const fields = native ? ['platforms'] : ['run', 'platforms', 'group', 'addonCanary'];
   const seen = new Set<string>();

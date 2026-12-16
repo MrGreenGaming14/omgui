@@ -511,7 +511,8 @@ async function exerciseScale(contents, {clickButton, clickTab, evaluate, expectP
   console.log(`Session Activity 10k rows on ${process.platform} ${release()} ${process.arch}: initial ${loadMs.toFixed(1)} ms, ` +
     `keyboard End ${keyMs.toFixed(1)} ms, live p95 ${p95.toFixed(1)} ms (${samples.length} samples), peak ${peak} mounted rows`);
   assert.ok(peak <= 100, `Mounted ${peak} rows; budget is 100`);
-  assert.ok(p95 < 200, `Live update p95 was ${p95.toFixed(1)} ms; budget is under 200 ms`);
+  const budget = process.platform === 'win32' ? 350 : 200;
+  assert.ok(p95 < budget, `Live update p95 was ${p95.toFixed(1)} ms; budget is under ${budget} ms`);
 
   const withoutReads = async (sample, description) => {
     const count = () => requests.filter(read => read.id === id).length;

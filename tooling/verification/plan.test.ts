@@ -3,10 +3,10 @@ import {writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {plan} from './plan.ts';
+import {platforms, runners} from './platforms.ts';
 import {repository} from './repository.ts';
 
-const linux = 'ubuntu-24.04';
-const windows = 'windows-latest';
+const {linux} = runners;
 const pr = {name: 'pull_request', ref: 'refs/pull/1/merge'};
 const app = 'desktop/features/sample';
 const linuxNative = `${app}/native/restricted.test.mjs`;
@@ -22,6 +22,10 @@ const manifest = (name: string) => `[package]\nname = "${name}"\nversion = "0.1.
 
 function pkg(name: string, cargo = '', source = '') {
   return {[`crates/${name}/Cargo.toml`]: manifest(name) + cargo, [`crates/${name}/src/lib.rs`]: source};
+}
+
+function scenarios(platform: string) {
+  return platform === 'linux' ? [canary, runtime] : platform === 'windows' ? [runtime] : [];
 }
 
 function desktop() {
@@ -48,9 +52,9 @@ test('expands Rust packages transitively across normal, build and dev dependenci
     ...pkg('unrelated'),
   });
   const head = commit({'crates/leaf/src/lib.rs': 'pub const EDIT: bool = true;'});
-  assert.deepEqual(plan(root, base, head, pr).rust, {
-    [linux]: {packages: ['build', 'dev', 'leaf', 'top'], stub: false, netd: false, omp: false},
-  });
+  const {rust} = plan(root, base, head, pr);
+  assert.deepEqual(rust[linux], {packages: ['build', 'dev', 'leaf', 'top'], stub: false, netd: false, omp: false});
+  for (const {os} of platforms) assert.deepEqual(rust[os], rust[linux]);
 });
 
 test('inferred Rust fixture paths and runtime binaries affect packages beyond their owners', t => {
@@ -96,59 +100,29 @@ test('Rust fixture suffix matching requires a directory unless a bare name resol
   const hostEdit = commit({[host]: 'export const host = 1;'});
   const result = plan(root, base, hostEdit, pr);
   assert.deepEqual(result.rust, {});
-  assert.deepEqual(result.desktop.map(row => row.native), ['none', 'none']);
+  assert.deepEqual(result.desktop.map(row => [row.platform, row.native]),
+    platforms.filter(({platform}) => scenarios(platform).length).map(({platform}) => [platform, 'none']));
   const fixtureEdit = commit({[fixture]: '{"edited": true}'});
   assert.deepEqual(plan(root, hostEdit, fixtureEdit, pr).rust[linux].packages, ['addon']);
   const localEdit = commit({[local]: '{"edited": true}'});
   assert.deepEqual(plan(root, fixtureEdit, localEdit, pr).rust[linux].packages, ['addon']);
 });
 
-test('Windows Rust is triggered by edited platform inputs, not by package membership', t => {
-  const condition = 'crates/leaf/src/platform.rs';
-  const {root, base, commit} = repository(t, {
-    'Cargo.toml': workspace(),
-    ...pkg('leaf', '', 'mod platform;'),
-    [condition]: '#[cfg(windows)] fn platform() {}',
-    ...pkg('dependent', '[dependencies]\nleaf = { path = "../leaf" }\n'),
-    ...pkg('unrelated'),
-    'Cargo.lock': 'version = 4\n',
-  });
-  const shared = commit({'crates/leaf/src/lib.rs': 'mod platform; pub const SHARED: bool = true;'});
-  assert.deepEqual(plan(root, base, shared, pr).rust[linux].packages, ['dependent', 'leaf']);
-  assert.equal(plan(root, base, shared, pr).rust[windows], undefined);
-  const removedCfg = commit({[condition]: 'fn platform() {}'});
-  const previousCfg = plan(root, shared, removedCfg, pr);
-  assert.deepEqual(previousCfg.rust[windows], previousCfg.rust[linux]);
-  const newCfg = commit({[condition]: 'fn platform() { let _ = cfg!(unix); }'});
-  assert.deepEqual(plan(root, removedCfg, newCfg, pr).rust[windows].packages, ['dependent', 'leaf']);
-  const named = commit({'crates/leaf/src/platform_windows.rs': ''});
-  assert.deepEqual(plan(root, newCfg, named, pr).rust[windows].packages, ['dependent', 'leaf']);
-  const childManifest = commit({'crates/leaf/Cargo.toml': manifest('leaf') + '\n[features]\nextra = []\n'});
-  const manifestPlan = plan(root, named, childManifest, pr);
-  assert.equal(manifestPlan.full, false);
-  assert.equal(manifestPlan.rust[linux].packages, 'all');
-  assert.equal(manifestPlan.rust[windows].packages, 'all');
-  const lock = commit({'Cargo.lock': 'version = 4\n\n'});
-  assert.equal(plan(root, childManifest, lock, pr).rust[windows].packages, 'all');
-});
-
-test('Windows Rust detects gated modules by filename or platform API without a local cfg', t => {
+test('Rust build inputs select the workspace on every runner', t => {
   const {root, base, commit} = repository(t, {
     'Cargo.toml': workspace(),
     ...pkg('leaf'),
-    ...pkg('consumer', '[dependencies]\nleaf = { path = "../leaf" }\n'),
+    ...pkg('unrelated'),
   });
   let before = base;
   for (const [file, source] of [
-    ['windows_tests.rs', '#[test] fn works() {}'],
-    ['private_file.rs', 'use std::os::windows::fs::OpenOptionsExt;'],
-    ['handles.rs', 'use windows_sys::Win32::Foundation::HANDLE;'],
-    ['strings.rs', 'use windows::core::HSTRING;'],
+    ['Cargo.toml', manifest('leaf') + '\n[features]\nextra = []\n'],
+    ['build.rs', 'fn main() {}'],
   ]) {
-    const head = commit({[`crates/leaf/src/${file}`]: source});
-    const {rust} = plan(root, before, head, pr);
-    assert.deepEqual(rust[windows].packages, ['consumer', 'leaf']);
-    assert.deepEqual(rust[windows], rust[linux]);
+    const head = commit({[`crates/leaf/${file}`]: source});
+    const result = plan(root, before, head, pr);
+    assert.equal(result.full, false);
+    for (const {os} of platforms) assert.equal(result.rust[os].packages, 'all');
     before = head;
   }
 });
@@ -177,13 +151,12 @@ test('product edits reach feature scenarios without imports and shared host edit
     [other]: "export const platforms = ['win32']; export async function run() {}",
   });
   const feature = commit({[product]: 'export const screen = 2;'});
-  assert.deepEqual(plan(root, base, feature, pr).desktop.map(row => [row.platform, row.runtime_files]), [
-    ['linux', [canary, runtime]], ['windows', [runtime]],
-  ]);
+  assert.deepEqual(plan(root, base, feature, pr).desktop.map(row => [row.platform, row.runtime_files]),
+    platforms.map(({platform}) => [platform, scenarios(platform)]));
   const shared = commit({'desktop/app/host/main.ts': 'export const host = 1;'});
-  assert.deepEqual(plan(root, feature, shared, pr).desktop.map(row => [row.platform, row.runtime_files]), [
-    ['linux', [canary, runtime]], ['windows', [other, runtime]],
-  ]);
+  assert.deepEqual(plan(root, feature, shared, pr).desktop.map(row => [row.platform, row.runtime_files]),
+    platforms.filter(({platform}) => scenarios(platform).length).map(({platform}) =>
+      [platform, platform === 'windows' ? [other, runtime] : scenarios(platform)]));
 });
 
 test('desktop planning separates a native file edit, native dependencies, runtime reach and addon canaries', t => {
@@ -199,20 +172,18 @@ test('desktop planning separates a native file edit, native dependencies, runtim
     ['linux', linuxNative.slice('desktop/'.length), false],
   ]);
   const shared = commit({[linuxNative]: "import './helper.mjs'; export const platforms = ['linux']; export const caseId = 2;", [otherNative]: 'export const caseId = 2;'});
-  assert.deepEqual(plan(root, single, shared, pr).desktop.map(row => row.native), ['full', 'full']);
+  assert.deepEqual(plan(root, single, shared, pr).desktop.map(row => row.native), platforms.map(() => 'full'));
   const imported = commit({[nativeInput]: 'export const setting = 2;'});
-  assert.deepEqual(plan(root, shared, imported, pr).desktop.map(row => row.native), ['full', 'full']);
+  assert.deepEqual(plan(root, shared, imported, pr).desktop.map(row => row.native), platforms.map(() => 'full'));
   const ui = commit({[product]: 'export const screen = 2;'});
-  assert.deepEqual(plan(root, imported, ui, pr).desktop.map(row => [row.platform, row.typecheck, row.unit_files, row.bundle, row.runtime_files]), [
-    ['linux', true, [unit], true, [canary, runtime]], ['windows', false, [unit], true, [runtime]],
-  ]);
+  assert.deepEqual(plan(root, imported, ui, pr).desktop.map(row => [row.platform, row.typecheck, row.unit_files, row.bundle, row.runtime_files]),
+    platforms.map(({platform}) => [platform, platform === 'linux', [unit], scenarios(platform).length > 0, scenarios(platform)]));
   const addon = commit({'crates/native_dep/src/lib.rs': 'pub const EDIT: bool = true;'});
-  assert.deepEqual(plan(root, ui, addon, pr).desktop.map(row => [row.platform, row.native, row.runtime_files]), [
-    ['linux', 'full', [canary]], ['windows', 'full', []],
-  ]);
+  assert.deepEqual(plan(root, ui, addon, pr).desktop.map(row => [row.platform, row.native, row.runtime_files]),
+    platforms.map(({platform}) => [platform, 'full', platform === 'linux' ? [canary] : []]));
 });
 
-test('full runs schedule every desktop check for its declared platform and the Rust workspace on both OSes', t => {
+test('full runs schedule every desktop check for its declared platform and the Rust workspace on every runner', t => {
   const {root, base, commit} = repository(t, {'Cargo.toml': workspace(), ...pkg('leaf'), ...desktop()});
   const workflow = commit({'.github/workflows/ci.yml': 'name: Fixture'});
   const tooling = commit({'tooling/driver/run.mjs': ''});
@@ -221,17 +192,16 @@ test('full runs schedule every desktop check for its declared platform and the R
     ['', base, pr], ['0'.repeat(40), base, pr], ['unreadable', base, pr], [base, workflow, pr],
     [workflow, tooling, pr], [tooling, rootManifest, pr],
     [base, base, {name: 'push', ref: 'refs/heads/main'}], [base, base, {name: 'workflow_dispatch', ref: ''}],
+    [base, base, {name: 'release', ref: 'refs/tags/v1'}], [base, base, {name: 'push', ref: 'refs/tags/v1'}],
   ] as const) {
     const result = plan(root, from, to, event);
     assert.equal(result.full, true);
     assert.equal(result.lint, true);
     assert.equal(result.theme, true);
-    assert.deepEqual(result.go, [linux, windows]);
-    assert.equal(result.rust[linux].packages, 'all');
-    assert.equal(result.rust[windows].packages, 'all');
-    assert.deepEqual(result.desktop.map(row => [row.typecheck, row.units, row.unit_files, row.bundle, row.native, row.runtime_files]), [
-      [true, true, [], true, 'full', [canary, runtime]], [true, true, [], true, 'full', [runtime]],
-    ]);
+    assert.deepEqual(result.go, platforms.map(({os}) => os));
+    for (const {os} of platforms) assert.equal(result.rust[os].packages, 'all');
+    assert.deepEqual(result.desktop.map(row => [row.platform, row.typecheck, row.units, row.unit_files, row.bundle, row.native, row.runtime_files]),
+      platforms.map(({platform}) => [platform, true, true, [], true, 'full', scenarios(platform)]));
   }
 });
 

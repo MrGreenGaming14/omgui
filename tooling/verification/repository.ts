@@ -1,8 +1,19 @@
-import {execFileSync} from 'node:child_process';
+import assert from 'node:assert/strict';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import type {TestContext} from 'node:test';
+import {fileURLToPath} from 'node:url';
+
+export function check(root: string, cert: unknown, failure?: RegExp, final = false) {
+  const proof = fileURLToPath(new URL('../../.github/ci/Coverage.lean', import.meta.url));
+  const path = join(root, 'coverage.json');
+  writeFileSync(path, JSON.stringify(cert));
+  const result = spawnSync('lean', ['--run', proof, ...final ? [] : ['--plan'], path], {encoding: 'utf8'});
+  assert.equal(result.status, failure ? 1 : 0, result.stderr + result.stdout);
+  if (failure) assert.match(result.stderr, failure);
+}
 
 export function repository(t: TestContext, initial: Record<string, string>) {
   const root = mkdtempSync(join(tmpdir(), 'omgui-plan-test-'));

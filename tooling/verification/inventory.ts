@@ -11,8 +11,6 @@ const testLike = /(^|\/)(tests?|__tests__|spec)\/|[._-](test|spec)\.[^/]+$|(^|\/
 const desktop = /^desktop\/(?:features\/[^/]+\/(?:verify\/[^/]+\.mjs|native\/[^/]+\.test\.mjs)|addon\/test\.mjs)$/;
 interface GoTest {path: string; platform: string; suite: string}
 export interface Inventory {
-  root: string;
-  files: Set<string>;
   items: Set<string>;
   rust: RustInventory;
   go: GoTest[];
@@ -47,5 +45,5 @@ export function inventory(root: string): Inventory {
     }
     if (testLike.test(path) || desktop.test(path) || rust.tests.has(path) || /^\.github\/ci\/test[^/]*\.py$/.test(path)) items.add(path);
   }
-  return {root, files, items, rust, go, cases, invalid};
+  return {items, rust, go, cases, invalid};
 }

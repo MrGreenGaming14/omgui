@@ -1,17 +1,14 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {writeFileSync} from 'node:fs';
-import {join} from 'node:path';
 import {test} from 'node:test';
-import {fileURLToPath} from 'node:url';
 import {certificate, schedule} from './certificate.ts';
 import {inventory} from './inventory.ts';
 import {analyze} from './plan.ts';
-import {repository} from './repository.ts';
+import {runners} from './platforms.ts';
+import {check, repository} from './repository.ts';
 
-const proof = fileURLToPath(new URL('../../.github/ci/Coverage.lean', import.meta.url));
+const {windows} = runners;
 const pr = {name: 'pull_request', ref: ''};
-const windows = 'windows-latest';
 const unit = 'desktop/app/panel.test.ts';
 const source = 'desktop/app/input.ts';
 const desktop = {[unit]: `import './input.js';`, [source]: 'export const input = 0;'};
@@ -22,14 +19,6 @@ const cargo = {
   'crates/fresh/tests/added.rs': '#[test] fn integration() {}',
 };
 const lean = spawnSync('lean', ['--version']).error ? {skip: 'Lean required; run in CI setup'} : {};
-
-function check(root: string, cert: unknown, failure?: RegExp, final = false) {
-  const path = join(root, 'coverage.json');
-  writeFileSync(path, JSON.stringify(cert));
-  const result = spawnSync('lean', ['--run', proof, ...final ? [] : ['--plan'], path], {encoding: 'utf8'});
-  assert.equal(result.status, failure ? 1 : 0, result.stderr + result.stdout);
-  if (failure) assert.match(result.stderr, failure);
-}
 
 test('a new workspace package has both unit and integration target claims', t => {
   const {root, base, commit} = repository(t, desktop);
@@ -87,7 +76,7 @@ test('removing one desktop check from a scheduled job fails wiring', lean, t => 
   assert.throws(() => certificate(inventory(root), analysis, matrix), /Not wired: windows desktop\/app\/panel.test.ts/);
 });
 
-test('losing the planner roots does not erase independent ownership or fixture edges', lean, t => {
+test('dropping the Rust plan does not erase independent package ownership', lean, t => {
   const input = 'crates/omgui-util/src/zz.rs';
   const {root, base, commit} = repository(t, {
     ...cargo,
@@ -97,17 +86,14 @@ test('losing the planner roots does not erase independent ownership or fixture e
   });
   commit({[input]: 'pub const VALUE: u8 = 2;'});
   const analysis = analyze(root, base, 'HEAD', pr);
-  analysis.rustRoots.length = 0;
   analysis.plan.rust = {};
   const cert = certificate(inventory(root), analysis, schedule(analysis.plan));
-  assert.ok(!cert.marked.includes('windows:cargo:omgui-util'));
   check(root, cert, /Not selected: linux cargo:omgui-util:units/);
 });
 
-test('a removed platform conditional still requires that platform on a PR', lean, t => {
-  const file = 'crates/fresh/src/lib.rs';
-  const {root, base, commit} = repository(t, {...cargo, [file]: '#[cfg(unix)] pub fn unix() {}'});
-  commit({[file]: 'pub fn portable() {}'});
+test('a shared Rust change requires Windows on a PR', lean, t => {
+  const {root, base, commit} = repository(t, cargo);
+  commit({'crates/fresh/src/lib.rs': '#[test] fn portable() {}'});
   const analysis = analyze(root, base, 'HEAD', pr);
   delete analysis.plan.rust[windows];
   check(root, certificate(inventory(root), analysis, schedule(analysis.plan)), /Not selected: windows cargo:fresh:units/);
