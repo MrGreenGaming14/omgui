@@ -33,7 +33,12 @@ func TestConnectWithSignedHostCertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	fx, err := sshtest.Start(t.TempDir(), "", false, hostSigner)
+	root, err := os.MkdirTemp("", "ssh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	fx, err := sshtest.Start(root, "", false, hostSigner)
 	if err != nil {
 		t.Fatal(err)
 	}

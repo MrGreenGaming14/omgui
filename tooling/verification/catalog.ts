@@ -40,7 +40,8 @@ const unitFile = /^(desktop\/(?:app|ui|features\/[^/]+))\/(.*)\.test\.tsx?$/;
 const buildTest = /^(desktop\/build)\/(.*)\.test\.mjs$/;
 const nativeFile = /^(desktop\/features\/[^/]+)\/(native\/[^/]+)\.test\.mjs$/;
 const addonFile = 'desktop/addon/test.mjs';
-const platforms = ['linux', 'win32'];
+const scenarioPlatforms = ['linux', 'win32'];
+const nativePlatforms = ['linux', 'win32', 'darwin'];
 const staticChecks: Check[] = ['lint', 'tooling', 'typecheck'].map(behavior => ({
   id: `repo.${behavior}`, feature: 'repo', tier: 'static', file: 'desktop/package.json',
 }));
@@ -63,20 +64,29 @@ function desktopFiles(root: string) {
   return files;
 }
 
-function linuxNativeFiles(root: string) {
-  const policy = '.github/ci/linux-native.json';
+function nativeExclusions(root: string) {
+  const policy = '.github/ci/native-exclusions.json';
   const path = join(root, policy);
-  if (!existsSync(path)) return new Set<string>();
-  const paths: unknown = JSON.parse(readFileSync(path, 'utf8'));
-  if (!Array.isArray(paths)) throw new Error(`${policy}: expected an array of Linux-only native test paths`);
-  const files = new Set<string>();
-  for (const file of paths) {
-    if (typeof file !== 'string' || (!nativeFile.test(file) && file !== addonFile) || files.has(file)) {
-      throw new Error(`${policy}: invalid Linux-only native test path ${JSON.stringify(file)}`);
-    }
-    files.add(file);
+  const excluded = new Map<string, Set<string>>();
+  if (!existsSync(path)) return excluded;
+  const entries: unknown = JSON.parse(readFileSync(path, 'utf8'));
+  if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
+    throw new Error(`${policy}: expected native test paths keyed by platform`);
   }
-  return files;
+  for (const [platform, paths] of Object.entries(entries)) {
+    if (!nativePlatforms.includes(platform)) throw new Error(`${policy}: unknown platform ${JSON.stringify(platform)}`);
+    if (!Array.isArray(paths)) throw new Error(`${policy}: expected an array of native test paths for ${platform}`);
+    for (const file of paths) {
+      if (typeof file !== 'string' || (!nativeFile.test(file) && file !== addonFile) || excluded.get(file)?.has(platform)) {
+        throw new Error(`${policy}: invalid ${platform} native test path ${JSON.stringify(file)}`);
+      }
+      const platforms = excluded.get(file) ?? new Set<string>();
+      platforms.add(platform);
+      if (platforms.size === nativePlatforms.length) throw new Error(`${policy}: ${file} is excluded on every platform`);
+      excluded.set(file, platforms);
+    }
+  }
+  return excluded;
 }
 
 function scenarioMetadata(file: ts.SourceFile): Pick<Check, 'platforms' | 'group'> {
@@ -138,7 +148,7 @@ function scenarioMetadata(file: ts.SourceFile): Pick<Check, 'platforms' | 'group
           if (!ts.isArrayLiteralExpression(initializer) || !initializer.elements.length) throw invalid('platforms must be a non-empty literal array');
           const supported = new Set<string>();
           for (const entry of initializer.elements) {
-            if (!ts.isStringLiteral(entry) || !platforms.includes(entry.text) || supported.has(entry.text)) throw invalid('platforms must contain unique linux or win32 values');
+            if (!ts.isStringLiteral(entry) || !scenarioPlatforms.includes(entry.text) || supported.has(entry.text)) throw invalid('platforms must contain unique linux or win32 values');
             supported.add(entry.text);
           }
           metadata.platforms = [...supported];
@@ -160,7 +170,7 @@ export function discover(root: string): Catalog {
   const ids = new Map(checks.map(check => [check.id, check.file]));
   const scenarios = new Map<string, ts.SourceFile>();
   const inferred: {check: Check; qualifiers: string[]}[] = [];
-  const linuxOnly = linuxNativeFiles(root);
+  const excluded = nativeExclusions(root);
   function add(check: Check) {
     const previous = ids.get(check.id);
     if (previous) throw new Error(`Duplicate check id ${check.id}: ${previous} and ${check.file}`);
@@ -173,7 +183,7 @@ export function discover(root: string): Catalog {
     const behavior = qualifiers.pop()!;
     if (![behavior, ...qualifiers].every(part => segment.test(part))) throw new Error(`${file}: invalid check id`);
     const check: Check = {id: `${feature}.${behavior}`, feature, tier, file};
-    if (tier === 'native') check.platforms = linuxOnly.has(file) ? ['linux'] : [...platforms];
+    if (tier === 'native') check.platforms = nativePlatforms.filter(platform => !excluded.get(file)?.has(platform));
     inferred.push({check, qualifiers: qualifiers.length ? qualifiers : [tier]});
   }
   for (const file of files) {
@@ -200,7 +210,7 @@ export function discover(root: string): Catalog {
       throw new Error(`${file}: unclassified desktop test; use *.test.ts[x] under app/, ui/ or features/, *.test.mjs under build/ or directly in a feature's native/, or addon/test.mjs`);
     }
   }
-  for (const file of linuxOnly) {
+  for (const file of excluded.keys()) {
     if (!files.has(file)) throw new Error(`Missing native check: ${file}`);
   }
   const frequency = (values: string[]) => {

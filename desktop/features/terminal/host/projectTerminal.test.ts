@@ -7,7 +7,7 @@ import {test, type TestContext} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {ProjectTerminalHost} from './projectTerminal';
 
-const linux = {skip: process.platform !== 'linux'};
+const linux = {skip: process.platform !== 'linux' && 'project terminals start only on Linux; the refusal elsewhere is tested below'};
 const owner = 5;
 const harbor = 'harbor-chat';
 const ferry = 'ferry-chat';

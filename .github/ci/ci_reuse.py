@@ -6,7 +6,7 @@ import subprocess
 import sys
 from urllib.parse import urlencode
 
-OS = ('ubuntu-24.04', 'windows-latest')
+OS = ('ubuntu-24.04', 'windows-latest', 'macos-latest')
 
 
 def fingerprints(tree, classify, tests, graph, rows, plan, rust):

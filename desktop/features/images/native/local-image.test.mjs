@@ -14,7 +14,7 @@ const fixture = fileURLToPath(new URL('../../../../tooling/driver/fixtures/codex
 const run = promisify(execFile);
 
 test('reopened local history only inspects verified rasters in its recorded workspace', {
-  skip: process.platform !== 'linux',
+  skip: process.platform === 'win32' && 'the offline Codex executable is a POSIX shell shim',
 }, async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'omgui-local-image-')));
   t.after(() => rm(root, {recursive: true, force: true}));
@@ -34,8 +34,7 @@ test('reopened local history only inspects verified rasters in its recorded work
     XDG_DATA_HOME: join(root, 'xdg-data'),
     XDG_CONFIG_HOME: join(root, 'config'),
     XDG_CACHE_HOME: join(root, 'cache'),
-    DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
-    DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
+    OMGUI_NODE_KEY_STORE: 'file',
   }};
   const imports = `
     import assert from 'node:assert/strict';

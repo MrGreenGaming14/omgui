@@ -13,8 +13,12 @@ MACOS_ONLY = {FILES + 'macos.rs', FILES + 'helper.rs', FILES + 'sandbox.rs', FIL
 CODEX = ('tooling/driver/fixtures/codex.mjs', 'desktop/features/images/verify/image.mjs',
          'tooling/driver/fixtures/chat.mjs')
 
-LINUX_ONLY = set(json.loads(Path(__file__).with_name('linux-native.json').read_text(encoding='utf-8')))
-PLATFORMS = ('linux', 'windows')
+PLATFORMS = ('linux', 'windows', 'macos')
+RUNNERS = {'linux': 'ubuntu-24.04', 'windows': 'windows-latest', 'macos': 'macos-latest'}
+NODE_PLATFORMS = {'linux': 'linux', 'windows': 'win32', 'macos': 'darwin'}
+LABELS = {'linux': 'Linux', 'windows': 'Windows', 'macos': 'macOS'}
+POLICY = json.loads(Path(__file__).with_name('native-exclusions.json').read_text(encoding='utf-8'))
+EXCLUDED = {platform: set(POLICY.get(NODE_PLATFORMS[platform], ())) for platform in PLATFORMS}
 
 INPUTS = {
     ADDON_TEST: (ADDON + 'chrome.rs', ADDON + 'chrome/'),
@@ -47,8 +51,10 @@ def native_files():
 def registration_error(actual):
     if missing := INPUTS.keys() - actual:
         return f'Unknown native tests in binding inputs: {sorted(missing)}'
-    if unknown := LINUX_ONLY - actual:
-        return f'Unknown Linux-only tests: {sorted(unknown)}'
+    if unknown := POLICY.keys() - NODE_PLATFORMS.values():
+        return f'Unknown native exclusion platforms: {sorted(unknown)}'
+    if unknown := set().union(*EXCLUDED.values()) - actual:
+        return f'Unknown excluded native tests: {sorted(unknown)}'
     for name, inputs in INPUTS.items():
         for path in inputs:
             source = ROOT / path
@@ -65,7 +71,7 @@ def readers(path):
 def required(path):
     return (path.startswith(('desktop/', '.cargo/', '.github/actions/rust/', '.github/actions/sccache/'))
             or path in {'Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'rust-toolchain.toml',
-                        '.github/ci/ci-rust.py', '.github/ci/sccache-stats.sh', '.github/ci/linux-native.json',
+                        '.github/ci/ci-rust.py', '.github/ci/sccache-stats.sh', '.github/ci/native-exclusions.json',
                         '.gitattributes', '.github/workflows/release.yml', '.github/workflows/ci.yml'}
             or any(readers(path)))
 
@@ -108,21 +114,23 @@ class NativePlan:
         return ' '.join(path.removeprefix('desktop/') for path in sorted(self.selected[platform])) or 'none'
 
     def decision(self, platform, name):
+        if name in EXCLUDED[platform]:
+            return 'Skip', f'No enabled {LABELS[platform]} cases'
         if self.full:
             return 'Run', self.full
         if reason := self.selected[platform].get(name):
             return 'Run', reason
-        if platform == 'windows' and name in LINUX_ONLY:
-            return 'Skip', 'No enabled Windows cases'
         if any(name in tests for tests in self.selected.values()):
-            return 'Skip', 'Changed binding is for the other platform'
+            return 'Skip', 'Changed binding is for another platform'
         return 'Skip', 'No changed dependency or input'
 
 def binding_supported(path, platform):
     if path in MACOS_ONLY:
-        return False
+        return platform == 'macos'
     if platform == 'windows':
         return path != FILES + 'linux.rs'
+    if platform == 'macos' and path == FILES + 'linux.rs':
+        return False
     return path not in {FILES + 'windows.rs', ADDON + 'chrome.rs'} and not path.startswith(ADDON + 'chrome/')
 
 def select(paths, metadata, event, ref, mode, native_inputs=None):
@@ -157,7 +165,7 @@ def select(paths, metadata, event, ref, mode, native_inputs=None):
                 if not binding_supported(path, platform):
                     continue
                 for name in matches:
-                    if platform != 'windows' or name not in LINUX_ONLY:
+                    if name not in EXCLUDED[platform]:
                         tests.setdefault(name, path)
         elif ui_only(path):
             continue
@@ -203,10 +211,13 @@ def matrix(paths, native, mode, base, event='pull_request', ref='', runtime=None
     return schedule(full, units, check, bundle, quota, base, *selections,
                     *(bool(runtime and runtime[p]) for p in PLATFORMS))
 
-def schedule(full, units, check, bundle, quota, base, linux_tests, windows_tests, linux_runtime, windows_runtime):
+def schedule(full, units, check, bundle, quota, base, linux_tests, windows_tests, macos_tests,
+             linux_runtime, windows_runtime, macos_runtime):
     rows = []
-    for platform, os, tests, runtime in [('linux', 'ubuntu-24.04', linux_tests, linux_runtime),
-                                         ('windows', 'windows-latest', windows_tests, windows_runtime)]:
+    for platform, tests, runtime in [('linux', linux_tests, linux_runtime),
+                                     ('windows', windows_tests, windows_runtime),
+                                     ('macos', macos_tests, macos_runtime)]:
+        os = RUNNERS[platform]
         if full:
             tests = 'full'
         linux = platform == 'linux'
@@ -228,7 +239,7 @@ def check_coverage(lines):
         if actual != expected:
             raise ValueError(f'Desktop coverage mismatch for {inputs}: expected {expected}, got {actual}')
         seen.add(tuple(inputs))
-    if len(seen) != 2**8 * 3**2:
+    if len(seen) != 2**9 * 3**3:
         raise ValueError(f'Incomplete Lean coverage table: {len(seen)} cases')
     print(f'Checked {len(seen)} desktop matrix cases against the Lean scheduler.')
 

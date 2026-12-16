@@ -176,8 +176,7 @@ test('harness retry honors executable edits and resets after the runtime is load
       XDG_DATA_HOME: join(root, 'xdg-data'),
       XDG_CONFIG_HOME: join(root, 'config'),
       XDG_CACHE_HOME: join(root, 'cache'),
-      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
-      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
+      OMGUI_NODE_KEY_STORE: 'file',
     },
     timeout: 8_000,
   });
@@ -188,7 +187,7 @@ test('harness retry honors executable edits and resets after the runtime is load
 });
 
 test('caption styling rejects a truncated native handle before calling Windows', {
-  skip: process.platform !== 'win32',
+  skip: process.platform !== 'win32' && 'caption colours are a Windows window API',
 }, () => {
   assert.throws(() => binding.themeWindowCaption(Buffer.alloc(1), null, null, null, true), /Invalid native window handle/);
 });
@@ -294,8 +293,7 @@ setInterval(() => {
       XDG_DATA_HOME: join(root, 'xdg-data'),
       XDG_CONFIG_HOME: join(root, 'config'),
       XDG_CACHE_HOME: join(root, 'cache'),
-      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
-      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
+      OMGUI_NODE_KEY_STORE: 'file',
     },
     timeout: 8_000,
   });
@@ -364,8 +362,7 @@ test('sent PNGs are inspectable in order without a reply, including after restar
       XDG_DATA_HOME: join(root, 'xdg-data'),
       XDG_CONFIG_HOME: join(root, 'config'),
       XDG_CACHE_HOME: join(root, 'cache'),
-      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
-      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
+      OMGUI_NODE_KEY_STORE: 'file',
     },
     timeout: 8_000,
   });
@@ -438,8 +435,7 @@ test('a harness exit rejects pending messages and requires reconnect before send
       XDG_DATA_HOME: join(root, 'xdg-data'),
       XDG_CONFIG_HOME: join(root, 'config'),
       XDG_CACHE_HOME: join(root, 'cache'),
-      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
-      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
+      OMGUI_NODE_KEY_STORE: 'file',
     },
     timeout: 8_000,
   };
@@ -723,8 +719,7 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
       XDG_DATA_HOME: join(root, 'xdg-data'),
       XDG_CONFIG_HOME: join(root, 'config'),
       XDG_CACHE_HOME: join(root, 'cache'),
-      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
-      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
+      OMGUI_NODE_KEY_STORE: 'file',
     },
     timeout: 8_000,
   });
@@ -1083,8 +1078,7 @@ test('general file attachments stage privately, keep PNG attachments separate, p
       XDG_DATA_HOME: join(root, 'xdg-data'),
       XDG_CONFIG_HOME: join(root, 'config'),
       XDG_CACHE_HOME: join(root, 'cache'),
-      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
-      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
+      OMGUI_NODE_KEY_STORE: 'file',
     },
     timeout: 8_000,
   });

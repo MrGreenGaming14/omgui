@@ -132,7 +132,8 @@ def summary_text(reason):
 
 def native_summary(native, mode):
     label = 'Electron native integrations' + (' (shadow: running all)' if mode == 'shadow' else '')
-    lines = [f'### {label}', '', '| Test | Linux | Windows |', '|---|---|---|']
+    lines = [f'### {label}', '', '| Test | ' + ' | '.join(electron.LABELS[p] for p in electron.PLATFORMS) + ' |',
+             '|---|' + '---|' * len(electron.PLATFORMS)]
     for name in sorted(electron.native_files()):
         cells = []
         for platform in electron.PLATFORMS:

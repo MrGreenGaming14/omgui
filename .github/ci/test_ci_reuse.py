@@ -10,7 +10,8 @@ class JobReuse(unittest.TestCase):
     classify = staticmethod(runpy.run_path(str(Path(__file__).with_name('ci-scope.py')))['classify'])
     scenario = 'desktop/features/example/verify/check.runtime.mjs'
     rows = [dict(platform='linux', os=reuse.OS[0], runtime_files=[scenario], native='full'),
-            dict(platform='windows', os=reuse.OS[1], runtime_files=[], native='full')]
+            dict(platform='windows', os=reuse.OS[1], runtime_files=[], native='full'),
+            dict(platform='macos', os=reuse.OS[2], runtime_files=[], native='full')]
 
     def keys(self, files, plan='full', edges=()):
         graph = dict(checks=[dict(file=self.scenario, tier='runtime')], edges=edges)
@@ -51,12 +52,16 @@ class JobReuse(unittest.TestCase):
                     theme='false', go='true')
         linux = 'backend / Rust backend (ubuntu-24.04) / '
         windows = 'backend / Rust backend (windows-latest) / '
+        macos = 'backend / Rust backend (macos-latest) / '
         receipt = {
             linux + 'Compile': ['Inputs ' + keys['rust']], linux + 'Unit and binary tests': [],
             windows + 'Compile': ['Inputs ' + keys['rust']], windows + 'Unit and binary tests': [],
             windows + 'Integration tests': [], 'Desktop (ubuntu-24.04)': ['Inputs stale'],
             'Desktop (windows-latest)': ['Inputs ' + keys['windows']],
             'backend / Go (ubuntu-24.04)': ['Inputs ' + keys['go']],
+            macos + 'Compile': ['Inputs ' + keys['rust']], macos + 'Unit and binary tests': [],
+            macos + 'Integration tests': [], 'Desktop (macos-latest)': ['Inputs ' + keys['macos']],
+            'backend / Go (macos-latest)': ['Inputs ' + keys['go']],
         }
         outputs, _ = reuse.schedule(plan, [(7, receipt), (6, {linux + 'Integration tests': []})])
         self.assertEqual(json.loads(outputs['rust_os']), [reuse.OS[0]])

@@ -17,7 +17,7 @@ def catalog(paths):
 
 
 def supported(check, platform):
-    return 'platforms' not in check or ('win32' if platform == 'windows' else platform) in check['platforms']
+    return 'platforms' not in check or desktop.NODE_PLATFORMS[platform] in check['platforms']
 
 
 def runtime_files(graph):

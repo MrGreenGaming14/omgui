@@ -163,3 +163,20 @@ test('FIFOs and direct file symlinks are refused without opening their data', {s
     closeSync(reader);
   }
 });
+
+test('a missing, relative, failing or silent Files helper leaves the project unavailable instead of reading it unconfined', {
+  skip: process.platform !== 'darwin' && 'only macOS reads project files through the helper',
+}, async t => {
+  const root = await fixture(t);
+  await writeFile(join(root, 'notes.txt'), 'Readable without confinement.\n');
+  const addon = fileURLToPath(new URL('../../../native/omgui_app.node', import.meta.url));
+  const probe = `const {projectFiles, searchProjectFiles} = require(process.argv[1]);
+const root = process.argv[2];
+Promise.all([projectFiles(root, [], false), projectFiles(root, ['notes.txt'], true), searchProjectFiles(root, 'notes')])
+  .then(replies => process.stdout.write(JSON.stringify(replies.map(reply => JSON.parse(reply)))));`;
+  const replies = env => JSON.parse(execFileSync(process.execPath, ['-e', probe, addon, root], {env, encoding: 'utf8', timeout: 10_000}));
+  for (const helper of [join(root, 'missing-omgui-files'), 'omgui-files', '/usr/bin/false', '/usr/bin/true']) {
+    assert.deepEqual(replies({...process.env, OMGUI_FILES_HELPER: helper}), Array(3).fill({status: 'unavailable'}), helper);
+  }
+  assert.deepEqual(replies(process.env)[1], {status: 'text', text: 'Readable without confinement.\n'});
+});
