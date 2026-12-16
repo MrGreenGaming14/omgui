@@ -45,6 +45,7 @@ export async function exercisePlugins(window, dialog, native, data, ui) {
       const index = input && [...input.options].findIndex(option => option.value === value);
       if (index === undefined || index < 0) return null;
       input.focus();
+      if (document.activeElement !== input || !document.hasFocus()) return null;
       return index === 0 ? 'Home' : index === input.options.length - 1 ? 'End' : input.options[index].text[0].toLowerCase();
     }, label, value);
     if (key.length === 1) contents.sendInputEvent({type: 'char', keyCode: key});
@@ -69,10 +70,15 @@ export async function exercisePlugins(window, dialog, native, data, ui) {
     }, identity, scope);
     mouseClick(contents, point);
   };
+  const dismissOutcome = async () => {
+    await clickButton(contents, 'Done');
+    await expectPage(contents, 'the plugin outcome dismissed', ({button}) =>
+      !button('Done', document.querySelector('.tools-panel')));
+  };
   const applied = async () => {
     await clickButton(contents, 'Confirm');
     await text('a successful config edit', 'Plugin action finished');
-    await clickButton(contents, 'Done');
+    await dismissOutcome();
   };
 
   const originalDialog = dialog.showMessageBox;
@@ -160,7 +166,7 @@ export async function exercisePlugins(window, dialog, native, data, ui) {
     await clickButton(contents, 'Confirm');
     await text('a stale plan fails rather than succeeding', 'Plugin action failed');
     assert.equal(await readFile(config[0], 'utf8'), externalChange);
-    await clickButton(contents, 'Done');
+    await dismissOutcome();
     await openRow('v2.js', 'project');
     await clickButton(contents, 'Remove');
     await text('a fresh removal preview', 'Preview · OpenCode');
