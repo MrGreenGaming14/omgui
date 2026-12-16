@@ -6,7 +6,7 @@ const peerActions = [
 
 const jamActions = ['jamLibrary', 'jamReview'] as const;
 
-export const DETACHED_TILE_GESTURE_ACTIONS = {
+const DETACHED_TILE_GESTURE_ACTIONS = {
   jam: jamActions,
   'jam.graph': jamActions,
   'jam.board': jamActions,
@@ -48,7 +48,7 @@ export function allowsDetachedGesture(tile: string, action: string): boolean {
 
 export const DETACHED_GESTURE_MS = 1_500;
 
-export interface DetachedGestureGrants {
+interface DetachedGestureGrants {
   register(windowId: number, tile: string): void;
   nativeInput(windowId: number): void;
   blur(windowId: number): void;

@@ -87,7 +87,7 @@ function checkPins(path, text) {
 }
 
 function checkToolPins(path, tools) {
-  const expected = new Set([`cargo-mutants@${pin('mutants')}`, `cargo-nextest@${pin('nextest')}`]);
+  const expected = new Set(['machete', 'mutants', 'nextest'].map(name => `cargo-${name}@${pin(name)}`));
   for (const tool of tools.split(',')) {
     assert.ok(expected.has(tool.trim()), `${path}: use the matching toolchains output for ${tool}`);
   }

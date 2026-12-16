@@ -1,15 +1,15 @@
 export const APP_USER_MODEL_ID = 'MrGreenGaming14.OMGUI';
 
-export const APP_NAME = 'OMGUI';
+const APP_NAME = 'OMGUI';
 
 const LAUNCHER_ARGUMENT = '--omgui-launcher=';
 
-export interface AppIdentityHost {
+interface AppIdentityHost {
   setAppUserModelId(id: string): void;
   setName(name: string): void;
 }
 
-export interface WindowAppDetails {
+interface WindowAppDetails {
   appId: string;
   appIconPath: string;
   relaunchCommand?: string;

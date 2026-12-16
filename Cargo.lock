@@ -3047,7 +3047,6 @@ dependencies = [
  "async-trait",
  "futures",
  "omgui-bus",
- "omgui-contracts-account",
  "omgui-contracts-base",
  "omgui-contracts-harness",
  "omgui-core",
@@ -3116,7 +3115,6 @@ dependencies = [
  "sha2 0.11.1",
  "tempfile",
  "tokio",
- "toml",
  "toml_edit",
  "windows-sys 0.61.2",
 ]

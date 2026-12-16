@@ -10,7 +10,7 @@ export interface VoiceSignal {
 }
 const silence: Spectrum = {level: 0, low: 0, mid: 0, high: 0};
 
-export function createSpectrum(context: AudioContext, stream: MediaStream): TrackSpectrum {
+function createSpectrum(context: AudioContext, stream: MediaStream): TrackSpectrum {
   const analyser = context.createAnalyser();
   analyser.fftSize = 1024;
   analyser.smoothingTimeConstant = 0.45;

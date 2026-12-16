@@ -105,6 +105,8 @@ def main():
         return
     if not args.skip_dependency_check and not args.run_from:
         check_dependencies(["-p", "omgui-app-node"] if args.suite == "addon" else ["--workspace"])
+    if args.check_only and args.suite == "backend":
+        raise SystemExit(subprocess.call(["cargo", "machete"]))
     if args.check_only or args.suite == "addon":
         return
 

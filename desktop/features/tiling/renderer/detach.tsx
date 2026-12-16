@@ -4,7 +4,7 @@ import {createPortal} from 'react-dom';
 import {attachTheme} from '../../theme/renderer/liveTheme';
 import type {Tile} from '../shared/layout';
 
-export interface DetachedWindow {
+interface DetachedWindow {
   readonly popup: Window;
   readonly root: HTMLElement;
   readonly title: string;

@@ -230,7 +230,7 @@ export function resolveComparisonSessions(selection: ActivityComparisonSelection
   return [find(selection[0]), find(selection[1]), find(selection[2])] as const;
 }
 
-export type ActivityComparison =
+type ActivityComparison =
   | {kind: 'unavailable' | 'coverage' | 'accounting' | 'zero-baseline'}
   | {kind: 'delta'; percent: number};
 

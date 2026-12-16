@@ -30,7 +30,7 @@ export interface WebEvents {
   close(): void;
 }
 
-export interface WebEnv {
+interface WebEnv {
   fetch(url: string, init: RequestInit): Promise<Response>;
   events(url: string): WebEvents;
   now(): number;
@@ -43,9 +43,9 @@ export interface WebEnv {
 export const HEARTBEAT_GRACE_MS = 30_000;
 export const WAKE_PROBE_MS = 12_000;
 export const RETRY_BASE_MS = 1_000;
-export const RETRY_MAX_MS = 30_000;
-export const QUIET_FAILURES = 3;
-export const WAKE_DEDUPE_MS = 1_000;
+const RETRY_MAX_MS = 30_000;
+const QUIET_FAILURES = 3;
+const WAKE_DEDUPE_MS = 1_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 const RPC_TIMEOUT_MS = 60_000;
 const CLOSED = 2;
@@ -291,7 +291,7 @@ const web = createWebConnection({
   workspaceChanged: () => window.dispatchEvent(new Event('omgui-workspace-changed')),
 });
 
-export const {connection, sessionChanges, rpc, revalidate, pair, retry} = web;
+export const {connection, sessionChanges, rpc, pair, retry} = web;
 
 export function startWebConnection(): () => void {
   const wake = () => web.wake();

@@ -16,7 +16,7 @@ const BUTTON_ICONS: Readonly<Record<string, IconName>> = {
   panels: 'viewColumns', search: 'search', square: 'stop', 'triangle-alert': 'warning', wrench: 'wrench',
 };
 
-export function buttonIcon(button: Pick<ProfileButton, 'icon'>): IconName | undefined {
+function buttonIcon(button: Pick<ProfileButton, 'icon'>): IconName | undefined {
   return button.icon && Object.hasOwn(BUTTON_ICONS, button.icon) ? BUTTON_ICONS[button.icon] : undefined;
 }
 

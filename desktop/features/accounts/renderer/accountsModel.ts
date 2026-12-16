@@ -20,7 +20,7 @@ interface AccountsState {
   error?: string;
 }
 
-export interface AccountProviderGroup {
+interface AccountProviderGroup {
   harnessName: string;
   entries: AccountProviderEntry[];
 }

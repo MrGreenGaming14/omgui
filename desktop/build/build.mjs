@@ -40,8 +40,8 @@ await Promise.all([
 ]);
 
 const licenses = [
-  ['node_modules/@fontsource/jetbrains-mono/LICENSE', 'JetBrains-Mono-LICENSE.txt'],
-  ['node_modules/@fontsource/noto-color-emoji/LICENSE', 'Noto-Color-Emoji-LICENSE.txt'],
+  [import.meta.resolve('@fontsource/jetbrains-mono/LICENSE'), 'JetBrains-Mono-LICENSE.txt'],
+  [import.meta.resolve('@fontsource/noto-color-emoji/LICENSE'), 'Noto-Color-Emoji-LICENSE.txt'],
   ['features/session-controls/renderer/LICENSE-LobeHub', 'LobeHub-LICENSE.txt'],
   ['node_modules/temml/LICENSE', 'Temml-LICENSE.txt'],
 ];
