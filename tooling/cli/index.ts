@@ -2,6 +2,7 @@ import {execFileSync} from 'node:child_process';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
+import {diagnose, usage as doctorUsage} from '../doctor/cli.ts';
 import {commands, control} from '../driver/control.mjs';
 import {doctor} from '../doctor/index.ts';
 import {task, taskHelp} from '../tasks/index.ts';
@@ -17,6 +18,7 @@ import {coverage, results, run} from '../verification/run.ts';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const launcher = 'node tooling/omgui-dev.mjs';
 const help = {
+  doctor: doctorUsage,
   audit: `audit [--base <ref>] — check registration, observed file reads and coverage drift from origin/main
     Missing observations are reported separately. To trace a check on Linux, run verify <id> --observe.
     For dynamic reads, export const verificationInputs = ['repo/path', 'fixtures/'] from the check.
@@ -75,6 +77,7 @@ async function main() {
     plan: {type: 'boolean'}, check: {type: 'boolean'}, files: {type: 'boolean'}, dark: {type: 'boolean'},
     verbose: {type: 'boolean'}, artifacts: {type: 'string'}, observe: {type: 'boolean'},
     diff: {type: 'string'}, ci: {type: 'boolean'},
+    fix: {type: 'boolean'},
   }});
   const [cmd, target, ...extra] = positionals;
   if (cmd && !Object.hasOwn(help, cmd)) throw new Error(`Unknown command ${cmd}. Run ${launcher} --help.`);
@@ -86,9 +89,11 @@ async function main() {
   }
   if (cmd === 'task') return task(root, positionals.slice(1), values, doctor);
   const inspectFeature = cmd === 'inspect' && !['focus', 'windows', 'text', 'input'].includes(target);
-  const live = !['features', 'dependencies', 'coverage', 'verify', 'audit', 'plan', 'certify', 'optimize'].includes(cmd) && !inspectFeature;
+  const live = Object.hasOwn(commands, cmd) && !inspectFeature;
   for (const option of Object.keys(values)) {
     if (option === 'json') continue;
+    if (cmd === 'doctor' && option === 'fix') continue;
+    if (option === 'fix') throw new Error('--fix is only valid for doctor.');
     if (option === 'instance' && live) continue;
     if (option === 'dry-run' && cmd === 'cleanup') continue;
     if ((cmd === 'audit' || cmd === 'plan') && option === 'base') continue;
@@ -100,11 +105,11 @@ async function main() {
     if (cmd === 'verify' && !['check', 'instance', 'diff'].includes(option)) continue;
     throw new Error(`--${option} is not valid for ${cmd}. Run ${launcher} ${cmd} --help.`);
   }
-  if (live) {
-    const output = await control(root, positionals, {instance: values.instance, dryRun: values['dry-run']});
-    if (cmd === 'doctor' && !output.ready) process.exitCode = 1;
-    return output;
+  if (cmd === 'doctor') {
+    if (target) throw new Error(`Usage: ${doctorUsage}`);
+    return diagnose(root, values.fix);
   }
+  if (live) return control(root, positionals, {instance: values.instance, dryRun: values['dry-run']});
   if ((extra.length && !values.files) || (['features', 'audit', 'plan', 'certify'].includes(cmd) && target)) {
     throw new Error(`Usage: ${help[cmd as keyof typeof help]}`);
   }

@@ -1,0 +1,15 @@
+import {appendFileSync} from 'node:fs';
+import {dirname} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {toolchains} from './index.ts';
+import {readPins, type Key} from './install.ts';
+
+const keys: Key[] = [];
+if (process.argv[2] === 'actionlint') keys.push('actionlint');
+if (process.env.SMOKE === 'true') keys.push('xvfb', 'xauth');
+if (process.env.OMGUI_OBSERVE_FILES && process.env.OMGUI_OBSERVE_FILES !== '[]') keys.push('strace');
+const versions = readPins(fileURLToPath(new URL('../../', import.meta.url)));
+for (const tool of toolchains(versions, keys, true)) {
+  if (!tool.ok) throw new Error(`${tool.name}: ${tool.problem}`);
+  appendFileSync(process.env.GITHUB_PATH!, `${dirname(tool.path)}\n`);
+}

@@ -5,11 +5,12 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { parse } from 'yaml';
 
-export const verificationInputs = ['.github/workflows/', '.github/actions/', 'netd/go.mod'];
+export const verificationInputs = ['.github/workflows/', '.github/actions/', '.github/ci/lean.sh', 'tooling/toolchains.json', 'netd/go.mod'];
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const sha = /^[\w.-]+\/[\w.-]+(?:\/[\w./-]+)?@[0-9a-f]{40}$/;
-const exact = /^\d+\.\d+\.\d+$/;
+const pin = name => '${{ steps.pins.outputs.' + name + ' }}';
+const pins = JSON.parse(readFileSync(resolve(root, 'tooling/toolchains.json'), 'utf8'));
 const gate = "github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main'";
 const publication = { contents: 'write', 'id-token': 'write', attestations: 'write' };
 const release = '.github/workflows/release.yml';
@@ -58,6 +59,10 @@ function checkWorkflow(path, workflow) {
   }
 }
 
+function checkPins(path, text) {
+  assert.doesNotMatch(text, /(?<![\d.])\d+\.\d+\.\d+(?![\d.])|\b(?:strace|xauth|xvfb)=\d/, `${path}: put tool versions in tooling/toolchains.json`);
+}
+
 function checkDocuments(documents, goMod) {
   for (const [path, doc] of documents) {
     const steps = [];
@@ -73,26 +78,40 @@ function checkDocuments(documents, goMod) {
       checkUses(step.uses, documents, reusable);
       const action = step.uses.toLowerCase().split('@', 1)[0];
       if (action === 'actions/checkout') assert.equal(step.with?.['persist-credentials'], false, `${path} checkout must not persist credentials`);
-      if (action === 'actions/setup-node') assert.match(step.with?.['node-version'], exact);
-      if (action === 'actions/setup-go') assert.equal(step.with?.['go-version-file'], 'netd/go.mod');
-      if (action === 'golangci/golangci-lint-action') assert.match(step.with?.version, /^v\d+\.\d+\.\d+$/);
+      if (action === 'actions/setup-node') assert.equal(step.with?.['node-version'], pin(path === release ? 'nodeRelease' : 'nodeCI'));
+      if (action === 'actions/setup-go') assert.equal(step.with?.['go-version-file'], pin('goMod'));
+      if (action === 'golangci/golangci-lint-action') assert.equal(step.with?.version, `v${pin('golangciLint')}`);
+      if (action === 'mozilla-actions/sccache-action') assert.equal(step.with?.version, `v${pin('sccache')}`);
+      if (action === 'taiki-e/install-action' && step.with?.tool?.startsWith('cargo-nextest')) assert.equal(step.with.tool, `cargo-nextest@${pin('nextest')}`);
     }
   }
   const { env, steps } = documents.get(release).jobs.package;
   const setup = (list, action) => list.find(step => step.uses?.startsWith(`${action}@`))?.with ?? {};
   assert.equal(env.GOTOOLCHAIN, 'local');
-  assert.equal(setup(steps, 'actions/setup-go')['go-version-file'], 'netd/go.mod');
+  assert.equal(setup(steps, 'actions/setup-go')['go-version-file'], pin('goMod'));
   assert.match(goMod, /^go \d+\.\d+\.\d+$/m);
   const toolchain = /^toolchain\s+(\S+)$/m.exec(goMod);
   if (toolchain) assert.match(toolchain[1], /^go\d+\.\d+\.\d+$/);
-  assert.match(setup(steps, 'actions/setup-node')['node-version'], exact);
-  assert.match(setup(documents.get(rust).runs.steps, 'dtolnay/rust-toolchain').toolchain, exact);
+  assert.equal(setup(steps, 'actions/setup-node')['node-version'], pin('nodeRelease'));
+  assert.equal(setup(documents.get(rust).runs.steps, 'dtolnay/rust-toolchain').toolchain, pin('rust'));
 }
 
 test('repository workflows and composite actions enforce release security policy', () => {
   const files = globSync(['.github/workflows/*.{yml,yaml}', '.github/actions/**/action.{yml,yaml}'], { cwd: root });
-  const documents = new Map(files.map(file => [file.replaceAll('\\', '/'), parse(readFileSync(resolve(root, file), 'utf8'))]));
-  checkDocuments(documents, readFileSync(resolve(root, 'netd/go.mod'), 'utf8'));
+  const documents = new Map(files.map(file => {
+    const text = readFileSync(resolve(root, file), 'utf8');
+    checkPins(file, text);
+    return [file.replaceAll('\\', '/'), parse(text)];
+  }));
+  checkPins('.github/ci/lean.sh', readFileSync(resolve(root, '.github/ci/lean.sh'), 'utf8'));
+  checkDocuments(documents, readFileSync(resolve(root, pins.goMod), 'utf8'));
+});
+
+test('rejects inline versions in action inputs, shell downloads and cache keys', () => {
+  for (const line of ['tool: cargo-nextest@1.2.3', 'curl https://example.org/v1.2.3/tool', 'key: lean-linux-1.2.3-abc',
+    'run: apt-get download strace=1.2-3', 'run: go install go1.2.3']) {
+    assert.throws(() => checkPins('workflow', line), /toolchains.json/);
+  }
 });
 
 test('rejects floating and unrecognized local Actions', () => {

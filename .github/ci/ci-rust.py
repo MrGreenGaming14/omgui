@@ -57,6 +57,7 @@ def artifact_key(package, profile, *extra_inputs):
     files = subprocess.check_output([
         "git", "ls-files", "--stage", "-z", "--", ".cargo", ".gitattributes", "Cargo.toml",
         "Cargo.lock", "rust-toolchain", "rust-toolchain.toml", ".github/actions/rust/action.yml",
+        "tooling/toolchains.json", ".github/actions/toolchains/action.yml",
         *((path / "Cargo.toml").relative_to(root).as_posix() for path in packages),
         *extra_inputs, *paths,
         ":(exclude)desktop/addon/test.mjs",
