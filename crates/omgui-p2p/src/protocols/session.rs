@@ -127,7 +127,7 @@ async fn subscription(node: &Node, peer: NodeId, subscribe: Subscribe, stream: S
     let ended = loop {
         let answer = tokio::select! {
             event = events.recv() => match event {
-                Some(Event::Patch(patch)) if !access.live_grants(&key, now_ms()).is_empty() => {
+                Some(Event::Patch(patch)) if !access.live_grants(&key, access.now_ms()).is_empty() => {
                     let mut visible = projection.accept(&patch, &allows)?;
                     let last = visible.pop();
                     for projected in visible {
@@ -169,7 +169,7 @@ fn driven(writer: &SessionWriter, projection: &Projection, access: &GrantAccess,
     if let Err(error) = writer.with_dom(|dom| access.authorize(writer.session(), &peer, &draft, dom)) {
         return failed(error.to_string());
     }
-    match writer.request(&peer, Some(drive.base_seq), draft, now_ms()) {
+    match writer.request(&peer, Some(drive.base_seq), draft, access.now_ms()) {
         Ok(patch) => DriveResult { patch: Some((&patch).into()), conflict_current: None, error: String::new() },
         Err(error) if error.code == Errc::Conflict => DriveResult { patch: None, conflict_current: Some(writer.seq()), error: "the session moved on".into() },
         Err(error) => failed(error.to_string()),

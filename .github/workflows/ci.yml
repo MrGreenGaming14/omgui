@@ -48,7 +48,8 @@ jobs:
             echo "::error::Branch is $behind commit(s) behind $BASE; merge or rebase onto $BASE to run CI"
             exit 1
           fi
-      - uses: actions/checkout@v4
+      - name: Checkout (v4)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -60,7 +61,7 @@ jobs:
         run: python3 .github/ci/ci_reuse.py history >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '22.24.0'
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
@@ -116,9 +117,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - name: Set up Node (v4)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '22'
+          node-version: '22.24.0'
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
@@ -138,13 +140,19 @@ jobs:
   theme:
     needs: setup
     if: needs.setup.outputs.theme == 'true'
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     steps:
       - name: Inputs ${{ needs.setup.outputs.theme_key }}
         uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          persist-credentials: false
+      - name: Set up Node (v4)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.24.0'
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
@@ -174,6 +182,8 @@ jobs:
     name: Desktop (${{ matrix.os }})
     needs: setup
     if: needs.setup.outputs.desktop != '[]'
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -194,10 +204,11 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust
         if: matrix.addon
-      - uses: actions/setup-node@v4
+      - name: Set up Node (v4)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         id: node
         with:
-          node-version: '22'
+          node-version: '22.24.0'
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
@@ -243,10 +254,10 @@ jobs:
         env:
           NODE_VERSION: ${{ steps.node.outputs.node-version }}
         run: python .github/ci/ci-rust.py addon --cache-key >> "$GITHUB_OUTPUT"
-      - name: Restore native addon
+      - name: Restore native addon (cache v4)
         if: matrix.addon
         id: addon
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           key: ${{ steps.addon-key.outputs.key }}
           path: desktop/native
@@ -295,7 +306,7 @@ jobs:
           path: ${{ runner.temp }}/omgui-timings.json
       - name: Save tested native addon
         if: env.NATIVE_TESTS != 'none' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.addon.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           key: ${{ steps.addon-key.outputs.key }}
           path: desktop/native
