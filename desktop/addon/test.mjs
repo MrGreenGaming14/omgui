@@ -394,7 +394,7 @@ test('sent PNGs are inspectable in order without a reply, including after restar
     assert.equal(await readFile(path, 'base64'), [red, blue, red][index]);
   }
 
-  const unknownKey = (orchardKey[0] === 'x' ? 'y' : 'x') + orchardKey.slice(1);
+  const unknownKey = (orchardKey[0].toLowerCase() === 'x' ? 'y' : 'x') + orchardKey.slice(1);
   const unknownBatch = join(data, 'sessions', orchardId, `sent-${unknownKey.slice(0, -1)}`);
   await mkdir(unknownBatch);
   await writeFile(join(unknownBatch, '1.png'), Buffer.from(red, 'base64'));
