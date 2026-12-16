@@ -11,6 +11,11 @@ ROOT = REGISTRY.parents[2]
 ADDON_DIR = 'desktop/addon'
 RUST_PREFIXES = ('crates/', ADDON_DIR + '/')
 
+def rust_input(path):
+    return path.startswith(RUST_PREFIXES) and path not in {
+        ADDON_DIR + '/test.mjs', ADDON_DIR + '/build.mjs', 'crates/omgui-theme/tools/astryx-tokens.mjs',
+    }
+
 def inventory(registry=REGISTRY):
     tests = {}
     for entry in json.loads(registry.read_text(encoding='utf-8')):
@@ -159,7 +164,7 @@ def select(tests, metadata, paths, skipped=None):
             units.add('omgui-app-node')
         if path == 'crates/omgui-harness/fixtures/opencode/native.json':
             units.add('omgui-p2p')
-        if not path.startswith(RUST_PREFIXES):
+        if not rust_input(path):
             continue
         directory = (root / path).parent
         while directory != root and directory not in packages:

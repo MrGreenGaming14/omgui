@@ -17,13 +17,13 @@
     "build": "node build/build.mjs && npx --no -- astryx doctor --built dist/renderer",
     "dev": "node build/build.mjs && electron . --omgui-fast-refresh",
     "start": "electron .",
-    "smoke": "node smoke/smoke.mjs",
+    "omgui-dev": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/cli/index.ts",
     "theme:generate": "node ../crates/omgui-theme/tools/astryx-tokens.mjs",
     "theme:check": "node ../crates/omgui-theme/tools/astryx-tokens.mjs --check",
-    "test:lint": "tsc -p ../tooling && tsx --tsconfig ../tooling/tsconfig.json --test \"../tooling/*.test.ts\"",
-    "lint": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/index.ts",
-    "lint:comments": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/index.ts --comments",
-    "lint:imports": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/index.ts --imports"
+    "test:tooling": "tsc -p ../tooling && tsx --tsconfig ../tooling/tsconfig.json --test \"../tooling/**/*.test.ts\"",
+    "lint": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts",
+    "lint:comments": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts --comments",
+    "lint:imports": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts --imports"
   },
   "dependencies": {
     "@astryxdesign/core": "0.7.19",
@@ -45,6 +45,7 @@
     "electron": "45.7.0",
     "esbuild": "0.28.2",
     "htmlparser2": "10.1.0",
+    "resedit": "3.1.1",
     "tsx": "4.23.15",
     "typescript": "5.9.3",
     "vite": "8.4.2"
