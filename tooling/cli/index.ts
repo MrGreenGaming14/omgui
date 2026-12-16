@@ -17,7 +17,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const launcher = 'node tooling/omgui-dev.mjs';
 const help = {
   history: `history [--check <id>] [--limit <N>] [--suggest-budgets] [--json]
-    Compare the last N completed main and PR runs each (default 10, max 100). Requires gh.
+    Compare all available attempts of the last N completed main pushes (default 10, max 100). Requires gh.
     Margin is budget minus maximum. Suggested budgets are p99 × 1.2; nothing is changed.
     Report metric(name, value, {unit, budget?}) via the scenario run context or import metric from
     tooling/driver/metric.mjs in Node tests. Budgets: {lte: 100} or {lt: {default: 200, win32: 350}}.`,

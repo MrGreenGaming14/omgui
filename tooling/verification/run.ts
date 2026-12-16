@@ -5,7 +5,7 @@ import {existsSync, mkdirSync, mkdtempSync, renameSync, writeFileSync} from 'nod
 import {join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
-import {evaluateBudgets} from '../driver/metric.mjs';
+import {evaluateBudgets, validMetric} from '../driver/metric.mjs';
 import type {Metric} from '../driver/metric.mjs';
 import type {Check, Tier} from './catalog.ts';
 import {createObserver} from './observe.ts';
@@ -102,7 +102,7 @@ async function invoke(command: string, args: string[], options: Invocation): Pro
 function ciPublisher(directory: string) {
   const {CI_INPUT_KEY: inputKey, GITHUB_SHA: sha, GITHUB_RUN_ATTEMPT} = process.env;
   const attempt = Number(GITHUB_RUN_ATTEMPT);
-  if (!inputKey || !sha || !Number.isInteger(attempt)) throw new Error('Missing CI result metadata');
+  if (!inputKey || !sha || !Number.isSafeInteger(attempt) || attempt < 1) throw new Error('Missing CI result metadata');
   const saved = new Map<string, Status>();
   return (id: string, {status, durationMs, metrics = []}: Outcome) => {
     if (saved.get(id) === status) return;
@@ -124,16 +124,29 @@ async function execute(checks: Check[], root: string, verbose?: boolean, screens
     const shell = process.platform === 'win32';
     const metrics: Metric[] = [];
     let failure: string | undefined;
+    let passed = false;
     function read(line: string) {
       if (!line.startsWith('{"check":')) return false;
-      const report = JSON.parse(line);
-      metrics.push(...report.metrics);
+      let report;
+      try {
+        report = JSON.parse(line);
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+      }
+      if (!report || typeof report.check !== 'string' || !['passed', 'failed', 'skipped'].includes(report.status) ||
+          !Array.isArray(report.metrics) || !report.metrics.every(validMetric)) {
+        failure ??= 'Invalid tooling result';
+        return false;
+      }
+      for (const metric of report.metrics) metrics.push(metric);
+      passed ||= report.status === 'passed';
       if (report.status !== 'failed') return !verbose;
       failure ??= `${report.check}: ${report.message}`;
       return false;
     }
     const {error, durationMs, output, started} = await invoke(shell ? 'npm.cmd' : 'npm', ['run', script],
       {cwd: desktop, shell, verbose, read: id === 'repo.tooling' ? read : undefined});
+    if (id === 'repo.tooling' && !error && !passed) failure ??= 'No tooling tests passed';
     return [{status: error || failure ? 'failed' : 'passed', executed: started, message: failure ?? error, durationMs,
       metrics, output: error || failure ? output || undefined : undefined}];
   }
@@ -177,7 +190,11 @@ async function execute(checks: Check[], root: string, verbose?: boolean, screens
       } else {
         if (verbose && output) process.stderr.write(output + '\n');
         const outcome = {status, executed, message, output, metrics: report.metrics, tests: testCounts, durationMs: Math.round(durationMs)};
-        evaluateBudgets(outcome);
+        if (report.metrics !== undefined && (!Array.isArray(report.metrics) || !report.metrics.every(validMetric))) {
+          outcome.status = 'failed';
+          outcome.message = 'Invalid check metrics';
+          outcome.metrics = [];
+        } else if (status !== 'failed') evaluateBudgets(outcome);
         reports.set(check, outcome);
         publish?.(id, outcome);
       }

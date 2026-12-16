@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from ci_backend import passed_binaries
-from evidence import Results, history, merge
+from evidence import Results, flake_keys, history, merge, tooling
 
 
 class ExecutionEvidence(unittest.TestCase):
@@ -28,8 +28,48 @@ class ExecutionEvidence(unittest.TestCase):
             desktop.mkdir()
             for attempt, result in enumerate(results, 1):
                 (desktop / f"results-{result['id']}.jsonl").write_text(json.dumps(result | dict(attempt=attempt)) + '\n')
+            (desktop / 'results-partial.jsonl').write_bytes(b'{"attempt":2,\nnull\n')
             history(root, 2)
-            self.assertEqual(json.loads((root / 'results.jsonl').read_bytes()), results[1] | dict(attempt=2))
+            row = json.loads((root / 'results.jsonl').read_bytes())
+            self.assertTrue(row.pop('inputKey'))
+            self.assertEqual(row, results[1] | dict(attempt=2))
+
+    def test_history_reserializes_complete_rows_after_bad_lines_without_joining_files(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job = root / 'coverage-lint'
+            job.mkdir()
+            for number in range(2):
+                row = dict(attempt=1, id='repo.tooling', inputKey=f'plan-{number}')
+                (job / f'results-{number}.jsonl').write_bytes(b'{"attempt":\n' + json.dumps(row).encode())
+            history(root, 1)
+            rows = [json.loads(line) for line in (root / 'results.jsonl').read_bytes().splitlines()]
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]['inputKey'], rows[1]['inputKey'])
+
+    def test_flake_inputs_ignore_unrelated_edits_but_include_the_check_and_runner(self):
+        tree = b'object\ttooling/test.ts\0'
+        keys = flake_keys(tree)
+        self.assertEqual(keys, flake_keys(tree + b'object\tREADME.md\0'))
+        for path, scope in [(b'desktop/app/main.ts', 'desktop'), (b'crates/pkg/lib.rs', 'rust')]:
+            changed = flake_keys(tree + b'object\t' + path + b'\0')
+            self.assertEqual(keys['tooling'], changed['tooling'])
+            self.assertNotEqual(keys[scope], changed[scope])
+            self.assertNotEqual(keys['lint'], changed['lint'])
+        updated = flake_keys(b'other\ttooling/test.ts\0')
+        for scope in keys:
+            self.assertNotEqual(keys[scope], updated[scope])
+
+    def test_tooling_crash_retains_completed_results_without_a_success_receipt(self):
+        row = dict(check='first', status='passed', tests=dict(passed=1), metrics=[])
+        with TemporaryDirectory() as directory, patch.dict(os.environ, RUNNER_TEMP=directory, CI_INPUT_KEY='key',
+                                                         GITHUB_SHA='sha', GITHUB_RUN_ATTEMPT='1'):
+            with self.assertRaises(SystemExit):
+                tooling([sys.executable, '-c', f'print({json.dumps(row)!r}); raise SystemExit(2)'])
+            results = (Path(directory) / 'results.jsonl').read_bytes().splitlines()
+            self.assertEqual([(r['id'], r['status']) for r in map(json.loads, results)],
+                             [('first', 'passed'), ('repo.tooling', 'failed')])
+            self.assertFalse((Path(directory) / 'passed.jsonl').exists())
 
     def test_failure_inside_subtest_fails_enclosing_history_entry(self):
         class Example(unittest.TestCase):

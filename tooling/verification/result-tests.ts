@@ -4,7 +4,7 @@ import {join, resolve} from 'node:path';
 import {run} from 'node:test';
 import type {TestEvent} from 'node:test/reporters';
 import {inspect} from 'node:util';
-import {evaluateBudgets, measurements} from '../driver/metric.mjs';
+import {measurements} from '../driver/metric.mjs';
 
 type Summary = Extract<TestEvent, {type: 'test:summary'}>['data'];
 
@@ -90,8 +90,8 @@ function publish(path: string, {file, skippedSuite, failure, output}: FileResult
     status = 'failed';
     message = 'No test cases ran';
   }
-  const result = {status, message, metrics: measurements(directory, path)};
-  if (tier === 'tooling') evaluateBudgets(result);
+  const result = {status, message};
+  measurements(directory, path, result);
   if (result.status === 'failed') process.exitCode = 1;
   process.stdout.write(JSON.stringify({
     check: file,

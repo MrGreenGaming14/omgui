@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, isAbsolute, join} from 'node:path';
@@ -96,7 +97,8 @@ test('metrics survive quiet passes and failures, with strict and inclusive platf
   const source = `${nodeTests} import {metric} from '${new URL('../driver/metric.mjs', import.meta.url).href}';`;
   const checks = [
     check('pass', 'native', `${source} test('inclusive', () => metric('peak', 100, {unit: 'rows', budget: {lte: 100}}));`),
-    check('fail', 'native', `${source} test('strict', () => metric('live', 211, {unit: 'ms', budget: {lt: {default: 500, [process.platform]: 211}}}));`),
+    check('fail', 'native', `${source} console.error('strict diagnostic');
+      test('strict', () => metric('live', 211, {unit: 'ms', budget: {lt: {default: 500, [process.platform]: 211}}}));`),
     check('assert', 'native', `${source} test('failure', () => { metric('first', 17, {unit: 'ms'}); assert.fail('later'); });`),
   ];
   await run(root, checks);
@@ -105,8 +107,70 @@ test('metrics survive quiet passes and failures, with strict and inclusive platf
   assert.deepEqual(history['example.pass'].metrics, [{name: 'peak', value: 100, unit: 'rows', budget: {lte: 100}}]);
   assert.equal(history['example.fail'].status, 'failed');
   assert.match(history['example.fail'].message ?? '', /live: 211 ms; budget < 211 ms/);
+  assert.match(history['example.fail'].output ?? '', /strict diagnostic/);
   assert.equal(history['example.assert'].status, 'failed');
   assert.deepEqual(history['example.assert'].metrics, [{name: 'first', value: 17, unit: 'ms'}]);
+});
+
+test('direct quiet native runner exits unsuccessfully with captured budget diagnostics', t => {
+  const {root, check} = fixture(t);
+  const sample = check('budget', 'native', `${nodeTests}
+    import {metric} from '${new URL('../driver/metric.mjs', import.meta.url).href}';
+    test('latency', () => {
+      console.log('sample output');
+      console.error('sample error');
+      metric('duration', 2, {unit: 'ms', budget: {lte: 1}});
+    });`);
+  const runner = fileURLToPath(new URL('./result-tests.ts', import.meta.url));
+  const env = {...process.env};
+  delete env.NODE_TEST_CONTEXT;
+  const child = spawnSync(process.execPath, ['--experimental-strip-types', runner, 'native', 'quiet', sample.file],
+    {cwd: join(root, 'desktop'), encoding: 'utf8', env});
+  assert.equal(child.status, 1, child.stderr);
+  const result = JSON.parse(child.stdout);
+  assert.equal(result.status, 'failed');
+  assert.match(result.message, /duration: 2 ms; budget <= 1 ms/);
+  assert.match(result.output, /sample output/);
+  assert.match(result.output, /sample error/);
+});
+
+test('an empty CI attempt cannot publish results', async t => {
+  const {root, check} = fixture(t);
+  Object.assign(process.env, {OMGUI_RESULT_DIR: root, CI_INPUT_KEY: 'key', GITHUB_SHA: 'sha', GITHUB_RUN_ATTEMPT: ''});
+  await assert.rejects(run(root, [check('example', 'native', '')]), /Missing CI result metadata/);
+});
+
+test('malformed metric files fail only their check and preserve complete samples', async t => {
+  const {root, check} = fixture(t);
+  const broken = (name: string, text: string) => check(name, 'native', `${nodeTests}
+    import {createHash} from 'node:crypto';
+    import {writeFileSync} from 'node:fs';
+    import {join} from 'node:path';
+    test('truncated', () => writeFileSync(join(process.env.OMGUI_METRIC_DIR,
+      'metrics-' + createHash('sha256').update(process.argv[1]).digest('hex') + '.jsonl'), ${JSON.stringify(text)}));`);
+  const metric = {name: 'peak', unit: 'rows', value: 17};
+  await run(root, [broken('empty', ''), broken('partial', `${JSON.stringify(metric)}\n{"name":`),
+    check('good', 'native', `${nodeTests} test('good', () => {});`)]);
+  const saved = results(root);
+  assert.equal(saved['example.empty'].status, 'failed');
+  assert.equal(saved['example.partial'].status, 'failed');
+  assert.deepEqual(saved['example.partial'].metrics, [metric]);
+  assert.equal(saved['example.good'].status, 'passed');
+});
+
+test('invalid tooling output fails the command without losing earlier measurements', async t => {
+  const {root, write} = fixture(t);
+  const metric = {name: 'peak', unit: 'rows', value: 17};
+  const packageFile = 'desktop/package.json';
+  write(packageFile, JSON.stringify({scripts: {'test:tooling': 'node output.mjs'}}));
+  write('desktop/output.mjs', `
+    console.log(JSON.stringify({check: 'ok', status: 'passed', metrics: [${JSON.stringify(metric)}]}));
+    console.log('{"check":');
+    console.log(JSON.stringify({check: 'broken', status: 'passed', metrics: {}}));`);
+  const [result] = await run(root, [{id: 'repo.tooling', tier: 'static', feature: 'repo', file: packageFile}]);
+  assert.equal(result.status, 'failed');
+  assert.match(result.message ?? '', /Invalid tooling result/);
+  assert.deepEqual(result.metrics, [metric]);
 });
 
 test('completed metrics reach the CI artifact before the next file finishes', async t => {
@@ -162,9 +226,14 @@ test('local repo.tooling retains a failing budget from the tooling test runner',
   assert.equal(result.metrics[0].value, 2);
 });
 
-test('a group failure does not implicate previously completed scenarios', () => {
+test('unverified group members never pass and a failed invariant is not attributed to the last check', () => {
+  for (const active of ['', undefined, '9', ' 0']) {
+    const paths = ['a', 'b', 'c'];
+    assert.deepEqual(scenarioResults(paths, active, 'harness contact'),
+      paths.map(check => ({check, status: 'failed', message: 'Group failed: harness contact'})));
+  }
   assert.deepEqual(scenarioResults(['a', 'b', 'c'], '1', 'assertion'), [
-    {check: 'a', status: 'passed'},
+    {check: 'a', status: 'skipped', message: 'Group invariants not verified'},
     {check: 'b', status: 'failed', message: 'assertion'},
     {check: 'c', status: 'skipped', message: 'Earlier check failed in this group'},
   ]);

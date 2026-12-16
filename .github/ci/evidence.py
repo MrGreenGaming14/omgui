@@ -1,3 +1,4 @@
+from hashlib import sha256
 import inspect
 import json
 import os
@@ -12,6 +13,8 @@ import unittest
 def report(name, status, duration, metrics=()):
     data = dict(id=name, status=status, durationMs=duration, metrics=metrics, inputKey=os.environ['CI_INPUT_KEY'],
                 platform=sys.platform, sha=os.environ['GITHUB_SHA'], attempt=int(os.environ['GITHUB_RUN_ATTEMPT']))
+    if data['attempt'] < 1:
+        raise ValueError('Expected a positive workflow attempt')
     with (Path(os.environ['RUNNER_TEMP']) / 'results.jsonl').open('a', encoding='utf8') as output:
         print(json.dumps(data, allow_nan=False), file=output)
 
@@ -92,13 +95,67 @@ def mutants(cert):
                              'inventory': [i for i in items if not i['claim'] or i['claim'] in ids]}
 
 
+def flake_keys(tree):
+    hashes = {scope: sha256(scope.encode()) for scope in ('lint', 'tooling', 'desktop', 'rust')}
+    for entry in tree.split(b'\0'):
+        if not entry:
+            continue
+        path = entry.split(b'\t', 1)[1]
+        if path in (b'README.md', b'AGENTS.md') or path.startswith(b'tooling/skills/') and path.endswith(b'.md'):
+            continue
+        common = path.startswith((b'tooling/', b'.github/', b'.cargo/', b'.config/', b'desktop/package',
+                                  b'desktop/tsconfig')) or b'/' not in path
+        for scope, digest in hashes.items():
+            if (common or scope == 'lint' or
+                    scope == 'desktop' and path.startswith((b'desktop/', b'crates/')) or
+                    scope == 'rust' and path.startswith((b'crates/', b'desktop/addon/', b'netd/'))):
+                digest.update(entry)
+                digest.update(b'\0')
+    return {scope: digest.hexdigest() for scope, digest in hashes.items()}
+
+
 def history(root, attempt):
-    with (root / 'results.jsonl').open('wb') as output:
+    keys = flake_keys(subprocess.check_output(['git', 'ls-tree', '-rz', '--full-tree', 'HEAD']))
+    with (root / 'results.jsonl').open('w', encoding='utf8') as output:
         for path in root.glob('coverage-*/results*.jsonl'):
+            job = path.parent.name.removeprefix('coverage-').split('-')[0]
             with path.open('rb') as source:
-                for line in source:
-                    if json.loads(line)['attempt'] == attempt:
-                        output.write(line)
+                for number, line in enumerate(source, 1):
+                    try:
+                        row = json.loads(line)
+                    except (ValueError, UnicodeError, RecursionError):
+                        print(f'Invalid result at {path}:{number}', file=sys.stderr)
+                        continue
+                    if not isinstance(row, dict) or row.get('attempt') != attempt:
+                        continue
+                    scope = 'tooling' if job == 'lint' and row.get('id') != 'repo.lint' else job
+                    if scope == 'doctests':
+                        scope = 'rust'
+                    if scope in keys:
+                        row['inputKey'] = keys[scope]
+                    print(json.dumps(row), file=output)
+
+
+def tooling(cmd):
+    start = monotonic()
+    passed = []
+    success = False
+    try:
+        failed = False
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, encoding='utf8') as proc:
+            for line in proc.stdout:
+                print(line, end='')
+                test = json.loads(line)
+                report(test['check'], test['status'], test.get('durationMs', 0), test['metrics'])
+                failed |= test['status'] not in ('passed', 'skipped')
+                if test['status'] == 'passed' and test['tests']['passed']:
+                    passed.append(test['check'])
+        success = proc.returncode == 0 and not failed and bool(passed)
+    finally:
+        report('repo.tooling', 'passed' if success else 'failed', (monotonic() - start) * 1000)
+    if not success:
+        raise SystemExit(1)
+    record(passed)
 
 
 def finish(root):
@@ -132,19 +189,8 @@ if __name__ == '__main__':
             record(result.passed)
         case ['verify']:
             verify()
-        case ['tooling']:
-            start = monotonic()
-            failed = False
-            passed = []
-            for line in sys.stdin:
-                print(line, end='')
-                test = json.loads(line)
-                report(test['check'], test['status'], test.get('durationMs', 0), test['metrics'])
-                failed |= test['status'] == 'failed'
-                if test['status'] == 'passed' and test['tests']['passed']:
-                    passed.append(test['check'])
-            report('repo.tooling', 'failed' if failed or not passed else 'passed', (monotonic() - start) * 1000)
-            record(passed)
+        case ['tooling', command, *args]:
+            tooling([command, *args])
         case ['history', directory]:
             history(Path(directory), int(os.environ['GITHUB_RUN_ATTEMPT']))
         case ['finish', directory]:
