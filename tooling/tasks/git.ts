@@ -39,27 +39,28 @@ export function checkMarkers(cwd: string) {
   if (result.status !== 1) throw new Error(`Cannot check for conflict markers: ${result.stderr}`);
 }
 
-export function mergeBase(path: string, upstream: string, base: string) {
+export function mergeBase(path: string, upstream: string, target: string) {
   const run = (...args: string[]) => git(path, ...args);
   const mergeHead = join(run('rev-parse', '--absolute-git-dir'), 'MERGE_HEAD');
-  const target = run('rev-parse', '--verify', `refs/remotes/${base}^{commit}`);
   if (existsSync(mergeHead)) {
     const pending = run('rev-parse', 'MERGE_HEAD');
-    if (run('merge-base', pending, target) !== pending) throw new Error('A different merge is already in progress.');
+    if (pending !== target) throw new Error('The merge base changed. Finish or abort the current merge before syncing again.');
+    if (run('rev-parse', 'HEAD') !== upstream) throw new Error('The PR head changed during conflict resolution.');
     const conflicts = unmerged(path);
     if (conflicts.length) return conflicts;
     if (run('diff', '--name-only', '-z') || run('ls-files', '--others', '--exclude-standard', '-z')) {
       throw new Error('Stage all resolved files before continuing the merge.');
     }
-    if (run('merge-base', upstream, 'HEAD') !== upstream) throw new Error('The PR head advanced during conflict resolution.');
-    checkMarkers(path);
-    run('commit', '--no-edit');
-    if (pending === target) return [];
+    return [];
   }
   ensureReady(path);
   if (run('status', '--porcelain', '--untracked-files=all', '-z')) throw new Error('Sync requires a clean worktree.');
+  if (run('merge-base', 'HEAD', upstream) !== run('rev-parse', 'HEAD')) {
+    throw new Error('Sync cannot publish local commits. Integrate and ship them first.');
+  }
   run('merge', '--ff-only', upstream);
-  if (run('merge-base', target, 'HEAD') !== target) {
+  if (run('rev-parse', 'HEAD') !== upstream) throw new Error('Local head changed during sync.');
+  if (run('merge-base', target, upstream) !== target) {
     try {
       run('-c', 'rerere.enabled=false', 'merge', '--no-ff', '--no-commit', target);
     } catch (error) {
@@ -68,7 +69,5 @@ export function mergeBase(path: string, upstream: string, base: string) {
       throw error;
     }
   }
-  checkMarkers(path);
-  if (existsSync(mergeHead)) run('commit', '--no-edit');
   return [];
 }
