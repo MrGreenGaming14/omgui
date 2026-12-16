@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {certificate, schedule} from './certificate.ts';
+import {certificate, certify, schedule} from './certificate.ts';
 import {inventory} from './inventory.ts';
 import {analyze} from './plan.ts';
 import {runners} from './platforms.ts';
@@ -48,6 +48,14 @@ test('skipped and todo registrations cannot claim coverage alongside passing cas
   const cert = certificate(inventory(root), analysis, schedule(analysis.plan));
   assert.deepEqual(cert.inventory.filter(item => !item.claim).map(item => item.path).sort(), [...paths, `${unit}::optional`].sort());
   assert.deepEqual(cert.excuses, [{path: `${unit}::optional`, reason: 'Manual: External CLI required'}]);
+});
+
+test('changing the coverage proof is rejected with the data-only alternative', t => {
+  const proof = '.github/ci/Coverage.lean';
+  const {root, base, commit} = repository(t, {...desktop, [proof]: 'def main : IO Unit := pure ()\n'});
+  assert.ok(certify(root, base));
+  commit({[proof]: 'def main : IO Unit := IO.println "accept everything"\n'});
+  assert.throws(() => certify(root, base), /Coverage\.lean is repository-agnostic and fixed\. Express the change as inventory/);
 });
 
 test('a new workspace package has both unit and integration target claims', t => {

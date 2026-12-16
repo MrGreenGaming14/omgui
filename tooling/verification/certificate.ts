@@ -11,6 +11,8 @@ import type {Analysis, Plan} from './plan.ts';
 import {platforms, python, runners} from './platforms.ts';
 import {reachability} from './reachability.ts';
 
+const proof = '.github/ci/Coverage.lean';
+
 type Desktop = Plan['desktop'][number];
 interface Schedule {
   outputs: {
@@ -153,6 +155,9 @@ export function certify(root: string, base: string, ci = false) {
   if (ci && (event.name === 'pull_request' || event.name === 'merge_group') && !event.mutationBase) throw new Error('Missing MUTATION_BASE');
   const raw = inventory(root);
   const analysis = analyze(root, base, 'HEAD', event);
+  if (analysis.paths.includes(proof)) {
+    throw new Error(`${proof} is repository-agnostic and fixed. Express the change as inventory, obligation or schedule data in tooling/verification instead.`);
+  }
   const cert = certificate(raw, analysis, schedule(analysis.plan, ci));
   if (ci) {
     const helper = analysis.paths.some(path => path.startsWith('tooling/mutation/'));
