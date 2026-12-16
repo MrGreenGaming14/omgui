@@ -40,8 +40,13 @@ test('a third CI runner gets desktop, native and Go coverage and independently c
   const full = analyze(root, '', shared, pr);
   for (const os of Object.values(runners)) assert.equal(full.plan.rust[os].packages, 'all');
   const matrix = schedule(full.plan);
-  assert.ok(matrix.outputs.go_os.includes(runners.macos));
-  const row = matrix.outputs.desktop.find(row => row.os === runners.macos);
+  assert.ok(!matrix.outputs.go_os.includes(runners.macos));
+  assert.ok(!matrix.outputs.rust_os.includes(runners.macos));
+  assert.ok(!matrix.outputs.desktop.some(row => row.os === runners.macos));
+  assert.equal(matrix.outputs.macos?.os, runners.macos);
+  assert.equal(matrix.outputs.macos?.go, true);
+  assert.equal(matrix.outputs.macos?.rust, true);
+  const row = matrix.outputs.macos?.desktop;
   assert.ok(row?.units && row.addon && row.native === 'full' && !row.smoke);
   const cert = certificate(raw, full, matrix);
   assert.ok(cert.obligations.some(o => o.id === `macos ${native}` && o.selected));

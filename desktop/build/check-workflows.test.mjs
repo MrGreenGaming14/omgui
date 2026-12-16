@@ -146,6 +146,8 @@ function checkDocuments(documents, goMod) {
   const metadata = "github.event.action == 'edited' && !github.event.changes.base";
   assert.equal(ci.jobs.setup.if, verify);
   assert.equal(ci.jobs.coverage.if, `always() && (${verify})`);
+  assert.ok(ci.jobs.coverage.needs.includes('macos'));
+  assert.ok(ci.jobs.history.needs.includes('macos'));
   assert.equal(ci.jobs.required.needs, 'coverage');
   assert.equal(ci.jobs.required.if, `always() && (${verify})`);
   assert.equal(ci.jobs.required.name, "${{ " + metadata + " && 'Metadata only' || 'setup' }}");

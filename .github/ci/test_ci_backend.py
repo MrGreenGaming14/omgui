@@ -1,8 +1,11 @@
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
+import ci_backend
 from ci_backend import add_host_libraries, check_archive_metadata, dependency_build_outputs, omp_asset, prior_archive
 
 
@@ -61,3 +64,41 @@ class ArchiveMetadataTests(unittest.TestCase):
                     binaries = {'rust-build-meta': {'target-directory': str(archive_target), 'build-directory': str(build)}}
                     with self.assertRaisesRegex(ValueError, message):
                         check_archive_metadata(root, cargo, binaries)
+
+    def test_run_workspace_executes_nextest_in_place_with_host_libraries(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            sysroot = root / 'sysroot'
+            (sysroot / 'lib').mkdir(parents=True)
+            deps = root / 'target' / 'ci' / 'deps'
+            deps.mkdir(parents=True)
+            cargo = {'packages': [{'id': 'pkg', 'name': 'demo'}]}
+            builds = {
+                'rust-build-meta': {'target-directory': str(root / 'target'), 'base-output-directories': ['ci/deps']},
+                'rust-binaries': {},
+            }
+            captured = {}
+
+            def fake_output(cmd, **kwargs):
+                if cmd[:2] == ('cargo', 'metadata'):
+                    return json.dumps(cargo).encode()
+                if cmd[:2] == ('rustc', '--print'):
+                    return str(sysroot) + '\n'
+                return json.dumps(builds).encode()
+
+            def fake_stage(run, stage, plan, bundle, env, workspace, binaries):
+                captured.update(run=run, stage=stage, env=env, workspace=workspace, binaries=binaries)
+
+            with (patch.object(ci_backend.shutil, 'which', return_value='/usr/bin/cargo-nextest'),
+                  patch.object(ci_backend.subprocess, 'check_output', side_effect=fake_output),
+                  patch.object(ci_backend.platform, 'system', return_value='Darwin'),
+                  patch.object(ci_backend, 'run_stage', side_effect=fake_stage)):
+                ci_backend.run_workspace(['--locked', '--cargo-profile', 'ci', '-p', 'demo'], 'unit',
+                                         {'packages': ['demo'], 'stub': False, 'netd': False, 'omp': False})
+
+            self.assertEqual(captured['run'], ('/usr/bin/cargo-nextest', 'nextest', 'run',
+                                               '--locked', '--cargo-profile', 'ci', '-p', 'demo', '--no-fail-fast'))
+            self.assertEqual(captured['stage'], 'unit')
+            dyld = captured['env']['DYLD_FALLBACK_LIBRARY_PATH'].split(os.pathsep)
+            self.assertIn(str(deps), dyld)
+            self.assertIn(str(sysroot / 'lib'), dyld)
