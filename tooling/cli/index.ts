@@ -5,6 +5,7 @@ import {parseArgs} from 'node:util';
 import {diagnose, usage as doctorUsage} from '../doctor/cli.ts';
 import {commands, control} from '../driver/control.mjs';
 import {doctor} from '../doctor/index.ts';
+import {queueSettings} from '../queue/index.ts';
 import {task, taskHelp} from '../tasks/index.ts';
 import {discover, select} from '../verification/catalog.ts';
 import {certify} from '../verification/certificate.ts';
@@ -20,6 +21,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const launcher = 'node tooling/omgui-dev.mjs';
 const help = {
   doctor: doctorUsage,
+  queue: 'queue settings --print — print the stack queue setup commands without applying them',
   history: `history [--check <id>] [--limit <N>] [--suggest-budgets] [--json]
     Compare the last N completed main and PR runs each (default 10, max 100). Requires gh.
     Margin is budget minus maximum. Suggested budgets are p99 × 1.2; nothing is changed.
@@ -86,7 +88,7 @@ async function main() {
     plan: {type: 'boolean'}, check: {type: 'boolean'}, files: {type: 'boolean'}, dark: {type: 'boolean'},
     verbose: {type: 'boolean'}, artifacts: {type: 'string'}, observe: {type: 'boolean'},
     diff: {type: 'string'}, ci: {type: 'boolean'},
-    fix: {type: 'boolean'},
+    fix: {type: 'boolean'}, print: {type: 'boolean'},
   }});
   const [cmd, target, ...extra] = positionals;
   if (cmd && !Object.hasOwn(help, cmd)) throw new Error(`Unknown command ${cmd}. Run ${launcher} --help.`);
@@ -97,6 +99,15 @@ async function main() {
       'Use --instance <name> for a separate workspace. Commands return JSON.\n\n' + Object.values(help).join('\n'));
   }
   if (cmd === 'task') return task(root, positionals.slice(1), values, doctor);
+  if (cmd === 'queue') {
+    if (target !== 'settings' || extra.length || !values.print || Object.keys(values).some(key => key !== 'print' && key !== 'json')) {
+      throw new Error(`Usage: ${help.queue}`);
+    }
+    const script = queueSettings();
+    if (values.json) return {script};
+    process.stdout.write(script);
+    return;
+  }
   const inspectFeature = cmd === 'inspect' && !['focus', 'windows', 'text', 'input'].includes(target);
   const live = Object.hasOwn(commands, cmd) && !inspectFeature;
   for (const option of Object.keys(values)) {
@@ -111,7 +122,7 @@ async function main() {
     if (cmd === 'coverage' && (option === 'tier' || option === 'max-tier')) continue;
     if (cmd === 'optimize' && ['base', 'affected', 'plan', 'tier', 'max-tier'].includes(option)) continue;
     if (['issue', 'draft', 'rebase'].includes(option)) throw new Error(`--${option} is only valid for task.`);
-    if (cmd === 'verify' && !['check', 'instance', 'diff'].includes(option)) continue;
+    if (cmd === 'verify' && !['check', 'instance', 'diff', 'print'].includes(option)) continue;
     throw new Error(`--${option} is not valid for ${cmd}. Run ${launcher} ${cmd} --help.`);
   }
   if (cmd === 'doctor') {
