@@ -37,7 +37,7 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream) -> R
         Control::GrantDelivery(delivery) => grants.receive(peer, &delivery.token, &delivery.root),
         Control::GrantRevocation(revocation) => grants.revoked_by(peer, &id(revocation.grant_id)),
         Control::GrantRenewal(renewal) => {
-            let (token, refusal) = match grants.store.renew(&grants.identity, &id(renewal.grant_id), &peer, now_ms()) {
+            let (token, refusal) = match grants.store.renew(&grants.identity, &id(renewal.grant_id), &peer, grants.access.now_ms()) {
                 Ok(issued) => (Some(issued.token), String::new()),
                 Err(error) if matches!(error.code, Errc::NotFound | Errc::PermissionDenied) => (None, error.msg),
                 Err(error) => return Err(error),

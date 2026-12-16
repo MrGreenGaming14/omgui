@@ -3,7 +3,9 @@ use crate::{protocol, refused};
 use omgui_util::error::Result;
 use omgui_trust::Action;
 use prost::{Message, Oneof};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use std::future::poll_fn;
+use std::pin::Pin;
+use tokio::io::{AsyncReadExt, AsyncWrite};
 
 pub const CONTROL: &[u8] = b"omp/control/1";
 pub const SESSION: &[u8] = b"omp/session/1";
@@ -11,14 +13,36 @@ pub const FOLDER: &[u8] = b"omp/folder/1";
 pub const MAX_FRAME_SIZE: usize = 1024 * 1024;
 
 pub async fn send<M: Message>(tx: &mut SendHalf, message: &M) -> Result<()> {
+    send_checked(tx, message, || Ok(())).await
+}
+
+pub(crate) async fn send_checked<M: Message>(
+    tx: &mut (impl AsyncWrite + Unpin),
+    message: &M,
+    check: impl Fn() -> Result<()>,
+) -> Result<()> {
     let len = message.encoded_len();
     if len == 0 || len > MAX_FRAME_SIZE {
         return Err(protocol(format!("frame of {len} bytes is empty or exceeds {MAX_FRAME_SIZE}")));
     }
-    let mut bytes = (len as u32).to_be_bytes().to_vec();
+    let mut bytes = Vec::with_capacity(4 + len);
+    bytes.extend_from_slice(&(len as u32).to_be_bytes());
     message.encode(&mut bytes).map_err(|e| protocol(e.to_string()))?;
-    tx.write_all(&bytes).await?;
-    Ok(tx.flush().await?)
+    let mut remaining = bytes.as_slice();
+    while !remaining.is_empty() {
+        let written = poll_fn(|cx| {
+            check()?;
+            Pin::new(&mut *tx).poll_write(cx, remaining).map_err(omgui_util::error::Error::from)
+        }).await?;
+        if written == 0 {
+            return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into());
+        }
+        remaining = &remaining[written..];
+    }
+    poll_fn(|cx| {
+        check()?;
+        Pin::new(&mut *tx).poll_flush(cx).map_err(omgui_util::error::Error::from)
+    }).await
 }
 
 pub async fn recv<M: Message + Default>(rx: &mut RecvHalf) -> Result<Option<M>> {
@@ -193,3 +217,24 @@ pub fn replica_patch(dom: &omgui_core::Dom, encoded: omgui_bus::proto::Patch) ->
 }
 
 pub fn actions(names: &[String]) -> Vec<Action> { names.iter().filter_map(|a| Action::parse(a)).collect() }
+
+#[cfg(test)]
+#[tokio::test]
+async fn checked_send_does_not_resume_writing_after_authorization_ends() {
+    use crate::refused;
+    use std::cell::Cell;
+
+    let (mut tx, mut rx) = tokio::io::duplex(1);
+    let allowed = Cell::new(true);
+    let reply = FolderReply { data: vec![1, 2, 3], done: true, ..FolderReply::default() };
+    {
+        let send = send_checked(&mut tx, &reply, || if allowed.get() { Ok(()) } else { Err(refused("grant ended")) });
+        tokio::pin!(send);
+        assert!(futures::poll!(&mut send).is_pending());
+        allowed.set(false);
+        assert_eq!(rx.read_u8().await.unwrap(), 0);
+        assert_eq!(send.await.unwrap_err().code, omgui_util::error::Errc::Rejected);
+    }
+    drop(tx);
+    assert_eq!(rx.read(&mut [0u8]).await.unwrap(), 0);
+}

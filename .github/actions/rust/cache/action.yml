@@ -16,7 +16,8 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: Swatinem/rust-cache@v2
+    - name: Restore Rust cache (v2)
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       with:
         shared-key: ${{ inputs.cache-key }}
         cache-on-failure: true

@@ -114,6 +114,7 @@ impl Connection {
 
     pub fn kind(&self) -> TransportKind { self.inner.kind }
     pub fn remote_addr(&self) -> Option<SocketAddr> { self.inner.remote_addr }
+    pub(crate) fn closed_watch(&self) -> watch::Receiver<Option<String>> { self.inner.done.subscribe() }
 
     pub async fn open_stream(&self) -> Result<Stream> {
         let resp: Value = self.inner.netd.call("p2p.open_stream", &json!({ "conn_id": self.inner.conn_id }))

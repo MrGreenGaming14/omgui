@@ -46,6 +46,7 @@ go build -C netd -tags= -o "$payload/omgui-netd$suffix" ./cmd/omgui-netd
 
 rustc --version
 go version "$payload/omgui-netd$suffix"
+node --version
 
 cp -R "$runtime/." "$payload/"
 mv "$payload/electron$suffix" "$payload/omgui$suffix"
