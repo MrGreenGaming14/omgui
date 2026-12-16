@@ -20,7 +20,7 @@ export async function assertStopped(root, allowUnexpected = false) {
 
 export async function seed(check) {
   const root = process.env.OMGUI_SMOKE_ROOT;
-  assert.ok(root, 'Use omgui-dev verify to seed an isolated journal');
+  assert.ok(root, 'Use node tooling/omgui-dev.mjs verify to seed an isolated journal');
   const native = addon();
   const data = appData();
   if (check.seed) {
