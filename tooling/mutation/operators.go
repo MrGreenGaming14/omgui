@@ -5,12 +5,9 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"math/big"
 	"os"
-
-	"github.com/avito-tech/go-mutesting/mutator"
-	"github.com/avito-tech/go-mutesting/mutator/arithmetic"
-	"github.com/avito-tech/go-mutesting/mutator/expression"
-	"github.com/avito-tech/go-mutesting/mutator/numbers"
+	"strconv"
 )
 
 type edit struct {
@@ -24,8 +21,11 @@ func main() {
 	if err := os.Chdir(os.Args[1]); err != nil {
 		panic(err)
 	}
-	ops := map[token.Token]string{token.EQL: "!=", token.NEQ: "==", token.LAND: "||", token.LOR: "&&"}
-	binary := []mutator.Mutator{arithmetic.MutatorArithmeticBase, expression.MutatorComparison}
+	ops := map[token.Token]string{
+		token.EQL: "!=", token.NEQ: "==", token.LAND: "||", token.LOR: "&&",
+		token.LSS: "<=", token.LEQ: "<", token.GTR: ">=", token.GEQ: ">",
+		token.ADD: "-", token.SUB: "+", token.MUL: "/", token.QUO: "*", token.REM: "*",
+	}
 	set := token.NewFileSet()
 	edits := []edit{}
 	for _, file := range os.Args[2:] {
@@ -46,19 +46,15 @@ func main() {
 					if replacement, ok := ops[x.Op]; ok {
 						add(x.OpPos, before, replacement)
 					}
-					for _, op := range binary {
-						for _, m := range op(nil, nil, x) {
-							m.Change()
-							add(x.OpPos, before, x.Op.String())
-							m.Reset()
-						}
-					}
 				case *ast.BasicLit:
-					for _, m := range numbers.MutatorNumbersIncrementer(nil, nil, x) {
-						before := x.Value
-						m.Change()
-						add(x.Pos(), before, x.Value)
-						m.Reset()
+					switch x.Kind {
+					case token.INT:
+						value, _ := new(big.Int).SetString(x.Value, 0)
+						add(x.Pos(), x.Value, value.Add(value, big.NewInt(1)).String())
+					case token.FLOAT:
+						if value, err := strconv.ParseFloat(x.Value, 64); err == nil {
+							add(x.Pos(), x.Value, strconv.FormatFloat(value+1, 'f', -1, 64))
+						}
 					}
 				case *ast.UnaryExpr:
 					if x.Op == token.NOT {

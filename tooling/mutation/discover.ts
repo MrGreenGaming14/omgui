@@ -1,6 +1,6 @@
-import {execFileSync, spawnSync} from 'node:child_process';
+import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {readFileSync, writeFileSync} from 'node:fs';
+import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import ts from 'typescript';
@@ -39,7 +39,7 @@ const operators = new Map(Object.entries({
   '&&': '||', '||': '&&', '+': '-', '-': '+', '*': '/', '/': '*',
 }));
 
-function desktop(file: string, text: string, changed: Set<number>, emit: (edit: Edit) => void) {
+function desktop(file: string, text: string, changed: Set<number> | undefined, emit: (edit: Edit) => void) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
   const starts = source.getLineStarts();
   const bytes = [0];
@@ -52,12 +52,13 @@ function desktop(file: string, text: string, changed: Set<number>, emit: (edit: 
     return bytes[line] + Buffer.byteLength(text.slice(starts[line], pos));
   }
   function visit(node: ts.Node, scope: ts.Node) {
-    if (ts.isTypeNode(node)) return;
+    if (ts.isTypeNode(node) || ts.isInterfaceDeclaration(node) ||
+      (ts.canHaveModifiers(node) && ts.getModifiers(node)?.some(m => m.kind === ts.SyntaxKind.DeclareKeyword))) return;
     if (scope === source) scope = node;
     function replace(token: ts.Node, replacement: string) {
       const pos = token.getStart(source);
       const line = source.getLineAndCharacterOfPosition(pos).line + 1;
-      if (!changed.has(line)) return;
+      if (changed && !changed.has(line)) return;
       emit({File: file, Line: line, Start: offset(pos), End: offset(token.end), Scope: offset(scope.getStart(source)),
         Limit: offset(scope.end), Before: token.getText(source), Replacement: replacement});
     }
@@ -76,7 +77,12 @@ function desktop(file: string, text: string, changed: Set<number>, emit: (edit: 
   ts.forEachChild(source, child => visit(child, source));
 }
 
-export function candidates(root: string, base: string, paths: Map<string, string>, untracked: Set<string>, scratch: string) {
+function generatedHeader(source: Buffer) {
+  const header = source.toString('utf8', 0, 2048).match(/^(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/)![0];
+  return /^\s*(?:\/\/|\/\*+|\*)\s*(?:@generated\b|(?:code\s+)?(?:auto[- ]?)?generated\b[^\n]*\bdo not edit\b)/im.test(header);
+}
+
+export function candidates(root: string, base: string, paths: Map<string, string>, untracked: Set<string>, full = new Set<string>()) {
   const files = new Map<string, Buffer>();
   const lines = new Map<string, Set<number>>();
   const mutants: Mutant[] = [];
@@ -85,14 +91,14 @@ export function candidates(root: string, base: string, paths: Map<string, string
   const options = {cwd: root, encoding: 'utf8', maxBuffer: 128 * 1024 * 1024} as const;
   const hashes = new Map<string, string>();
   function add({File: file, Line: line, Start: start, End: end, Scope, Limit, Before, Replacement: replacement}: Edit, genre = Before) {
-    if (!lines.get(file)?.has(line)) return;
     const source = files.get(file)!;
     if (source.toString('utf8', start, end) !== Before) throw new Error(`Invalid mutation span in ${file}:${line}`);
     if (Before === replacement) return;
     const id = `${file}:${Scope}:${Limit}`;
     let span = hashes.get(id);
     if (!span) {
-      span = hash(source.subarray(Scope, Limit));
+      const column = Scope ? Scope - source.lastIndexOf(10, Scope - 1) - 1 : 0;
+      span = `${hash(source.subarray(Scope, Limit))}:${Limit - Scope}:${column}`;
       hashes.set(id, span);
     }
     const key = `${file}:${span}:${start - Scope}:${genre}→${replacement}`;
@@ -108,44 +114,52 @@ export function candidates(root: string, base: string, paths: Map<string, string
   for (const [file, old] of paths) {
     if (generated.has(file)) continue;
     const source = readFileSync(join(root, file));
-    if (/^\s*(?:\/\/|\/\*+|\*)\s*(?:@generated\b|(?:code\s+)?generated\b.*(?:by\b|do not edit)|auto[- ]?generated\b)/im.test(source.toString('utf8', 0, 2048))) continue;
-    files.set(file, source);
-    const diff = ['diff', '-M', '--no-ext-diff', '--no-textconv', '-U0'];
-    let patch;
-    if (untracked.has(file)) {
-      const result = spawnSync('git', [...diff, '--no-index', '--', '/dev/null', file], options);
-      if (result.error) throw result.error;
-      if (result.status !== 1) throw new Error(`Cannot diff ${file}: ${result.stderr}`);
-      patch = result.stdout;
-    } else patch = git(root, ...diff, base, '--', ...(old ? [`:(literal)${old}`] : []), `:(literal)${file}`);
-    const changed = new Set<number>();
-    for (const [, first, count] of patch.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
-      for (let i = 0; i < Number(count ?? 1); i++) changed.add(Number(first) + i);
+    if (!source.length || generatedHeader(source)) continue;
+    const kind = language(file);
+    if (!untracked.has(file) && !full.has(file) && (!old || language(old) === kind)) {
+      const patch = git(root, 'diff', '--no-renames', '--no-ext-diff', '--no-textconv', '-U0',
+        old ? `${base}:${old}` : base, '--', `:(literal)${file}`);
+      const changed = new Set<number>();
+      for (const [, first, count] of patch.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+        for (let i = 0; i < Number(count ?? 1); i++) changed.add(Number(first) + i);
+      }
+      if (!changed.size) continue;
+      lines.set(file, changed);
     }
-    lines.set(file, changed);
-    if (!changed.size) continue;
-    switch (language(file)) {
-      case 'desktop': desktop(file, source.toString(), changed, add); break;
+    files.set(file, source);
+    switch (kind) {
+      case 'desktop': desktop(file, source.toString(), lines.get(file), add); break;
       case 'go': go.push(file); break;
-      case 'rust': rust.push(patch); break;
+      case 'rust': rust.push('--file', file.replace(/[*?[\]{}\\]/g, '\\$&')); break;
     }
   }
   if (go.length) {
     const helper = fileURLToPath(new URL('.', import.meta.url));
-    const edits: Edit[] = JSON.parse(execFileSync('go', ['run', '-C', helper, '-mod=readonly', '.', root, ...go], options));
-    for (const edit of edits) add(edit);
+    const edits: Edit[] = JSON.parse(execFileSync('go', ['run', '-C', helper, '-mod=readonly', '.', root, ...go], {
+      ...options, env: {...process.env, GOWORK: 'off'},
+    }));
+    for (const edit of edits) {
+      const changed = lines.get(edit.File);
+      if (!changed || changed.has(edit.Line)) add(edit);
+    }
   }
   if (rust.length) {
     const pins = JSON.parse(readFileSync(new URL('../toolchains.json', import.meta.url), 'utf8'));
     const version = execFileSync('cargo', ['mutants', '--version'], options).trim();
     if (version !== `cargo-mutants ${pins.mutants}`) throw new Error(`Expected cargo-mutants ${pins.mutants}, found ${version}`);
-    const patch = join(scratch, 'changes.diff');
-    writeFileSync(patch, rust.join(''));
-    const edits: RustEdit[] = JSON.parse(execFileSync('cargo', ['mutants', '--no-config', '--workspace', '--list', '--json', '--in-diff', patch], options));
+    const edits: RustEdit[] = JSON.parse(execFileSync('cargo', ['mutants', '--no-config', '--workspace', '--list', '--json', ...rust], options));
     const offsets = new Map<string, number[]>();
     for (const edit of edits) {
       const {file, span, genre, replacement} = edit;
-      const source = files.get(file)!;
+      const source = files.get(file);
+      if (!source) continue;
+      const changed = lines.get(file);
+      let line = span.start.line;
+      if (changed) {
+        const last = span.end.line - Number(span.end.column === 1);
+        while (line <= last && !changed.has(line)) line++;
+        if (line > last) continue;
+      }
       let starts = offsets.get(file);
       if (!starts) {
         starts = [0];
@@ -163,11 +177,7 @@ export function candidates(root: string, base: string, paths: Map<string, string
       const start = offset(span.start);
       const end = offset(span.end);
       const scope = edit.function?.span ?? span;
-      const changed = lines.get(file)!;
-      let last = span.end.line - Number(span.end.column === 1);
-      while (last >= span.start.line && changed.has(last)) last--;
-      if (last >= span.start.line) continue;
-      add({File: file, Line: span.start.line, Start: start, End: end, Scope: offset(scope.start), Limit: offset(scope.end),
+      add({File: file, Line: line, Start: start, End: end, Scope: offset(scope.start), Limit: offset(scope.end),
         Before: source.toString('utf8', start, end), Replacement: replacement}, `${edit.function?.function_name ?? ''}:${genre}`);
     }
   }
