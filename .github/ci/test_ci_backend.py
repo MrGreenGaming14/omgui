@@ -2,10 +2,18 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from ci_backend import check_archive_metadata, dependency_build_outputs, prior_archive
+from ci_backend import check_archive_metadata, dependency_build_outputs, omp_asset, prior_archive
 
 
 class ArchiveMetadataTests(unittest.TestCase):
+    def test_each_runner_gets_its_own_pinned_omp_binary(self):
+        self.assertEqual(omp_asset('Linux', 'x86_64')[0], 'omp-linux-x64')
+        self.assertEqual(omp_asset('Windows', 'AMD64')[0], 'omp-windows-x64.exe')
+        self.assertEqual(omp_asset('Darwin', 'arm64')[0], 'omp-darwin-arm64')
+        for system, machine in (('Darwin', 'x86_64'), ('Linux', 'aarch64')):
+            with self.assertRaisesRegex(ValueError, f'No pinned OMP binary for {system} {machine}'):
+                omp_asset(system, machine)
+
     def test_only_a_live_exact_archive_from_a_verified_run_can_be_reused(self):
         def fetch(path):
             return {'artifacts': [

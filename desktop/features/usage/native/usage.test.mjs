@@ -8,7 +8,7 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 
-export const platforms = ['linux'];
+export const platforms = ['linux', 'darwin'];
 
 const run = promisify(execFile);
 const addon = fileURLToPath(new URL('../../../native/omgui_app.node', import.meta.url));

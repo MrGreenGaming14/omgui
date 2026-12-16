@@ -16,6 +16,7 @@ interface FileResult {
 
 const [tier, verbosity, ...paths] = process.argv.slice(2);
 if (tier === 'unit') delete process.env.TSX_TSCONFIG_PATH;
+if (tier === 'native') process.env.OMGUI_NODE_KEY_STORE = 'file';
 if (tier === 'tooling') {
   process.env.TSX_TSCONFIG_PATH = resolve('../tooling/tsconfig.json');
   for (const path of globSync('tooling/**/*.test.ts', {cwd: '..'})) paths.push(path.replaceAll('\\', '/'));

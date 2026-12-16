@@ -1,5 +1,5 @@
 use super::*;
-use crate::key::{Slot, load_identity};
+use crate::key::{Slot, load_file_identity, load_identity};
 use crate::scope::KINDS;
 use crate::token::token_scopes;
 use Action::*;
@@ -151,6 +151,18 @@ fn key_file_migrates_into_the_primary_store_and_bad_values_never_switch() {
     std::fs::write(&primary, [1, 2, 3]).unwrap();
     assert!(fails(load_identity(&Slot::File(primary), &file), Errc::Corrupt, "3 bytes"));
     assert!(!file.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_only_identity_is_created_once_and_reloaded() {
+    let dir = std::env::temp_dir().join(format!("omgui-trust-file-key-{}", std::process::id()));
+    let file = dir.join("node.key");
+    let (created, source) = load_file_identity(&file, "off".into()).unwrap();
+    assert_eq!(source, KeySource::File { path: file.clone(), keychain_error: "off".into() });
+    assert_eq!(load_file_identity(&file, "off".into()).unwrap().0.public_key(), created.public_key());
+    std::fs::write(&file, [1, 2, 3]).unwrap();
+    assert!(fails(load_file_identity(&file, "off".into()), Errc::Corrupt, "3 bytes"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
