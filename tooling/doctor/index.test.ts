@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
-import {cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {execFileSync, spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {delimiter, join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {desktopReady, environment} from './index.ts';
+import {buildInputs, buildOutputs, ensureBuild} from './build.ts';
+import {desktopReady, environment, probeLinux, toolchains} from './index.ts';
 import {install, readPins} from './install.ts';
 
 const pins = readPins(fileURLToPath(new URL('../../', import.meta.url)));
@@ -47,7 +49,7 @@ test('pins follow the module toolchain and reject floating versions', t => {
 
 test('a corrupt download is rejected before extraction or publication', {skip: process.platform !== 'linux' || process.arch !== 'x64'}, t => {
   const target = join(fixture(t), 'node');
-  assert.throws(() => install('nodeCI', pins, target, (_, path) => writeFileSync(path, 'corrupt')), /SHA256 mismatch/);
+  assert.throws(() => install('nodeCI', pins, target, () => false, (_, path) => writeFileSync(path, 'corrupt')), /SHA256 mismatch/);
   assert.equal(existsSync(target), false);
 });
 
@@ -63,10 +65,110 @@ test('missing packages, changed integrity and stale versions invalidate the inst
   assert.equal(desktopReady(root, expected), false);
   writeFileSync(join(modules, 'tsx/package.json'), '{}');
   assert.equal(desktopReady(root, expected), true);
+  const binding = {version: '1.0.0', optional: true, os: [process.platform], cpu: [process.arch]};
+  assert.equal(desktopReady(root, {...expected, 'node_modules/native': binding}), false);
+  assert.equal(desktopReady(root, {...expected, 'node_modules/native': {...binding, cpu: ['other']}}), true);
   expected['node_modules/tsx'].integrity = 'sha512-new';
   assert.equal(desktopReady(root, expected), false);
   expected['node_modules/tsx'] = {version: '1.1.0', integrity: 'sha512-old'};
   assert.equal(desktopReady(root, expected), false);
+});
+
+test('source edits, untracked files and incomplete builds invalidate desktop artifacts', t => {
+  const root = fixture(t);
+  const desktop = join(root, 'desktop');
+  const write = (file: string, text: string) => {
+    const path = join(root, file);
+    mkdirSync(join(path, '..'), {recursive: true});
+    writeFileSync(path, text);
+  };
+  write('desktop/app/main.ts', 'first');
+  write('crates/example/src/lib.rs', 'first');
+  for (const name of ['bundle', 'addon'] as const) {
+    const inputs = () => buildInputs(root, name, 'version');
+    const initial = inputs();
+    const prepare = () => {
+      for (const file of buildOutputs(desktop, name)) write(`desktop/${file}`, initial);
+    };
+    ensureBuild(root, name, 'version', initial, prepare);
+    const file = name === 'bundle' ? 'desktop/dist/preload.cjs' : 'desktop/native/omgui_app.node';
+    ensureBuild(root, name, 'version', initial, () => assert.fail('unmodified build should be reused'));
+    rmSync(join(root, file));
+    assert.throws(() => ensureBuild(root, name, 'version', initial), /Missing or stale/);
+    ensureBuild(root, name, 'version', initial, prepare);
+    write(name === 'bundle' ? 'desktop/app/main.ts' : 'crates/example/src/lib.rs', 'other');
+    assert.throws(() => ensureBuild(root, name, 'version', inputs()), /Missing or stale/);
+    const edited = inputs();
+    write(name === 'bundle' ? 'desktop/features/new/view.ts' : 'desktop/addon/src/new.rs', 'added');
+    assert.notEqual(inputs(), edited);
+  }
+  assert.ok(buildOutputs(desktop, 'addon', 'darwin').includes('native/omgui-files'));
+});
+
+test('a broken X server is diagnosed even when the launcher is executable', {skip: process.platform !== 'linux'}, () => {
+  assert.throws(() => probeLinux('xvfb', '/bin/false', process.env), /libxfont2.*x11-xkb-utils/);
+});
+
+test('empty APT indexes use a checksum-verified snapshot without the Debian epoch', {skip: process.platform !== 'linux' || process.arch !== 'x64'}, t => {
+  const root = fixture(t);
+  const config = join(root, 'apt.conf');
+  const previous = process.env.APT_CONFIG;
+  writeFileSync(config, `Dir::State::lists "${root}/empty/";`);
+  try {
+    process.env.APT_CONFIG = config;
+    assert.throws(() => install('xvfb', pins, join(root, 'display'), () => false, (url, path) => {
+      assert.ok(url.startsWith(pins.ubuntuSnapshot));
+      assert.ok(url.endsWith(`/xvfb_${pins.xvfb.split(':').at(-1)}_amd64.deb`));
+      writeFileSync(path, 'untrusted snapshot');
+    }), /SHA256 mismatch/);
+  } finally {
+    if (previous === undefined) delete process.env.APT_CONFIG;
+    else process.env.APT_CONFIG = previous;
+  }
+});
+
+test('a valid concurrent publication wins without replacement', {skip: process.platform !== 'linux' || process.arch !== 'x64'}, t => {
+  const root = fixture(t);
+  const target = join(root, 'installed');
+  const file = join(target, 'bin/actionlint');
+  writeFileSync(join(root, 'actionlint'), 'archive member');
+  const archive = execFileSync('tar', ['-czf', '-', 'actionlint'], {cwd: root});
+  const digest = createHash('sha256').update(archive).digest('hex');
+  const data = {...pins, linuxX64Sha256: {...pins.linuxX64Sha256, actionlint: digest}};
+  const ready = () => existsSync(file) && readFileSync(file, 'utf8') === 'archive member';
+  let winner;
+  install('actionlint', data, target, ready, (_, path) => {
+    install('actionlint', data, target, ready, (_, second) => writeFileSync(second, archive));
+    winner = statSync(file).ino;
+    writeFileSync(path, archive);
+  });
+  assert.equal(statSync(file).ino, winner);
+});
+
+test('both Node roles search past a nonmatching binary', {skip: process.platform === 'win32'}, t => {
+  const root = fixture(t);
+  const first = join(root, 'first');
+  const second = join(root, 'second');
+  for (const dir of [first, second]) {
+    mkdirSync(dir);
+    symlinkSync('/bin/true', join(dir, 'npm'));
+  }
+  symlinkSync('/bin/false', join(first, 'node'));
+  symlinkSync(process.execPath, join(second, 'node'));
+  const path = process.env.PATH;
+  const cache = process.env.XDG_CACHE_HOME;
+  try {
+    process.env.XDG_CACHE_HOME = root;
+    process.env.PATH = [first, second].join(delimiter);
+    const version = process.versions.node;
+    const tools = toolchains({...pins, nodeCI: version, nodeRelease: version}, ['nodeCI', 'nodeRelease'], false);
+    assert.deepEqual(tools.map(tool => tool.path), [join(second, 'node'), join(second, 'node')]);
+    assert.equal(environment(tools, process.env.PATH).PATH.split(delimiter)[0], second);
+  } finally {
+    process.env.PATH = path;
+    if (cache === undefined) delete process.env.XDG_CACHE_HOME;
+    else process.env.XDG_CACHE_HOME = cache;
+  }
 });
 
 test('CI Node wins over release and host binaries without losing the inherited search path', () => {

@@ -4,6 +4,7 @@ import {accessSync, constants, existsSync, lstatSync, readFileSync} from 'node:f
 import {homedir} from 'node:os';
 import {delimiter, dirname, join, sep} from 'node:path';
 import {archives, install, readPins, type Key, type Versions} from './install.ts';
+import {buildInputs, ensureBuild} from './build.ts';
 
 type Tool = {name: string; version: string; path: string; ok: boolean; problem: string | null};
 export type Report = {ok: boolean; tools: Tool[]; env: Record<string, string>};
@@ -22,7 +23,7 @@ function cacheRoot() {
 }
 
 export function environment(tools: Tool[], inherited: string, cache = cacheRoot()) {
-  const bins = tools.filter(tool => tool.ok && tool.name !== 'nodeRelease' && tool.path.startsWith(cache + sep))
+  const bins = tools.filter(tool => tool.ok && tool.name !== 'nodeRelease' && (tool.name === 'nodeCI' || tool.path.startsWith(cache + sep)))
     .map(tool => dirname(tool.path));
   return {PATH: [...new Set([...bins, ...inherited.split(delimiter)])].join(delimiter), GOTOOLCHAIN: 'local'};
 }
@@ -63,18 +64,23 @@ function provision(key: Key, versions: Versions, cache: string, fix: boolean) {
   const ready = () => existsSync(stamp) && readFileSync(stamp, 'utf8') === versions.linuxX64Sha256[key] &&
     matches(key, versions, path, true);
   if (!ready()) {
-    const system = (process.env.PATH ?? '').split(delimiter).map(dir => join(dir, file)).find(candidate => existsSync(candidate));
-    if (system && matches(key, versions, system)) return {name: key, version, path: system, ok: true, problem: null};
+    for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+      if (!dir) continue;
+      const system = join(dir, file);
+      if (!existsSync(system)) continue;
+      if (system !== path && matches(key, versions, system)) return {name: key, version, path: system, ok: true, problem: null};
+      if (key !== 'nodeCI' && key !== 'nodeRelease') break;
+    }
     return check(key, version, path, () => {
       if (!fix) throw new Error(`Missing ${key} ${version}; run node tooling/omgui-dev.mjs doctor --fix`);
-      install(key, versions, target);
+      install(key, versions, target, ready);
       if (!ready()) throw new Error(`Expected ${binary} ${version} at ${path}`);
     });
   }
   return {name: key, version, path, ok: true, problem: null};
 }
 
-type Packages = Record<string, {version: string; integrity?: string; optional?: boolean}>;
+type Packages = Record<string, {version: string; integrity?: string; optional?: boolean; os?: string[]; cpu?: string[]}>;
 
 export function desktopReady(desktop: string, expected: Packages) {
   const modules = join(desktop, 'node_modules');
@@ -89,16 +95,36 @@ export function desktopReady(desktop: string, expected: Packages) {
   }
   if (!installed) return false;
   for (const [path, pkg] of Object.entries(expected)) {
-    if (!path || (pkg.optional && !installed[path])) continue;
+    if (!path) continue;
+    if (pkg.optional && !installed[path]) {
+      if (!pkg.os && !pkg.cpu) continue;
+      if (pkg.os && !pkg.os.includes(process.platform)) continue;
+      if (pkg.cpu && !pkg.cpu.includes(process.arch)) continue;
+      return false;
+    }
     if (installed[path]?.version !== pkg.version || installed[path].integrity !== pkg.integrity ||
         !existsSync(join(desktop, path, 'package.json'))) return false;
   }
   return Object.keys(installed).every(path => Object.hasOwn(expected, path));
 }
 
+export function probeLinux(name: string, path: string, env: NodeJS.ProcessEnv) {
+  const args = name === 'xvfb' ? ['-a', '/bin/sh', '-c', 'test -S "/tmp/.X11-unix/X${DISPLAY#:}"'] :
+    name === 'strace' ? ['-o', '/dev/null', '/bin/true'] : ['-V'];
+  const result = spawnSync(path, args, {env, encoding: 'utf8', timeout: 15_000});
+  if (result.status !== 0) {
+    const hint = name === 'xvfb' ? 'Check xauth, libxfont2 and x11-xkb-utils.' :
+      name === 'strace' ? 'Check ptrace permissions.' : 'Check X11 runtime libraries.';
+    throw new Error(`${name} failed its runtime probe. ${hint} ${result.error?.message ?? result.stderr.trim()}`);
+  }
+}
+
 export function toolchains(versions: Versions, keys: Key[], fix: boolean) {
   const cache = cacheRoot();
-  return keys.map(key => provision(key, versions, cache, fix));
+  const tools = keys.map(key => provision(key, versions, cache, fix));
+  const env = {...process.env, ...environment(tools, process.env.PATH ?? '', cache)};
+  return tools.map((tool, index) => tool.ok && archives[keys[index]].deb
+    ? check(tool.name, tool.version, tool.path, () => probeLinux(tool.name, tool.path, env)) : tool);
 }
 
 export function doctor(root: string, {fix = false} = {}): Report {
@@ -118,25 +144,29 @@ export function doctor(root: string, {fix = false} = {}): Report {
     if (!fix) throw new Error('Missing or stale desktop dependencies; run node tooling/omgui-dev.mjs doctor --fix');
     if (lstatSync(modules, {throwIfNoEntry: false})?.isSymbolicLink()) throw new Error(`Remove the stale symlink at ${modules} before running npm ci`);
     if (!tools.find(tool => tool.name === 'nodeCI')?.ok) throw new Error('Requires CI Node');
-    npm('ci', '--ignore-scripts');
+    npm('ci', '--ignore-scripts', '--include=optional');
     if (!desktopReady(desktop, packages)) throw new Error('Installed desktop dependencies do not match package-lock.json');
   });
   tools.push(deps);
   const electron = packages['node_modules/electron'].version;
   const executable = process.platform === 'win32' ? 'electron.exe' : process.platform === 'darwin' ? 'Electron.app/Contents/MacOS/Electron' : 'electron';
-  const outputs = [
-    {name: 'electron', version: electron, paths: [`node_modules/electron/dist/${executable}`, 'node_modules/electron/path.txt'], args: ['run', 'postinstall']},
-    {name: 'bundle', version: digest, paths: ['dist/main.cjs', 'dist/renderer/index.html'], args: ['run', 'build']},
-    {name: 'addon', version: versions.rust, paths: ['native/omgui_app.node', process.platform === 'win32' ? 'native/omgui-bridge.exe' : 'native/omgui-bridge'],
-      args: ['run', 'build:native', '--', '--profile', 'ci']},
-  ];
-  for (const {name, version, paths, args} of outputs) {
-    const ready = () => paths.every(file => existsSync(join(desktop, file)));
-    tools.push(check(name, version, join(desktop, paths[0]), () => {
-      if (ready()) return;
-      if (fix && deps.ok && (name !== 'addon' || tools.find(tool => tool.name === 'rust')?.ok)) npm(...args);
-      if (!ready()) throw new Error(`Missing ${name}; run npm ${args.join(' ')} in desktop`);
-    }));
+  const binary = join(modules, 'electron/dist', executable);
+  const canBuild = fix && deps.ok && tools.find(tool => tool.name === 'nodeCI')?.ok && !lstatSync(modules).isSymbolicLink();
+  tools.push(check('electron', electron, binary, () => {
+    const ready = () => existsSync(binary) && existsSync(join(modules, 'electron/path.txt')) &&
+      existsSync(join(modules, 'electron/dist/version')) && readFileSync(join(modules, 'electron/dist/version'), 'utf8').trim() === electron;
+    if (ready()) return;
+    if (canBuild) npm('run', 'postinstall');
+    if (!ready()) throw new Error('Missing or stale Electron; run node tooling/omgui-dev.mjs doctor --fix');
+  }));
+  for (const name of ['bundle', 'addon'] as const) {
+    const native = name === 'addon';
+    const version = native ? `${versions.nodeCI}:${versions.rust}` : versions.nodeCI;
+    const input = buildInputs(root, name, version);
+    const path = join(desktop, native ? 'native/omgui_app.node' : 'dist/main.cjs');
+    const build = native ? () => npm('run', 'build:native', '--', '--profile', 'ci') : () => npm('run', 'build');
+    const allowed = canBuild && (!native || tools.find(tool => tool.name === 'rust')?.ok);
+    tools.push(check(name, input, path, () => ensureBuild(root, name, version, input, allowed ? build : undefined)));
   }
   return {ok: tools.every(tool => tool.ok), tools, env};
 }

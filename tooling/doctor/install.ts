@@ -20,7 +20,7 @@ export function readPins(root: string): Versions {
   return versions;
 }
 
-type Archive = {binary: string; url?: string; deb?: boolean; flat?: boolean; strip?: boolean; args?: string[]};
+type Archive = {binary: string; url?: string; deb?: string; flat?: boolean; strip?: boolean; args?: string[]};
 const node = {binary: 'node', url: 'https://nodejs.org/dist/v{version}/node-v{version}-linux-x64.tar.xz'};
 const github = 'https://github.com';
 export const archives: Record<Key, Archive> = {
@@ -39,9 +39,12 @@ export const archives: Record<Key, Archive> = {
     url: `${github}/golangci/golangci-lint/releases/download/v{version}/golangci-lint-{version}-linux-amd64.tar.gz`},
   sccache: {binary: 'sccache', flat: true, strip: true,
     url: `${github}/mozilla/sccache/releases/download/v{version}/sccache-v{version}-x86_64-unknown-linux-musl.tar.gz`},
-  xvfb: {binary: 'xvfb-run', deb: true},
-  xauth: {binary: 'xauth', deb: true},
-  strace: {binary: 'strace', deb: true},
+  shellcheck: {binary: 'shellcheck', flat: true, strip: true,
+    url: `${github}/koalaman/shellcheck/releases/download/v{version}/shellcheck-v{version}.linux.x86_64.tar.gz`},
+  pyflakes: {binary: 'pyflakes', url: 'https://files.pythonhosted.org/packages/source/p/pyflakes/pyflakes-{version}.tar.gz'},
+  xvfb: {binary: 'xvfb-run', deb: 'universe/x/xorg-server'},
+  xauth: {binary: 'xauth', deb: 'main/x/xauth'},
+  strace: {binary: 'strace', deb: 'main/s/strace'},
 };
 
 function download(url: string, file: string) {
@@ -68,7 +71,7 @@ function verify(path: string, expected: string) {
   if (hash.digest('hex') !== expected) throw new Error(`SHA256 mismatch for ${path}`);
 }
 
-export function install(key: Key, versions: Versions, target: string, fetcher = download) {
+export function install(key: Key, versions: Versions, target: string, ready: () => boolean, fetcher = download) {
   if (process.platform !== 'linux' || process.arch !== 'x64') throw new Error('Automatic downloads require Linux x64');
   const {deb, flat, strip, url} = archives[key];
   mkdirSync(dirname(target), {recursive: true});
@@ -78,23 +81,40 @@ export function install(key: Key, versions: Versions, target: string, fetcher = 
   try {
     mkdirSync(prefix);
     if (deb) {
-      execFileSync('apt-get', ['download', `${key}=${versions[key]}`], {cwd: stage});
-      const file = join(stage, readdirSync(stage).find(name => name.endsWith('.deb'))!);
+      const apt = spawnSync('apt-get', ['download', `${key}=${versions[key]}`], {cwd: stage, encoding: 'utf8'});
+      if (apt.error) throw apt.error;
+      const name = readdirSync(stage).find(name => name.endsWith('.deb'));
+      const file = join(stage, name ?? 'archive.deb');
+      if (apt.status !== 0 || !name) {
+        const version = versions[key].split(':').at(-1);
+        fetcher(`${versions.ubuntuSnapshot}${deb}/${key}_${version}_amd64.deb`, file);
+      }
       verify(file, digest);
       execFileSync('dpkg-deb', ['-x', file, prefix]);
     } else {
       const file = join(stage, 'archive');
       fetcher((url ?? versions.leanUrl).replaceAll('{version}', versions[key]), file);
       verify(file, digest);
-      const directory = key === 'rust' ? join(stage, 'rust') : flat ? join(prefix, 'bin') : prefix;
+      const directory = key === 'rust' || key === 'pyflakes' ? join(stage, key) : flat ? join(prefix, 'bin') : prefix;
       mkdirSync(directory, {recursive: true});
       execFileSync('tar', ['-xf', file, '-C', directory, ...(!flat || strip ? ['--strip-components=1'] : [])]);
+      if (key === 'pyflakes') {
+        mkdirSync(join(prefix, 'bin'));
+        execFileSync('python3', ['-m', 'zipapp', directory, '-m', 'pyflakes.api:main', '-p', '/usr/bin/python3', '-o', join(prefix, 'bin/pyflakes')]);
+      }
       if (key === 'rust') execFileSync(join(directory, 'install.sh'), [`--prefix=${prefix}`, '--disable-ldconfig',
         '--components=rustc,rust-std-x86_64-unknown-linux-gnu,cargo,clippy-preview,rustfmt-preview']);
     }
     writeFileSync(join(prefix, '.sha256'), digest);
-    if (existsSync(target)) renameSync(target, join(stage, 'previous'));
-    renameSync(prefix, target);
+    if (existsSync(target)) {
+      if (ready()) return;
+      renameSync(target, join(stage, 'previous'));
+    }
+    try {
+      renameSync(prefix, target);
+    } catch (error) {
+      if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code!) || !ready()) throw error;
+    }
   } finally {
     rmSync(stage, {recursive: true, force: true});
   }
