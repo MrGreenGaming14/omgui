@@ -46,7 +46,7 @@ async function serve() {
   }
 }
 
-export async function exerciseAskForm(window, {clickButton, evaluate, expectPage, mouseClick, pressKey, screenshot, typeMessage, waitFor}) {
+export async function exerciseAskForm(window, {click, clickButton, evaluate, expectPage, press, screenshot, typeMessage, waitFor}) {
   const contents = window.webContents;
   async function replies() {
     const text = await readFile(log(), 'utf8').catch(error => {
@@ -59,8 +59,8 @@ export async function exerciseAskForm(window, {clickButton, evaluate, expectPage
     await typeMessage(contents, prompt);
     await expectPage(contents, 'the session controls loaded', ({main}) =>
       main.querySelector('[aria-label="Session controls"]')?.getAttribute('aria-busy') === 'false');
-    pressKey(contents, 'Enter');
-    await expectPage(contents, 'the native form', ({button, main, ready}) => ready(button('Submit form', main)));
+    await press(contents, 'Enter', {in: ({composer}) => composer,
+      until: ({button, main, ready}) => ready(button('Submit form', main))});
   }
   async function expectNoReply() {
     assert.deepEqual(await replies(), []);
@@ -69,22 +69,20 @@ export async function exerciseAskForm(window, {clickButton, evaluate, expectPage
   }
   await expectPage(contents, 'the OMP harness', ({harness, ready}) => ready(harness) && /omp/i.test(harness.innerText));
   await ask(colorPrompt);
-  const blank = await expectPage(contents, 'clickable blank space in the transcript', ({transcript}) => {
+  await click(contents, 'blank space in the transcript', ({transcript, point}) => {
     const layout = transcript.closest('.chat-layout');
     const {left, right, top, bottom} = layout.getBoundingClientRect();
     for (let y = Math.floor(bottom) - 8; y > top + 8; y -= 12) {
       for (const x of [Math.ceil(left) + 8, Math.floor(right) - 8]) {
         const hit = document.elementFromPoint(x, y);
-        if (layout.contains(hit) && hit.contains(transcript)) return {x, y};
+        if (layout.contains(hit) && hit.contains(transcript)) return point(hit, () => ({x, y}));
       }
     }
     return null;
-  });
-  mouseClick(contents, blank);
-  await expectPage(contents, 'the blank-space click moves focus away from Message',
-    ({composer}) => document.activeElement !== composer);
-  pressKey(contents, '2');
-  pressKey(contents, 'Enter');
+  }, {until: ({composer}) => document.activeElement !== composer});
+  const outsideMessage = ({composer}) => document.activeElement !== composer && document.activeElement;
+  await press(contents, '2', {in: outsideMessage});
+  await press(contents, 'Enter', {in: outsideMessage});
   await expectNoReply();
 
   await clickButton(contents, 'Submit form', 'main');
@@ -94,61 +92,53 @@ export async function exerciseAskForm(window, {clickButton, evaluate, expectPage
   await expectNoReply();
   await screenshot(contents, 'required-open');
 
-  async function focusNotes() {
-    mouseClick(contents, await expectPage(contents, 'an editable Notes field', ({main, point}) =>
-      point([...main.querySelectorAll('textarea')].find(node => [...node.labels].some(label => label.textContent.trim() === 'Notes')))));
-    await expectPage(contents, 'keyboard focus in Notes', () =>
-      [...document.activeElement.labels ?? []].some(label => label.textContent.trim() === 'Notes'));
-  }
+  const notesField = ({main}) => [...main.querySelectorAll('textarea')]
+    .find(node => [...node.labels].some(label => label.textContent.trim() === 'Notes'));
+  const focusNotes = () => click(contents, 'an editable Notes field', notesField, {
+    until: () => [...document.activeElement.labels ?? []].some(label => label.textContent.trim() === 'Notes'),
+  });
   await focusNotes();
-  contents.sendInputEvent({type: 'keyDown', keyCode: '2'});
-  contents.sendInputEvent({type: 'char', keyCode: '2'});
-  contents.sendInputEvent({type: 'keyUp', keyCode: '2'});
-  pressKey(contents, 'Enter');
-  await expectPage(contents, '2 and Enter edited the text instead of answering the form', ({main}) =>
-    document.activeElement.value === '2\n' && !main.querySelector('input[type="radio"]:checked'));
+  await press(contents, '2', {in: notesField, char: '2'});
+  await press(contents, 'Enter', {in: notesField, until: ({main}) =>
+    document.activeElement.value === '2\n' && !main.querySelector('input[type="radio"]:checked')});
   await expectNoReply();
 
   await clickButton(contents, 'Arrange layout', {pane: 'chat'});
-  await clickButton(contents, 'Reset layout', 'menu');
-  await expectPage(contents, 'the unrelated confirmation with Cancel focused', ({button, resetDialog, visible}) =>
-    visible(resetDialog) && document.activeElement === button('Cancel', resetDialog));
-  pressKey(contents, '2');
-  pressKey(contents, 'Enter');
-  await expectPage(contents, 'the unrelated dialog closed, restored Arrange focus, and left colors unselected',
-    ({button, main, menu, paneFor, resetDialog, visible}) => !visible(resetDialog) && !menu &&
-      document.activeElement === button('Arrange layout', paneFor('chat')) && !main.querySelector('input[type="radio"]:checked'));
+  await clickButton(contents, 'Reset layout', 'menu', {until: ({button, resetDialog, visible}) =>
+    visible(resetDialog) && document.activeElement === button('Cancel', resetDialog)});
+  const cancel = ({button, resetDialog}) => button('Cancel', resetDialog);
+  await press(contents, '2', {in: cancel});
+  await press(contents, 'Enter', {in: cancel, until: ({button, main, menu, paneFor, resetDialog, visible}) =>
+    !visible(resetDialog) && !menu && document.activeElement === button('Arrange layout', paneFor('chat')) &&
+    !main.querySelector('input[type="radio"]:checked')});
   await expectNoReply();
 
   await focusNotes();
-  pressKey(contents, 'Tab', ['shift']);
-  await expectPage(contents, 'the required radio group reached by keyboard', ({main}) => {
+  const choice = ({main}) => main.querySelector('input[type="radio"]:focus');
+  await press(contents, 'Tab', {in: notesField, modifiers: ['shift'], until: ({main}) => {
     const active = document.activeElement;
     return main.contains(active) && active.matches('input[type="radio"]') &&
       active.closest('[role="radiogroup"]').getAttribute('aria-required') === 'true';
-  });
-  pressKey(contents, 'Enter');
+  }});
+  await press(contents, 'Enter', {in: choice});
   await expectNoReply();
-  const expectChoice = label => expectPage(contents, `the ${label} choice selected and focused`, (_, expected) => {
+  const selectChoice = (key, label) => press(contents, key, {in: choice, until: (_, expected) => {
     const radio = document.activeElement;
     return radio.matches('input[type="radio"]:checked') &&
       document.getElementById(radio.getAttribute('aria-labelledby'))?.textContent === expected;
-  }, label);
-  pressKey(contents, '1');
-  await expectChoice('Red');
-  pressKey(contents, '2');
-  await expectChoice('Blue');
+  }, untilArgs: [label]});
+  await selectChoice('1', 'Red');
+  await selectChoice('2', 'Blue');
   await expectNoReply();
   if (process.env.OMGUI_SCREENSHOT) {
     await evaluate(contents, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   }
   await screenshot(contents, 'blue-selected');
-  pressKey(contents, 'Enter');
-  await expectPage(contents, 'the answered form dismissed', ({button, main}) => !button('Submit form', main));
+  const dismissed = ({button, main}) => !button('Submit form', main);
+  await press(contents, 'Enter', {in: choice, until: dismissed});
   assert.deepEqual(await replies(), [{type: 'extension_ui_response', id: 'required-color', data: {color: 'Blue', notes: '2\n'}}]);
 
-  mouseClick(contents, await expectPage(contents, 'the composer is ready for the next question', ({button, composer, main, point}) =>
-    button('Send', main) && point(composer)));
+  await click(contents, 'the composer for the next question', ({button, composer, main}) => button('Send', main) && composer);
   await ask(optionalPrompt);
   await expectPage(contents, 'an optional group with a No selection choice and no required announcement', ({main}) => {
     const group = main.querySelector('[role="radiogroup"]');
@@ -156,8 +146,7 @@ export async function exerciseAskForm(window, {clickButton, evaluate, expectPage
     return group?.getAttribute('aria-required') !== 'true' &&
       document.getElementById(selected?.getAttribute('aria-labelledby'))?.textContent === 'No selection';
   });
-  await clickButton(contents, 'Submit form', 'main');
-  await expectPage(contents, 'the optionally empty form dismissed', ({button, main}) => !button('Submit form', main));
+  await clickButton(contents, 'Submit form', 'main', {until: dismissed});
   assert.deepEqual((await replies()).slice(1), [{type: 'extension_ui_response', id: 'optional-color', data: {}}]);
 }
 

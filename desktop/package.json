@@ -17,10 +17,9 @@
     "build": "node build/build.mjs && npx --no -- astryx doctor --built dist/renderer",
     "dev": "node build/build.mjs && electron . --omgui-fast-refresh",
     "start": "electron .",
-    "omgui-dev": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/cli/index.ts",
     "theme:generate": "node ../crates/omgui-theme/tools/astryx-tokens.mjs",
     "theme:check": "node ../crates/omgui-theme/tools/astryx-tokens.mjs --check",
-    "test:tooling": "tsc -p ../tooling && tsx --tsconfig ../tooling/tsconfig.json --test \"../tooling/**/*.test.ts\"",
+    "test:tooling": "tsc -p ../tooling && node --experimental-strip-types ../tooling/verification/result-tests.ts tooling quiet",
     "lint": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts",
     "lint:comments": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts --comments",
     "lint:imports": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts --imports"

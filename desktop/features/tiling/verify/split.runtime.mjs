@@ -3,7 +3,7 @@ import {once} from 'node:events';
 import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {renderer, shellQuote} from '../../../../tooling/driver/isolation.mjs';
-import {waitFor, ready, chooseByKeyboard, clickAndType, clickButton, clickTab, expectPage, pressKey, screenshot, focusButtonByKeyboard, chooseFromPicker} from '../../../../tooling/driver/ui.mjs';
+import {waitFor, ready, chooseByKeyboard, clickAndType, clickButton, clickTab, expectPage, focusWindow, press, screenshot, focusButtonByKeyboard, chooseFromPicker} from '../../../../tooling/driver/ui.mjs';
 import {protocolFrames} from '../../../../tooling/driver/fixtures/journal.mjs';
 import {protocolLog} from '../../../../tooling/driver/fixtures/codex.mjs';
 
@@ -11,8 +11,7 @@ async function exercisePaneSplitMenu(window, BrowserWindow) {
   const contents = window.webContents;
   await once(contents, 'did-finish-load');
   assert.equal(contents.getURL(), renderer.href);
-  window.focus();
-  contents.focus();
+  await focusWindow(window);
   window.setContentSize(1280, 800);
 
   const initial = await expectPage(contents, 'the Chat pane in the empty workspace', ({paneFor, paneIds, tabFor, visible}) => {
@@ -94,19 +93,28 @@ async function exercisePaneSplitMenu(window, BrowserWindow) {
   await clickButton(contents, 'Decisions', 'menu');
   await expectNeighbor('composer', composerPane, 'decisions', 'below', 3);
   await clickTab(contents, 'chat');
-  pressKey(contents, 'K', ['control']);
-  await expectPage(contents, 'the command palette in the main window', ({commandPalette}) =>
-    commandPalette?.querySelector('input') === document.activeElement);
-  pressKey(contents, 'K', ['control']);
-  await expectPage(contents, 'the palette closed and focus back on Chat', ({commandPalette, tabFor}) =>
-    !commandPalette && document.activeElement === tabFor('chat'));
-  pressKey(contents, 'K', ['control']);
+  const chatTab = ({tabFor}) => tabFor('chat');
+  const returnButton = ({button}) => button('Return to workspace');
+  const openPalette = (target, locate) => press(target, 'K', {
+    in: locate, modifiers: ['control'],
+    until: ({commandPalette}) => commandPalette?.querySelector('input') === document.activeElement,
+  });
+  const openCatalog = (target, locate) => press(target, 'P', {
+    in: locate, modifiers: ['control', 'shift'],
+    until: ({tileCatalog}) => tileCatalog?.querySelector('input') === document.activeElement,
+  });
+  await openPalette(contents, chatTab);
+  await press(contents, 'K', {
+    in: ({commandPalette}) => commandPalette?.querySelector('input'), modifiers: ['control'],
+    until: ({commandPalette, tabFor}) => !commandPalette && document.activeElement === tabFor('chat'),
+  });
+  await openPalette(contents, chatTab);
   await chooseFromPicker(contents, 'commandPalette', 'keyboard shortcuts', 'Keyboard shortcuts');
   await expectPage(contents, 'the working Keyboard shortcuts command', ({commandPalette, visible}) =>
     !commandPalette && visible(document.querySelector('dialog[open][aria-label="Keyboard shortcuts"]')));
   await clickButton(contents, 'Close');
   await clickTab(contents, 'chat');
-  pressKey(contents, 'P', ['control', 'shift']);
+  await openCatalog(contents, chatTab);
   await chooseFromPicker(contents, 'tileCatalog', 'files', 'Files');
   await expectPage(contents, 'Files added to the focused Chat pane', ({paneFor, tabFor}) =>
     paneFor('files') === paneFor('chat') && tabFor('files')?.getAttribute('aria-selected') === 'true');
@@ -116,36 +124,33 @@ async function exercisePaneSplitMenu(window, BrowserWindow) {
   const detached = await waitFor(() => BrowserWindow.getAllWindows().find(candidate => candidate !== window),
     () => 'Composer did not open in a native Electron window');
   const child = detached.webContents;
-  detached.focus();
-  child.focus();
+  await focusWindow(detached);
   assert.equal(await child.executeJavaScript('navigator.windowControlsOverlay?.visible ?? false'), false,
     'detached tiles retain their native title bar');
   await focusButtonByKeyboard(child, 'Return to workspace');
-  pressKey(child, 'K', ['control']);
+  await openPalette(child, returnButton);
   await chooseFromPicker(child, 'commandPalette', 'open tile catalog', 'Open tile catalog');
   await expectPage(child, 'the Tile catalog opened by the command from the detached window', ({tileCatalog, commandPalette}) =>
     !commandPalette && tileCatalog?.querySelector('input') === document.activeElement);
-  pressKey(child, 'Escape');
-  await expectPage(child, 'focus returned inside the detached window', ({button, tileCatalog}) =>
-    !tileCatalog && document.activeElement === button('Return to workspace'));
+  await press(child, 'Escape', {
+    in: ({tileCatalog}) => tileCatalog?.querySelector('input'),
+    until: ({button, tileCatalog}) => !tileCatalog && document.activeElement === button('Return to workspace'),
+  });
 
-  window.focus();
-  contents.focus();
+  await focusWindow(window);
   await clickTab(contents, 'chat');
-  detached.focus();
-  child.focus();
+  await focusWindow(detached);
   await focusButtonByKeyboard(child, 'Return to workspace');
-  pressKey(child, 'P', ['control', 'shift']);
+  await openCatalog(child, returnButton);
   await chooseFromPicker(child, 'tileCatalog', 'files', 'Files');
   await expectPage(contents, 'the detached catalog added Files to Composer’s pane', ({paneFor, tabFor}) =>
     paneFor('files') === paneFor('composer') && tabFor('files')?.getAttribute('aria-selected') === 'true');
+  await focusWindow(window);
   await clickButton(contents, 'Close Files', {pane: 'composer'});
-  detached.focus();
-  child.focus();
-  await chooseByKeyboard(child, 'Return to workspace', null);
+  await focusWindow(detached);
+  await chooseByKeyboard(child, 'Return to workspace', null, {closesWindow: true});
   await waitFor(() => detached.isDestroyed(), () => 'Composer did not return to the workspace');
-  window.focus();
-  contents.focus();
+  await focusWindow(window);
   await clickTab(contents, 'decisions');
   await screenshot(contents, 'pane-split-layout');
   for (const [title, tile, action] of [
@@ -154,7 +159,7 @@ async function exercisePaneSplitMenu(window, BrowserWindow) {
     ['Workflows', 'screen.workflows', 'New workflow'],
   ]) {
     await clickTab(contents, 'chat');
-    pressKey(contents, 'P', ['control', 'shift']);
+    await openCatalog(contents, chatTab);
     await chooseFromPicker(contents, 'tileCatalog', title.toLowerCase(), title);
     await expectPage(contents, `the ${title} screen opened from the tile catalog`, ({button, tabFor, visible}, tile, title, action) =>
       tabFor(tile)?.getAttribute('aria-selected') === 'true' &&
@@ -184,7 +189,8 @@ async function exercisePaneSplitMenu(window, BrowserWindow) {
     () => 'Models did not open in a detached window');
   await expectPage(modelsWindow.webContents, 'the Models screen in its detached window', ({button, visible}) =>
     visible(document.querySelector('[role="region"][aria-label="Models"]')) && !!button('Model settings'));
-  await chooseByKeyboard(modelsWindow.webContents, 'Return to workspace', null);
+  await focusWindow(modelsWindow);
+  await chooseByKeyboard(modelsWindow.webContents, 'Return to workspace', null, {closesWindow: true});
   await waitFor(() => modelsWindow.isDestroyed(), () => 'Models did not return to the workspace');
 }
 

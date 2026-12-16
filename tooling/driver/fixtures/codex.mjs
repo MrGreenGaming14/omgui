@@ -117,8 +117,8 @@ async function serve() {
   }
 
   async function checkpoint(name) {
-    for (let attempt = 0; !existsSync(join(root, name)); attempt++) {
-      assert.ok(attempt < 600, `Harness checkpoint never reached: ${name}`);
+    while (!existsSync(join(root, name))) {
+      assert.ok(!disconnected, `App disconnected before harness checkpoint: ${name}`);
       await delay(25);
     }
   }
@@ -145,6 +145,8 @@ async function serve() {
     finish('completed', reply);
   }
 
+  let disconnected = false;
+  process.stdin.once('close', () => { disconnected = true; });
   for await (const line of createInterface({input: process.stdin, crlfDelay: Infinity})) {
     const frame = JSON.parse(line);
     logFrame(frame);

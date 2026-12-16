@@ -1,11 +1,19 @@
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from ci_backend import check_archive_metadata, dependency_build_outputs, omp_asset, prior_archive
+from ci_backend import add_host_libraries, check_archive_metadata, dependency_build_outputs, omp_asset, prior_archive
 
 
 class ArchiveMetadataTests(unittest.TestCase):
+    def test_direct_unit_executables_find_archived_libraries_before_existing_paths(self):
+        for system, key in (('Darwin', 'DYLD_FALLBACK_LIBRARY_PATH'), ('Linux', 'LD_LIBRARY_PATH'), ('Windows', 'PATH')):
+            with self.subTest(system=system):
+                env = {key: 'existing'}
+                add_host_libraries(env, Path('host'), system)
+                self.assertEqual(env, {key: os.pathsep.join(('host', 'existing'))})
+
     def test_each_runner_gets_its_own_pinned_omp_binary(self):
         self.assertEqual(omp_asset('Linux', 'x86_64')[0], 'omp-linux-x64')
         self.assertEqual(omp_asset('Windows', 'AMD64')[0], 'omp-windows-x64.exe')
@@ -42,34 +50,14 @@ class ArchiveMetadataTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             other = root / 'other'
-            for workspace, target, message in (
-                (other, root / 'target', 'archive workspace'),
-                (root, other / 'target', 'archive target directory'),
+            target = root / 'target'
+            for workspace, archive_target, build, message in (
+                (other, target, target, 'archive workspace'),
+                (root, other / 'target', target, 'archive target directory'),
+                (root, target, other / 'build', 'archive build directory'),
             ):
-                with self.subTest(workspace=workspace, target=target):
+                with self.subTest(workspace=workspace, target=archive_target, build=build):
                     cargo = {'workspace_root': str(workspace)}
-                    binaries = {'rust-build-meta': {'target-directory': str(target)}, 'rust-binaries': {}}
+                    binaries = {'rust-build-meta': {'target-directory': str(archive_target), 'build-directory': str(build)}}
                     with self.assertRaisesRegex(ValueError, message):
-                        check_archive_metadata(root, cargo, binaries, [])
-
-    def test_an_empty_integration_plan_rejects_an_unexpected_binary(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory).resolve()
-            cargo = {'workspace_root': str(root)}
-            binaries = {
-                'rust-build-meta': {'target-directory': str(root / 'target')},
-                'rust-binaries': {'omgui-net::ipc': {'kind': 'test'}},
-            }
-            with self.assertRaisesRegex(ValueError, 'omgui-net:ipc'):
-                check_archive_metadata(root, cargo, binaries, [])
-
-    def test_another_packages_same_named_binary_cannot_cover_a_planned_target(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory).resolve()
-            cargo = {'workspace_root': str(root)}
-            binaries = {
-                'rust-build-meta': {'target-directory': str(root / 'target')},
-                'rust-binaries': {'omgui-sandbox::sandbox': {'kind': 'test'}},
-            }
-            with self.assertRaisesRegex(ValueError, 'omgui-sandbox:sandbox'):
-                check_archive_metadata(root, cargo, binaries, ['omgui-project-files:sandbox'])
+                        check_archive_metadata(root, cargo, binaries)

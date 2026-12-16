@@ -6,14 +6,14 @@ import platform
 import shutil
 import subprocess
 import tempfile
+from time import monotonic
 from zipfile import ZIP_DEFLATED, ZipFile
 
-import ci_integrations as integrations
 import ci_reuse
+from evidence import record, report
 
-ROOT = integrations.ROOT
+ROOT = Path(__file__).resolve().parents[2]
 ARCHIVE = 'backend.tar.zst'
-PLAN = 'backend-plan.json'
 NEXTEST_ZIP = 'backend-nextest.zip'
 NEXTEST_BIN = 'cargo-nextest.exe' if os.name == 'nt' else 'cargo-nextest'
 OMP_RELEASE = 'https://github.com/can1357/oh-my-pi/releases/download/v19.0.0'
@@ -40,7 +40,7 @@ def runtime_paths(requirements):
     return paths
 
 
-def cache_key(build, targets, requirements, full, pr):
+def cache_key(pr):
     flags = {key: value for key, value in os.environ.items()
              if key.startswith(('CARGO_BUILD_', 'CARGO_PROFILE_', 'CARGO_TARGET_', 'CARGO_ENCODED_',
                                 'CMAKE_', 'GO', 'CGO_'))
@@ -49,8 +49,7 @@ def cache_key(build, targets, requirements, full, pr):
                 subprocess.check_output(('cargo', '-V'), text=True))
     platform = [os.environ[key] for key in ('RUNNER_OS', 'RUNNER_ARCH', 'ImageOS', 'ImageVersion')]
     digest = hashlib.sha256(os.environ['RUST_INPUTS'].encode())
-    digest.update(json.dumps([str(ROOT), platform, compiler, build, sorted(targets), full, requirements, flags],
-                             sort_keys=True).encode())
+    digest.update(json.dumps([str(ROOT), platform, compiler, flags], sort_keys=True).encode())
     return f'backend-tests-pr-{pr}-{platform[0]}-{platform[1]}-{digest.hexdigest()}'
 
 
@@ -72,19 +71,16 @@ def require_executable(path):
         raise ValueError(f'Backend test executable missing or not executable: {path}')
 
 
-def archive(bundle, build, targets, requirements, full):
+def archive(bundle, build, plan):
     nextest = shutil.which(NEXTEST_BIN)
     if nextest is None:
         raise ValueError(f'{NEXTEST_BIN} is not on PATH')
     command = (nextest, 'nextest')
     binaries = json.loads(subprocess.check_output((*command, 'list', '--list-type', 'binaries-only',
                                                     '--message-format', 'json', *build)))
-    check_targets(binaries, targets)
     target = ROOT / 'target'
-    build_meta = binaries['rust-build-meta']
-    check_path('target directory', target, build_meta['target-directory'])
-    check_path('build directory', target, build_meta.get('build-directory', build_meta['target-directory']))
-    runtime = runtime_paths(requirements)
+    check_build_paths(target, binaries)
+    runtime = runtime_paths(plan)
     for path in runtime.values():
         require_executable(path)
     paths = {path.relative_to(target).as_posix() for path in runtime.values()}
@@ -99,8 +95,6 @@ def archive(bundle, build, targets, requirements, full):
             config.write_text('[profile.default]\narchive.include = [' + ', '.join(includes) + ']\n', encoding='utf-8')
             args = ['--tool-config-file', f'omgui-backend:{config}']
         subprocess.run((*command, 'archive', '--archive-file', bundle / ARCHIVE, *args, *build), check=True)
-    (bundle / PLAN).write_text(json.dumps({'targets': sorted(targets), 'requirements': requirements,
-                                          'full': full}), encoding='utf-8')
     with ZipFile(bundle / NEXTEST_ZIP, 'w', compression=ZIP_DEFLATED, compresslevel=1) as tool:
         tool.write(nextest, NEXTEST_BIN)
 
@@ -111,21 +105,20 @@ def dependency_build_outputs(binaries):
             if package.startswith('path+file:') and package not in tested_packages}
 
 
-def check_targets(binaries, targets):
-    actual = {key.replace('::', ':', 1) for key, binary in binaries['rust-binaries'].items()
-              if binary['kind'] == 'test'}
-    integrations.check_targets(set(targets), actual)
-
-
 def check_path(name, expected, recorded):
     if Path(recorded).resolve() != expected:
         raise ValueError(f'Backend archive {name} is {recorded}; test binaries require {expected}')
 
 
-def check_archive_metadata(root, cargo, binaries, targets):
+def check_build_paths(target, binaries):
+    build = binaries['rust-build-meta']
+    check_path('target directory', target, build['target-directory'])
+    check_path('build directory', target, build.get('build-directory', build['target-directory']))
+
+
+def check_archive_metadata(root, cargo, binaries):
     check_path('workspace', root, cargo['workspace_root'])
-    check_path('target directory', root / 'target', binaries['rust-build-meta']['target-directory'])
-    check_targets(binaries, targets)
+    check_build_paths(root / 'target', binaries)
 
 
 def run_omp_smoke(bundle, run, env):
@@ -137,13 +130,54 @@ def run_omp_smoke(bundle, run, env):
         if hashlib.file_digest(stream, 'sha256').hexdigest() != expected:
             raise ValueError(f'OMP archive fixture checksum mismatch: {asset}')
     exe.chmod(0o755)
-    subprocess.run((*run, '--run-ignored', 'only', '--no-tests', 'fail', '-E',
-                    'package(=omgui-mcp) & test(=bridge::tests::real_omp_rpc_smoke)'),
-                   env={**env, 'OMGUI_TEST_OMP': str(exe)}, check=True)
+    start = monotonic()
+    proc = subprocess.run((*run, '--run-ignored', 'only', '--no-tests', 'fail', '-E',
+                          'package(=omgui-mcp) & test(=bridge::tests::real_omp_rpc_smoke)'),
+                          env={**env, 'OMGUI_TEST_OMP': str(exe)})
+    report('cargo:omgui-mcp:real_omp_rpc_smoke', 'passed' if not proc.returncode else 'failed', (monotonic() - start) * 1000)
+    proc.check_returncode()
 
 
-def run_archive(bundle, stage):
-    plan = json.loads((bundle / PLAN).read_text(encoding='utf-8'))
+def passed_binaries(events, stage, observe=None):
+    for line in events:
+        event = json.loads(line)
+        if event['type'] != 'suite' or event['event'] not in ('ok', 'failed'):
+            continue
+        info = event['nextest']
+        if (info['kind'] == 'test') == (stage == 'integration'):
+            name = f"cargo:{info['crate']}:{stage}s:{info['test_binary']}"
+            history_id = f"{name}:{info['kind']}"
+            if event['event'] == 'failed':
+                if observe:
+                    observe(history_id, 'failed', event['exec_time'] * 1000)
+            elif event['passed'] and not event['filtered_out']:
+                if observe:
+                    observe(history_id, 'passed', event['exec_time'] * 1000)
+                yield name
+
+
+def empty_units(cargo, binaries, passed, env):
+    packages = {p['id']: p['name'] for p in cargo['packages']}
+    for binary in binaries['rust-binaries'].values():
+        if binary['kind'] == 'test':
+            continue
+        name = f"cargo:{packages[binary['package-id']]}:units:{binary['binary-name']}"
+        if name in passed:
+            continue
+        exe = binary['binary-path']
+        listing = subprocess.check_output([exe, '--list', '--format', 'terse'], env=env)
+        if not listing.strip():
+            output = subprocess.check_output([exe], env=env)
+            if b'test result: ok. 0 passed; 0 failed; 0 ignored;' in output:
+                yield name
+
+
+def add_host_libraries(env, libdir, system):
+    variable = {'Windows': 'PATH', 'Darwin': 'DYLD_FALLBACK_LIBRARY_PATH'}.get(system, 'LD_LIBRARY_PATH')
+    env[variable] = os.pathsep.join(filter(None, (str(libdir), env.get(variable))))
+
+
+def run_archive(bundle, stage, plan):
     with ZipFile(bundle / NEXTEST_ZIP) as tool:
         exe = Path(tool.extract(NEXTEST_BIN, bundle))
     exe.chmod(0o755)
@@ -155,22 +189,27 @@ def run_archive(bundle, stage):
     metadata = target / 'nextest'
     cargo = metadata / 'cargo-metadata.json'
     binaries = metadata / 'binaries-metadata.json'
-    check_archive_metadata(ROOT, json.loads(cargo.read_bytes()), json.loads(binaries.read_bytes()),
-                           plan['targets'])
+    workspace = json.loads(cargo.read_bytes())
+    builds = json.loads(binaries.read_bytes())
+    check_archive_metadata(ROOT, workspace, builds)
     env = os.environ.copy()
-    for name, path in runtime_paths(plan['requirements']).items():
+    for name, path in runtime_paths(plan).items():
         require_executable(path)
         env[name] = str(path)
     libdir = metadata / 'libdirs' / 'host'
     if libdir.is_dir():
-        variable = 'PATH' if os.name == 'nt' else 'LD_LIBRARY_PATH'
-        env[variable] = os.pathsep.join(filter(None, (str(libdir), env.get(variable))))
+        add_host_libraries(env, libdir, platform.system())
     run = (*nextest, 'run', '--cargo-metadata', cargo, '--binaries-metadata', binaries,
            '--workspace-remap', ROOT, '--target-dir-remap', target, '--no-fail-fast')
     unit = stage == 'unit'
-    result = subprocess.run((*run, '-E', 'not kind(test)' if unit else 'kind(test)',
-                             '--no-tests', 'fail' if unit and plan['full'] else 'warn'), env=env)
-    if unit and plan['requirements']['omp']:
-        run_omp_smoke(bundle, run, env)
+    command = (*run, '-E', 'not kind(test)' if unit else 'kind(test)', '--message-format', 'libtest-json-plus',
+               '--no-tests', 'fail' if unit and plan['packages'] == 'all' else 'warn')
+    with subprocess.Popen(command, stdout=subprocess.PIPE, env={**env, 'NEXTEST_EXPERIMENTAL_LIBTEST_JSON': '1'}) as result:
+        passed = set(passed_binaries(result.stdout, stage, report))
     if result.returncode:
         raise SystemExit(result.returncode)
+    if unit and plan['omp']:
+        run_omp_smoke(bundle, run, env)
+    if unit:
+        passed.update(empty_units(workspace, builds, passed, env))
+    record(passed)

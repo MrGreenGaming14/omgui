@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {waitFor, ready, clickButton, clickTab, evaluate, expectPage, pressKey, focusButtonByKeyboard, chooseFromPicker} from '../../../../tooling/driver/ui.mjs';
+import {waitFor, clickButton, clickTab, evaluate, expectPage, press, type, chooseByKeyboard, chooseFromPicker} from '../../../../tooling/driver/ui.mjs';
 import {protocolFrames} from '../../../../tooling/driver/fixtures/journal.mjs';
 import {selectOrchard, prepareOrchard} from './orchard.mjs';
 import {protocolLog} from '../../../../tooling/driver/fixtures/codex.mjs';
@@ -17,24 +17,23 @@ async function exerciseProjectToolKeys(window, consent) {
     'The selected session must retain its registered project before opening Files');
   const openTile = async (title, tile) => {
     await clickTab(contents, 'chat');
-    pressKey(contents, 'K', ['control']);
-    await chooseFromPicker(contents, 'commandPalette', `open ${title} tile`, `Open ${title} tile`);
-    await expectPage(contents, `the ${title} tab selected with keyboard focus`, ({tabFor}, tile) =>
-      document.activeElement === tabFor(tile) && tabFor(tile)?.getAttribute('aria-selected') === 'true', tile);
+    await press(contents, 'K', {in: () => document.activeElement, modifiers: ['control'],
+      until: ({commandPalette}) => document.activeElement === commandPalette?.querySelector('input')});
+    await chooseFromPicker(contents, 'commandPalette', `open ${title} tile`, `Open ${title} tile`, {
+      until: ({tabFor}, tile) => document.activeElement === tabFor(tile) && tabFor(tile)?.getAttribute('aria-selected') === 'true',
+      untilArgs: [tile],
+    });
   };
   await openTile('Files', 'files');
-  await focusButtonByKeyboard(contents, filename);
-  pressKey(contents, 'Enter');
-  await expectPage(contents, 'the visible file contents after Enter', ({visible}, fixture) => {
+  await chooseByKeyboard(contents, filename, null, {until: ({visible}, fixture) => {
     const preview = document.querySelector('[aria-label="File preview"] pre');
     return visible(preview) && preview.textContent === fixture;
-  }, fixture);
+  }, untilArgs: [fixture]});
   await clickButton(contents, 'Close Files', {pane: 'chat'});
 
   await openTile('Terminal', 'terminal');
   const promptIndex = consent.arm();
-  await focusButtonByKeyboard(contents, 'Start terminal');
-  pressKey(contents, 'Enter');
+  await chooseByKeyboard(contents, 'Start terminal', null);
   const prompt = await waitFor(() => consent.prompts[promptIndex], () => 'Enter on Start terminal did not request consent');
   assert.equal(prompt.options.title, 'Start a local shell?');
   prompt.respond(1);
@@ -46,12 +45,12 @@ async function exerciseProjectToolKeys(window, consent) {
     command: document.querySelector('[aria-label^="Terminal for "] textarea')?.outerHTML ?? '',
   }));
   assert.equal(focused.active, focused.command, `Starting the shell with Enter must focus Command: ${JSON.stringify(focused)}`);
-  await contents.insertText('pwd');
-  pressKey(contents, 'Enter');
-  await expectPage(contents, 'pwd output in the terminal, not the chat draft', ({visible}, project) => {
+  const command = () => document.querySelector('[aria-label^="Terminal for "] textarea');
+  await type(contents, 'terminal Command', command, 'pwd', {until: () => document.activeElement.value === 'pwd'});
+  await press(contents, 'Enter', {in: command, until: ({visible}, project) => {
     const output = document.querySelector('[aria-label="Terminal output"]');
     return visible(output) && output.textContent.split('\n').includes(project);
-  }, project);
+  }, untilArgs: [project]});
   await clickButton(contents, 'Close Terminal', {pane: 'chat'});
 }
 

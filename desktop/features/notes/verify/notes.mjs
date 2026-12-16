@@ -11,12 +11,11 @@ const hiddenDraft = 'Uncommitted hidden draft';
 const saved = 'Saved while Notes is detached';
 
 export async function exerciseNotesClose(window, {app, BrowserWindow, clipboard, dialog}, phase, data, folder,
-  {clickButton, evaluate, expectPage, mouseClick, pressKey, screenshot, waitFor}, expectExit) {
+  {click, clickButton, evaluate, expectPage, focusWindow, press, screenshot, type, waitFor}, expectExit) {
   const contents = window.webContents;
   await once(contents, 'did-finish-load');
   window.setContentSize(1280, 800);
-  window.focus();
-  contents.focus();
+  await focusWindow(window);
   dialog.showOpenDialog = async (_window, options) => {
     assert.deepEqual(options.properties, ['openDirectory']);
     return {canceled: false, filePaths: [folder]};
@@ -25,31 +24,30 @@ export async function exerciseNotesClose(window, {app, BrowserWindow, clipboard,
   const notePath = join(data, 'projects', `${project}.ideas.md`);
   const settingsPath = join(data, 'projects', `${project}.json`);
   const isSharedOnDisk = async () => JSON.parse(await readFile(settingsPath, 'utf8')).ideas_in_context === true;
-  const waitNote = (target, text, shared) => expectPage(target, 'the expected note and sharing setting',
-    ({notes, visible}, text, shared) => {
-      const editor = notes?.querySelector('textarea');
-      const sharing = notes?.querySelector('input[type="checkbox"]');
-      return visible(editor) && editor.value === text && sharing?.checked === shared;
-    }, text, shared);
-  const edit = async (target, text, shared) => {
-    mouseClick(target, await expectPage(target, 'a writable note', ({notes, point}) => {
-      const editor = notes?.querySelector('textarea');
-      return editor && !editor.readOnly && point(editor);
-    }));
-    await expectPage(target, 'the notes editor to have focus', ({notes}) => document.activeElement === notes?.querySelector('textarea'));
-    pressKey(target, 'A', ['control']);
-    await expectPage(target, 'the whole previous note selected', ({notes}) => {
-      const editor = notes?.querySelector('textarea');
-      return editor && editor.selectionStart === 0 && editor.selectionEnd === editor.value.length;
+  const noteMatches = ({notes, visible}, text, shared) => {
+    const editor = notes?.querySelector('textarea');
+    const sharing = notes?.querySelector('input[type="checkbox"]');
+    return visible(editor) && editor.value === text && sharing?.checked === shared;
+  };
+  const noteState = (text, shared) => ({until: noteMatches, untilArgs: [text, shared]});
+  const waitNote = (target, text, shared) => expectPage(target, 'the expected note and sharing setting', noteMatches, text, shared);
+  const writableNote = ({notes}) => notes?.querySelector('textarea:not([readonly])');
+  const selectNote = async (target, draft = null) => {
+    await click(target, 'a writable note', writableNote, {
+      until: ({notes}) => document.activeElement === notes?.querySelector('textarea'),
     });
-    await target.insertText(text);
-    await waitNote(target, text, shared);
+    await press(target, 'A', {in: writableNote, modifiers: ['control'], until: ({notes}, draft) => {
+      const editor = notes?.querySelector('textarea');
+      return editor && document.activeElement === editor && (draft === null || editor.value === draft) &&
+        editor.selectionStart === 0 && editor.selectionEnd === editor.value.length;
+    }, untilArgs: [draft]});
   };
-  const toggleSharing = async (target, text, shared) => {
-    mouseClick(target, await expectPage(target, 'the Notes sharing setting', ({notes, point}) =>
-      point(notes?.querySelector('input[type="checkbox"]'))));
-    await waitNote(target, text, shared);
+  const edit = async (target, text, shared) => {
+    await selectNote(target);
+    await type(target, 'the notes editor', writableNote, text, noteState(text, shared));
   };
+  const toggleSharing = (target, text, shared) => click(target, 'the Notes sharing setting',
+    ({notes}) => notes?.querySelector('input[type="checkbox"]'), noteState(text, shared));
   const openNotes = async () => {
     if (await evaluate(contents, ({tabFor, visible}) => visible(tabFor('notes')))) return;
     await clickButton(contents, 'Arrange layout', {pane: 'chat'});
@@ -57,9 +55,8 @@ export async function exerciseNotesClose(window, {app, BrowserWindow, clipboard,
     await clickButton(contents, 'Notes', 'menu');
   };
   const hideNotes = async () => {
-    await clickButton(contents, 'Close Notes', {pane: 'notes'});
-    await expectPage(contents, 'Notes removed from the layout without closing the workspace', ({notes, tabFor, visible}) =>
-      !tabFor('notes') && !visible(notes) && visible(tabFor('chat')));
+    await clickButton(contents, 'Close Notes', {pane: 'notes'}, {until: ({notes, tabFor, visible}) =>
+      !tabFor('notes') && !visible(notes) && visible(tabFor('chat'))});
   };
   const expectPrompt = () => expectPage(contents, `the close prompt naming ${project}`, ({notesCloseDialog, visible}, project) =>
     visible(notesCloseDialog) && notesCloseDialog.innerText.includes(project), project);
@@ -74,8 +71,7 @@ export async function exerciseNotesClose(window, {app, BrowserWindow, clipboard,
     await screenshot(contents, name);
   };
   const keepEditing = async () => {
-    await clickButton(contents, 'Keep editing', 'notesCloseDialog');
-    await expectPage(contents, 'the close prompt dismissed', ({notesCloseDialog, visible}) => !visible(notesCloseDialog));
+    await clickButton(contents, 'Keep editing', 'notesCloseDialog', {until: ({notesCloseDialog, visible}) => !visible(notesCloseDialog)});
   };
   const detach = async () => {
     await clickButton(contents, 'Open in a window', {pane: 'notes'});
@@ -86,8 +82,7 @@ export async function exerciseNotesClose(window, {app, BrowserWindow, clipboard,
   };
 
   await openNotes();
-  await clickButton(contents, 'Choose project folder…', 'notes');
-  await waitNote(contents, phase === 'save' ? '' : saved, false);
+  await clickButton(contents, 'Choose project folder…', 'notes', noteState(phase === 'save' ? '' : saved, false));
 
   if (phase === 'check') {
     assert.equal(await readFile(notePath, 'utf8'), saved);
@@ -105,8 +100,8 @@ export async function exerciseNotesClose(window, {app, BrowserWindow, clipboard,
     await expectPage(contents, 'the close prompt ready for Escape', ({notesCloseDialog, button, ready}) =>
       notesCloseDialog?.matches(':modal') && ready(button('Keep editing', notesCloseDialog)) &&
       document.hasFocus() && notesCloseDialog.contains(document.activeElement));
-    pressKey(contents, 'Escape');
-    await expectPage(contents, 'Escape kept the sharing-only draft open', ({notesCloseDialog, visible}) => !visible(notesCloseDialog));
+    await press(contents, 'Escape', {in: ({notesCloseDialog}) => notesCloseDialog?.contains(document.activeElement) && document.activeElement,
+      until: ({notesCloseDialog, visible}) => !visible(notesCloseDialog)});
     await waitNote(contents, saved, true);
     await edit(contents, 'Discard this text', true);
     await hideNotes();
@@ -114,58 +109,42 @@ export async function exerciseNotesClose(window, {app, BrowserWindow, clipboard,
     await expectPrompt();
     await screenshotPrompt('notes-hidden-close');
     expectExit();
-    await clickButton(contents, 'Discard', 'notesCloseDialog');
+    await clickButton(contents, 'Discard', 'notesCloseDialog', {closesWindow: true});
     return;
   }
 
   await edit(contents, original, false);
-  await clickButton(contents, 'Save', 'notes');
-  await expectPage(contents, 'the baseline save completed', ({notes}) => notes?.innerText.includes('All changes saved'));
+  const savedNote = ({notes}) => notes?.innerText.includes('All changes saved');
+  await clickButton(contents, 'Save', 'notes', {until: savedNote});
   assert.equal(await readFile(notePath, 'utf8'), original);
   await writeFile(notePath, external);
   const draft = 'Copy this draft before reloading';
   await edit(contents, draft, false);
-  await clickButton(contents, 'Save', 'notes');
-  await expectPage(contents, 'a stale warning without an IPC prefix and a named replacement action', ({notes, button, ready}) => {
+  await clickButton(contents, 'Save', 'notes', {until: ({notes, button, ready}) => {
     const warning = notes?.querySelector('[role="alert"]')?.innerText ?? '';
     return warning.includes('changed on disk') && /replac/i.test(warning) && /unsaved/i.test(warning) &&
       !warning.includes('omgui:') && ready(button('Reload saved notes', notes));
-  });
+  }});
   assert.equal(await readFile(notePath, 'utf8'), external, 'stale Save must not overwrite the external edit');
   await clipboard.writeText('Isolated Notes clipboard before copy');
-  const editorPoint = await expectPage(contents, 'the stale draft is still editable', ({notes, point}) => {
-    const editor = notes?.querySelector('textarea');
-    return editor && !editor.readOnly && point(editor);
-  });
-  mouseClick(contents, editorPoint);
-  pressKey(contents, 'A', ['control']);
-  await expectPage(contents, 'the focused editor with the full local draft selected', ({notes}, draft) => {
-    const editor = notes?.querySelector('textarea');
-    return !!editor && document.activeElement === editor && editor.value === draft &&
-      editor.selectionStart === 0 && editor.selectionEnd === draft.length;
-  }, draft);
-  contents.copy();
+  await selectNote(contents, draft);
+  await press(contents, 'C', {in: writableNote, modifiers: ['control']});
   await waitFor(async () => (await clipboard.readText()) === draft, () => 'Could not copy the stale draft');
   await screenshot(contents, 'notes-stale');
 
   await writeFile(notePath, original);
-  await clickButton(contents, 'Save', 'notes');
-  await expectPage(contents, 'retry cleared the conflict', ({notes}) =>
-    notes?.innerText.includes('All changes saved') && !notes.querySelector('[role="alert"]'));
+  await clickButton(contents, 'Save', 'notes', {until: ({notes}) =>
+    notes?.innerText.includes('All changes saved') && !notes.querySelector('[role="alert"]')});
   assert.equal(await readFile(notePath, 'utf8'), draft);
   await edit(contents, original, false);
-  await clickButton(contents, 'Save', 'notes');
-  await expectPage(contents, 'later edits use the revision from the retry', ({notes}) =>
-    notes?.innerText.includes('All changes saved'));
+  await clickButton(contents, 'Save', 'notes', {until: savedNote});
   assert.equal(await readFile(notePath, 'utf8'), original);
 
   await writeFile(notePath, external);
   await edit(contents, draft, false);
-  await clickButton(contents, 'Save', 'notes');
-  await expectPage(contents, 'a fresh conflict before reloading', ({notes}) =>
-    notes?.querySelector('[role="alert"]')?.innerText.includes('changed on disk'));
-  await clickButton(contents, 'Reload saved notes', 'notes');
-  await waitNote(contents, external, false);
+  await clickButton(contents, 'Save', 'notes', {until: ({notes}) =>
+    notes?.querySelector('[role="alert"]')?.innerText.includes('changed on disk')});
+  await clickButton(contents, 'Reload saved notes', 'notes', noteState(external, false));
 
   await edit(contents, hiddenDraft, false);
   await toggleSharing(contents, hiddenDraft, true);
@@ -174,16 +153,14 @@ export async function exerciseNotesClose(window, {app, BrowserWindow, clipboard,
   window.close();
   await expectPrompt();
   await writeFile(notePath, newer);
-  await clickButton(contents, 'Save', 'notesCloseDialog');
-  await expectPage(contents, 'the hidden-draft close conflict kept the decision open', ({notesCloseDialog}) =>
-    notesCloseDialog?.innerText.includes('changed on disk'));
+  await clickButton(contents, 'Save', 'notesCloseDialog', {until: ({notesCloseDialog}) =>
+    notesCloseDialog?.innerText.includes('changed on disk')});
   assert.equal(await readFile(notePath, 'utf8'), newer);
   assert.equal(await isSharedOnDisk(), false, 'a failed close-save must not enable note sharing');
   await keepEditing();
   await openNotes();
   await waitNote(contents, hiddenDraft, true);
-  await clickButton(contents, 'Reload saved notes', 'notes');
-  await waitNote(contents, newer, false);
+  await clickButton(contents, 'Reload saved notes', 'notes', noteState(newer, false));
 
   await edit(contents, saved, false);
   const backup = `${notePath}.held`;
@@ -191,9 +168,8 @@ export async function exerciseNotesClose(window, {app, BrowserWindow, clipboard,
   await mkdir(notePath);
   window.close();
   await expectPrompt();
-  await clickButton(contents, 'Save', 'notesCloseDialog');
-  await expectPage(contents, 'the close save failed without discarding the draft', ({notesCloseDialog}) =>
-    !!notesCloseDialog?.querySelector('[role="alert"]'));
+  await clickButton(contents, 'Save', 'notesCloseDialog', {until: ({notesCloseDialog}) =>
+    !!notesCloseDialog?.querySelector('[role="alert"]')});
   await keepEditing();
   await waitNote(contents, saved, false);
   await rmdir(notePath);
@@ -202,8 +178,7 @@ export async function exerciseNotesClose(window, {app, BrowserWindow, clipboard,
   const child = await detach();
   child.close();
   await waitFor(() => child.isDestroyed(), () => 'Closing the detached Notes window did not reattach it');
-  window.focus();
-  contents.focus();
+  await focusWindow(window);
   await waitNote(contents, saved, false);
   const detached = await detach();
   window.close();
@@ -217,5 +192,5 @@ export async function exerciseNotesClose(window, {app, BrowserWindow, clipboard,
   await expectPrompt();
   await screenshotPrompt('notes-detached-quit');
   expectExit();
-  await clickButton(contents, 'Save', 'notesCloseDialog');
+  await clickButton(contents, 'Save', 'notesCloseDialog', {closesWindow: true});
 }

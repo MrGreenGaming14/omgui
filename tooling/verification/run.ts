@@ -1,10 +1,12 @@
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
-import {existsSync, mkdirSync, mkdtempSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, renameSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
+import {evaluateBudgets, validMetric} from '../driver/metric.mjs';
+import type {Metric} from '../driver/metric.mjs';
 import type {Check, Tier} from './catalog.ts';
 import {createObserver} from './observe.ts';
 import {optimize} from './optimize.ts';
@@ -16,6 +18,7 @@ const scripts: Partial<Record<string, string>> = {'repo.lint': 'lint', 'repo.typ
 type Status = 'passed' | 'failed' | 'skipped';
 
 interface Outcome {
+  metrics?: Metric[];
   status: Status;
   executed: boolean;
   durationMs: number;
@@ -26,6 +29,7 @@ interface Outcome {
 }
 
 export interface Result extends Outcome {
+  metrics: Metric[];
   id: string;
   feature: string;
   tier: Tier;
@@ -59,9 +63,10 @@ interface ProcessResult {
 
 async function invoke(command: string, args: string[], options: Invocation): Promise<ProcessResult> {
   const start = performance.now();
-  const env = options.screenshot || process.env.NODE_TEST_CONTEXT !== undefined ? {...process.env} : undefined;
+  const env = options.screenshot || process.env.OMGUI_RESULT_DIR || process.env.NODE_TEST_CONTEXT !== undefined ? {...process.env} : undefined;
   if (env) {
     delete env.NODE_TEST_CONTEXT;
+    delete env.OMGUI_RESULT_DIR;
     if (options.screenshot) env.OMGUI_SCREENSHOT = options.screenshot;
   }
   const child = spawn(command, args, {
@@ -94,22 +99,62 @@ async function invoke(command: string, args: string[], options: Invocation): Pro
   return {durationMs: Math.round(performance.now() - start), started, error, output: output.trimEnd()};
 }
 
+function ciPublisher(directory: string) {
+  const {CI_INPUT_KEY: inputKey, GITHUB_SHA: sha, GITHUB_RUN_ATTEMPT} = process.env;
+  const attempt = Number(GITHUB_RUN_ATTEMPT);
+  if (!inputKey || !sha || !Number.isSafeInteger(attempt) || attempt < 1) throw new Error('Missing CI result metadata');
+  const saved = new Map<string, Status>();
+  return (id: string, {status, durationMs, metrics = []}: Outcome) => {
+    if (saved.get(id) === status) return;
+    const path = join(directory, `results-${id}.jsonl`);
+    const entry = {id, platform: process.platform, sha, attempt, inputKey, status, durationMs, metrics};
+    writeFileSync(`${path}.tmp`, JSON.stringify(entry) + '\n');
+    renameSync(`${path}.tmp`, path);
+    saved.set(id, status);
+  };
+}
+
 async function execute(checks: Check[], root: string, verbose?: boolean, screenshot?: string,
-    trace?: ReturnType<ReturnType<typeof createObserver>>): Promise<Outcome[]> {
+    trace?: ReturnType<ReturnType<typeof createObserver>>, publish?: (id: string, outcome: Outcome) => void): Promise<Outcome[]> {
   const [{tier, id}] = checks;
   const desktop = join(root, 'desktop');
   if (tier === 'static') {
     const script = Object.hasOwn(scripts, id) ? scripts[id] : undefined;
     if (!script) return [{status: 'failed', executed: false, durationMs: 0, message: `No npm script registered for ${id}`}];
     const shell = process.platform === 'win32';
-    const {error, durationMs, output, started} = await invoke(shell ? 'npm.cmd' : 'npm', ['run', script], {cwd: desktop, shell, verbose});
-    return [{status: error ? 'failed' : 'passed', executed: started, message: error, durationMs, output: error ? output || undefined : undefined}];
+    const metrics: Metric[] = [];
+    let failure: string | undefined;
+    let passed = false;
+    function read(line: string) {
+      if (!line.startsWith('{"check":')) return false;
+      let report;
+      try {
+        report = JSON.parse(line);
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+      }
+      if (!report || typeof report.check !== 'string' || !['passed', 'failed', 'skipped'].includes(report.status) ||
+          !Array.isArray(report.metrics) || !report.metrics.every(validMetric)) {
+        failure ??= 'Invalid tooling result';
+        return false;
+      }
+      for (const metric of report.metrics) metrics.push(metric);
+      passed ||= report.status === 'passed';
+      if (report.status !== 'failed') return !verbose;
+      failure ??= `${report.check}: ${report.message}`;
+      return false;
+    }
+    const {error, durationMs, output, started} = await invoke(shell ? 'npm.cmd' : 'npm', ['run', script],
+      {cwd: desktop, shell, verbose, read: id === 'repo.tooling' ? read : undefined});
+    if (id === 'repo.tooling' && !error && !passed) failure ??= 'No tooling tests passed';
+    return [{status: error || failure ? 'failed' : 'passed', executed: started, message: failure ?? error, durationMs,
+      metrics, output: error || failure ? output || undefined : undefined}];
   }
 
   const tests = tier === 'unit' || tier === 'native';
   const allowsSkip = tests || checks.length > 1;
   const files = checks.map(check => check.file);
-  const expected = new Set(files);
+  const expected = new Map(checks.map(check => [check.file, check.id]));
   const reports = new Map<string, Outcome>();
   let lastReportMs = 0;
   const args = tests ? ['--experimental-strip-types', testRunner, tier, verbose ? 'verbose' : 'quiet', ...files]
@@ -127,7 +172,9 @@ async function execute(checks: Check[], root: string, verbose?: boolean, screens
         if (error instanceof SyntaxError) return false;
         throw error;
       }
-      if (!report.check || !expected.has(report.check)) return false;
+      if (!report.check) return false;
+      const id = expected.get(report.check);
+      if (!id) return false;
       const {check, status, message, output, tests: testCounts} = report;
       if (status !== 'passed' && status !== 'failed' && !(allowsSkip && status === 'skipped')) return false;
       const durationMs = typeof report.durationMs === 'number' && Number.isFinite(report.durationMs) && report.durationMs >= 0
@@ -142,7 +189,14 @@ async function execute(checks: Check[], root: string, verbose?: boolean, screens
         });
       } else {
         if (verbose && output) process.stderr.write(output + '\n');
-        reports.set(check, {status, executed, message, output, tests: testCounts, durationMs: Math.round(durationMs)});
+        const outcome = {status, executed, message, output, metrics: report.metrics, tests: testCounts, durationMs: Math.round(durationMs)};
+        if (report.metrics !== undefined && (!Array.isArray(report.metrics) || !report.metrics.every(validMetric))) {
+          outcome.status = 'failed';
+          outcome.message = 'Invalid check metrics';
+          outcome.metrics = [];
+        } else if (status !== 'failed') evaluateBudgets(outcome);
+        reports.set(check, outcome);
+        publish?.(id, outcome);
       }
       return true;
     },
@@ -168,6 +222,7 @@ export async function run(root: string, checks: Check[], options: Options = {}):
   const costs = timings(root);
   const plan = optimize(checks, costs, options.observe);
   const observer = options.observe?.size ? createObserver(root) : undefined;
+  const publish = process.env.OMGUI_RESULT_DIR ? ciPublisher(process.env.OMGUI_RESULT_DIR) : undefined;
   const history = openHistory(root);
   const executed: Result[] = [];
   const inputs = new Map<string, string | null>();
@@ -176,8 +231,10 @@ export async function run(root: string, checks: Check[], options: Options = {}):
   function record(check: Check, outcome: Outcome, batch?: Result['batch']) {
     const {id, feature, tier, file} = check;
     const result: Result = {
-      id, feature, tier, file, ...outcome, batch, platform: process.platform, finishedAt: new Date().toISOString(), stale: false,
+      id, feature, tier, file, ...outcome, metrics: outcome.metrics ?? [], batch,
+      platform: process.platform, finishedAt: new Date().toISOString(), stale: false,
     };
+    publish?.(id, result);
     history.save(result, inputs.get(file) ?? null);
     executed.push(result);
   }
@@ -208,7 +265,7 @@ export async function run(root: string, checks: Check[], options: Options = {}):
     const start = performance.now();
     let outcomes: Outcome[] | undefined;
     try {
-      outcomes = await execute(batch, root, options.verbose, screenshot, trace);
+      outcomes = await execute(batch, root, options.verbose, screenshot, trace, publish);
     } finally {
       if (trace) {
         const passed = outcomes?.[0].status === 'passed';

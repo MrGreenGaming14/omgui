@@ -34,8 +34,8 @@ export async function verify({fixture, open, env, root}) {
   await open({flags: ['--session-activity-reopened', '--dark'], timeout: 20_000});
 }
 
-export async function run({window}) {
+export async function run({window, metric}) {
   await ready(window);
-  return exerciseSessionActivity(window, addon(), appData(), tileUI,
+  return exerciseSessionActivity(window, addon(), appData(), {...tileUI, metric},
     activityTimelineReads, process.argv.includes('--session-activity-reopened'));
 }

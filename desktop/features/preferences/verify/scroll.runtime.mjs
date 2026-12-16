@@ -3,17 +3,16 @@ import {once} from 'node:events';
 import {access, realpath} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
 import {renderer} from '../../../../tooling/driver/isolation.mjs';
-import {waitFor, clickButton, clickTab, evaluate, expectPage, pressKey, screenshot} from '../../../../tooling/driver/ui.mjs';
+import {clickButton, clickTab, expectPage, focusWindow, press, screenshot, wheel} from '../../../../tooling/driver/ui.mjs';
 
 async function exerciseSettingsScroll(window) {
   const {webContents: contents} = window;
   await once(contents, 'did-finish-load');
   assert.equal(contents.getURL(), renderer.href);
   window.setContentSize(1120, 600);
-  window.focus();
-  contents.focus();
+  await focusWindow(window);
 
-  function measure({visible}, selector, labels, needWheelPoint) {
+  function measure({visible}, selector, labels, edge, scroller, previous) {
     const region = document.querySelector(selector);
     if (!visible(region) || !region.clientHeight) return false;
     const style = getComputedStyle(region);
@@ -23,13 +22,6 @@ async function exerciseSettingsScroll(window) {
     const topEdge = box.top + region.clientTop;
     const rightEdge = leftEdge + region.clientWidth;
     const bottomEdge = topEdge + region.clientHeight;
-    let point;
-    if (needWheelPoint) {
-      const x = Math.round(leftEdge + parseFloat(style.paddingLeft) / 2);
-      const y = Math.round(topEdge + region.clientHeight / 2);
-      if (document.elementFromPoint(x, y) !== region) return false;
-      point = {x, y};
-    }
     const elements = region.querySelectorAll('*');
     const clipped = [];
     for (const label of labels) {
@@ -43,34 +35,32 @@ async function exerciseSettingsScroll(window) {
     }
     const ids = globalThis.__omguiSmokeScrollerIds ??= {nodes: new WeakMap(), next: 1};
     if (!ids.nodes.has(region)) ids.nodes.set(region, ids.next++);
-    return {
+    const sample = {
       scroller: ids.nodes.get(region), pane: region.closest('[data-pane]')?.dataset.pane ?? null,
-      top: region.scrollTop, left: region.scrollLeft, max: region.scrollHeight - region.clientHeight, clipped, point,
+      top: region.scrollTop, left: region.scrollLeft, max: region.scrollHeight - region.clientHeight, clipped,
     };
+    if (edge && (sample.scroller !== scroller || sample.top === previous ||
+      (edge === 'bottom' ? Math.abs(sample.top - sample.max) > 1 : sample.top !== 0))) return false;
+    return sample;
   }
 
-  const position = (region, needWheelPoint = false) =>
-    expectPage(contents, `${region[0]} ${needWheelPoint ? 'directly under the wheel point' : 'loaded'}`,
-      measure, ...region, needWheelPoint);
+  const position = region => expectPage(contents, `${region[0]} loaded`, measure, ...region);
   const atEdge = ({top, max}, edge) => edge === 'bottom' ? Math.abs(top - max) <= 1 : top === 0;
   async function wheelToEdge(region, edge = 'bottom') {
-    let before = await position(region, true);
+    let before = await position(region);
     assert.ok(before.max >= 80, `${region[0]} needs room to scroll; measured ${JSON.stringify(before)}`);
-    const wheel = async target => {
-      await contents.debugger.sendCommand('Input.dispatchMouseEvent', {
-        type: 'mouseWheel', ...before.point, deltaX: 0, deltaY: target === 'bottom' ? 4000 : -4000,
+    const scroll = target => wheel(contents, `${region[0]} to ${target}`, ({point}, selector) => {
+      const node = document.querySelector(selector);
+      return point(node, ({left, top}) => {
+        const x = Math.round(left + node.clientLeft + parseFloat(getComputedStyle(node).paddingLeft) / 2);
+        const y = Math.round(top + node.clientTop + node.clientHeight / 2);
+        return document.elementFromPoint(x, y) === node && {x, y};
       });
-      let actual;
-      return waitFor(async () => {
-        actual = await evaluate(contents, measure, ...region, false);
-        return actual && actual.scroller === before.scroller && actual.top !== before.top && atEdge(actual, target) && actual;
-      }, () => `Expected real wheel input on ${region[0]} to reach ${target}; before ${JSON.stringify(before)}, after ${JSON.stringify(actual)}`);
-    };
-    if (atEdge(before, edge)) {
-      await wheel(edge === 'bottom' ? 'top' : 'bottom');
-      before = await position(region, true);
-    }
-    return wheel(edge);
+    }, {deltaY: target === 'bottom' ? 4000 : -4000}, {
+      args: [region[0]], until: measure, untilArgs: [...region, target, before.scroller, before.top],
+    });
+    if (atEdge(before, edge)) before = await scroll(edge === 'bottom' ? 'top' : 'bottom');
+    return scroll(edge);
   }
 
   async function record(stage, sample) {
@@ -96,42 +86,39 @@ async function exerciseSettingsScroll(window) {
   const appearanceRegion = settingsRegion('Appearance');
   const interopRegion = settingsRegion('Interop');
   await clickButton(contents, 'Settings', 'nav');
-  await clickButton(contents, 'Appearance', 'settings');
-  await expectPage(contents, 'Appearance Theme picker loaded', ({settings}) =>
-    Boolean(settings?.querySelector('[aria-label="Appearance"] [role="combobox"]')));
+  await clickButton(contents, 'Appearance', 'settings', {until: ({settings}) =>
+    Boolean(settings?.querySelector('[aria-label="Appearance"] [role="combobox"]'))});
   const appearance = await record('appearance-bottom', await wheelToEdge(appearanceRegion));
-  await clickButton(contents, 'Interop', 'settings');
+  await clickButton(contents, 'Interop', 'settings', {until: measure, untilArgs: interopRegion});
   const interop = await atTop(interopRegion, 'interop-top');
   sameScroller(interop, appearance, 'Appearance → Interop');
   await record('interop-bottom', await wheelToEdge(interopRegion));
-  await clickButton(contents, 'Appearance', 'settings');
+  await clickButton(contents, 'Appearance', 'settings', {until: measure, untilArgs: appearanceRegion});
   const appearanceReturn = await atTop(appearanceRegion, 'appearance-return-top');
   sameScroller(appearanceReturn, appearance, 'Interop → Appearance');
-  pressKey(contents, 'Escape');
-  await expectPage(contents, 'closed Settings', ({settings}) => !settings);
+  await press(contents, 'Escape', {in: ({settings}) => settings?.contains(document.activeElement) && document.activeElement,
+    until: ({settings}) => !settings});
 
   const tileRegion = (tile, label, ...markers) =>
     [`[data-pane][data-active-tile="${tile}"] section[aria-label="${label}"]`, [label, ...markers]];
   const harnesses = tileRegion('harnesses', 'Harnesses');
   const peers = tileRegion('peers', 'Peers', 'This node', 'Key:', 'failed: omgui-netd executable not found');
   await clickButton(contents, 'Add tile', {pane: 'chat'});
-  await clickButton(contents, 'Harnesses', 'menu');
-  await expectPage(contents, 'loaded Harnesses provider cards', (_page, selector) =>
-    document.querySelector(selector)?.querySelectorAll('.harness-card').length > 1, harnesses[0]);
+  await clickButton(contents, 'Harnesses', 'menu', {until: (_page, selector) =>
+    document.querySelector(selector)?.querySelectorAll('.harness-card').length > 1, untilArgs: [harnesses[0]]});
   const initialHarnesses = await record('harnesses-bottom', await wheelToEdge(harnesses));
   await clickButton(contents, 'Add tile', {pane: 'harnesses'});
-  await clickButton(contents, 'Peers', 'menu');
-  await expectPage(contents, 'Harnesses and Peers tabs in the same pane', ({paneFor}) =>
-    Boolean(paneFor('harnesses') && paneFor('harnesses') === paneFor('peers')));
+  await clickButton(contents, 'Peers', 'menu', {until: ({paneFor}) =>
+    Boolean(paneFor('harnesses') && paneFor('harnesses') === paneFor('peers'))});
   const firstPeers = await atTop(peers, 'peers-first-top');
   assert.equal(firstPeers.pane, initialHarnesses.pane, 'Adding Peers must not switch panes');
   assert.notEqual(firstPeers.scroller, initialHarnesses.scroller, 'The two tiles must have separate scrollers');
 
-  await clickTab(contents, 'harnesses');
-  const returnedHarnesses = await record('harnesses-return', await position(harnesses));
+  const returnedHarnesses = await record('harnesses-return',
+    await clickTab(contents, 'harnesses', {until: measure, untilArgs: harnesses}));
   sameScroller(returnedHarnesses, initialHarnesses, 'Harnesses re-entry');
   if (!atEdge(returnedHarnesses, 'bottom')) await record('harnesses-return-bottom', await wheelToEdge(harnesses));
-  await clickTab(contents, 'peers');
+  await clickTab(contents, 'peers', {until: measure, untilArgs: peers});
   const nextPeers = await atTop(peers, 'peers-return-top');
   sameScroller(nextPeers, firstPeers, 'Peers re-entry');
 
@@ -147,11 +134,5 @@ export async function verify({open, electron}) {
 }
 
 export async function run({window}) {
-  const input = window.webContents.debugger;
-  input.attach('1.3');
-  try {
-    return await exerciseSettingsScroll(window);
-  } finally {
-    input.detach();
-  }
+  return exerciseSettingsScroll(window);
 }

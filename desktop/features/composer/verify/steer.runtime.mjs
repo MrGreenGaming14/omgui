@@ -1,45 +1,39 @@
 import assert from 'node:assert/strict';
-import {once} from 'node:events';
 import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {renderer} from '../../../../tooling/driver/isolation.mjs';
-import {waitFor, clickButton, expectPage, mouseClick, pressKey, screenshot, selectSession, typeMessage} from '../../../../tooling/driver/ui.mjs';
+import {waitFor, click, clickButton, expectPage, press, ready, screenshot, selectSession, typeMessage} from '../../../../tooling/driver/ui.mjs';
 import {protocolFrames, assertStopped} from '../../../../tooling/driver/fixtures/journal.mjs';
 import {orchard, station, steeringTurn} from '../../../../tooling/driver/fixtures/codex.mjs';
 
 async function exerciseSteer(window) {
-  const contents = window.webContents;
-  await once(contents, 'did-finish-load');
-  assert.equal(contents.getURL(), renderer.href);
-  window.setContentSize(1280, 800);
-  window.focus();
-  contents.focus();
+  const contents = await ready(window);
+  const editor = ({composer}) => composer;
   await selectSession(contents, orchard, station);
   assert.deepEqual(await protocolFrames(), [], 'Viewing the seeded conversation must not resume the harness');
 
-  await clickButton(contents, 'Settings', 'nav');
-  mouseClick(contents, await expectPage(contents, 'the Steer preference', ({point}) =>
-    point([...document.querySelectorAll('dialog[open] button')].find(button => button.textContent.trim() === 'Steer'))));
-  pressKey(contents, 'Escape');
-  mouseClick(contents, await expectPage(contents, 'the composer with Steer saved as its busy default', ({composer, point}) => {
+  await clickButton(contents, 'Settings', 'nav', {until: ({settings}) => Boolean(settings)});
+  await click(contents, 'the Steer preference', ({settings}) =>
+    [...settings.querySelectorAll('button')].find(button => button.textContent.trim() === 'Steer'),
+    {until: async () => (await window.omgui.preferencesSettings()).busyMessageMode === 'steer'});
+  await press(contents, 'Escape', {in: ({settings}) => settings?.contains(document.activeElement) && document.activeElement,
+    until: ({settings}) => !settings});
+  await click(contents, 'the composer with Steer saved as its busy default', ({composer}) => {
     const help = composer && document.getElementById(composer.getAttribute('aria-describedby'));
-    return help?.textContent.includes('Enter to steer;') && point(composer);
-  }));
+    return help?.textContent.includes('Enter to steer;') && composer;
+  });
 
   await typeMessage(contents, steeringTurn.prompt);
-  pressKey(contents, 'Enter');
-  await expectPage(contents, 'the active read tool', ({main}, tool) => {
+  await press(contents, 'Enter', {in: editor, until: ({main}, tool) => {
     const status = main.querySelector('.composer-status[data-phase="working"]');
     return status?.innerText.toLowerCase().includes(tool);
-  }, steeringTurn.tool);
+  }, untilArgs: [steeringTurn.tool]});
   await typeMessage(contents, station.prompt);
-  pressKey(contents, 'Enter', ['control']);
-  await expectPage(contents, 'the follow-up waiting in Queue', ({composer, transcript}, followUp) =>
-    composer.value === '' && transcript.querySelector('.queued-bubble')?.innerText.includes(followUp), station.prompt);
+  await press(contents, 'Enter', {in: editor, modifiers: ['control'], until: ({composer, transcript}, followUp) =>
+    composer.value === '' && transcript.querySelector('.queued-bubble')?.innerText.includes(followUp), untilArgs: [station.prompt]});
 
   const instruction = `Focus on: ${steeringTurn.focus}`;
   await typeMessage(contents, instruction);
-  pressKey(contents, 'Enter');
+  await press(contents, 'Enter', {in: editor, until: ({composer}) => composer.value === ''});
   const steer = await waitFor(async () => (await protocolFrames()).find(frame => frame.method === 'turn/steer'),
     () => 'Enter did not send a steer to the active turn');
   assert.equal(steer.params.input[0].text, instruction);

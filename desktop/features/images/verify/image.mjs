@@ -40,33 +40,38 @@ export async function seedLocalImages(folder) {
 }
 
 function ridgeGallery(contents, expectPage, want) {
-  return expectPage(contents, `ridge previews ${JSON.stringify(want)}`, ({button, transcript, paneRect}, labels, want) => {
-    const cards = labels.map(label => button(label, transcript));
-    const gallery = cards[0]?.closest('.surface-preview-gallery');
-    if (!gallery || gallery.children.length !== cards.length ||
-      cards.some((card, index) => !gallery.children[index].contains(card))) return null;
-    gallery.scrollIntoView({block: 'start', behavior: 'instant'});
-    if (cards.some(card => !card.querySelector('.surface-preview-canvas')?.width)) return null;
-    const style = getComputedStyle(gallery);
-    const scale = parseFloat(style.getPropertyValue('--omgui-chat-preview-scale')) || 1;
-    if ((want.scale !== undefined && scale !== want.scale) || (want.above !== undefined && !(scale > want.above)) ||
-      (want.below !== undefined && !(scale < want.below))) return null;
-    const [first, second] = cards.map(card => card.getBoundingClientRect());
-    const layout = Math.abs(first.top - second.top) < 1 && second.left >= first.right ? 'row'
-      : Math.abs(first.left - second.left) < 1 && second.top >= first.bottom ? 'stacked' : null;
-    if (!layout || (want.layout && layout !== want.layout)) return null;
-    const captions = cards.map(card => {
-      const name = card.querySelector('.surface-preview-name');
-      const meta = card.querySelector('.surface-preview-meta');
-      return name.scrollWidth <= name.clientWidth && meta?.getClientRects().length ? name.textContent : null;
-    });
-    const frames = cards.map(card => card.querySelector('.surface-preview-frame').getBoundingClientRect().height);
-    return {layout, scale, captions, frames, width: gallery.getBoundingClientRect().width,
-      gap: parseFloat(style.columnGap), track: 16 * parseFloat(getComputedStyle(document.documentElement).fontSize) * scale,
-      cards: [first.width, second.width], heights: [first.height, second.height],
-      chat: paneRect('chat')?.width ?? null, viewport: innerWidth};
-  }, ridgeLabels, want);
+  return expectPage(contents, `ridge previews ${JSON.stringify(want)}`, measureGallery, ridgeLabels, want);
 }
+
+function measureGallery({button, transcript, paneRect}, labels, want) {
+  const cards = labels.map(label => button(label, transcript));
+  const gallery = cards[0]?.closest('.surface-preview-gallery');
+  if (!gallery || gallery.children.length !== cards.length ||
+    cards.some((card, index) => !gallery.children[index].contains(card))) return null;
+  gallery.scrollIntoView({block: 'start', behavior: 'instant'});
+  if (cards.some(card => !card.querySelector('.surface-preview-canvas')?.width)) return null;
+  const style = getComputedStyle(gallery);
+  const scale = parseFloat(style.getPropertyValue('--omgui-chat-preview-scale')) || 1;
+  if ((want.scale !== undefined && scale !== want.scale) || (want.above !== undefined && !(scale > want.above)) ||
+    (want.below !== undefined && !(scale < want.below))) return null;
+  const [first, second] = cards.map(card => card.getBoundingClientRect());
+  const layout = Math.abs(first.top - second.top) < 1 && second.left >= first.right ? 'row'
+    : Math.abs(first.left - second.left) < 1 && second.top >= first.bottom ? 'stacked' : null;
+  if (!layout || (want.layout && layout !== want.layout)) return null;
+  const captions = cards.map(card => {
+    const name = card.querySelector('.surface-preview-name');
+    const meta = card.querySelector('.surface-preview-meta');
+    return name.scrollWidth <= name.clientWidth && meta?.getClientRects().length ? name.textContent : null;
+  });
+  const frames = cards.map(card => card.querySelector('.surface-preview-frame').getBoundingClientRect().height);
+  return {layout, scale, captions, frames, width: gallery.getBoundingClientRect().width,
+    gap: parseFloat(style.columnGap), track: 16 * parseFloat(getComputedStyle(document.documentElement).fontSize) * scale,
+    cards: [first.width, second.width], heights: [first.height, second.height],
+    chat: paneRect('chat')?.width ?? null, viewport: innerWidth};
+}
+
+const message = ({composer}) => composer;
+const shortcutTarget = () => document.activeElement;
 
 function assertRidgeLayout(state) {
   const {layout, captions, cards: [first, second], width, gap, track} = state;
@@ -85,7 +90,7 @@ async function screenshotGallery(contents, screenshot, label) {
   await screenshot(contents, label);
 }
 
-async function exerciseGalleryWrap(contents, {expectPage, mouseClick, pressKey, screenshot}) {
+async function exerciseGalleryWrap(contents, {click, expectPage, press, screenshot}) {
   const orchardItems = await expectPage(contents, 'an odd first gallery card keeps its column', ({transcript}) => {
     const items = [...(transcript?.querySelector('.surface-preview-gallery')?.children ?? [])].map(item => item.getBoundingClientRect());
     return items.length === 3 && items.every(item => item.width) &&
@@ -97,22 +102,22 @@ async function exerciseGalleryWrap(contents, {expectPage, mouseClick, pressKey, 
   const row = await ridgeGallery(contents, expectPage, {layout: 'row', scale: 1});
   assertRidgeLayout(row);
   await screenshotGallery(contents, screenshot, 'gallery-row');
-  mouseClick(contents, await expectPage(contents, 'a clickable composer', ({point, composer}) => point(composer)));
+  await click(contents, 'the Message composer', message);
   let state = row;
   let steps = 0;
   while (state.layout === 'row') {
     assert.ok(state.scale < 2, 'the ridge previews must stack before the largest Chat zoom');
-    pressKey(contents, '=', ['control', 'shift']);
+    state = await press(contents, '=', {in: message, modifiers: ['control', 'shift'],
+      until: measureGallery, untilArgs: [ridgeLabels, {above: state.scale}]});
     steps += 1;
-    state = await ridgeGallery(contents, expectPage, {above: state.scale});
     assertRidgeLayout(state);
     assert.deepEqual([state.width, state.chat, state.viewport], [row.width, row.chat, row.viewport], 'Chat zoom keeps the width');
   }
   assert.ok(state.frames.every(height => height > row.frames[0]), 'stacked previews grow with the Chat zoom');
   await screenshotGallery(contents, screenshot, 'gallery-zoom-stacked');
   for (; steps > 0; steps -= 1) {
-    pressKey(contents, '-', ['control']);
-    state = await ridgeGallery(contents, expectPage, {below: state.scale});
+    state = await press(contents, '-', {in: message, modifiers: ['control'],
+      until: measureGallery, untilArgs: [ridgeLabels, {below: state.scale}]});
   }
   assert.deepEqual(state, row, 'zooming back out restores the row');
 }
@@ -140,9 +145,8 @@ async function exerciseComposerAttachments(contents, folder, {clickButton, expec
     ...references.map(file => writeFile(join(folder, file), 'Not an image')),
   ]);
   const files = [...images.map(({file}) => file), ...references];
-  await clickButton(contents, 'Attach files');
   const selector = 'dialog[open][aria-label="Attach files"] input[type=file]';
-  await expectPage(contents, 'the composer file picker', (_page, selector) => !!document.querySelector(selector), selector);
+  await clickButton(contents, 'Attach files', null, {until: (_, selector) => !!document.querySelector(selector), untilArgs: [selector]});
   const cdp = contents.debugger;
   cdp.attach('1.3');
   try {
@@ -152,8 +156,7 @@ async function exerciseComposerAttachments(contents, folder, {clickButton, expec
   } finally {
     cdp.detach();
   }
-  await clickButton(contents, 'Attach files', 'attachmentDialog');
-  await expectPage(contents, 'PNG and original non-PNG attachments have decoded previews', ({visible, composer}, images) => {
+  await clickButton(contents, 'Attach files', 'attachmentDialog', {until: ({visible, composer}, images) => {
     const draft = composer?.closest('.conversation-composer');
     return images.every(({file, width, height}) => {
       const preview = [...(draft?.querySelectorAll('canvas[role="img"]') ?? [])].find(canvas =>
@@ -161,7 +164,7 @@ async function exerciseComposerAttachments(contents, folder, {clickButton, expec
       return visible(preview) && preview.width === width && preview.height === height &&
         preview.getContext('2d').getImageData(0, 0, 1, 1).data[3] === 255;
     });
-  }, images.map(({file, width, height}) => ({file, width, height})));
+  }, untilArgs: [images.map(({file, width, height}) => ({file, width, height}))]});
   await expectPage(contents, 'Office and corrupt images remain removable file references', ({button, visible}, references) =>
     references.every(file => button(`Remove ${file}`)) &&
     ![...document.querySelectorAll('.composer-files canvas')].some(canvas =>
@@ -169,54 +172,55 @@ async function exerciseComposerAttachments(contents, folder, {clickButton, expec
   await screenshot(contents, 'composer-attachment-previews');
   for (const file of files) {
     const label = file.endsWith('.png') ? 'Remove image 1' : `Remove ${file}`;
-    await clickButton(contents, label);
-    await expectPage(contents, `${file} removed from the draft`, ({button}, label) => !button(label), label);
+    await clickButton(contents, label, null, {until: ({button}, label) => !button(label)});
   }
   await expectPage(contents, 'removing files also clears their previews', ({composer}) =>
     !composer?.closest('.conversation-composer')?.querySelector('.composer-image-preview, .composer-files'));
 }
 
-async function exerciseSidebarZoom(contents, {expectPage, clickButton, clickTab, detachSidebar, focusButtonByKeyboard, mouseClick, pressKey, screenshot}) {
-  const size = (target, other, direction) => expectPage(target, 'the sidebar content scale', ({button, nav}, other, direction) => {
+async function exerciseSidebarZoom(contents, {expectPage, click, clickButton, clickTab, detachSidebar, focusButtonByKeyboard, focusWindow, press, screenshot, window}) {
+  const measure = ({button, nav}, other, direction) => {
     const height = button('New session', nav)?.getBoundingClientRect().height;
     return height && (other === null || direction * (height - other) > 0) ? height : null;
-  }, other ?? null, direction ?? 0);
+  };
+  const size = target => expectPage(target, 'the sidebar content scale', measure, null, 0);
   const geometry = () => expectPage(contents, 'the window and chat layout', ({composer, paneRect}) => composer && [
     paneRect('sidebar').width, paneRect('chat').width, composer.getBoundingClientRect().height, innerWidth, devicePixelRatio,
   ]);
   const baseline = await geometry();
   const original = await size(contents);
   await clickTab(contents, 'sidebar');
-  pressKey(contents, '=', ['control', 'shift']);
-  const larger = await size(contents, original, 1);
+  const larger = await press(contents, '=', {in: shortcutTarget, modifiers: ['control', 'shift'],
+    until: measure, untilArgs: [original, 1]});
   assert.deepEqual(await geometry(), baseline);
   await screenshot(contents, 'sidebar-zoom-only');
-  mouseClick(contents, await expectPage(contents, 'a non-interactive sidebar label', ({nav, point}) =>
-    point([...nav.querySelectorAll('p, span')].find(element => element.textContent === 'This computer'))));
-  pressKey(contents, '-', ['control']);
-  assert.equal(await size(contents, larger, -1), original);
+  await click(contents, 'a non-interactive sidebar label', ({nav}) =>
+    [...nav.querySelectorAll('p, span')].find(element => element.textContent === 'This computer'));
+  assert.equal(await press(contents, '-', {in: shortcutTarget, modifiers: ['control'],
+    until: measure, untilArgs: [larger, -1]}), original);
 
   const detached = await detachSidebar();
   const detachedOriginal = await size(detached);
   await focusButtonByKeyboard(detached, 'Return to workspace');
-  pressKey(detached, '=', ['control']);
-  const detachedLarger = await size(detached, detachedOriginal, 1);
-  pressKey(detached, '-', ['control']);
-  assert.equal(await size(detached, detachedLarger, -1), detachedOriginal);
-  await clickButton(detached, 'Return to workspace');
+  const returnButton = ({button}) => button('Return to workspace');
+  const detachedLarger = await press(detached, '=', {in: returnButton, modifiers: ['control'],
+    until: measure, untilArgs: [detachedOriginal, 1]});
+  assert.equal(await press(detached, '-', {in: returnButton, modifiers: ['control'],
+    until: measure, untilArgs: [detachedLarger, -1]}), detachedOriginal);
+  await clickButton(detached, 'Return to workspace', undefined, {closesWindow: true});
+  await focusWindow(window);
   assert.equal(await size(contents), original);
   assert.deepEqual(await geometry(), baseline);
 }
 
 export async function exerciseLocalImages(contents, folder, setTheme, ui) {
-  const {clickButton, clickTab, chooseByKeyboard, expectPage, mouseClick, pressKey, screenshot, resize} = ui;
+  const {click, clickButton, clickTab, chooseByKeyboard, expectPage, press, screenshot, resize} = ui;
   await exerciseSidebarZoom(contents, ui);
   await exerciseComposerAttachments(contents, folder, ui);
   await exerciseGalleryWrap(contents, ui);
-  async function inspect(image, label, alt, open, capture) {
+  async function inspect(image, label, alt) {
     const {width, height, format, rgba} = image;
-    await open();
-    const rendered = await expectPage(contents, `decoded ${format} from ${label}`, ({visible, name}, width, height) => {
+    const rendered = await chooseByKeyboard(contents, label, 'transcript', {until: ({visible, name}, width, height) => {
       const canvas = document.querySelector('dialog[open] canvas[role="img"]');
       if (!canvas?.width) return null;
       const inspector = canvas.closest('dialog[open]');
@@ -227,21 +231,17 @@ export async function exerciseLocalImages(contents, folder, setTheme, ui) {
         ? [...canvas.getContext('2d').getImageData(0, 0, width, height).data] : [];
       return {visible: visible(canvas), dialog: inspector && name(inspector), name: name(canvas), width: canvas.width,
         height: canvas.height, status, pixels};
-    }, width, height);
+    }, untilArgs: [width, height]});
     const {pixels, ...preview} = rendered;
     assert.deepEqual(preview, {visible: true, dialog: alt, name: alt, width, height, status: `${width} × ${height} · ${format}`});
     assert.ok(pixels.every((value, index) => Math.abs(value - rgba[index % 4]) <= (format === 'JPEG' ? 3 : 0)),
       `${label}: expected pixel ${rgba}; received ${pixels.slice(0, 4)}`);
-    if (capture) {
-      await expectPage(contents, 'settled image inspector', () => {
-        const dialog = document.querySelector('dialog[open]');
-        return dialog && dialog.getAnimations({subtree: true}).every(animation => animation.playState !== 'running');
-      });
-      await screenshot(contents, capture);
-    }
-    pressKey(contents, 'Escape');
-    await expectPage(contents, `Escape returns focus to ${label}`, ({button, transcript}, label) =>
-      !document.querySelector('dialog[open]') && document.activeElement === button(label, transcript), label);
+    await press(contents, 'Escape', {in: () => {
+      const dialog = document.activeElement.closest('dialog[open]');
+      return dialog?.getAnimations({subtree: true}).every(animation => animation.playState !== 'running') && document.activeElement;
+    },
+      until: ({button, transcript}, label) => !document.querySelector('dialog[open]') &&
+        document.activeElement === button(label, transcript), untilArgs: [label]});
   }
 
   async function show(image, label, keyboard = false) {
@@ -254,17 +254,16 @@ export async function exerciseLocalImages(contents, folder, setTheme, ui) {
       return [...canvas.getContext('2d').getImageData(0, 0, width, height).data];
     }, label, width, height);
     assert.ok(pixels.every((value, i) => Math.abs(value - rgba[i % 4]) <= (format === 'JPEG' ? 3 : 0)));
-    await (keyboard ? chooseByKeyboard : clickButton)(contents, label, 'transcript');
-    await expectPage(contents, `Surfaces displays ${file}`, ({visible, name}, file) => {
+    await (keyboard ? chooseByKeyboard : clickButton)(contents, label, 'transcript', {until: ({visible, name}, file) => {
       const page = [...document.querySelectorAll('.surfaces-tile .surfaces-page')].find(visible);
       return page?.width && name(page) === `${file}, page 1`;
-    }, file);
+    }, untilArgs: [file]});
   }
 
   for (const theme of ['light', 'dark']) {
     setTheme(theme);
     await expectPage(contents, `${theme} theme`, (_page, variant) => document.documentElement.dataset.theme === variant, theme);
-    if (theme === 'dark') pressKey(contents, 'End');
+    if (theme === 'dark') await press(contents, 'End', {in: ({button, transcript}) => button('Open image 1', transcript)});
     await expectPage(contents, 'sent attachments in view', ({button, transcript}) => {
       const sent = button('Open image 1', transcript);
       sent?.scrollIntoView({block: 'center', behavior: 'instant'});
@@ -297,17 +296,16 @@ export async function exerciseLocalImages(contents, folder, setTheme, ui) {
       assert.equal(tabs.filter(tab => tab === file).length, 1, `one ${file} tab among ${JSON.stringify(tabs)}`);
     }
     await screenshot(contents, `local-images-${theme}`);
-    await inspect(localImages[0], 'Open image 1', 'Image 1', () => chooseByKeyboard(contents, 'Open image 1', 'transcript'));
+    await inspect(localImages[0], 'Open image 1', 'Image 1');
   }
 
   const webp = localImages.find(image => image.format === 'WebP');
   await writeFile(join(folder, missing.file), Buffer.from(webp.base64, 'base64'));
   const recovered = `Open ${missing.file} — ${missing.alt}`;
-  await chooseByKeyboard(contents, `Retry ${missing.file}`, 'transcript');
-  await expectPage(contents, 'Retry recovers the new local file and leaves focus on Open', ({button, transcript}, label) =>
-    document.activeElement === button(label, transcript), recovered);
+  await chooseByKeyboard(contents, `Retry ${missing.file}`, 'transcript', {until: ({button, transcript}, label) =>
+    document.activeElement === button(label, transcript), untilArgs: [recovered]});
   await show({...webp, file: missing.file}, recovered, true);
-  const chatGeometry = (before, direction) => expectPage(contents, 'chat and document zoom are independent', ({button, transcript, composer}, before, direction, label) => {
+  const measureChat = ({button, transcript, composer}, before, direction, label) => {
     const thumb = button(label, transcript)?.querySelector('.surface-preview-frame');
     const paragraph = transcript?.querySelector('p[data-transcript-message], [data-transcript-message] p, .astryx-markdown p');
     const page = document.querySelector('.surfaces-tile .surfaces-page');
@@ -323,76 +321,72 @@ export async function exerciseLocalImages(contents, folder, setTheme, ui) {
     };
     if (before && !(direction * (next.text - before.text) > 0 && direction * (next.thumb - before.thumb) > 0)) return null;
     return next;
-  }, before ?? null, direction ?? 0, recovered);
+  };
+  const chatGeometry = () => expectPage(contents, 'chat and document zoom are independent', measureChat, null, 0, recovered);
   const baseline = await chatGeometry();
-  mouseClick(contents, await expectPage(contents, 'a clickable composer', ({point, composer}) => point(composer)));
-  pressKey(contents, '=', ['control', 'shift']);
-  const larger = await chatGeometry(baseline, 1);
+  await click(contents, 'the Message composer', message);
+  const larger = await press(contents, '=', {in: message, modifiers: ['control', 'shift'],
+    until: measureChat, untilArgs: [baseline, 1, recovered]});
   assert.ok(larger.composer > baseline.composer);
   assert.ok(larger.attachment > baseline.attachment);
   assert.deepEqual([larger.page, larger.panes, larger.viewport], [baseline.page, baseline.panes, baseline.viewport]);
   await screenshot(contents, 'chat-zoom-only');
-  pressKey(contents, '-', ['control']);
-  assert.deepEqual(await chatGeometry(larger, -1), baseline);
+  assert.deepEqual(await press(contents, '-', {in: message, modifiers: ['control'],
+    until: measureChat, untilArgs: [larger, -1, recovered]}), baseline);
 
-  const docWidth = (other, direction) => expectPage(contents, 'the Surfaces page zooms', (_page, other, direction) => {
+  const measurePage = (_page, other, direction) => {
     const page = document.querySelector('.surfaces-tile .surfaces-page');
     const width = page?.getBoundingClientRect().width;
     return width && (other === null || direction * (width - other) > 0) ? width : null;
-  }, other ?? null, direction ?? 0);
+  };
+  const docWidth = () => expectPage(contents, 'the Surfaces page width', measurePage, null, 0);
+  const zoomIn = width => clickButton(contents, 'Zoom in', null, {until: measurePage, untilArgs: [width, 1]});
+  const zoomOut = width => press(contents, '-', {in: shortcutTarget, modifiers: ['control'],
+    until: measurePage, untilArgs: [width, -1]});
   const pageStart = await docWidth();
-  await clickButton(contents, 'Zoom in');
-  const buttonZoom = await docWidth(pageStart, 1);
-  mouseClick(contents, await expectPage(contents, 'a clickable document viewport', ({point}) =>
-    point(document.querySelector('.surfaces-pages'))));
-  pressKey(contents, '-', ['control']);
-  assert.equal(await docWidth(buttonZoom, -1), pageStart);
-  pressKey(contents, '=', ['control']);
-  assert.equal(await docWidth(pageStart, 1), buttonZoom);
+  const buttonZoom = await zoomIn(pageStart);
+  await click(contents, 'the document viewport', () => document.querySelector('.surfaces-pages'));
+  assert.equal(await zoomOut(buttonZoom), pageStart);
+  assert.equal(await press(contents, '=', {in: shortcutTarget, modifiers: ['control'],
+    until: measurePage, untilArgs: [pageStart, 1]}), buttonZoom);
   assert.deepEqual(await chatGeometry(), {...baseline, page: buttonZoom});
   await clickTab(contents, 'surfaces');
   await screenshot(contents, 'surfaces-zoom-only');
-  pressKey(contents, '-', ['control']);
-  assert.equal(await docWidth(buttonZoom, -1), pageStart);
-  resize(390, 844);
+  assert.equal(await zoomOut(buttonZoom), pageStart);
+  await resize(390, 844);
   await expectPage(contents, 'compact chat', () => !!document.querySelector('.tile-workbench[data-compact="true"]'));
   const first = localImages[0];
   await show(first, `Open ${first.file} — ${first.alt}`);
   const compactStart = await docWidth();
-  await clickButton(contents, 'Zoom in');
-  const compactLarger = await docWidth(compactStart, 1);
-  pressKey(contents, '-', ['control']);
-  assert.equal(await docWidth(compactLarger, -1), compactStart);
+  const compactLarger = await zoomIn(compactStart);
+  assert.equal(await zoomOut(compactLarger), compactStart);
   await screenshot(contents, 'surface-phone');
-  await clickButton(contents, 'Back to chat');
-  await expectPage(contents, 'compact chat restored', ({visible, transcript}) => {
+  await clickButton(contents, 'Back to chat', null, {until: ({visible, transcript}) => {
     if (!visible(transcript) || document.querySelector('dialog[open][aria-label="Surfaces"]')) return false;
     const {left, right, top, bottom} = transcript.getBoundingClientRect();
     const y = (Math.max(top, 0) + Math.min(bottom, innerHeight)) / 2;
     return transcript.contains(document.elementFromPoint((left + right) / 2, y));
-  });
+  }});
   await screenshot(contents, 'surface-phone-chat');
   await exerciseNarrowGallery(contents, expectPage, screenshot);
 
-  resize(1280, 800);
+  await resize(1280, 800);
   await clickButton(contents, 'Close Surfaces', {pane: 'surfaces'});
   await clickButton(contents, 'Arrange layout', {pane: 'chat'});
   await clickButton(contents, 'Lock layout', 'menu');
   await show(first, `Open ${first.file} — ${first.alt}`);
-  const launcherHeight = (previous = null, direction = 0) =>
-    expectPage(contents, 'the desktop Surfaces overlay launcher zooms', ({visible}, previous, direction) => {
-      const overlay = document.querySelector('dialog[open][aria-label="Surfaces"]');
-      const strip = overlay?.querySelector('.surfaces-strip');
-      const height = strip?.getBoundingClientRect().height;
-      if (!visible(strip) || innerWidth < 1200 || overlay.querySelector('.surfaces-pages')) return null;
-      return previous === null || direction * (height - previous) > 0 ? height : null;
-    }, previous, direction);
-  await clickButton(contents, 'Open…');
-  const launcherStart = await launcherHeight();
-  pressKey(contents, '=', ['control']);
-  const launcherLarger = await launcherHeight(launcherStart, 1);
-  pressKey(contents, '-', ['control']);
-  assert.equal(await launcherHeight(launcherLarger, -1), launcherStart);
-  await clickButton(contents, 'Back to chat');
-  assertRidgeLayout(await ridgeGallery(contents, expectPage, {layout: 'row', scale: 1}));
+  const launcherHeight = ({visible}, previous, direction) => {
+    const overlay = document.querySelector('dialog[open][aria-label="Surfaces"]');
+    const strip = overlay?.querySelector('.surfaces-strip');
+    const height = strip?.getBoundingClientRect().height;
+    if (!visible(strip) || innerWidth < 1200 || overlay.querySelector('.surfaces-pages')) return null;
+    return previous === null || direction * (height - previous) > 0 ? height : null;
+  };
+  const launcherStart = await clickButton(contents, 'Open…', null, {until: launcherHeight, untilArgs: [null, 0]});
+  const launcherLarger = await press(contents, '=', {in: shortcutTarget, modifiers: ['control'],
+    until: launcherHeight, untilArgs: [launcherStart, 1]});
+  assert.equal(await press(contents, '-', {in: shortcutTarget, modifiers: ['control'],
+    until: launcherHeight, untilArgs: [launcherLarger, -1]}), launcherStart);
+  assertRidgeLayout(await clickButton(contents, 'Back to chat', null,
+    {until: measureGallery, untilArgs: [ridgeLabels, {layout: 'row', scale: 1}]}));
 }
