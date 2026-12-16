@@ -20,6 +20,13 @@ class JobReuse(unittest.TestCase):
                        dict(conclusion='cancelled'), dict(pull_requests=[])]:
             self.assertFalse(reuse.same_pr(run | change, pr, repo))
 
+    def test_pr_receipts_must_match_both_the_group_inputs_and_verified_key(self):
+        plan = dict(lint=True, theme=False, go=[], rust={}, desktop=[], jobs={'lint': {'key': 'group'}})
+        for step, verified in [('pr', 'pr'), ('pr', 'group'), ('group', 'pr'), ('group', 'group')]:
+            receipt = (1, {'lint': ['Inputs ' + step]}, {'lint': verified})
+            outputs, _ = reuse.schedule(plan, [receipt])
+            self.assertEqual(outputs['lint'], (step, verified) != ('group', 'group'))
+
     def test_reuses_only_the_os_and_stage_with_matching_evidence(self):
         linux_rust = dict(packages='all', netd=True, stub=True, omp=True)
         windows_rust = dict(packages=['omgui-mcp'], netd=False, stub=False, omp=True)

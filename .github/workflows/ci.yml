@@ -3,6 +3,8 @@ on:
   push:
     branches: [tai-dev]
   pull_request:
+  merge_group:
+    types: [checks_requested]
   workflow_call:
   workflow_dispatch:
 permissions:
@@ -70,12 +72,12 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
         working-directory: desktop
-      - name: Audit coverage against the PR base
-        if: github.event_name == 'pull_request'
+      - name: Audit coverage against the PR or merge group base
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         id: audit
         shell: bash
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
+          BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           ./omgui-dev audit --base "$BASE" | tee "$RUNNER_TEMP/audit.json"

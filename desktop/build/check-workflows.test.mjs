@@ -14,6 +14,9 @@ const gate = "github.repository == 'MrGreenGaming14/omgui' && github.ref == 'ref
 const publication = { contents: 'write', 'id-token': 'write', attestations: 'write' };
 const release = '.github/workflows/release.yml';
 const nightly = '.github/workflows/nightly.yml';
+const stacked = '.github/workflows/stacked.yml';
+const queue = '.github/workflows/queue.yml';
+const merged = 'github.event.pull_request.merged && github.event.pull_request.head.repo.full_name == github.repository';
 const rust = '.github/actions/rust/action.yml';
 
 function checkUses(uses, documents, reusable = false) {
@@ -37,6 +40,25 @@ function checkWorkflow(path, workflow) {
   const events = typeof triggers === 'string' ? [triggers] : Array.isArray(triggers) ? triggers : Object.keys(triggers);
   assert.ok(!events.includes('pull_request_target'), `${path} must not use pull_request_target`);
   if (path === nightly) assert.deepEqual(events, ['workflow_call']);
+  if (path === stacked || path === queue) {
+    const job = path === stacked ? workflow.jobs.retarget : workflow.jobs.advance;
+    if (path === stacked) {
+      assert.deepEqual(triggers, { pull_request: { types: ['closed'] } });
+      assert.equal(job.if, merged);
+    } else {
+      assert.deepEqual(triggers, {
+        push: { branches: ['main'] },
+        pull_request: { branches: ['main'], types: ['auto_merge_enabled'] },
+        workflow_run: { workflows: ['ci'], types: ['completed'] },
+      });
+      assert.equal(job.concurrency['cancel-in-progress'], false);
+      assert.doesNotMatch(job.concurrency.group, /\$\{\{/);
+    }
+    assert.deepEqual(job.permissions, { contents: 'read' });
+    assert.equal(job.steps[1].env.QUEUE_TOKEN, '${{ secrets.QUEUE_TOKEN }}');
+    assert.equal(job.steps[0].uses.split('@')[0], 'actions/checkout');
+    assert.equal(job.steps[0].with.ref, '${{ github.event.repository.default_branch }}');
+  }
   if (path === release) {
     assert.deepEqual(events.sort(), ['push', 'workflow_dispatch']);
     assert.deepEqual(triggers.push, { branches: ['main'] });
@@ -78,6 +100,13 @@ function checkDocuments(documents, goMod) {
       if (action === 'golangci/golangci-lint-action') assert.match(step.with?.version, /^v\d+\.\d+\.\d+$/);
     }
   }
+  assert.ok(documents.has(stacked) && documents.has(queue));
+  const ci = documents.get('.github/workflows/ci.yml');
+  assert.deepEqual(ci.on.merge_group, { types: ['checks_requested'] });
+  assert.equal(ci.jobs.coverage.if, 'always()');
+  assert.equal(ci.jobs.required.name, 'setup');
+  assert.equal(ci.jobs.required.needs, 'coverage');
+  assert.equal(ci.jobs.required.if, 'always()');
   const { env, steps } = documents.get(release).jobs.package;
   const setup = (list, action) => list.find(step => step.uses?.startsWith(`${action}@`))?.with ?? {};
   assert.equal(env.GOTOOLCHAIN, 'local');
@@ -103,6 +132,9 @@ test('rejects floating and unrecognized local Actions', () => {
 });
 
 test('rejects write grants on PRs and changed publication gates', () => {
+  assert.throws(() => checkWorkflow(stacked, {
+    on: { pull_request: { types: ['closed'] } }, permissions: {}, jobs: { retarget: { if: `${merged} || true` } },
+  }), /strictly equal/);
   assert.throws(() => checkWorkflow('.github/workflows/ci.yml', {
     on: 'pull_request', permissions: {}, jobs: { build: { permissions: { contents: 'write' } } },
   }), /Unexpected permission/);

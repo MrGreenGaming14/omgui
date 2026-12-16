@@ -3,6 +3,7 @@ import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import {commands, control} from '../driver/control.mjs';
+import {queueSettings} from '../queue/index.ts';
 import {discover, select} from '../verification/catalog.ts';
 import {certify} from '../verification/certificate.ts';
 import {drift} from '../verification/drift.ts';
@@ -14,6 +15,7 @@ import {coverage, results, run} from '../verification/run.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const help = {
+  queue: 'queue settings --print — print the gh API commands for the main merge queue without applying them',
   audit: `audit [--base <ref>] — check registration, observed file reads and coverage drift from origin/main
     Missing observations are reported separately. To trace a check on Linux, run verify <id> --observe.
     For dynamic reads, export const verificationInputs = ['repo/path', 'fixtures/'] from the check.
@@ -69,7 +71,7 @@ async function main() {
     base: {type: 'string'}, tier: {type: 'string', multiple: true}, 'max-tier': {type: 'string'},
     plan: {type: 'boolean'}, check: {type: 'boolean'}, files: {type: 'boolean'}, dark: {type: 'boolean'},
     verbose: {type: 'boolean'}, artifacts: {type: 'string'}, observe: {type: 'boolean'},
-    diff: {type: 'string'}, ci: {type: 'boolean'},
+    diff: {type: 'string'}, ci: {type: 'boolean'}, print: {type: 'boolean'},
   }});
   const [cmd, target, ...extra] = positionals;
   if (cmd && !Object.hasOwn(help, cmd)) throw new Error(`Unknown command ${cmd}. Run omgui-dev --help.`);
@@ -78,6 +80,15 @@ async function main() {
     if (cmd) return console.log(help[cmd as keyof typeof help]);
     return console.log('omgui-dev — isolated desktop development and verification\n' +
       'Use --instance <name> for a separate workspace. Commands return JSON.\n\n' + Object.values(help).join('\n'));
+  }
+  if (cmd === 'queue') {
+    if (target !== 'settings' || extra.length || !values.print || Object.keys(values).some(key => key !== 'print' && key !== 'json')) {
+      throw new Error(`Usage: ${help.queue}`);
+    }
+    const script = queueSettings();
+    if (values.json) return {script};
+    process.stdout.write(script);
+    return;
   }
   const inspectFeature = cmd === 'inspect' && !['focus', 'windows', 'text', 'input'].includes(target);
   const live = !['features', 'dependencies', 'coverage', 'verify', 'audit', 'plan', 'certify', 'optimize'].includes(cmd) && !inspectFeature;
@@ -90,7 +101,7 @@ async function main() {
     if (cmd === 'coverage' && (option === 'check' || option === 'diff')) continue;
     if (cmd === 'coverage' && (option === 'tier' || option === 'max-tier')) continue;
     if (cmd === 'optimize' && ['base', 'affected', 'plan', 'tier', 'max-tier'].includes(option)) continue;
-    if (cmd === 'verify' && !['check', 'instance', 'diff'].includes(option)) continue;
+    if (cmd === 'verify' && !['check', 'instance', 'diff', 'print'].includes(option)) continue;
     throw new Error(`--${option} is not valid for ${cmd}. Run omgui-dev ${cmd} --help.`);
   }
   if (live) {
