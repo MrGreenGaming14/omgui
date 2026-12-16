@@ -36,6 +36,9 @@ test('rejects invalid provider keys, session IDs, inputs, and extra IPC argument
 
   assert.throws(() => accountsRequests.accountsLoginUpdates.parse([sessionId, -1, 0]), /sequence/);
   assert.throws(() => accountsRequests.accountsLoginUpdates.parse([sessionId, null, ACCOUNTS_MAX_WAIT_MS + 1]), /wait timeout/);
+  const input = 'a'.repeat(16_384);
+  assert.deepEqual(accountsRequests.accountsLoginInput.parse([sessionId, input]), [sessionId, input]);
+  assert.throws(() => accountsRequests.accountsLoginInput.parse([sessionId, input + 'a']), /login input/);
   assert.throws(() => accountsRequests.accountsLoginInput.parse([sessionId, '   ']), /login input/);
   assert.throws(() => accountsRequests.accountsLoginInput.parse([sessionId, 'a\0b']), /login input/);
   assert.throws(() => accountsRequests.accountsSignOut.parse([{harness: 'omp', provider: 'anthropic'}, '42']), /sign-out ticket/);
