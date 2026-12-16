@@ -8,6 +8,8 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 
+export const platforms = ['linux'];
+
 const run = promisify(execFile);
 const addon = fileURLToPath(new URL('../../../native/omgui_app.node', import.meta.url));
 const realOmp = process.env.OMGUI_TEST_OMP;

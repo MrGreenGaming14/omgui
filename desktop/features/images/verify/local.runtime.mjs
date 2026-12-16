@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {join} from 'node:path';
-import {waitFor, ready, chooseByKeyboard, clickButton, clickTab, expectPage, mouseClick, pressKey, screenshot, selectSession, focusButtonByKeyboard} from '../../../../tooling/driver/ui.mjs';
+import {focusWindow, ready, selectSession, tileUI, waitFor} from '../../../../tooling/driver/ui.mjs';
 import {protocolFrames} from '../../../../tooling/driver/fixtures/journal.mjs';
 import {orchard, station} from '../../../../tooling/driver/fixtures/codex.mjs';
 import {exerciseLocalImages, localImageTurn, seedLocalImages} from './image.mjs';
@@ -27,14 +27,17 @@ export async function run({window, root, electron: {BrowserWindow, nativeTheme}}
   const contents = await ready(window);
   await selectSession(contents, orchard, station, {expected: localImageTurn.heading});
   return exerciseLocalImages(contents, join(root, 'orchard'), theme => { nativeTheme.themeSource = theme; }, {
-    clickButton, clickTab, chooseByKeyboard, expectPage, focusButtonByKeyboard, mouseClick, pressKey, screenshot,
-    resize: (w, h) => window.setContentSize(w, h),
+    ...tileUI,
+    window,
+    async resize(width, height) {
+      window.setContentSize(width, height);
+      await focusWindow(window);
+    },
     async detachSidebar() {
-      await clickButton(contents, 'Open in a window', {pane: 'sidebar'});
+      await tileUI.clickButton(contents, 'Open in a window', {pane: 'sidebar'});
       const detached = await waitFor(() => BrowserWindow.getAllWindows().find(candidate => candidate !== window),
         () => 'Sidebar did not open in a native Electron window');
-      detached.focus();
-      detached.webContents.focus();
+      await focusWindow(detached);
       return detached.webContents;
     },
   });

@@ -1,38 +1,12 @@
-import json
-from pathlib import Path
-import runpy
 import unittest
 
 import ci_reuse as reuse
 
+LINUX = 'ubuntu-24.04'
+WINDOWS = 'windows-latest'
+
 
 class JobReuse(unittest.TestCase):
-    classify = staticmethod(runpy.run_path(str(Path(__file__).with_name('ci-scope.py')))['classify'])
-    scenario = 'desktop/features/example/verify/check.runtime.mjs'
-    rows = [dict(platform='linux', os=reuse.OS[0], runtime_files=[scenario], native='full'),
-            dict(platform='windows', os=reuse.OS[1], runtime_files=[], native='full')]
-
-    def keys(self, files, plan='full', edges=()):
-        graph = dict(checks=[dict(file=self.scenario, tier='runtime')], edges=edges)
-        tree = b''.join(f'100644 blob {value}\t{path}\0'.encode() for path, value in sorted(files.items()))
-        tests = {'fixture': {'inputs': ['desktop/fixtures/']}}
-        return reuse.fingerprints(tree, self.classify, tests, graph, self.rows, plan, True)
-
-    def test_an_electron_fix_does_not_rebuild_other_platforms_or_the_backend(self):
-        old = self.keys({self.scenario: 'a'})
-        updated = self.keys({self.scenario: 'b'})
-        self.assertEqual({key for key in old if old[key] != updated[key]}, {'linux', 'lint'})
-        self.assertNotEqual(self.keys({self.scenario: 'b'}, edges=[(self.scenario, 'shared')])['windows'], old['windows'])
-
-    def test_rust_invalidation_includes_plan_build_helpers_external_fixtures_and_workflow(self):
-        empty = self.keys({})
-        for path in ['.github/workflows/ci-rust-backend.yml', 'Cargo.lock', 'netd/cmd/new.go',
-                     'desktop/fixtures/input.json', 'crates/sample/src/lib.rs']:
-            with self.subTest(path=path):
-                self.assertNotEqual(self.keys({path: 'blob'})['rust'], empty['rust'])
-        self.assertNotEqual(self.keys({}, 'subset')['rust'], empty['rust'])
-        self.assertEqual(self.keys({'crates/sample/src/lib.rs': 'blob'})['go'], empty['go'])
-
     def test_success_on_a_different_pr_or_base_is_not_evidence(self):
         repo = 'test/project'
         pr = dict(number=4, base={'sha': 'base'}, head={'sha': 'current', 'ref': 'topic'})
@@ -45,27 +19,55 @@ class JobReuse(unittest.TestCase):
                        dict(conclusion='cancelled'), dict(pull_requests=[])]:
             self.assertFalse(reuse.same_pr(run | change, pr, repo))
 
-    def test_keep_failed_or_unproven_stages_without_replaying_matching_successes(self):
-        keys = self.keys({})
-        plan = dict(inputs=json.dumps(keys), desktop=json.dumps(self.rows), rust='true', rust_plan='full',
-                    theme='false', go='true')
-        linux = 'backend / Rust backend (ubuntu-24.04) / '
-        windows = 'backend / Rust backend (windows-latest) / '
-        receipt = {
-            linux + 'Compile': ['Inputs ' + keys['rust']], linux + 'Unit and binary tests': [],
-            windows + 'Compile': ['Inputs ' + keys['rust']], windows + 'Unit and binary tests': [],
-            windows + 'Integration tests': [], 'Desktop (ubuntu-24.04)': ['Inputs stale'],
-            'Desktop (windows-latest)': ['Inputs ' + keys['windows']],
-            'backend / Go (ubuntu-24.04)': ['Inputs ' + keys['go']],
+    def test_reuses_only_the_os_and_stage_with_matching_evidence(self):
+        linux_rust = dict(packages='all', netd=True, stub=True, omp=True)
+        windows_rust = dict(packages=['omgui-mcp'], netd=False, stub=False, omp=True)
+        linux_desktop = dict(os=LINUX, platform='linux', typecheck=True, units=True,
+                             unit_files=['desktop/features/example/check.test.ts'], bundle=True,
+                             addon=False, check_addon=False, native='none', smoke=False, runtime_files=[])
+        windows_desktop = linux_desktop | dict(os=WINDOWS, platform='windows')
+        keys = {
+            'lint': 'lint-key', f'go:{LINUX}': 'go-linux', f'go:{WINDOWS}': 'go-windows',
+            f'rust:{LINUX}': 'rust-linux', f'rust:{WINDOWS}': 'rust-windows',
+            'desktop:linux': 'desktop-linux', 'desktop:windows': 'desktop-windows',
         }
-        outputs, _ = reuse.schedule(plan, [(7, receipt), (6, {linux + 'Integration tests': []})])
-        self.assertEqual(json.loads(outputs['rust_os']), [reuse.OS[0]])
-        self.assertEqual(json.loads(outputs['rust_done']), ['units:ubuntu-24.04'])
-        self.assertEqual(json.loads(outputs['rust_sources']), {reuse.OS[0]: [7]})
-        self.assertEqual(json.loads(outputs['go_os']), [reuse.OS[1]])
-        self.assertEqual([row['os'] for row in json.loads(outputs['desktop'])], [reuse.OS[0]])
-        self.assertEqual(outputs['lint'], 'true')
+        plan = dict(full=False, reasons=[], lint=True, theme=False, go=[LINUX, WINDOWS],
+                    rust={LINUX: linux_rust, WINDOWS: windows_rust}, desktop=[linux_desktop, windows_desktop],
+                    jobs={name: {'key': key} for name, key in keys.items()})
+        linux = f'backend / Rust backend ({LINUX}) / '
+        windows = f'backend / Rust backend ({WINDOWS}) / '
+        receipt = {
+            linux + 'Compile': ['Inputs rust-linux'],
+            linux + 'Unit and binary tests': ['Inputs rust-linux'],
+            linux + 'Integration tests': ['Inputs rust-windows'],
+            windows + 'Compile': ['Inputs rust-windows'],
+            windows + 'Unit and binary tests': ['Inputs rust-windows'],
+            windows + 'Integration tests': ['Inputs rust-windows'],
+            f'Desktop ({LINUX})': ['Inputs stale'],
+            f'Desktop ({WINDOWS})': ['Inputs desktop-windows'],
+            f'backend / Go ({LINUX})': ['Inputs go-linux'],
+            f'backend / Go ({WINDOWS})': ['Inputs go-linux'],
+        }
+        older = {linux + 'Compile': ['Inputs rust-windows'], linux + 'Integration tests': []}
+        outputs, _ = reuse.schedule(plan, [(7, receipt), (6, older)])
+        self.assertEqual(outputs['rust_os'], [LINUX])
+        self.assertEqual(outputs['rust_done'], [f'units:{LINUX}'])
+        self.assertEqual(outputs['rust_sources'], {LINUX: [7]})
+        self.assertEqual(outputs['go_os'], [WINDOWS])
+        self.assertEqual(outputs['desktop'], [linux_desktop | {'key': 'desktop-linux'}])
+        self.assertTrue(outputs['lint'])
+        self.assertFalse(outputs['theme'])
         cold, _ = reuse.schedule(plan, [])
-        self.assertEqual(json.loads(cold['rust_os']), list(reuse.OS))
-        self.assertEqual(json.loads(cold['rust_done']), [])
-        self.assertEqual([row['os'] for row in json.loads(cold['desktop'])], list(reuse.OS))
+        self.assertEqual(cold['rust_os'], [LINUX, WINDOWS])
+        self.assertEqual(cold['rust_plan'], {LINUX: linux_rust, WINDOWS: windows_rust})
+        self.assertEqual(cold['rust_done'], [])
+
+    def test_a_platform_absent_from_the_plan_does_not_get_a_fallback_rust_job(self):
+        entry = dict(packages=['omgui-net'], netd=True, stub=False, omp=False)
+        plan = dict(lint=False, theme=False, go=[], rust={LINUX: entry}, desktop=[],
+                    jobs={f'rust:{LINUX}': {'key': 'rust-linux'}})
+        outputs, _ = reuse.schedule(plan, [])
+        self.assertEqual(outputs['rust_os'], [LINUX])
+        self.assertEqual(outputs['rust_key'], {LINUX: 'rust-linux'})
+        self.assertEqual(outputs['go_os'], [])
+        self.assertEqual(outputs['desktop'], [])

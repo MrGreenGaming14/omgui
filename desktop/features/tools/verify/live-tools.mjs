@@ -141,7 +141,7 @@ function trackMidLineReveals(streams) {
   observer.observe(document.body, {subtree: true, childList: true, characterData: true});
 }
 
-export async function exerciseLiveTools(window, mode, {expectPage, typeMessage, pressKey}) {
+export async function exerciseLiveTools(window, mode, {expectPage, typeMessage, press}) {
   const contents = window.webContents;
   await expectPage(contents, 'the available omp harness', ({harness, ready}) => ready(harness) && /omp/i.test(harness.innerText));
   const scheme = process.argv.includes('--dark') ? 'dark' : 'light';
@@ -156,7 +156,7 @@ export async function exerciseLiveTools(window, mode, {expectPage, typeMessage, 
       ['edit', 'output', diffStart, diffStart + editAppend],
     ];
   await contents.executeJavaScript(`(${trackMidLineReveals})(${JSON.stringify(streams)})`);
-  pressKey(contents, 'Enter');
+  await press(contents, 'Enter', {in: ({composer}) => composer});
   const previewLine = (kind, part, expected, tokens) => expectPage(contents, `${kind} ${part} line: ${expected}`,
     ({transcript}, kind, part, expected, tokens) => {
       const pane = transcript?.querySelector(`[data-preview-kind="${kind}"] .transcript-activity-preview-${part}`);

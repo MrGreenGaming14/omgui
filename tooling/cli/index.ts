@@ -7,7 +7,7 @@ import {discover, select} from '../verification/catalog.ts';
 import {drift} from '../verification/drift.ts';
 import {applyObservations, auditObservations, tracingAvailable} from '../verification/observe.ts';
 import {optimize, tiers} from '../verification/optimize.ts';
-import {prove} from '../verification/prove.ts';
+import {plan} from '../verification/plan.ts';
 import {timings} from '../verification/result-state.ts';
 import {coverage, results, run} from '../verification/run.ts';
 
@@ -21,8 +21,7 @@ const help = {
   optimize: `optimize --plan [feature|feature.behavior | --affected [--base <ref>]] [--tier <name> | --max-tier <name>]
     Estimates launches and the critical path from local timings. Unmeasured costs are modeled.
     verify uses the same batches. Timing data can reorder work but cannot remove checks.`,
-  prove: `prove [--base <ref>] [--head <ref>] — verify CI selection and scheduler parity with Lean 4.21 on PATH
-    Defaults to origin/main and HEAD. Uses the current checkout for discovery and the two commits for changes.`,
+  plan: 'plan [--base <ref>] — preview CI checks for HEAD against origin/main or the given base',
   features: 'features — list feature directories and registered checks',
   dependencies: 'dependencies <feature> — production imports and their reverse edges',
   coverage: `coverage [feature|feature.behavior] [--tier <name> | --max-tier <name>] [--check]
@@ -68,7 +67,7 @@ async function main() {
     base: {type: 'string'}, tier: {type: 'string', multiple: true}, 'max-tier': {type: 'string'},
     plan: {type: 'boolean'}, check: {type: 'boolean'}, files: {type: 'boolean'}, dark: {type: 'boolean'},
     verbose: {type: 'boolean'}, artifacts: {type: 'string'}, observe: {type: 'boolean'},
-    diff: {type: 'string'}, head: {type: 'string'},
+    diff: {type: 'string'},
   }});
   const [cmd, target, ...extra] = positionals;
   if (cmd && !Object.hasOwn(help, cmd)) throw new Error(`Unknown command ${cmd}. Run omgui-dev --help.`);
@@ -79,17 +78,16 @@ async function main() {
       'Use --instance <name> for a separate workspace. Commands return JSON.\n\n' + Object.values(help).join('\n'));
   }
   const inspectFeature = cmd === 'inspect' && !['focus', 'windows', 'text', 'input'].includes(target);
-  const live = !['features', 'dependencies', 'coverage', 'verify', 'audit', 'prove', 'optimize'].includes(cmd) && !inspectFeature;
+  const live = !['features', 'dependencies', 'coverage', 'verify', 'audit', 'plan', 'optimize'].includes(cmd) && !inspectFeature;
   for (const option of Object.keys(values)) {
     if (option === 'json') continue;
     if (option === 'instance' && live) continue;
     if (option === 'dry-run' && cmd === 'cleanup') continue;
-    if (cmd === 'prove' && (option === 'base' || option === 'head')) continue;
-    if (cmd === 'audit' && option === 'base') continue;
+    if ((cmd === 'audit' || cmd === 'plan') && option === 'base') continue;
     if (cmd === 'coverage' && (option === 'check' || option === 'diff')) continue;
     if (cmd === 'coverage' && (option === 'tier' || option === 'max-tier')) continue;
     if (cmd === 'optimize' && ['base', 'affected', 'plan', 'tier', 'max-tier'].includes(option)) continue;
-    if (cmd === 'verify' && !['check', 'instance', 'diff', 'head'].includes(option)) continue;
+    if (cmd === 'verify' && !['check', 'instance', 'diff'].includes(option)) continue;
     throw new Error(`--${option} is not valid for ${cmd}. Run omgui-dev ${cmd} --help.`);
   }
   if (live) {
@@ -97,11 +95,11 @@ async function main() {
     if (cmd === 'doctor' && !output.ready) process.exitCode = 1;
     return output;
   }
-  if ((extra.length && !values.files) || (['features', 'audit', 'prove'].includes(cmd) && target)) {
+  if ((extra.length && !values.files) || (['features', 'audit', 'plan'].includes(cmd) && target)) {
     throw new Error(`Usage: ${help[cmd as keyof typeof help]}`);
   }
   const base = values.base ?? 'origin/main';
-  if (cmd === 'prove') return prove(root, base, values.head ?? 'HEAD');
+  if (cmd === 'plan') return plan(root, base, 'HEAD', {name: 'pull_request', ref: ''});
   const catalog = discover(root);
   const {features, checks} = catalog;
   if (cmd === 'audit') {

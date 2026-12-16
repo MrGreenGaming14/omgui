@@ -7,6 +7,8 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 
+export const platforms = ['linux'];
+
 test('project launches and tool roots stay tied to a canonical cwd across folder loss, restart and repair', {
   skip: process.platform !== 'linux',
 }, async t => {

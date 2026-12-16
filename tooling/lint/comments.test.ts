@@ -19,21 +19,6 @@ test('Rust raw strings, characters, lifetimes, nested blocks and docs', () => {
   assert.deepEqual(lines('a.rs', 'let b = br"//"; let k = r#type; // yes\n'), [1]);
 });
 
-test('Lean rejects line, nested and documentation comments but not quoted delimiters', () => {
-  assert.deepEqual(lines('Proof.lean', `def f' := "-- text"\ndef «/-» := r#"a "--"#\n#eval '"'`), []);
-  assert.deepEqual(lines('Proof.lean', "def f' := 1 -- note\n/-! outer /- nested -/\nend -/\n/-- documentation -/"), [1, 2, 4]);
-  assert.match(problems('Proof.lean', '/- unclosed')[0][2], /unterminated block comment/);
-});
-
-test('only attached CI theorem documentation is exempt from the Lean comment ban', () => {
-  const proof = '.github/ci/Proof.lean';
-  const documented = '/-- Why this holds.\nWhat it does not prove. -/\ntheorem valid : True := by trivial';
-  assert.deepEqual(lines(proof, documented), []);
-  assert.deepEqual(lines('Proof.lean', documented), [1]);
-  assert.deepEqual(lines(proof, '/-- Detached -/\ndef value := true\n-- note\ntheorem ok : True := by trivial'), [1, 3]);
-  assert.deepEqual(lines(proof, '/- note -/\ntheorem valid : True := by trivial'), [1]);
-});
-
 test('Go build directives, raw strings and module annotations', () => {
   assert.deepEqual(lines('a.go', '//go:build linux\n\npackage a\nvar s = `//` + "/*" + string(\'/\')\n'), []);
   assert.deepEqual(lines('a.go', 'package a // yes\n/* yes */\n'), [1, 2]);

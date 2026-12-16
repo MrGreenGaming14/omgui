@@ -1,4 +1,4 @@
-import {existsSync, readdirSync, readFileSync} from 'node:fs';
+import {existsSync, readdirSync} from 'node:fs';
 import {join, posix} from 'node:path';
 import ts from 'typescript';
 import {consumersOf, featureOf, importGraph, parseSource, product} from './graph.ts';
@@ -14,6 +14,7 @@ export interface Check {
   file: string;
   platforms?: string[];
   group?: string;
+  addonCanary?: true;
 }
 
 export interface Catalog {
@@ -40,6 +41,10 @@ const unitFile = /^(desktop\/(?:app|ui|features\/[^/]+))\/(.*)\.test\.tsx?$/;
 const buildTest = /^(desktop\/build)\/(.*)\.test\.mjs$/;
 const nativeFile = /^(desktop\/features\/[^/]+)\/(native\/[^/]+)\.test\.mjs$/;
 const addonFile = 'desktop/addon/test.mjs';
+
+export function isNativeTestFile(file: string) {
+  return nativeFile.test(file) || file === addonFile;
+}
 const platforms = ['linux', 'win32'];
 const staticChecks: Check[] = ['lint', 'tooling', 'typecheck'].map(behavior => ({
   id: `repo.${behavior}`, feature: 'repo', tier: 'static', file: 'desktop/package.json',
@@ -63,25 +68,10 @@ function desktopFiles(root: string) {
   return files;
 }
 
-function linuxNativeFiles(root: string) {
-  const policy = '.github/ci/linux-native.json';
-  const path = join(root, policy);
-  if (!existsSync(path)) return new Set<string>();
-  const paths: unknown = JSON.parse(readFileSync(path, 'utf8'));
-  if (!Array.isArray(paths)) throw new Error(`${policy}: expected an array of Linux-only native test paths`);
-  const files = new Set<string>();
-  for (const file of paths) {
-    if (typeof file !== 'string' || (!nativeFile.test(file) && file !== addonFile) || files.has(file)) {
-      throw new Error(`${policy}: invalid Linux-only native test path ${JSON.stringify(file)}`);
-    }
-    files.add(file);
-  }
-  return files;
-}
-
-function scenarioMetadata(file: ts.SourceFile): Pick<Check, 'platforms' | 'group'> {
-  const metadata: Pick<Check, 'platforms' | 'group'> = {platforms: ['linux']};
-  const fields = ['run', 'platforms', 'group'];
+function checkMetadata(file: ts.SourceFile, tier: Tier) {
+  const native = tier === 'native';
+  const metadata: Pick<Check, 'platforms' | 'group' | 'addonCanary'> = {platforms: native ? [...platforms] : ['linux']};
+  const fields = native ? ['platforms'] : ['run', 'platforms', 'group', 'addonCanary'];
   const seen = new Set<string>();
   const invalid = (message: string) => new Error(`${file.fileName}: ${message}`);
   function mark(name: string) {
@@ -134,6 +124,9 @@ function scenarioMetadata(file: ts.SourceFile): Pick<Check, 'platforms' | 'group
         if (name.text === 'group') {
           if (!ts.isStringLiteral(initializer) || !segment.test(initializer.text)) throw invalid('group must be a non-empty check group id');
           metadata.group = initializer.text;
+        } else if (name.text === 'addonCanary') {
+          if (initializer.kind !== ts.SyntaxKind.TrueKeyword) throw invalid('addonCanary must be true');
+          metadata.addonCanary = true;
         } else {
           if (!ts.isArrayLiteralExpression(initializer) || !initializer.elements.length) throw invalid('platforms must be a non-empty literal array');
           const supported = new Set<string>();
@@ -146,7 +139,7 @@ function scenarioMetadata(file: ts.SourceFile): Pick<Check, 'platforms' | 'group
       }
     }
   }
-  if (!seen.has('run')) throw invalid('missing named async run export');
+  if (!native && !seen.has('run')) throw invalid('missing named async run export');
   return metadata;
 }
 
@@ -160,7 +153,6 @@ export function discover(root: string): Catalog {
   const ids = new Map(checks.map(check => [check.id, check.file]));
   const scenarios = new Map<string, ts.SourceFile>();
   const inferred: {check: Check; qualifiers: string[]}[] = [];
-  const linuxOnly = linuxNativeFiles(root);
   function add(check: Check) {
     const previous = ids.get(check.id);
     if (previous) throw new Error(`Duplicate check id ${check.id}: ${previous} and ${check.file}`);
@@ -173,7 +165,7 @@ export function discover(root: string): Catalog {
     const behavior = qualifiers.pop()!;
     if (![behavior, ...qualifiers].every(part => segment.test(part))) throw new Error(`${file}: invalid check id`);
     const check: Check = {id: `${feature}.${behavior}`, feature, tier, file};
-    if (tier === 'native') check.platforms = linuxOnly.has(file) ? ['linux'] : [...platforms];
+    if (tier === 'native') Object.assign(check, checkMetadata(parseSource(root, file), tier));
     inferred.push({check, qualifiers: qualifiers.length ? qualifiers : [tier]});
   }
   for (const file of files) {
@@ -187,7 +179,8 @@ export function discover(root: string): Catalog {
       }
       const [, feature] = scenario;
       const parsed = parseSource(root, file);
-      add({id: `${feature}.${behavior}`, feature, tier: tier as 'runtime' | 'lifecycle', file, ...scenarioMetadata(parsed)});
+      const kind = tier as 'runtime' | 'lifecycle';
+      add({id: `${feature}.${behavior}`, feature, tier: kind, file, ...checkMetadata(parsed, kind)});
       scenarios.set(file, parsed);
       continue;
     }
@@ -199,9 +192,6 @@ export function discover(root: string): Catalog {
     else if (standaloneTest(root, file)) {
       throw new Error(`${file}: unclassified desktop test; use *.test.ts[x] under app/, ui/ or features/, *.test.mjs under build/ or directly in a feature's native/, or addon/test.mjs`);
     }
-  }
-  for (const file of linuxOnly) {
-    if (!files.has(file)) throw new Error(`Missing native check: ${file}`);
   }
   const frequency = (values: string[]) => {
     const counts = new Map<string, number>();
@@ -261,7 +251,7 @@ function affected(catalog: Catalog, paths: string[]) {
     const feature = featureOf(path);
     const sharedProduct = !feature && product(path);
     if (sharedProduct) sharedRuntime = true;
-    if (hasConsumer || unitFile.test(path) || buildTest.test(path) || nativeFile.test(path) || path === addonFile) continue;
+    if (hasConsumer || unitFile.test(path) || buildTest.test(path) || isNativeTestFile(path)) continue;
     if (feature && features.has(feature)) {
       const area = /^desktop\/features\/[^/]+\/(verify|native)\//.exec(path)?.[1];
       if (area === 'verify' && scenarioName.test(posix.basename(path))) continue;

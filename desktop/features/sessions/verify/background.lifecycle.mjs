@@ -3,7 +3,7 @@ import {once} from 'node:events';
 import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {require, script, childRun} from '../../../../tooling/driver/isolation.mjs';
-import {waitFor, ready, clickButton, expectPage, mouseClick, pressKey, screenshot, selectSession, typeMessage} from '../../../../tooling/driver/ui.mjs';
+import {waitFor, click, clickButton, expectPage, focusWindow, press, screenshot, selectSession, typeMessage} from '../../../../tooling/driver/ui.mjs';
 import {protocolFrames} from '../../../../tooling/driver/fixtures/journal.mjs';
 import {backgroundQuestion, backgroundTurn, keyboardApprovals, orchard, station} from '../../../../tooling/driver/fixtures/codex.mjs';
 
@@ -30,7 +30,7 @@ async function exerciseBackground(window, BrowserWindow, notices, complete) {
   const contents = window.webContents;
   await once(contents, 'did-finish-load');
   window.setContentSize(1280, 900);
-  window.focus();
+  await focusWindow(window);
   const root = process.env.OMGUI_SMOKE_ROOT;
   const trayNotice = {title: 'OMGUI is still running in the system tray', body: ''};
   const questionNotice = {title: 'general has a question', body: 'Color: Which color should I use?'};
@@ -46,10 +46,10 @@ async function exerciseBackground(window, BrowserWindow, notices, complete) {
     assert.deepEqual(payloads(), [trayNotice]);
   }
   const restart = process.argv.includes('--restart');
-  const toggle = enabled => expectPage(contents, `background setting ${enabled}`, ({settings, point, ready}, enabled) => {
+  const toggle = ({settings, point, ready}, enabled) => {
     const control = settings?.querySelector('[role="switch"]');
     return ready(control) && (control.checked ?? control.getAttribute('aria-checked') === 'true') === enabled && point(control);
-  }, enabled);
+  };
   if (process.argv.includes('--hidden-quit')) {
     await expectPage(contents, 'loaded workspace', ({nav, visible}) => visible(nav));
     hide();
@@ -59,11 +59,11 @@ async function exerciseBackground(window, BrowserWindow, notices, complete) {
     return;
   }
   await clickButton(contents, 'Settings', 'nav');
-  mouseClick(contents, await toggle(restart));
-  await toggle(!restart);
+  await click(contents, 'background setting', toggle, {args: [restart], until: toggle, untilArgs: [!restart]});
   await screenshot(contents, restart ? 'background-off' : 'background-on');
-  pressKey(contents, 'Escape');
-  await expectPage(contents, 'closed Settings', ({settings}) => !settings);
+  await press(contents, 'Escape', {in: ({settings}) => settings?.contains(document.activeElement) && document.activeElement,
+    until: ({settings}) => !settings,
+  });
   if (restart) {
     await clickButton(contents, 'Open in a window', {pane: 'sidebar'});
     const child = await waitFor(() => BrowserWindow.getAllWindows().find(other => other !== window),
@@ -79,7 +79,7 @@ async function exerciseBackground(window, BrowserWindow, notices, complete) {
   await selectSession(contents, orchard, station, {title: backgroundSessionTitle});
   const approval = keyboardApprovals[0];
   await typeMessage(contents, approval.prompt);
-  pressKey(contents, 'Enter');
+  await press(contents, 'Enter', {in: ({composer}) => composer, until: ({composer}) => !composer.value});
   await waitFor(async () => (await protocolFrames()).some(frame => frame.method === 'turn/start'),
     () => 'Missing running turn');
   await closeToTrayFirstTime();
@@ -96,13 +96,16 @@ async function exerciseBackground(window, BrowserWindow, notices, complete) {
   assert.equal(BrowserWindow.getAllWindows().length, 1);
   assert.ok(!(await protocolFrames()).some(frame => frame.id === approval.id));
   await screenshot(contents, 'background-reopened');
-  await clickButton(contents, 'Allow once', 'transcript');
-  await expectPage(contents, 'completed turn after explicit approval', ({hasMessage}) =>
-    hasMessage('The sample folder was approved.'));
-  mouseClick(contents, await expectPage(contents, 'composer after approval', ({composer, point}) => point(composer)));
+  await clickButton(contents, 'Allow once', 'transcript', {
+    until: ({hasMessage}) =>
+      hasMessage('The sample folder was approved.'),
+  });
+  await click(contents, 'composer after approval', ({composer}) => composer, {until: ({composer}) => document.activeElement === composer});
   await typeMessage(contents, backgroundTurn.prompt);
-  await clickButton(contents, 'Send', 'main');
-  await expectPage(contents, 'survey started', ({hasMessage}, reply) => hasMessage(reply), backgroundTurn.reply);
+  await clickButton(contents, 'Send', 'main', {
+    until: ({hasMessage}, reply) => hasMessage(reply),
+    untilArgs: [backgroundTurn.reply],
+  });
   hide();
   const beforeQuestion = notices.length;
   assert.equal(beforeQuestion, 2, 'Only the first tray close and the approval should have notified so far');
@@ -146,7 +149,7 @@ async function exerciseBackground(window, BrowserWindow, notices, complete) {
   console.log(`Desktop background notifications: ${trayCount} tray hint, ${beforeQuestion - trayCount} approval, ` +
     `${notices.length - beforeQuestion} question; fixture release to intercepted show(): ${(question.at - releasedAt).toFixed(1)} ms`);
   complete();
-  await clickButton(contents, 'Quit app', 'settings');
+  await clickButton(contents, 'Quit app', 'settings', {closesWindow: true});
 }
 
 export async function verify({fixture, journal, open, env, root}) {

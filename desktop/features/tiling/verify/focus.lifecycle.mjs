@@ -3,7 +3,7 @@ import {once} from 'node:events';
 import {readFile, writeFile} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
 import {appData, renderer} from '../../../../tooling/driver/isolation.mjs';
-import {waitFor, ready, chooseByKeyboard, clickButton, clickTab, evaluate, expectPage, screenshot, resizeBetween} from '../../../../tooling/driver/ui.mjs';
+import {waitFor, ready, chooseByKeyboard, clickButton, clickTab, evaluate, expectPage, focusWindow, screenshot, resizeBetween} from '../../../../tooling/driver/ui.mjs';
 import {orchard, station} from '../../../../tooling/driver/fixtures/codex.mjs';
 
 export const closeWindow = true;
@@ -57,8 +57,7 @@ async function exerciseWorkspaceFocus(window, checkpoint) {
   await expectPage(contents, 'fresh workspace startup with keyboard focus on Chat Message',
     ({composer, hasMessage, paneFor, ready}, replies) => innerWidth === 1280 && innerHeight === 800 &&
       replies.some(hasMessage) && ready(composer) && paneFor('chat')?.contains(composer) && document.activeElement === composer, replies);
-  window.focus();
-  contents.focus();
+  await focusWindow(window);
   await clickButton(contents, 'Arrange layout', {pane: 'chat'});
   await clickButton(contents, 'Split vertically', 'menu');
   await clickButton(contents, 'Decisions', 'menu');

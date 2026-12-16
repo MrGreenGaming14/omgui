@@ -40,20 +40,24 @@ function replaceStarter(source, original, replacement) {
   return source.replace(original, replacement);
 }
 
-function expectCount(contents, expectPage, tile, count, caption = 'Tally score') {
-  return expectPage(contents, `${tile} rendering ${caption}: ${count}`, ({button, ready, userTileFor, visible}, key, label) => {
-    const mount = userTileFor(key);
-    return visible(mount) && ready(button('Increment', mount)) &&
-      [...mount.querySelectorAll('*')].some(node => visible(node) && node.textContent.trim() === label);
-  }, tile, `${caption}: ${count}`);
+function counterMatches({button, ready, userTileFor, visible}, key, label) {
+  const mount = userTileFor(key);
+  return visible(mount) && ready(button('Increment', mount)) &&
+    [...mount.querySelectorAll('*')].some(node => visible(node) && node.textContent.trim() === label);
 }
 
-function expectChecklist(contents, expectPage, checklist, rows = [], draft = '', rejected = false) {
-  const description = checklist ? `the original checklist pane with draft ${JSON.stringify(draft)} and rows ${JSON.stringify(rows)}`
-    : 'a read-only checklist preview';
-  const warning = 'Input is too long. Use less text.';
-  return expectPage(contents, `${description}${rejected ? ' and a visible length warning' : ''}`,
-    ({author, button, name, paneFor, ready, userTileFor, visible}, checklist, selector, rows, draft, warning, rejected) => {
+function expectCount(contents, expectPage, tile, count, caption = 'Tally score') {
+  return expectPage(contents, `${tile} rendering ${caption}: ${count}`, counterMatches, tile, `${caption}: ${count}`);
+}
+
+function increment(contents, clickButton, tile, count) {
+  return clickButton(contents, 'Increment', {userTile: tile}, {until: counterMatches, untilArgs: [tile, `Tally score: ${count}`]});
+}
+
+function checklistState(checklist, rows = [], draft = '', rejected = false) {
+  return {
+    untilArgs: [checklist, newItemSelector, rows, draft, 'Input is too long. Use less text.', rejected],
+    until: ({author, button, name, paneFor, ready, userTileFor, visible}, checklist, selector, rows, draft, warning, rejected) => {
       const mount = checklist ? userTileFor(checklist.instance) : author?.querySelector('[aria-label="Live preview"]');
       if (!visible(mount)) return false;
       if (checklist) {
@@ -76,7 +80,13 @@ function expectChecklist(contents, expectPage, checklist, rows = [], draft = '',
         const [label, tone] = rows[index];
         return ready(item) && name(item) === label && item.querySelector('[data-tone]')?.dataset.tone === tone;
       });
-    }, checklist, newItemSelector, rows, draft, warning, rejected);
+    },
+  };
+}
+
+function expectChecklist(contents, expectPage, checklist, rows) {
+  const {until, untilArgs} = checklistState(checklist, rows);
+  return expectPage(contents, checklist ? 'the original checklist pane' : 'a read-only checklist preview', until, ...untilArgs);
 }
 
 function assertPrivateTextAbsent(text, hide = privateText) {
@@ -131,32 +141,27 @@ function expectTranscriptPane(contents, expectPage, transcript, savedPane = null
 }
 
 export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
-  const {appData, clickButton, clickTab, evaluate, expectPage, mouseClick, pressKey, screenshot, selectSession, typeMessage, waitFor} = ui;
+  const {appData, click, clickButton, clickTab, evaluate, expectPage, focusWindow, press, screenshot, selectSession, type, typeMessage, waitFor} = ui;
   const contents = window.webContents;
-  const authorClick = label => clickButton(contents, label, 'author');
+  const authorClick = (label, options) => clickButton(contents, label, 'author', options);
   async function openAuthor(label) {
     await clickButton(contents, 'Add tile', {pane: 'chat'});
-    await clickButton(contents, label, 'menu');
+    await clickButton(contents, label, 'menu', {until: ({author, visible}) => visible(author)});
   }
   async function closeAuthor() {
-    await authorClick('Close');
-    await expectPage(contents, 'the user tile editor to close', ({author, visible}) => !visible(author));
+    await authorClick('Close', {until: ({author, visible}) => !visible(author)});
   }
   async function editField(label, transform) {
-    mouseClick(contents, await expectPage(contents, `a clickable ${label} field`,
-      ({field, point}, label) => point(field(label)), label));
-    await expectPage(contents, `focus in ${label}`,
-      ({field}, label) => document.activeElement === field(label), label);
+    const locate = ({field}, label) => field(label);
+    await click(contents, label, locate, {args: [label], until: ({field}, label) => document.activeElement === field(label)});
     const before = await evaluate(contents, ({field}, label) => field(label).value, label);
     const value = transform(before);
     assert.notEqual(value, before, `Smoke must edit ${label}, not simply accept a prefilled starter`);
-    contents.selectAll();
-    await expectPage(contents, `all ${label} text selected`, ({field}, label) => {
+    await press(contents, 'A', {in: locate, args: [label], modifiers: ['control'], until: ({field}, label) => {
       const input = field(label);
       return input.selectionStart === 0 && input.selectionEnd === input.value.length;
-    }, label);
-    await contents.insertText(value);
-    await expectPage(contents, `the edited ${label}`, ({field}, label, value) => field(label)?.value === value, label, value);
+    }});
+    await type(contents, label, locate, value, {args: [label, value], until: ({field}, label, value) => field(label)?.value === value});
     return before;
   }
   function expectPreview(text) {
@@ -171,11 +176,9 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
     await authorClick(starter);
     await editField('Title', () => title);
   }
-  async function saveTile(title) {
-    await authorClick('Save tile');
-    await expectPage(contents, `${title} saved by the editor`,
-      ({author, visible}) => visible(author) && author.innerText.includes('Tile saved.'));
-  }
+  const saveTile = () => authorClick('Save tile', {
+    until: ({author, visible}) => visible(author) && author.innerText.includes('Tile saved.'),
+  });
   async function createTile(starter, title, customize) {
     await startTile(starter, title);
     if (starter === 'Counter') {
@@ -186,20 +189,16 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
     } else {
       await editField('Rhai source', customize);
     }
-    await saveTile(title);
+    await saveTile();
     await closeAuthor();
   }
-  function selectedUserTile(pane, title) {
-    return expectPage(contents, `${title} opened as a distinct user tile in the ${pane} pane`,
-      ({name, paneFor, visible}, pane, title) => {
-        const tab = paneFor(pane)?.querySelector('[role="tab"][data-tile^="user:"][aria-selected="true"]');
-        return visible(tab) && name(tab) === title ? tab.dataset.tile : null;
-      }, pane, title);
-  }
+  const selectedUserTile = ({name, paneFor, visible}, pane, title) => {
+    const tab = paneFor(pane)?.querySelector('[role="tab"][data-tile^="user:"][aria-selected="true"]');
+    return visible(tab) && name(tab) === title ? tab.dataset.tile : null;
+  };
   async function addUserTile(pane, title) {
     await clickButton(contents, 'Add tile', {pane});
-    await clickButton(contents, title, 'menu');
-    return selectedUserTile(pane, title);
+    return clickButton(contents, title, 'menu', {until: selectedUserTile, untilArgs: [pane, title]});
   }
 
   await openAuthor('Manage tiles');
@@ -216,10 +215,8 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   assert.notEqual(first, second, 'Opening a definition twice must create distinct instances');
   await expectCount(contents, expectPage, first, 0);
   await expectCount(contents, expectPage, second, 0);
-  await clickButton(contents, 'Increment', {userTile: first});
-  await expectCount(contents, expectPage, first, 3);
-  await clickButton(contents, 'Increment', {userTile: first});
-  await expectCount(contents, expectPage, first, 6);
+  await increment(contents, clickButton, first, 3);
+  await increment(contents, clickButton, first, 6);
   await expectCount(contents, expectPage, second, 0);
 
   await clickButton(contents, 'Open in a window', {pane: second});
@@ -230,21 +227,16 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
     'A detached user tile must not get the trusted bridge');
   await expectPage(contents, 'no second tile content duplicated in the workspace', ({userTileFor, visible}, key) =>
     !visible(userTileFor(key)), second);
-  detached.focus();
-  detached.webContents.focus();
-  await clickButton(detached.webContents, 'Increment', {userTile: second});
-  await expectCount(detached.webContents, expectPage, second, 3);
+  await focusWindow(detached);
+  await increment(detached.webContents, clickButton, second, 3);
 
-  window.focus();
-  contents.focus();
+  await focusWindow(window);
   await openAuthor('Manage tiles');
   await authorClick(`Edit ${counterTitle}`);
   const previousSource = await editField('Rhai source', source => replaceStarter(source, 'Tally score:', 'Saved tally:'));
   await expectPreview('Saved tally: 0');
   await screenshot(contents, 'author-preview');
-  await authorClick('Save tile');
-  await expectPage(contents, 'the edited tile to be saved',
-    ({author, visible}) => visible(author) && author.innerText.includes('Tile saved.'));
+  await saveTile();
   await closeAuthor();
   await expectCount(contents, expectPage, first, 6, 'Saved tally');
   await expectCount(detached.webContents, expectPage, second, 3, 'Saved tally');
@@ -256,7 +248,7 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   const externalTitle = 'Live orchard tally';
   await writeFile(profile, replaceStarter(manifest, `title = "${counterTitle}"`, `title = "${externalTitle}"`));
   await writeFile(script, replaceStarter(previousSource, 'Tally score:', 'External tally:'));
-  assert.equal(await selectedUserTile('chat', externalTitle), first);
+  assert.equal(await expectPage(contents, 'the renamed counter in Chat', selectedUserTile, 'chat', externalTitle), first);
   await expectPage(detached.webContents, 'the detached title to follow the external edit',
     (_page, title) => document.title === `${title} — Oh My GUI`, externalTitle);
   await expectCount(contents, expectPage, first, 6, 'External tally');
@@ -274,12 +266,10 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   await writeFile(profile, manifest);
   await expectCount(contents, expectPage, first, 6);
   await expectCount(detached.webContents, expectPage, second, 3);
-  detached.focus();
-  detached.webContents.focus();
-  await clickButton(detached.webContents, 'Return to workspace');
+  await focusWindow(detached);
+  await clickButton(detached.webContents, 'Return to workspace', undefined, {closesWindow: true});
   await waitFor(() => detached.isDestroyed(), () => 'Returning the second counter did not close its native window');
-  window.focus();
-  contents.focus();
+  await focusWindow(window);
   await expectCount(contents, expectPage, first, 6);
   await expectCount(contents, expectPage, second, 3);
 
@@ -302,22 +292,19 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   });
   await clickButton(contents, 'Arrange layout', {pane: 'chat'});
   await clickButton(contents, 'Split horizontally', 'menu');
-  await clickButton(contents, transcriptTitle, 'menu');
-  const transcript = await expectPage(contents, 'the edited transcript definition visible beside Chat',
-    ({name, paneFor, visible}, title) => {
+  const transcript = await clickButton(contents, transcriptTitle, 'menu', {
+    until: ({name, paneFor, visible}, title) => {
       const tab = [...document.querySelectorAll('[role="tab"][data-tile^="user:"][aria-selected="true"]')]
         .find(tab => visible(tab) && name(tab) === title && tab.closest('[data-pane]') !== paneFor('chat'));
       return tab?.dataset.tile;
-    }, transcriptTitle);
+    }});
   const transcriptDefinition = instancePattern.exec(transcript)?.[1];
   assert.ok(transcriptDefinition && transcriptDefinition !== counterDefinition, 'The transcript needs its own definition ID');
   await expectNotes(contents, expectPage, transcript, {empty: true, allow: false});
   assert.equal(consent.prompts.length, 0, 'Creating, editing, and opening a tile must neither prompt nor grant access');
 
   await openAuthor('Manage tiles');
-  await authorClick(`Edit ${transcriptTitle}`);
-  await expectPage(contents, 'the saved tile can be granted session access before editing',
-    ({author, button, ready}) => ready(button('Grant session access', author)));
+  await authorClick(`Edit ${transcriptTitle}`, {until: ({author, button, ready}) => ready(button('Grant session access', author))});
   const scriptPath = await authoredScriptPath(profileDir, transcriptDefinition);
   const transcriptScript = join(profileDir, scriptPath);
   const heldScript = join(appData(), 'held-editor-script.rhai');
@@ -346,15 +333,14 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
     'Catalog refresh must not recreate the script from the unsaved buffer');
 
   await rename(heldScript, transcriptScript);
-  await authorClick(reload);
-  await expectPage(contents, 'the restored definition to allow saving the intact draft but not granting access',
-    ({author, button, field, ready, visible}, title, source, status) => {
+  await authorClick(reload, {
+    until: ({author, button, field, ready, visible}, title, source, status) => {
       const grant = button('Grant session access', author);
       return visible(author) && field('Title')?.value === title && field('Rhai source')?.value === source &&
         ready(button('Save tile', author)) && grant && !ready(grant) &&
         author.innerText.includes(status) && !/script missing/i.test(author.innerText);
     },
-    draftTitle, draftSource, notGranted);
+    untilArgs: [draftTitle, draftSource, notGranted]});
   await captureRecovery('restored');
   await closeAuthor();
   assert.equal(await readFile(profile, 'utf8'), savedManifest, 'Recovery must not save the draft title or change permissions');
@@ -401,20 +387,19 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
     hide: [station.prompt, station.reply, seedInterruptTurn.prompt, seedInterruptTurn.reply],
   });
 
-  mouseClick(contents, await expectPage(contents, 'the clickable Message composer', ({composer, point}) => point(composer)));
+  await click(contents, 'the Message composer', ({composer}) => composer);
   await typeMessage(contents, seedInterruptTurn.prompt);
-  await clickButton(contents, 'Send', {pane: 'composer'});
+  await clickButton(contents, 'Send', {pane: 'composer'}, {until: ({userTileFor}, key, reply) =>
+    userTileFor(key)?.textContent.includes(reply), untilArgs: [transcript, seedInterruptTurn.reply]});
   await expectNotes(contents, expectPage, transcript, {
     show: [orchard.reply, seedInterruptTurn.prompt, seedInterruptTurn.reply], hide: [station.prompt, station.reply],
   });
-  await clickButton(contents, 'Interrupt', {pane: 'composer'});
-  await expectPage(contents, 'the live turn stopped', ({button, composer, hasMessage, paneFor, ready}, reply) =>
-    hasMessage(reply) && ready(composer) && !button('Interrupt', paneFor('composer') ?? null), seedInterruptTurn.reply);
+  await clickButton(contents, 'Interrupt', {pane: 'composer'}, {until: ({button, composer, hasMessage, paneFor, ready}, reply) =>
+    hasMessage(reply) && ready(composer) && !button('Interrupt', paneFor('composer') ?? null), untilArgs: [seedInterruptTurn.reply]});
 
   await selectSession(contents, station, orchard);
   await expectNotes(contents, expectPage, transcript, {show: [station.prompt, station.reply], hide: [orchard.prompt, orchard.reply]});
-  await clickButton(contents, 'New session', 'nav');
-  await expectPage(contents, 'a workspace with no selected session', ({headingIs}) => headingIs('New session'));
+  await clickButton(contents, 'New session', 'nav', {until: ({headingIs}) => headingIs('New session')});
   await expectNotes(contents, expectPage, transcript, {empty: true});
   await selectSession(contents, orchard, station);
   await expectNotes(contents, expectPage, transcript, {show: [orchard.reply], hide: [station.prompt, station.reply]});
@@ -430,7 +415,7 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   await expectChecklist(contents, expectPage, null);
   assert.equal(await evaluate(contents, ({field}) => field('Request read-only session access')?.checked), false,
     'The local checklist should not request session access');
-  await saveTile(checklistTitle);
+  await saveTile();
   assert.ok(await evaluate(contents, ({author, button}) =>
     !button('Grant session access', author) && !button('Revoke session access', author)),
     'The saved local checklist should have no session permission controls');
@@ -446,48 +431,38 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   assert.deepEqual(await readFile(checklistScript), fixture, 'The author must save the fixture byte-for-byte');
   await expectChecklist(contents, expectPage, checklist);
 
-  async function focusNewItem() {
-    mouseClick(contents, await expectPage(contents, 'a clickable New item input', ({point, userTileFor}, key, selector) =>
-      point(userTileFor(key)?.querySelector(selector)), instance, newItemSelector));
-    await expectPage(contents, 'focus in New item', ({userTileFor}, key, selector) =>
-      document.activeElement === userTileFor(key)?.querySelector(selector), instance, newItemSelector);
-  }
+  const newItem = ({userTileFor}, key, selector) => userTileFor(key)?.querySelector(selector);
+  const args = [instance, newItemSelector];
+  const focusNewItem = () => click(contents, 'New item', newItem, {args, until: ({userTileFor}, key, selector) =>
+    document.activeElement === userTileFor(key)?.querySelector(selector)});
   const [[keyboardItem], [pointerItem]] = completedChecklist;
   const afterEnter = [[keyboardItem, 'normal']];
   await focusNewItem();
-  await contents.insertText(keyboardItem.slice(0, -1));
-  await contents.insertText(keyboardItem.slice(-1));
-  pressKey(contents, 'Enter');
-  await expectChecklist(contents, expectPage, checklist, afterEnter);
+  await type(contents, 'New item', newItem, keyboardItem.slice(0, -1), {args});
+  await type(contents, 'New item', newItem, keyboardItem.slice(-1), {args});
+  await press(contents, 'Enter', {in: newItem, args, ...checklistState(checklist, afterEnter)});
 
   await focusNewItem();
   const prefix = pointerItem.slice(0, -1);
-  await contents.insertText(prefix);
-  await expectChecklist(contents, expectPage, checklist, afterEnter, prefix);
+  await type(contents, 'New item', newItem, prefix, {args, ...checklistState(checklist, afterEnter, prefix)});
   const {clipboard} = createRequire(import.meta.url)('electron');
   clipboard.writeText('💬'.repeat(4_075) + '"'.repeat(24));
   try {
-    contents.paste();
-    await expectChecklist(contents, expectPage, checklist, afterEnter, prefix, true);
+    await press(contents, 'V', {in: newItem, args, modifiers: ['control'], ...checklistState(checklist, afterEnter, prefix, true)});
     await screenshot(contents, 'checklist-limit');
   } finally {
     clipboard.clear();
   }
-  await contents.insertText(pointerItem.slice(-1));
-  await expectChecklist(contents, expectPage, checklist, afterEnter, pointerItem);
-  await clickButton(contents, 'Add', {userTile: instance});
-  await expectChecklist(contents, expectPage, checklist, [...afterEnter, [pointerItem, 'normal']]);
-  await clickButton(contents, pointerItem, {userTile: instance});
-  await expectChecklist(contents, expectPage, checklist, completedChecklist);
+  await type(contents, 'New item', newItem, pointerItem.slice(-1), {args, ...checklistState(checklist, afterEnter, pointerItem)});
+  await clickButton(contents, 'Add', {userTile: instance}, checklistState(checklist, [...afterEnter, [pointerItem, 'normal']]));
+  await clickButton(contents, pointerItem, {userTile: instance}, checklistState(checklist, completedChecklist));
 
-  await clickTab(contents, 'composer');
-  await expectPage(contents, 'the composer active in the original checklist pane',
-    ({paneFor, userTileFor, visible}, {instance, pane}) => {
+  await clickTab(contents, 'composer', {
+    until: ({paneFor, userTileFor, visible}, {instance, pane}) => {
       const composerPane = paneFor('composer');
       return composerPane?.dataset.pane === pane && composerPane.dataset.activeTile === 'composer' && !visible(userTileFor(instance));
-    }, checklist);
-  await clickTab(contents, instance);
-  await expectChecklist(contents, expectPage, checklist, completedChecklist);
+    }, untilArgs: [checklist]});
+  await clickTab(contents, instance, checklistState(checklist, completedChecklist));
   assert.equal(consent.prompts.length, promptsBeforeChecklist, 'Authoring and using a local checklist must not prompt for access');
   await screenshot(contents, 'checklist');
   const transcriptPane = await expectTranscriptPane(contents, expectPage, transcript);
@@ -516,15 +491,13 @@ export async function exerciseUserTileRestart(window, consent, ui, checkpoint, r
 
   await selectSession(contents, orchard, station);
   await expectChecklist(contents, expectPage, checklist, completedChecklist);
-  await clickTab(contents, first);
-  await clickTab(contents, second);
+  await clickTab(contents, first, {until: counterMatches, untilArgs: [first, 'Tally score: 6']});
+  await clickTab(contents, second, {until: counterMatches, untilArgs: [second, 'Tally score: 3']});
   await expectCount(contents, expectPage, first, 6);
-  await expectCount(contents, expectPage, second, 3);
   await screenshot(contents, 'user-tile-script-missing');
 
-  await clickButton(contents, 'Manage tiles', region);
-  const expectManagedMissing = () => expectPage(contents, 'Manage tiles to show the missing transcript script and working counter',
-    ({author, button, ready, visible}, title, path, dataDir, reload, editTranscript, editCounter) => {
+  const managedMissing = {
+    until: ({author, button, ready, visible}, title, path, dataDir, reload, editTranscript, editCounter) => {
       if (!visible(author) || !ready(button(reload, author)) || !ready(button(editCounter, author)) ||
           button(editTranscript, author)) return false;
       return [...author.querySelectorAll('li')].some(row => {
@@ -533,25 +506,22 @@ export async function exerciseUserTileRestart(window, consent, ui, checkpoint, r
         return text.includes(title) && /script missing/i.test(text) && /restore/i.test(text) &&
           text.includes(path) && !text.includes(dataDir);
       });
-    }, transcriptTitle, scriptPath, dataDir, reload, editTranscript, editCounter);
-  await expectManagedMissing();
-  await clickButton(contents, reload, 'author');
-  await expectManagedMissing();
+    }, untilArgs: [transcriptTitle, scriptPath, dataDir, reload, editTranscript, editCounter],
+  };
+  await clickButton(contents, 'Manage tiles', region, managedMissing);
+  await clickButton(contents, reload, 'author', managedMissing);
   await screenshot(contents, 'user-tile-script-manage');
 
   await restoreScript();
-  await clickButton(contents, reload, 'author');
-  await expectPage(contents, 'both scripts available again in Manage tiles',
-    ({author, button, ready, visible}, editTranscript, editCounter) =>
+  await clickButton(contents, reload, 'author', {
+    until: ({author, button, ready, visible}, editTranscript, editCounter) =>
       visible(author) && ready(button(editTranscript, author)) && ready(button(editCounter, author)),
-    editTranscript, editCounter);
-  await clickButton(contents, 'Close', 'author');
-  await expectPage(contents, 'Manage tiles to close', ({author, visible}) => !visible(author));
+    untilArgs: [editTranscript, editCounter]});
+  await clickButton(contents, 'Close', 'author', {until: ({author, visible}) => !visible(author)});
   await expectTranscriptPane(contents, expectPage, transcript, transcriptPane);
   await expectNotes(contents, expectPage, transcript, {empty: true, allow: false});
   await expectCount(contents, expectPage, first, 6);
-  await clickButton(contents, 'Increment', {userTile: first});
-  await expectCount(contents, expectPage, first, 9);
+  await increment(contents, clickButton, first, 9);
   await expectCount(contents, expectPage, second, 3);
   await screenshot(contents, 'user-tile-script-restored');
   assert.equal(consent.prompts.length, 0, 'Restoring the script must not prompt or restore a revoked grant');

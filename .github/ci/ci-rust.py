@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Select and check the headless Rust packages before running CI builds."""
+"""Build, archive and test the planned headless Rust packages."""
 
 import argparse
 import hashlib
@@ -10,7 +10,6 @@ import re
 import subprocess
 
 import ci_backend as backend
-import ci_integrations as integrations
 
 DESKTOP_DEPS = re.compile(r"^(?:(?:iced|wgpu)(?:[-_]\S*)?|winit) v")
 
@@ -26,20 +25,41 @@ def check_dependencies(selection):
     if forbidden:
         raise SystemExit("Headless packages pull in desktop dependencies:\n" + "\n".join(forbidden))
 
-def artifact_key(metadata, package, profile, *extra_inputs):
-    """Exact CI binaries, unlike Cargo's reusable third-party build cache."""
+def workspace():
+    return json.loads(cargo_output("metadata", "--format-version=1", "--locked", "--no-deps"))
+
+
+def package_args(packages):
+    if packages == "all":
+        return ["--workspace"]
+    args = [arg for package in packages for arg in ("-p", package)]
+    if "omgui-ci-features" not in packages:
+        args.extend(("-p", "omgui-ci-features"))
+    return args
+
+
+def artifact_key(package, profile, *extra_inputs):
+    metadata = workspace()
     root = Path(metadata["workspace_root"])
     packages = {Path(pkg["manifest_path"]).parent: pkg for pkg in metadata["packages"]}
     directory = next(path for path, pkg in packages.items() if pkg["name"] == package)
-    dependencies = [path.relative_to(root).as_posix()
-                    for path in integrations.build_dependencies(packages, directory)]
+    dependencies = {directory}
+    pending = [directory]
+    while pending:
+        for dep in packages[pending.pop()]["dependencies"]:
+            if dep["kind"] != "dev" and dep.get("path"):
+                child = Path(dep["path"])
+                if child not in dependencies:
+                    dependencies.add(child)
+                    pending.append(child)
+    paths = [path.relative_to(root).as_posix() for path in sorted(dependencies)]
     files = subprocess.check_output([
         "git", "ls-files", "--stage", "-z", "--", ".cargo", ".gitattributes", "Cargo.toml",
         "Cargo.lock", "rust-toolchain", "rust-toolchain.toml", ".github/actions/rust/action.yml",
         *((path / "Cargo.toml").relative_to(root).as_posix() for path in packages),
-        *extra_inputs, *dependencies,
+        *extra_inputs, *paths,
         ":(exclude)desktop/addon/test.mjs",
-        *(f":(exclude,glob){path}/{kind}/**" for path in dependencies for kind in ("tests", "fixtures")),
+        *(f":(exclude,glob){path}/{kind}/**" for path in paths for kind in ("tests", "fixtures")),
     ], cwd=root)
     flags = {key: value for key, value in os.environ.items()
              if key.startswith(("CARGO_BUILD_", "CARGO_PROFILE_", "CARGO_TARGET_"))
@@ -73,83 +93,47 @@ def main():
         parser.error("--cache-key requires the addon suite")
     if args.skip_dependency_check and (args.check_only or args.suite == "addon"):
         parser.error("cannot skip the only requested dependency check")
-    os.chdir(integrations.ROOT)
-    if args.run_from:
-        backend.run_archive(args.run_from, args.stage)
-        return
+    if args.suite == "backend" and not (args.check_only or args.prepare or args.archive_to or args.run_from):
+        parser.error("backend requires --check-only, --prepare, --archive-to or --run-from")
 
-    if args.suite == "addon":
-        if args.cache_key:
-            print("key=" + artifact_key(integrations.workspace(), "omgui-app-node",
-                                        os.environ["ADDON_PROFILE"], "desktop/addon/build.mjs"))
-            return
-        selection = ["-p", "omgui-app-node"]
-    else:
-        selection = ["--workspace"]
-    if not args.skip_dependency_check:
-        check_dependencies(selection)
+    os.chdir(backend.ROOT)
+    if args.cache_key:
+        print("key=" + artifact_key("omgui-app-node", os.environ["ADDON_PROFILE"], "desktop/addon/build.mjs"))
+        return
+    if not args.skip_dependency_check and not args.run_from:
+        check_dependencies(["-p", "omgui-app-node"] if args.suite == "addon" else ["--workspace"])
     if args.check_only or args.suite == "addon":
         return
 
-    tests = integrations.inventory()
-    plan = os.getenv("CI_RUST_PLAN")
-    metadata = integrations.workspace() if os.name == "nt" or plan and plan != "full" else None
-    packages, targets = integrations.build_plan(tests, plan, metadata)
-    if packages is not None:
-        selection = [arg for package in sorted(packages) for arg in ("-p", package)]
-        if packages & {"omgui-app", "omgui-app-node", "omgui-harness", "omgui-mcp", "omgui-surfaces"}:
-            selection.extend(("-p", "omgui-ci-features"))
-        features = {f"{dep['name']}/{feature}" for pkg in metadata["packages"]
-                    for dep in pkg["dependencies"] if dep.get("path") and dep["name"] in packages
-                    for feature in dep["features"]}
-        if features:
-            selection.extend(("--features", ",".join(sorted(features))))
-
-    if args.suite == "doctests":
-        if packages is None or any(target["doctest"] for pkg in metadata["packages"]
-                                   if pkg["name"] in packages for target in pkg["targets"]):
-            subprocess.run(("cargo", "test", "--locked", "--profile", "ci", "--doc", *selection), check=True)
-        return
-
-    if os.name == "nt":
-        targets = integrations.windows_targets(targets, metadata)
-    requirements = integrations.runtime_requirements(tests, packages, targets)
-    names = sorted({key.split(":")[1] for key in targets})
-    if packages is None and os.name != "nt":
-        names = ["*"]
-    build = ["--locked", "--cargo-profile", "ci", "--lib", "--bins", *selection]
-    for name in names:
-        build.extend(("--test", name))
-
-    full = packages is None
-    if args.prepare:
-        paths = backend.runtime_paths(requirements)
+    plan = json.loads(os.environ["CI_RUST_PLAN"])
+    packages = plan["packages"]
+    if args.run_from:
+        backend.run_archive(args.run_from, args.stage, plan)
+    elif args.suite == "doctests":
+        if packages != "all":
+            selected = set(packages)
+            packages = [pkg["name"] for pkg in workspace()["packages"] if pkg["name"] in selected
+                        and any(target["doctest"] for target in pkg["targets"])]
+        if packages:
+            subprocess.run(("cargo", "test", "--locked", "--profile", "ci", "--doc", *package_args(packages)), check=True)
+    elif args.archive_to:
+        backend.archive(args.archive_to, ["--locked", "--cargo-profile", "ci", *package_args(packages)], plan)
+    else:
+        paths = backend.runtime_paths(plan)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            for name, needed in requirements.items():
-                print(f"{name}={str(needed).lower()}", file=output)
-            if requirements["stub"]:
-                key = artifact_key(metadata or integrations.workspace(), "omgui-sandbox-stub", "ci")
-                print("stub_key=" + key, file=output)
+            for name in ("stub", "netd"):
+                print(f"{name}={str(plan[name]).lower()}", file=output)
+            if plan["stub"]:
+                print("stub_key=" + artifact_key("omgui-sandbox-stub", "ci"), file=output)
                 print(f"stub_path={paths['OMGUI_SANDBOX_STUB']}", file=output)
-            if requirements["netd"]:
+            if plan["netd"]:
                 print(f"netd_path={paths['OMGUI_NETD']}", file=output)
             if pr := os.getenv("BACKEND_PR"):
-                key = backend.cache_key(build, targets, requirements, full, pr)
+                key = backend.cache_key(pr)
                 print("cache_key=" + key, file=output)
-                runs = json.loads(os.environ["RUST_SOURCES"]).get(os.environ["PLATFORM"], [])
-                if hit := backend.prior_archive(key, runs):
+                if hit := backend.prior_archive(key, json.loads(os.environ["RUST_SOURCES"])):
                     print(f"source={hit[0]}", file=output)
                     print(f"artifact={hit[1]}", file=output)
-    elif args.archive_to:
-        backend.archive(args.archive_to, build, targets, requirements, full)
-    else:
-        if requirements["stub"]:
-            suffix = ".exe" if os.name == "nt" else ""
-            target_dir = Path(os.environ.get("CARGO_TARGET_DIR", "target"))
-            stub = (target_dir / "ci" / f"omgui-sandbox-stub{suffix}").resolve()
-            subprocess.run(("cargo", "build", "--locked", "--profile", "ci", "-p", "omgui-sandbox-stub"), check=True)
-            os.environ["OMGUI_SANDBOX_STUB"] = str(stub)
-        subprocess.run(("cargo", "nextest", "run", "--no-fail-fast", *build), check=True)
 
 if __name__ == "__main__":
     main()

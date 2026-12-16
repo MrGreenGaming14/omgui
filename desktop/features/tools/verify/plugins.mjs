@@ -9,7 +9,7 @@ const exec = promisify(execFile);
 const projectNames = ['Orchard', 'Station'];
 
 export async function exercisePlugins(window, dialog, native, data, ui) {
-  const {clickAndType, clickButton, expectPage, mouseClick, pressKey, screenshot} = ui;
+  const {click, clickAndType, clickButton, expectPage, focusElement, press, screenshot, type} = ui;
   const {webContents: contents} = window;
   contents.on('console-message', event => {
     if (event.level === 'error') console.error('Gallery renderer:', event.message);
@@ -37,47 +37,49 @@ export async function exercisePlugins(window, dialog, native, data, ui) {
   };
   await probe('baseline');
 
-  const text = (description, value) => expectPage(contents, description, (_, value) => document.body.innerText.includes(value), value);
+  const includesText = (_, value) => document.body.innerText.includes(value);
+  const shows = value => ({until: includesText, untilArgs: [value]});
+  const text = (description, value) => expectPage(contents, description, includesText, value);
   const select = async (label, value) => {
-    const key = await expectPage(contents, `the ${label} choice for ${value}`, ({visible}, label, value) => {
-      const input = [...document.querySelectorAll('.tools-panel select')].find(input => visible(input) &&
-        [...input.labels].some(node => node.firstChild?.textContent.trim() === label));
-      const index = input && [...input.options].findIndex(option => option.value === value);
-      if (index === undefined || index < 0) return null;
-      input.focus();
-      if (document.activeElement !== input || !document.hasFocus()) return null;
+    const choice = ({visible}, label, value) => [...document.querySelectorAll('.tools-panel select')].find(input =>
+      visible(input) && [...input.labels].some(node => node.firstChild?.textContent.trim() === label) &&
+      [...input.options].some(option => option.value === value));
+    const args = [label, value];
+    const key = await focusElement(contents, label, choice, {args, until: (_, label, value) => {
+      const input = document.activeElement;
+      if (!document.hasFocus() || ![...input.labels].some(node => node.firstChild?.textContent.trim() === label)) return null;
+      const index = [...input.options].findIndex(option => option.value === value);
+      if (index < 0) return null;
       return index === 0 ? 'Home' : index === input.options.length - 1 ? 'End' : input.options[index].text[0].toLowerCase();
-    }, label, value);
-    if (key.length === 1) contents.sendInputEvent({type: 'char', keyCode: key});
-    else pressKey(contents, key);
-    await expectPage(contents, `${label} set to ${value}`, (_, label, value) => [...document.querySelectorAll('.tools-panel select')]
-      .some(input => input.value === value && [...input.labels].some(node => node.firstChild?.textContent.trim() === label)), label, value);
+    }});
+    await press(contents, key, {in: choice, args, char: key.length === 1 ? key : undefined,
+      until: (_, label, value) => [...document.querySelectorAll('.tools-panel select')]
+        .some(input => input.value === value && [...input.labels].some(node => node.firstChild?.textContent.trim() === label))});
+  };
+  const enterSource = async (action, label, source) => {
+    await clickButton(contents, action, undefined, {until: (_, label) => [...(document.activeElement?.labels ?? [])]
+      .some(node => node.textContent.includes(label)), untilArgs: [label]});
+    await type(contents, label, (_, label) => [...document.querySelectorAll('label')]
+      .find(node => node.control === document.activeElement && node.textContent.includes(label))?.control,
+    source, {args: [label]});
   };
   const install = async (source, scope) => {
-    await clickButton(contents, 'Install by exact source');
-    await expectPage(contents, 'focus in the source field', () =>
-      [...(document.activeElement?.labels ?? [])].some(label => label.textContent.includes('Exact plugin source')));
-    await contents.insertText(source);
+    await enterSource('Install by exact source', 'Exact plugin source', source);
     await clickButton(contents, scope === 'project' ? 'Project (this workspace)' : 'User (every project)');
-    await clickButton(contents, 'Preview');
-    await text('the native configuration preview', 'Preview · OpenCode');
+    await clickButton(contents, 'Preview', undefined, shows('Preview · OpenCode'));
   };
-  const openRow = async (identity, scope) => {
-    const point = await expectPage(contents, `${scope} row for ${identity}`, ({point}, identity, scope) => {
-      const row = [...document.querySelectorAll('.tools-plugin-row')]
-        .find(row => row.innerText.includes(identity) && row.innerText.includes(`scope ${scope}`));
-      return point(row);
-    }, identity, scope);
-    mouseClick(contents, point);
-  };
+  const openRow = (identity, scope, options) => click(contents, `${scope} row for ${identity}`, (_, identity, scope) =>
+    [...document.querySelectorAll('.tools-plugin-row')]
+      .find(row => row.innerText.includes(identity) && row.innerText.includes(`scope ${scope}`)),
+    {args: [identity, scope], ...options});
   const dismissOutcome = async () => {
-    await clickButton(contents, 'Done');
-    await expectPage(contents, 'the plugin outcome dismissed', ({button}) =>
-      !button('Done', document.querySelector('.tools-panel')));
+    await clickButton(contents, 'Done', undefined, {
+      until: ({button}) =>
+        !button('Done', document.querySelector('.tools-panel')),
+    });
   };
   const applied = async () => {
-    await clickButton(contents, 'Confirm');
-    await text('a successful config edit', 'Plugin action finished');
+    await clickButton(contents, 'Confirm', undefined, shows('Plugin action finished'));
     await dismissOutcome();
   };
 
@@ -111,8 +113,7 @@ export async function exercisePlugins(window, dialog, native, data, ui) {
     assert.equal(reviews, 0, 'renderer cancellation does not open the host dialog');
     assert.equal(await readFile(config[0], 'utf8'), original);
     await install(sources[0], 'project');
-    await clickButton(contents, 'Confirm');
-    await text('host cancellation feedback', 'The plugin action was cancelled.');
+    await clickButton(contents, 'Confirm', undefined, shows('The plugin action was cancelled.'));
     assert.equal(reviews, 1);
     assert.equal(await readFile(config[0], 'utf8'), original, 'host cancellation does not write config');
 
@@ -124,30 +125,27 @@ export async function exercisePlugins(window, dialog, native, data, ui) {
     const installMs = Math.round(performance.now() - installStart);
     await probe('v1');
     await clickButton(contents, 'Refresh plugins');
-    await clickAndType(contents, '.tools-search', 'not-the-fixture');
-    await expectPage(contents, 'search filters the configured row', () =>
-      document.querySelector('.tools-search')?.value === 'not-the-fixture' && !document.querySelector('.tools-plugin-row'));
-    pressKey(contents, 'A', ['control']);
-    await expectPage(contents, 'the full search query selected for replacement', () => {
+    await clickAndType(contents, '.tools-search', 'not-the-fixture', {
+      until: () =>
+        document.querySelector('.tools-search')?.value === 'not-the-fixture' && !document.querySelector('.tools-plugin-row'),
+    });
+    const search = () => document.querySelector('.tools-search');
+    const selectQuery = () => press(contents, 'A', {in: search, modifiers: ['control'], until: () => {
       const input = document.querySelector('.tools-search');
       return input === document.activeElement && input.selectionStart === 0 && input.selectionEnd === input.value.length;
+    }});
+    await selectQuery();
+    await type(contents, 'plugin search', search, 'v1.js', shows('configured; load not verified'));
+    await selectQuery();
+    await press(contents, 'Backspace', {in: search,
+      until: () => document.querySelector('.tools-search')?.value === '',
     });
-    await contents.insertText('v1.js');
-    await text('search finds the configured plugin by name', 'configured; load not verified');
-    pressKey(contents, 'A', ['control']);
-    pressKey(contents, 'Backspace');
-    await expectPage(contents, 'the gallery search cleared', () => document.querySelector('.tools-search')?.value === '');
     await select('State', 'configured');
-    await openRow('v1.js', 'project');
-    await text('OpenCode native toggle limitation', 'Disable unavailable');
+    await openRow('v1.js', 'project', shows('Disable unavailable'));
     await capture('opencode-configured');
 
-    await clickButton(contents, 'Update');
-    await expectPage(contents, 'focus in the replacement source', () =>
-      [...(document.activeElement?.labels ?? [])].some(label => label.textContent.includes('Replacement source')));
-    await contents.insertText(sources[1]);
-    await clickButton(contents, 'Preview');
-    await text('the replacement source in the preview', 'v2.js');
+    await enterSource('Update', 'Replacement source', sources[1]);
+    await clickButton(contents, 'Preview', undefined, shows('v2.js'));
     await applied();
     await probe('v2');
     await select('Project', projectNames[1]);
@@ -159,19 +157,16 @@ export async function exercisePlugins(window, dialog, native, data, ui) {
 
     await select('Project', projectNames[0]);
     await openRow('v2.js', 'project');
-    await clickButton(contents, 'Remove');
-    await text('a removal preview', 'Preview · OpenCode');
+    await clickButton(contents, 'Remove', undefined, shows('Preview · OpenCode'));
     const before = await readFile(config[0], 'utf8');
     const externalChange = before.replace('"autoupdate": false', '"autoupdate": true');
     assert.notEqual(externalChange, before);
     await writeFile(config[0], externalChange);
-    await clickButton(contents, 'Confirm');
-    await text('a stale plan fails rather than succeeding', 'Plugin action failed');
+    await clickButton(contents, 'Confirm', undefined, shows('Plugin action failed'));
     assert.equal(await readFile(config[0], 'utf8'), externalChange);
     await dismissOutcome();
     await openRow('v2.js', 'project');
-    await clickButton(contents, 'Remove');
-    await text('a fresh removal preview', 'Preview · OpenCode');
+    await clickButton(contents, 'Remove', undefined, shows('Preview · OpenCode'));
     await applied();
     await probe('removed');
     const after = await readFile(config[0], 'utf8');
@@ -183,10 +178,8 @@ export async function exercisePlugins(window, dialog, native, data, ui) {
     await select('Project', '');
     await install('@example/orchard@1.2.3', 'user');
     await applied();
-    await openRow('@example/orchard', 'user');
-    await text('the configured npm pin', 'version 1.2.3');
-    await clickButton(contents, 'Remove');
-    await text('the user removal preview', 'Preview · OpenCode');
+    await openRow('@example/orchard', 'user', shows('version 1.2.3'));
+    await clickButton(contents, 'Remove', undefined, shows('Preview · OpenCode'));
     await applied();
     assert.equal(await readFile(config[0], 'utf8'), after);
     assert.equal(await readFile(config[1], 'utf8'), original);

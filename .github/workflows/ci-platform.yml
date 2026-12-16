@@ -10,15 +10,16 @@ on:
         required: true
       rust_plan:
         type: string
-        default: full
+        required: true
       rust_os:
         type: string
-        default: '["ubuntu-24.04","windows-latest"]'
+        required: true
       go_os:
         type: string
-        default: '["ubuntu-24.04","windows-latest"]'
+        required: true
       rust_key:
         type: string
+        required: true
       rust_done:
         type: string
         default: '[]'
@@ -27,6 +28,7 @@ on:
         default: '{}'
       go_key:
         type: string
+        required: true
 
 permissions:
   contents: read
@@ -43,7 +45,7 @@ jobs:
       matrix:
         os: ${{ fromJSON(inputs.go_os) }}
     steps:
-      - name: Inputs ${{ inputs.go_key }}
+      - name: Inputs ${{ fromJSON(inputs.go_key)[matrix.os] }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
@@ -75,7 +77,7 @@ jobs:
     uses: ./.github/workflows/ci-rust-backend.yml
     with:
       os: ${{ matrix.os }}
-      rust_plan: ${{ inputs.rust_plan }}
-      rust_key: ${{ inputs.rust_key }}
+      rust_plan: ${{ toJSON(fromJSON(inputs.rust_plan)[matrix.os]) }}
+      rust_key: ${{ fromJSON(inputs.rust_key)[matrix.os] }}
       rust_done: ${{ inputs.rust_done }}
-      rust_sources: ${{ inputs.rust_sources }}
+      rust_sources: ${{ toJSON(fromJSON(inputs.rust_sources)[matrix.os]) }}

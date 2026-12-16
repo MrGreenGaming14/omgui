@@ -1,5 +1,5 @@
 import {setTimeout as delay} from 'node:timers/promises';
-import {clickButton, evaluate, expectPage, mouseClick, pressKey, typeMessage, waitFor} from './ui.mjs';
+import {click as clickTarget, clickAndType, clickButton, evaluate, expectPage, focusElement, press, type, waitFor} from './ui.mjs';
 
 const actionable = new Set(['button', 'toggleButton', 'tab', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio',
   'checkbox', 'radio', 'switch', 'combobox', 'textbox', 'searchbox', 'option', 'slider', 'treeitem', 'listbox', 'disclosureTriangle']);
@@ -13,7 +13,7 @@ export async function debuggerCommand(contents, operation) {
   try {
     return await operation((...args) => connection.sendCommand(...args));
   } finally {
-    if (connection.isAttached()) connection.detach();
+    if (!contents.isDestroyed() && connection.isAttached()) connection.detach();
   }
 }
 
@@ -40,23 +40,21 @@ export function snapshot(contents) {
   });
 }
 
-function hitPoint() {
-  if (!(this instanceof Element) || this.closest('[inert]') || this.matches(':disabled, [aria-disabled="true"]')) return null;
+function isClickable() {
+  if (!(this instanceof Element) || !this.getClientRects().length || getComputedStyle(this).visibility !== 'visible' ||
+      this.closest('[inert], [aria-hidden="true"]') || this.matches(':disabled, [aria-disabled="true"]')) return false;
   this.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
   const {left, top, right, bottom} = this.getBoundingClientRect();
-  const x = Math.floor((Math.max(0, left) + Math.min(innerWidth, right)) / 2);
-  const y = Math.floor((Math.max(0, top) + Math.min(innerHeight, bottom)) / 2);
-  return this.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
+  const x = Math.round((Math.max(0, left) + Math.min(innerWidth, right)) / 2);
+  const y = Math.round((Math.max(0, top) + Math.min(innerHeight, bottom)) / 2);
+  return this.contains(document.elementFromPoint(x, y));
 }
 
-export async function click(contents, name, role) {
-  const target = await debuggerCommand(contents, async call => {
+export function click(contents, name, role) {
+  return debuggerCommand(contents, async call => {
     const {root} = await call('DOM.getDocument', {depth: 0});
-    const functionDeclaration = hitPoint.toString();
-    const locate = async objectId => (await call('Runtime.callFunctionOn', {
-      objectId, functionDeclaration, returnByValue: true,
-    })).result.value;
-    return waitFor(async () => {
+    const description = `${role ?? 'control'} named ${JSON.stringify(name)}`;
+    const target = await waitFor(async () => {
       const {nodes} = await call('Accessibility.queryAXTree', {backendNodeId: root.backendNodeId, accessibleName: name, role});
       const hits = [];
       try {
@@ -64,19 +62,30 @@ export async function click(contents, name, role) {
           const type = node.role?.value;
           if (node.ignored || !node.backendDOMNodeId || (!role && !actionable.has(type))) continue;
           const {object} = await call('DOM.resolveNode', {backendNodeId: node.backendDOMNodeId, objectGroup: 'omgui-click'});
-          if (object.objectId && await locate(object.objectId)) hits.push({id: object.objectId, type});
+          if (!object.objectId) continue;
+          const {result} = await call('Runtime.callFunctionOn', {
+            objectId: object.objectId, functionDeclaration: isClickable.toString(), returnByValue: true,
+          });
+          if (result.value) hits.push({id: object.objectId, type});
         }
         if (!hits.length) return null;
         if (hits.length > 1) throw new Error(`Multiple visible controls are named ${JSON.stringify(name)} (${hits.map(hit => hit.type).join(', ')}). Specify a role or narrow the view.`);
-        const point = await locate(hits[0].id);
-        return point && {point, role: hits[0].type};
+        await call('Runtime.callFunctionOn', {
+          objectId: hits[0].id, functionDeclaration: 'function () { globalThis.omguiAXClickTarget = this; }',
+        });
+        return hits[0].type;
       } finally {
         await call('Runtime.releaseObjectGroup', {objectGroup: 'omgui-click'});
       }
-    }, () => `No clickable ${role ?? 'control'} named ${JSON.stringify(name)}. Run snapshot to inspect accessible names and roles.`);
+    }, () => `No clickable ${description}. Run snapshot to inspect accessible names and roles.`);
+    const frame = contents.mainFrame;
+    try {
+      await clickTarget(contents, description, () => globalThis.omguiAXClickTarget);
+      return {clicked: name, role: target};
+    } finally {
+      if (!frame.isDestroyed() && !frame.detached) await evaluate(contents, () => delete globalThis.omguiAXClickTarget);
+    }
   });
-  mouseClick(contents, target.point);
-  return {clicked: name, role: target.role};
 }
 
 const modifiers = new Map([['ctrl', 'control'], ['control', 'control'], ['alt', 'alt'], ['shift', 'shift'], ['meta', 'meta'], ['super', 'meta']]);
@@ -98,12 +107,12 @@ function parseKey(chord) {
   return {key, mods};
 }
 
+const activeTarget = () => document.activeElement;
+const composerTarget = ({composer}) => composer;
+
 export async function keys(contents, chords) {
   const parsed = chords.map(parseKey);
-  for (const {key, mods} of parsed) {
-    pressKey(contents, key, mods);
-    await evaluate(contents, () => new Promise(resolve => requestAnimationFrame(resolve)));
-  }
+  for (const {key, mods} of parsed) await press(contents, key, {in: activeTarget, modifiers: mods});
   return {pressed: chords};
 }
 
@@ -125,23 +134,17 @@ export function inspectComposer(contents) {
   } : null);
 }
 
-async function focusedComposer(contents) {
-  return expectPage(contents, 'an enabled Message composer', ({composer, ready}) => {
-    if (!ready(composer)) return null;
-    if (document.activeElement !== composer) composer.focus({preventScroll: true});
-    return document.activeElement === composer ? {value: composer.value, start: composer.selectionStart, end: composer.selectionEnd} : null;
-  });
-}
-
 export async function composerType(contents, text) {
-  const {value, start, end} = await focusedComposer(contents);
+  const {value, start, end} = await focusElement(contents, 'the Message composer', composerTarget, {
+    until: ({composer}) => document.activeElement === composer &&
+      {value: composer.value, start: composer.selectionStart, end: composer.selectionEnd},
+  });
   text = text.replace(/\r\n?/g, '\n');
-  if (!value) await typeMessage(contents, text);
-  else {
-    const expected = `${value.slice(0, start)}${text}${value.slice(end)}`;
-    await contents.insertText(text);
-    await expectPage(contents, 'typed text in the composer', ({composer}, value) => composer?.value === value, expected);
-  }
+  const expected = `${value.slice(0, start)}${text}${value.slice(end)}`;
+  await type(contents, 'the Message composer at the current selection', ({composer}, value, start, end) =>
+    composer?.value === value && composer.selectionStart === start && composer.selectionEnd === end ? composer : null, text, {
+    args: [value, start, end], until: ({composer}, value) => composer?.value === value, untilArgs: [expected],
+  });
   return inspectComposer(contents);
 }
 
@@ -189,19 +192,21 @@ export async function waitSettle(contents, timeout) {
 }
 
 async function showSessions(contents) {
-  if (!await evaluate(contents, ({nav}) => Boolean(nav))) await clickButton(contents, 'Sessions');
+  const opened = ({nav}) => Boolean(nav);
+  if (!await evaluate(contents, opened)) await clickButton(contents, 'Sessions', null, {until: opened});
 }
 
 export async function sessions(contents, action, label, openProject) {
   if (action === 'new' && label !== undefined) return openProject('chat', label);
   if (action === 'start') {
-    await clickButton(contents, 'Start session');
-    await expectPage(contents, 'a started session', ({button, composer, visible}) => visible(composer) && !button('Start session'));
+    await clickButton(contents, 'Start session', null, {
+      until: ({button, composer, visible}) => visible(composer) && !button('Start session'),
+    });
     return {started: true};
   }
   if (action === 'new') {
-    pressKey(contents, 'N', ['control']);
-    await expectPage(contents, 'a new chat draft', ({headingIs, composer, visible}) => headingIs('New session') && visible(composer));
+    await press(contents, 'N', {in: activeTarget, modifiers: ['control'],
+      until: ({headingIs, composer, visible}) => headingIs('New session') && visible(composer)});
     return {draft: true};
   }
   await showSessions(contents);
@@ -212,25 +217,26 @@ export async function sessions(contents, action, label, openProject) {
     return [...nav.querySelectorAll('button.session-row:not([aria-expanded])')].filter(visible)
       .map(row => ({name: name(row), selected: row.getAttribute('aria-current') === 'true'}));
   });
-  const point = await expectPage(contents, `a visible session named ${JSON.stringify(label)}`, ({nav, visible, name, point}, label) => {
+  await clickTarget(contents, `session ${JSON.stringify(label)}`, ({nav, visible, name}, label) => {
     const rows = [...(nav?.querySelectorAll('button.session-row:not([aria-expanded])') ?? [])].filter(row => visible(row) && name(row) === label);
     if (rows.length > 1) throw new Error(`Multiple sessions are named ${JSON.stringify(label)}. Filter the sidebar first.`);
-    return point(rows[0]);
-  }, label);
-  mouseClick(contents, point);
-  await expectPage(contents, `selection of ${JSON.stringify(label)}`, ({nav, name, headingIs}, label) => {
-    const row = nav?.querySelector('button.session-row[aria-current="true"]');
-    return row ? name(row) === label : !nav && headingIs(label);
-  }, label);
+    return rows[0];
+  }, {
+    args: [label],
+    until: ({nav, name, headingIs}, label) => {
+      const row = nav?.querySelector('button.session-row[aria-current="true"]');
+      return row ? name(row) === label : !nav && headingIs(label);
+    },
+  });
   return {selected: label};
 }
 
 export async function projectUI(contents, action, label, chooseFolder) {
-  if (!await evaluate(contents, ({projectDialog}) => Boolean(projectDialog))) {
+  const projectsOpened = ({projectDialog, visible}) => visible(projectDialog);
+  if (!await evaluate(contents, projectsOpened)) {
     if (!await evaluate(contents, ({button, ready}) => ready(button('Projects')))) await sessions(contents, 'new');
-    await clickButton(contents, 'Projects');
+    await clickButton(contents, 'Projects', null, {until: projectsOpened});
   }
-  await expectPage(contents, 'the Projects dialog', ({projectDialog, visible}) => visible(projectDialog));
   if (action === 'open' && label === undefined) return {open: true};
   const current = await evaluate(contents, ({projectDialog}) =>
     projectDialog.querySelector('section[aria-label^="Project "]')?.getAttribute('aria-label').slice(8));
@@ -255,21 +261,18 @@ export async function projectUI(contents, action, label, chooseFolder) {
   if (!target) throw new Error(`No project named ${JSON.stringify(label)}. Use project list to see available projects.`);
   if (action === 'open' && !list.includes(target)) {
     await clickButton(contents, 'New project', 'projectDialog');
-    const name = await expectPage(contents, 'the project Name field', ({projectDialog, point}) =>
-      point(projectDialog?.querySelector('input[placeholder="Launch plan"]')));
-    mouseClick(contents, name);
-    await contents.insertText(target);
-    await chooseFolder(label, () => clickButton(contents, 'Choose…', 'projectDialog').then(() =>
-      expectPage(contents, 'the selected fixture folder', ({button, projectDialog, ready}) => ready(button('Create project', projectDialog)))));
+    await clickAndType(contents, 'dialog[open][aria-label="Projects"] input[placeholder="Launch plan"]', target);
+    await chooseFolder(label, () => clickButton(contents, 'Choose…', 'projectDialog', {
+      until: ({button, projectDialog, ready}) => ready(button('Create project', projectDialog)),
+    }));
     await clickButton(contents, 'Create project', 'projectDialog');
   } else {
     const button = action === 'chat' ? 'New chat' : 'Open';
-    const point = await expectPage(contents, `the ${target} project (${button})`, ({projectDialog, button, point}, label, name) => {
+    await clickTarget(contents, `the ${target} project (${button})`, ({projectDialog, button}, label, name) => {
       const row = [...(projectDialog?.querySelectorAll('.project-summary-row') ?? [])]
         .find(element => element.querySelector('span span')?.innerText.trim() === label);
-      return row && point(button(name, row));
-    }, target, button);
-    mouseClick(contents, point);
+      return row && button(name, row);
+    }, {args: [target, button]});
   }
   if (action === 'chat') {
     await expectPage(contents, `a new chat draft in ${target}`, ({headingIs, projectDialog}, target) => !projectDialog && headingIs('New session') &&

@@ -14,7 +14,6 @@ const quota = `${alpha}/verify/quota.runtime.mjs`;
 const restart = `${alpha}/verify/restart.lifecycle.mjs`;
 const details = `${beta}/verify/details.runtime.mjs`;
 const native = `${alpha}/native/binding.test.mjs`;
-const policy = '.github/ci/linux-native.json';
 const script = 'export async function run() {}';
 const statics = ['repo.lint', 'repo.tooling', 'repo.typecheck'];
 
@@ -40,8 +39,7 @@ test('discovers desktop checks with stable IDs and filters exact targets and pla
     [`${alpha}/renderer/quota.test.ts`]: '',
     [`${alpha}/renderer/config.test.tsx`]: '',
     [`${alpha}/host/config.test.ts`]: '',
-    [native]: '',
-    [policy]: JSON.stringify([native]),
+    [native]: "export const platforms = ['linux'];",
     'desktop/addon/test.mjs': '',
     'desktop/app/host/ipc.test.ts': '',
     'desktop/ui/panel.test.tsx': '',
@@ -209,7 +207,7 @@ test('rejects malformed or missing scenario promises during discovery', t => {
     [{[quota]: `${script}\nexport function group() { return 'account'; }`}, /invalid group export/],
     [{[`${alpha}/verify/bad id.runtime.mjs`]: script}, /expected <behavior>/],
     [{[quota]: script, [`${alpha}/verify/quota.lifecycle.mjs`]: script}, /duplicate check id alpha.quota/i],
-    [{[policy]: JSON.stringify([native])}, /missing native check/i],
+    [{[native]: "export const platforms = ['windows'];"}, /platforms.*unique linux or win32/],
   ];
   for (const [files, message] of cases) assert.throws(() => discover(fixture(t, files)), message);
 });

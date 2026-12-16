@@ -15,14 +15,14 @@ on:
         default: '[]'
       rust_sources:
         type: string
-        default: '{}'
+        default: '[]'
 
 permissions:
   contents: read
   actions: read
 
 env:
-  CI_RUST_PLAN: ${{ github.event_name == 'pull_request' && inputs.rust_plan || 'full' }}
+  CI_RUST_PLAN: ${{ inputs.rust_plan }}
   BACKEND_PR: ${{ github.event.pull_request.number }}
   CARGO_INCREMENTAL: '0'
   CARGO_TARGET_DIR: target
@@ -37,7 +37,6 @@ jobs:
     name: Compile
     runs-on: ${{ inputs.os }}
     outputs:
-      integrations: ${{ steps.plan.outputs.integrations }}
       artifact: ${{ steps.plan.outputs.artifact || steps.upload.outputs.artifact-id }}
       source: ${{ steps.plan.outputs.source }}
     steps:
@@ -52,7 +51,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUST_INPUTS: ${{ inputs.rust_key }}
           RUST_SOURCES: ${{ inputs.rust_sources }}
-          PLATFORM: ${{ inputs.os }}
         run: python .github/ci/ci-rust.py backend --skip-dependency-check --prepare
       - name: Report backend archive reuse
         run: |
@@ -153,22 +151,18 @@ jobs:
             receipt: integrations
     env:
       REUSED_SUITE: ${{ contains(fromJSON(inputs.rust_done), format('{0}:{1}', matrix.stage.receipt, inputs.os)) }}
-      RUN_SUITE: ${{ !contains(fromJSON(inputs.rust_done), format('{0}:{1}', matrix.stage.receipt, inputs.os)) && (matrix.stage.suite == 'unit' || needs.compile.outputs.integrations == 'true') }}
     steps:
       - name: Report a previously verified test stage
         if: env.REUSED_SUITE == 'true'
         run: echo 'Reused a successful test stage for these exact inputs.' >> "$GITHUB_STEP_SUMMARY"
-      - name: Report an empty integration plan
-        if: env.RUN_SUITE == 'false' && env.REUSED_SUITE == 'false'
-        run: echo 'No integration targets selected on this platform.' >> "$GITHUB_STEP_SUMMARY"
-      - name: Checkout (v4)
+      - name: Inputs ${{ inputs.rust_key }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        if: env.RUN_SUITE == 'true'
+        if: env.REUSED_SUITE != 'true'
         with:
           persist-credentials: false
       - name: Download the exact backend test archive (v4)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        if: env.RUN_SUITE == 'true'
+        if: env.REUSED_SUITE != 'true'
         with:
           artifact-ids: ${{ needs.compile.outputs.artifact || '0' }}
           github-token: ${{ needs.compile.outputs.source && github.token || '' }}
@@ -176,7 +170,7 @@ jobs:
           path: ${{ runner.temp }}/backend-tests
           merge-multiple: true
       - name: Add Git for Windows Bash for test fixtures
-        if: env.RUN_SUITE == 'true' && runner.os == 'Windows'
+        if: env.REUSED_SUITE != 'true' && runner.os == 'Windows'
         shell: pwsh
         run: |
           $git = (Get-Command git.exe).Source
@@ -184,5 +178,5 @@ jobs:
           if (-not (Test-Path (Join-Path $bin 'bash.exe'))) { throw "Git for Windows Bash not found at $bin" }
           Add-Content $env:GITHUB_PATH $bin
       - name: Run the backend test stage without compiling
-        if: env.RUN_SUITE == 'true'
+        if: env.REUSED_SUITE != 'true'
         run: python .github/ci/ci-rust.py backend --run-from "$RUNNER_TEMP/backend-tests" --stage "${{ matrix.stage.suite }}"

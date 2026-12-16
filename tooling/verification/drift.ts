@@ -1,16 +1,15 @@
-import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdtempSync, readFileSync, rmSync, statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {fileURLToPath} from 'node:url';
-import {dirname, isAbsolute, join, relative, resolve, sep} from 'node:path';
+import {join, resolve} from 'node:path';
 import {discover} from './catalog.ts';
 import type {Catalog} from './catalog.ts';
+import {cargoWorkspace} from './discovery-cargo.ts';
+import {git, snapshot, tree} from './discovery-git.ts';
+import type {TreeEntry} from './discovery-git.ts';
 import {consumersOf} from './graph.ts';
 
-const registry = '.github/ci/integration-tests.json';
 const policy = '.github/ci/verification-removals.json';
-const bufferLimit = 32 * 1024 * 1024;
 
 type System = 'desktop' | 'rust';
 type CheckKey = [system: System, id: string, kind: string];
@@ -18,73 +17,6 @@ type RemovalKey = ['obligation', ...CheckKey, platform: string | null] | ['cover
 type Obligation = {system: System; id: string; kind: string; platform: string | null; file: string};
 type Edge = {kind: string; from: string; to: string; detail?: string};
 type Justification = {key: RemovalKey; reason: string};
-type BlobInfo = {object: string; size: number};
-type CargoPackage = {
-  id: string;
-  name: string;
-  manifest_path: string;
-  targets: {name: string; kind: string[]; test: boolean; src_path: string}[];
-  dependencies: {path?: string | null; kind: string | null; target: string | null}[];
-};
-
-function git(root: string, ...args: string[]) {
-  return execFileSync('git', ['-c', 'core.fsmonitor=false', ...args], {cwd: root, encoding: 'utf8', maxBuffer: bufferLimit});
-}
-
-function snapshot(root: string, commit: string, dest: string) {
-  const files = new Map<string, BlobInfo>();
-  const batch: (BlobInfo & {file: string})[] = [];
-  const content = /(?:\.(?:[cm]?[jt]s|[jt]sx|rs)|(?:^|\/)Cargo\.(?:toml|lock))$/;
-  const directories = new Set<string>();
-  let bytes = 0;
-  function output(file: string) {
-    const path = join(dest, file);
-    const directory = dirname(path);
-    if (!directories.has(directory)) {
-      mkdirSync(directory, {recursive: true});
-      directories.add(directory);
-    }
-    return path;
-  }
-  function flush() {
-    if (!batch.length) return;
-    const data = execFileSync('git', ['cat-file', '--batch'], {
-      cwd: root, input: batch.map(entry => `${entry.object}\n`).join(''), maxBuffer: bytes,
-    });
-    let offset = 0;
-    for (const {object, file, size} of batch) {
-      const header = `${object} blob ${size}\n`;
-      if (data.toString('ascii', offset, offset + header.length) !== header) throw new Error(`Cannot read base blob: ${file}`);
-      offset += header.length;
-      writeFileSync(output(file), data.subarray(offset, offset + size));
-      offset += size + 1;
-    }
-    batch.length = 0;
-    bytes = 0;
-  }
-  for (const row of git(root, 'ls-tree', '-rlz', '--full-tree', commit).split('\0')) {
-    if (!row) continue;
-    const tab = row.indexOf('\t');
-    const [mode, , object, length] = row.slice(0, tab).split(/ +/);
-    if (mode !== '100644' && mode !== '100755') continue;
-    const file = row.slice(tab + 1);
-    if (file.split('/').some(part => !part || /^(?:\.|\.\.|\.git)$/i.test(part)) || (sep === '\\' && /[\\:]/.test(file))) {
-      throw new Error(`Unsafe base path: ${JSON.stringify(file)}`);
-    }
-    const size = Number(length);
-    files.set(file, {object, size});
-    if (file !== policy && file !== registry && file !== '.github/ci/linux-native.json' && !content.test(file)) {
-      writeFileSync(output(file), '');
-      continue;
-    }
-    const record = size + object.length + 32;
-    if (bytes + record > bufferLimit) flush();
-    batch.push({object, file, size});
-    bytes += record;
-  }
-  flush();
-  return files;
-}
 
 function json<T>(root: string, path: string, fallback: T): T {
   const file = join(root, path);
@@ -98,12 +30,11 @@ function contains(root: string, path: string) {
   return path.endsWith('/') ? stat.isDirectory() : stat.isFile();
 }
 
-function inventory(root: string, catalog: Catalog, cargoCwd: string) {
+function inventory(root: string, catalog: Catalog, files: Iterable<string>, cargoCwd: string) {
   const obligations = new Map<string, Obligation>();
   const edges = new Map<string, Edge>();
   const desktopChecks = new Map<string, CheckKey[]>();
   const fixtures = new Map<string, CheckKey[]>();
-  const integrations = new Set<string>();
   function add([system, id, kind]: CheckKey, platform: string | null, file: string) {
     obligations.set(JSON.stringify(['obligation', system, id, kind, platform]), {system, id, kind, platform, file});
   }
@@ -127,47 +58,24 @@ function inventory(root: string, catalog: Catalog, cargoCwd: string) {
   for (const [to, dependencies] of Object.entries(catalog.dependencies)) {
     for (const from of dependencies) edge('desktop-feature', from, to);
   }
-  const manifest = join(root, 'Cargo.toml');
-  if (existsSync(manifest)) {
-    const script = fileURLToPath(new URL('../../.github/ci/ci_integrations.py', import.meta.url));
-    const metadata: {workspace_root: string; workspace_members: string[]; packages: CargoPackage[]; fixtures: Record<string, string[]>} =
-      JSON.parse(execFileSync(process.platform === 'win32' ? 'python' : 'python3', [script, manifest],
-        {cwd: cargoCwd, encoding: 'utf8', maxBuffer: bufferLimit}));
-    for (const [id, paths] of Object.entries(metadata.fixtures)) {
-      for (const path of paths) {
+  const cargo = cargoWorkspace(root, files, cargoCwd);
+  for (const pkg of cargo.packages.values()) {
+    for (const target of pkg.targets) {
+      const integration = target.kind.includes('test');
+      if (!integration && (!target.test || target.kind.some(kind => ['custom-build', 'example', 'bench'].includes(kind)))) continue;
+      const kind = integration ? 'integration' : target.kind.includes('bin') ? 'unit-bin' : 'unit-lib';
+      const id = `${pkg.name}:${target.name}`;
+      const check: CheckKey = ['rust', id, kind];
+      add(check, null, target.file);
+      for (const path of cargo.fixtures(target.file, integration)) {
+        if (!contains(root, path)) continue;
         edge('rust-fixture', path, id);
-        index(fixtures, path, ['rust', id, 'integration']);
+        index(fixtures, path, check);
       }
     }
-    const members = new Set(metadata.workspace_members);
-    const packages = metadata.packages.filter(pkg => members.has(pkg.id));
-    const names = new Map(packages.map(pkg => [dirname(pkg.manifest_path), pkg.name]));
-    for (const pkg of packages) {
-      for (const target of pkg.targets) {
-        const integration = target.kind.includes('test');
-        if (!integration && (!target.test || target.kind.some(kind => ['custom-build', 'example', 'bench'].includes(kind)))) continue;
-        const kind = integration ? 'integration' : target.kind.includes('bin') ? 'unit-bin' : 'unit-lib';
-        const id = `${pkg.name}:${target.name}`;
-        const file = relative(metadata.workspace_root, target.src_path).split(sep).join('/');
-        if (file === '..' || file.startsWith('../') || isAbsolute(file)) throw new Error(`Cargo target ${id} is outside the workspace`);
-        add(['rust', id, kind], null, file);
-        if (integration) integrations.add(id);
-      }
-      for (const dep of pkg.dependencies) {
-        const from = dep.path && names.get(dep.path);
-        if (from) edge('rust-dependency', from, pkg.name, `${dep.kind ?? 'normal'}${dep.target ? ` (${dep.target})` : ''}`);
-      }
-    }
-  }
-  for (const {id, inputs: paths = []} of json<{id: string; inputs?: string[]}[]>(root, registry, [])) {
-    if (!integrations.has(id)) continue;
-    for (const path of paths) {
-      if (!path || path.includes('\\') || path.replace(/\/$/, '').split('/').some(part => !part || part === '.' || part === '..') || isAbsolute(path)) {
-        throw new Error(`${registry}: invalid fixture path ${JSON.stringify(path)} for ${id}`);
-      }
-      if (!contains(root, path)) continue;
-      edge('rust-fixture', path, id);
-      index(fixtures, path, ['rust', id, 'integration']);
+    for (const dep of pkg.dependencies) {
+      const from = cargo.directories.get(dep.directory);
+      if (from) edge('rust-dependency', from, pkg.name, `${dep.kind ?? 'normal'}${dep.target ? ` (${dep.target})` : ''}`);
     }
   }
   function coverage(input: string) {
@@ -225,7 +133,7 @@ function coverageInputs(edges: Map<string, Edge>, removedEdges: Edge[]) {
   return inputs;
 }
 
-function renames(root: string, base: string, missing: string[], files: Map<string, BlobInfo>) {
+function renames(root: string, base: string, missing: string[], files: Map<string, TreeEntry>) {
   const renamed = new Map<string, string>();
   if (!missing.length) return renamed;
   const paths = git(root, 'diff', '--name-status', '-z', '--find-renames', '--no-ext-diff', '--no-textconv', base, '--').split('\0');
@@ -287,9 +195,12 @@ export function drift(root: string, catalog: Catalog, base: string) {
   const temp = mkdtempSync(join(tmpdir(), 'omgui-drift-'));
   const snapshotRoot = join(temp, 'base');
   try {
-    const files = snapshot(root, mergeBase, snapshotRoot);
-    const before = inventory(snapshotRoot, discover(snapshotRoot), temp);
-    const after = inventory(root, catalog, temp);
+    const files = tree(root, mergeBase);
+    for (const [file, {mode}] of files) if (mode !== '100644' && mode !== '100755') files.delete(file);
+    snapshot(root, files, snapshotRoot);
+    const before = inventory(snapshotRoot, discover(snapshotRoot), files.keys(), temp);
+    const currentFiles = git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard').split('\0').filter(Boolean);
+    const after = inventory(root, catalog, currentFiles, temp);
     const addedObligations = difference(after.obligations, before.obligations);
     const removedObligations = difference(before.obligations, after.obligations);
     const addedEdges = difference(after.edges, before.edges);
@@ -354,7 +265,7 @@ export function drift(root: string, catalog: Catalog, base: string) {
     return {
       base, mergeBase, addedObligations, removedObligations, addedEdges, removedEdges,
       lostCoverage, violations, requiredJustifications, justifiedRemovals,
-      explanation: 'Compared the working tree with its merge base. Coverage is static desktop graph reachability or declared Rust fixture inputs; deleted inputs with surviving checks are not coverage losses.',
+      explanation: 'Compared the working tree with its merge base. Coverage is static desktop graph reachability or Rust fixture references; deleted inputs with surviving checks are not coverage losses.',
     };
   } finally {
     rmSync(temp, {recursive: true, force: true});

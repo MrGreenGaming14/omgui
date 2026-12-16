@@ -9,6 +9,8 @@ import {promisify} from 'node:util';
 import {localImages} from '../verify/image.mjs';
 import {orchard} from '../../../../tooling/driver/fixtures/codex.mjs';
 
+export const platforms = ['linux'];
+
 const addon = fileURLToPath(new URL('../../../native/omgui_app.node', import.meta.url));
 const fixture = fileURLToPath(new URL('../../../../tooling/driver/fixtures/codex.mjs', import.meta.url));
 const run = promisify(execFile);

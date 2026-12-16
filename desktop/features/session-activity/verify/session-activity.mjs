@@ -215,7 +215,7 @@ function paintedActivity(_page, id, used, window, title) {
 }
 
 export async function exerciseSessionActivity(window, native, data, ui, requests, reopened) {
-  const {chooseByKeyboard, clickButton, clickTab, evaluate, expectPage, mouseClick, pressKey, screenshot, waitFor} = ui;
+  const {chooseByKeyboard, click, clickButton, clickTab, evaluate, expectPage, press, screenshot, waitFor} = ui;
   const contents = window.webContents;
   window.setContentSize(1440, 960);
   const timeline = async (id, revision = null) => JSON.parse(await native.sessionTimeline(data, id, revision));
@@ -223,32 +223,29 @@ export async function exerciseSessionActivity(window, native, data, ui, requests
     await clickButton(contents, 'Add tile', {pane});
     await clickButton(contents, 'Session Activity', 'menu');
   };
-  const sessionPoint = async name => {
+  const expandProject = async () => {
     const expanded = await expectPage(contents, `the ${project} project`, ({button, nav}, name) =>
       button(name, nav)?.getAttribute('aria-expanded'), project);
     if (!reopened && expanded === 'false') await chooseByKeyboard(contents, project, 'nav');
     await expectPage(contents, `the expanded ${project} project`, ({button, nav}, name) =>
       button(name, nav)?.getAttribute('aria-expanded') === 'true', project);
-    return expectPage(contents, `a clickable ${name} session`, ({button, nav, point}, name) =>
-      point(button(name, nav)), name);
   };
   const selectSession = async name => {
-    mouseClick(contents, await sessionPoint(name));
-    await expectPage(contents, `the selected ${name} session`, ({button, nav}, name) =>
-      button(name, nav)?.getAttribute('aria-current') === 'true', name);
+    await expandProject();
+    await clickButton(contents, name, 'nav', {
+      until: ({button, nav}, name) => button(name, nav)?.getAttribute('aria-current') === 'true',
+    });
   };
   const expectRow = row => expectPage(contents, `a visible Activity ${row.kind} row`, observe, 'row', row.id);
-  const selectRow = async row => {
-    mouseClick(contents, await expectPage(contents, `a clickable Activity ${row.kind} row`, observe, 'point', row.id));
-    await expectPage(contents, `selected Activity ${row.kind} details`, observe, 'selected', row.id);
-  };
+  const selectRow = row => click(contents, `a clickable Activity ${row.kind} row`, observe, {
+    args: ['point', row.id], until: observe, untilArgs: ['selected', row.id],
+  });
   const focusTimeline = async () => {
     const stops = await evaluate(contents, ({visible}) => [...document.querySelectorAll(
       'button, a[href], input, select, textarea, [tabindex]')].filter(node => node.tabIndex >= 0 && visible(node)).length + 2);
     for (let step = 0; step < stops; step++) {
       if (await evaluate(contents, observe, 'focus')) return;
-      pressKey(contents, 'Tab');
-      await evaluate(contents, () => new Promise(resolve => requestAnimationFrame(resolve)));
+      await press(contents, 'Tab', {in: () => document.activeElement});
     }
     assert.fail('Could not reach the Activity timeline with Tab');
   };
@@ -341,12 +338,8 @@ export async function exerciseSessionActivity(window, native, data, ui, requests
     return level === 2 && jobs.every(id => Number(row(id)?.getAttribute('aria-level')) === level + 1);
   }, parent.id, jobs.map(job => job.id));
   await focusTimeline();
-  pressKey(contents, 'Home');
-  pressKey(contents, 'Down');
-  pressKey(contents, 'Down');
-  pressKey(contents, 'Down');
-  pressKey(contents, 'Enter');
-  await expectPage(contents, 'arrow keys then Enter select the recorded model row', observe, 'selected', assistant.id);
+  for (const key of ['Home', 'Down', 'Down', 'Down']) await press(contents, key, {in: timelineTarget});
+  await press(contents, 'Enter', {in: timelineTarget, until: observe, untilArgs: ['selected', assistant.id]});
   await jump(assistant, reply);
   await clickTab(contents, activity);
   await clickButton(contents, '1 failed', {pane: activity});
@@ -374,7 +367,10 @@ export async function exerciseSessionActivity(window, native, data, ui, requests
     const target = button(label, panel);
     return visible(panel) && point(target);
   };
-  mouseClick(contents, await expectPage(contents, 'the original pending approval in Decisions', decisionTarget, 'Allow once'));
+  await click(contents, 'the original pending approval in Decisions', decisionTarget, {
+    args: ['Allow once'],
+    until: ({button, ready}, label) => !ready(button(label, document.querySelector('[aria-label="Pending decisions"]'))),
+  });
   const completed = await waitFor(async () => {
     const read = await timeline(id);
     return read.rows.some(row => row.kind === 'compaction' && row.status === 'done') && read;
@@ -387,16 +383,16 @@ export async function exerciseSessionActivity(window, native, data, ui, requests
   assert.deepEqual(completed.rows.filter(row => jobs.some(job => job.id === row.id)).map(row => row.status).sort(), ['done', 'error']);
   await clickTab(contents, activity);
   await compareSessions(contents, ui, snapshot);
-  await exerciseScale(contents, ui, requests, {start, send, settled, timeline, sessionPoint, focusTimeline});
+  await exerciseScale(contents, ui, requests, {start, send, settled, timeline, expandProject, focusTimeline});
   await selectSession(title);
   await openActivity('chat');
   await expectRow(turn);
   await writeFile(checkpoint(), JSON.stringify({id, rows: (await timeline(id)).rows, launches: await readFile(launches(), 'utf8')}));
 }
 
-async function compareSessions(contents, {clickButton, expectPage, mouseClick}, snapshot) {
+async function compareSessions(contents, {click, clickButton, expectPage}, snapshot) {
   const choose = async (label, title) => {
-    mouseClick(contents, await expectPage(contents, `the ${label} comparison selector`, ({point, ready}, label) => {
+    await click(contents, `the ${label} comparison selector`, ({point, ready}, label) => {
       const panel = document.querySelector('[data-session-activity]');
       const selector = [...(panel?.querySelectorAll('[role="combobox"]') ?? [])].find(node => {
         const labelledBy = node.getAttribute('aria-labelledby')?.split(/\s+/).map(id => document.getElementById(id)?.textContent) ?? [];
@@ -404,9 +400,10 @@ async function compareSessions(contents, {clickButton, expectPage, mouseClick}, 
         return ready(node) && (node.getAttribute('aria-label') === label || labelledBy.some(value => value?.trim() === label));
       });
       return point(selector);
-    }, label));
-    mouseClick(contents, await expectPage(contents, `the local session ${title} in ${label}`, ({point, visible}, title) =>
-      point([...document.querySelectorAll('[role="option"]')].find(option => visible(option) && option.innerText.trim().startsWith(title))), title));
+    }, {args: [label], until: ({visible}) => [...document.querySelectorAll('[role="option"]')].some(visible)});
+    await click(contents, `the local session ${title} in ${label}`, ({visible}, title) =>
+      [...document.querySelectorAll('[role="option"]')].find(option => visible(option) && option.innerText.trim().startsWith(title)),
+    {args: [title], until: ({visible}) => ![...document.querySelectorAll('[role="option"]')].some(visible)});
   };
   const metrics = (baseline, ...sessions) => expectPage(contents, `recorded metrics and ${sessions.length} session routes`,
     ({visible, button}, sessions, baseline) => {
@@ -441,8 +438,12 @@ async function compareSessions(contents, {clickButton, expectPage, mouseClick}, 
   }, third.title);
 }
 
-async function exerciseScale(contents, {clickButton, clickTab, evaluate, expectPage, mouseClick, pressKey, waitFor}, requests,
-  {start, send, settled, timeline, sessionPoint, focusTimeline}) {
+function timelineTarget() {
+  return document.querySelector('[data-session-activity] [data-activity-timeline]');
+}
+
+async function exerciseScale(contents, {clickButton, clickTab, evaluate, expectPage, press, waitFor}, requests,
+  {start, send, settled, timeline, expandProject, focusTimeline}) {
   const id = await start();
   let previous = {turn: null, revision: '0'};
   for (let turn = 1; turn <= turnCount; turn++) {
@@ -461,12 +462,15 @@ async function exerciseScale(contents, {clickButton, clickTab, evaluate, expectP
   assert.equal(large.rows.find(row => row.id === last.parent)?.kind, 'call');
   assert.ok(large.rows.some(row => row.kind === 'model' && row.started === undefined && row.ended === undefined));
 
-  const target = await sessionPoint(scaleTitle);
-  const initial = evaluate(contents, paintedActivity, first.id, null, contextWindow, scaleTitle);
+  await expandProject();
+  await expectPage(contents, `a clickable ${scaleTitle} session`, ({button, nav, point}, name) =>
+    point(button(name, nav)), scaleTitle);
+  const initial = evaluate(contents, paintedActivity, first.id, null, contextWindow, scaleTitle)
+    .then(result => ({...result, at: performance.now()}));
   const loadStart = performance.now();
-  mouseClick(contents, target);
+  await clickButton(contents, scaleTitle, 'nav', {until: observe, untilArgs: ['row', first.id]});
   const loaded = await initial;
-  const loadMs = performance.now() - loadStart;
+  const loadMs = loaded.at - loadStart;
   assert.ok(loaded.painted, 'The first row of the full 10k projection must paint');
   await expectPage(contents, 'the renderer reports the full 10,000 records', (_, count) => {
     const tree = document.querySelector('[data-activity-timeline]');
@@ -475,14 +479,14 @@ async function exerciseScale(contents, {clickButton, clickTab, evaluate, expectP
   }, large.rows.length);
 
   await focusTimeline();
-  const keyboard = evaluate(contents, paintedActivity, last.id, null, contextWindow);
+  const keyboard = evaluate(contents, paintedActivity, last.id, null, contextWindow)
+    .then(result => ({...result, at: performance.now()}));
   const keyStart = performance.now();
-  pressKey(contents, 'End');
-  pressKey(contents, 'Enter');
+  await press(contents, 'End', {in: timelineTarget, until: observe, untilArgs: ['row', last.id]});
+  await press(contents, 'Enter', {in: timelineTarget, until: observe, untilArgs: ['selected', last.id]});
   const navigated = await keyboard;
-  const keyMs = performance.now() - keyStart;
+  const keyMs = navigated.at - keyStart;
   assert.ok(navigated.painted, 'End must paint the last row of the 10k timeline');
-  await expectPage(contents, 'Enter selects the last worker after End', observe, 'selected', last.id);
   await expectPage(contents, 'the 10k view displays the worker’s initial context', observe, 'context', contextStart, contextWindow);
   let peak = Math.max(loaded.peak, navigated.peak);
   const samples = [];

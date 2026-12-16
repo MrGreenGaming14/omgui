@@ -33,7 +33,8 @@ function read(path: string) {
 }
 
 const {problems, observed} = scan(positionals.length ? positionals : repositoryFiles(), read, {
-  comments: !!comments, policy: imports ? policy : undefined, root,
+  comments: !!comments, input: !values.observed && !values.comments && !values.imports,
+  policy: imports ? policy : undefined, root,
 });
 if (values.observed && observed) {
   const edges = Object.fromEntries([...observed.keys()].sort().map(key => [key, [...observed.get(key)!].sort()]));

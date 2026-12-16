@@ -7,6 +7,8 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {promisify} from 'node:util';
 
+export const platforms = ['linux'];
+
 const native = createRequire(import.meta.url)('../../../native/omgui_app.node');
 const unsupported = {skip: process.platform === 'win32'};
 

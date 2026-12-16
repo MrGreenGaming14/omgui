@@ -158,22 +158,26 @@ async function omp(args) {
   streaming?.abort();
 }
 
-export async function exerciseInterop(window, {clickButton, expectPage, mouseClick, pressKey, screenshot, typeMessage, waitFor}, dialog) {
+export async function exerciseInterop(window, {click, clickButton, expectPage, press, screenshot, typeMessage, waitFor}, dialog) {
   const contents = window.webContents;
-  const selectTab = async label => mouseClick(contents, await expectPage(contents, `the ${label} tab`, ({main, button, point}, label) =>
-    point(button(label, main.querySelector('nav[aria-label="Delegated sessions"]'))), label));
-  mouseClick(contents, await expectPage(contents, 'the parent harness picker', ({harness, point}) => point(harness)));
-  mouseClick(contents, await expectPage(contents, 'the available Claude Code option', ({point, visible}) =>
-    point([...document.querySelectorAll('[role="option"]')].find(option =>
-      visible(option) && option.innerText.trim() === 'Claude Code'))));
-  await expectPage(contents, 'Claude Code as the parent harness', ({harness, ready}) => ready(harness) && /Claude Code/.test(harness.innerText));
-  mouseClick(contents, await expectPage(contents, 'the Message composer', ({composer, point}) => point(composer)));
-  await typeMessage(contents, prompt);
-  await expectPage(contents, 'the ready Send action', ({button, main, ready}) => ready(button('Send', main)));
+  const editor = ({composer}) => composer;
+  const sendReady = ({button, main, ready}) => ready(button('Send', main));
+  const optionsOpen = ({visible}) => [...document.querySelectorAll('[role="option"]')].some(visible);
+  const selectHarness = async name => {
+    await click(contents, 'the harness picker', ({harness}) => harness, {until: optionsOpen});
+    await click(contents, `the available ${name} option`, ({visible}, name) =>
+      [...document.querySelectorAll('[role="option"]')].find(option => visible(option) && option.innerText.trim() === name),
+      {args: [name], until: ({harness, ready}, name) => ready(harness) && harness.innerText.includes(name)});
+  };
+  const selectTab = (label, until, ...untilArgs) => click(contents, `the ${label} tab`, ({main, button}, label) =>
+    button(label, main.querySelector('nav[aria-label="Delegated sessions"]')), {args: [label], until, untilArgs});
+  await selectHarness('Claude Code');
+  await click(contents, 'the Message composer', editor);
+  await typeMessage(contents, prompt, {until: sendReady});
   const delegationStarted = performance.now();
-  pressKey(contents, 'Enter');
-  await selectTab(childTitle);
-  await expectPage(contents, 'the live child and its grant', ({main}, first, second, model) => {
+  await press(contents, 'Enter', {in: editor, until: ({main, button, ready}, label) =>
+    ready(button(label, main.querySelector('nav[aria-label="Delegated sessions"]'))), untilArgs: [childTitle]});
+  await selectTab(childTitle, ({main}, first, second, model) => {
     const panel = main.querySelector('[aria-label="Orchard reviewer"]');
     return panel?.innerText.includes(first) && !panel.innerText.includes(second) && panel.innerText.includes('omp') &&
       panel.innerText.includes('read-only') && panel.innerText.includes(model);
@@ -187,11 +191,10 @@ export async function exerciseInterop(window, {clickButton, expectPage, mouseCli
   assert.ok(Number.isSafeInteger(pid) && pid > 0, 'The delegated fixture must record its process ID');
   process.kill(pid, 0);
   const stopStarted = performance.now();
-  await clickButton(contents, 'Stop child', 'main');
-  await expectPage(contents, 'Stopped and the partial transcript retained', ({main}, first) => {
+  await clickButton(contents, 'Stop child', 'main', {until: ({main}, first) => {
     const panel = main.querySelector('[aria-label="Orchard reviewer"]');
     return panel?.innerText.includes('Stopped') && panel.innerText.includes(first) && !panel.innerText.includes('Stop child');
-  }, first);
+  }, untilArgs: [first]});
   await waitFor(() => {
     try {
       process.kill(pid, 0);
@@ -203,17 +206,13 @@ export async function exerciseInterop(window, {clickButton, expectPage, mouseCli
   }, () => 'Stop did not tear down the delegated omp process while the app was open');
   const childStoppedMs = performance.now() - stopStarted;
   await screenshot(contents, 'interop-stopped');
-  await selectTab('Parent session');
-  await expectPage(contents, 'parent transcript with its own prompt', ({hasMessage}) => hasMessage('Delegate the orchard review'));
-  const toggle = await expectPage(contents, 'unfiled child hidden and visibility toggle available', ({point}) => {
+  await selectTab('Parent session', ({hasMessage}) => hasMessage('Delegate the orchard review'));
+  await click(contents, 'unfiled child hidden and visibility toggle available', ({point}) => {
     const sidebar = document.querySelector('[aria-label="Session history"]');
     const toggle = [...sidebar?.querySelectorAll('label, [role="checkbox"]') ?? []]
       .find(control => control.textContent.includes('Show delegated sessions') || control.getAttribute('aria-label') === 'Show delegated sessions');
     return !sidebar?.innerText.includes('Orchard reviewer') && point(toggle);
-  });
-  mouseClick(contents, toggle);
-  await expectPage(contents, 'the child is in Recents after enabling the shared filter', () =>
-    document.querySelector('[aria-label="Recents"]')?.innerText.includes('Orchard reviewer'));
+  }, {until: () => document.querySelector('[aria-label="Recents"]')?.innerText.includes('Orchard reviewer')});
   await expectPage(contents, 'the tree retains Claude → omp lineage', async () => {
     const sessions = await window.omgui.listSessions();
     const parent = sessions.find(session => session.harness === 'claude-code' && !session.delegated);
@@ -229,30 +228,28 @@ export async function exerciseInterop(window, {clickButton, expectPage, mouseCli
   assert.match(events, /aborted-child/);
   console.log(`Interop timings (one isolated Electron sample): send → child streaming ${childVisibleMs.toFixed(1)} ms; Stop → process exit ${childStoppedMs.toFixed(1)} ms`);
 
-  await clickButton(contents, 'Settings', 'nav');
-  await clickButton(contents, 'Interop', 'settings');
+  await clickButton(contents, 'Settings', 'nav', {until: ({settings}) => Boolean(settings)});
   const targetDefault = process.platform === 'linux' ? false : null;
-  await expectPage(contents, 'caller permissions and delegation targets off', async (_, expected) => {
+  await clickButton(contents, 'Interop', 'settings', {until: async (_, expected) => {
     const {harnesses} = await window.omgui.preferencesSettings();
     return ['claude-code', 'codex'].every(id => {
       const row = harnesses.find(row => row.id === id);
       return row?.interopCallerMode === false && row.interopInject === true && row.interopTarget === expected;
     });
-  }, targetDefault);
-  mouseClick(contents, await expectPage(contents, 'the Codex caller opt-in', ({settings, point}) => {
+  }, untilArgs: [targetDefault]});
+  await click(contents, 'the Codex caller opt-in', ({settings, point}) => {
     for (const control of settings.querySelectorAll('input[role="switch"]')) {
       if (!control.checked && control.getAttribute('aria-disabled') !== 'true') {
         const label = [...control.labels].find(label => label.innerText.includes('Use Codex permissions for delegation'));
         if (label) return point(label);
       }
     }
-  }));
-  await expectPage(contents, 'the Codex opt-in saved independently', async (_, expected) => {
+  }, {until: async (_, expected) => {
     const {harnesses} = await window.omgui.preferencesSettings();
     const codex = harnesses.find(row => row.id === 'codex');
     return codex?.interopCallerMode === true && codex.interopInject === true && codex.interopTarget === expected &&
       harnesses.find(row => row.id === 'claude-code')?.interopCallerMode === false;
-  }, targetDefault);
+  }, untilArgs: [targetDefault]});
   await expectPage(contents, 'the Codex caller opt-in did not enable the target', ({settings}, unavailable) => {
     const controls = [...settings.querySelectorAll('input[role="switch"]')];
     const labelFor = (control, text) => [...control.labels].find(label => label.innerText.includes(text));
@@ -279,21 +276,22 @@ export async function exerciseInterop(window, {clickButton, expectPage, mouseCli
       for (const [id, name] of [['claude-code', 'Claude Code'], ['codex', 'Codex']]) {
         for (const [before, after] of [[false, false], [false, true], [true, false]]) {
           const count = reviews.length;
-          mouseClick(contents, await expectPage(contents, `toggle ${name} target`, ({settings, point}, name, before) => {
+          const saved = async (_, id, after) => {
+            const {harnesses} = await window.omgui.preferencesSettings();
+            const row = harnesses.find(row => row.id === id);
+            return row.interopTarget === after && row.interopCallerMode === (id === 'codex') && row.interopInject;
+          };
+          await click(contents, `toggle ${name} target`, ({settings, point}, name, before) => {
             for (const input of settings.querySelectorAll('input[role="switch"]')) {
               const label = [...input.labels].find(node => node.innerText.includes(`Allow ${name} as a delegation target`));
               if (label && !input.disabled && input.getAttribute('aria-disabled') !== 'true' && input.checked === before) return point(label);
             }
-          }, name, before));
+          }, {args: [name, before], until: saved, untilArgs: [id, after]});
           if (!before) {
             await waitFor(() => reviews.length === count + 1, () => `No review for ${name}`);
             assert.ok(reviews.at(-1).includes(name));
+            if (!after) await expectPage(contents, `${name} target off after cancellation`, saved, id, after);
           }
-          await expectPage(contents, `${name} target: ${after}`, async (_, id, after) => {
-            const {harnesses} = await window.omgui.preferencesSettings();
-            const row = harnesses.find(row => row.id === id);
-            return row.interopTarget === after && row.interopCallerMode === (id === 'codex') && row.interopInject;
-          }, id, after);
           assert.equal(reviews.length, count + Number(!before));
         }
       }
@@ -315,15 +313,7 @@ export async function exerciseInterop(window, {clickButton, expectPage, mouseCli
   try {
     for (const [index, expected] of [[0, '000'], [0, '100'], [1, '110'], [2, '111']]) {
       const count = reviews.length;
-      mouseClick(contents, await expectPage(contents, agyLabels[index], ({settings, point}, label) => {
-        const control = [...settings.querySelectorAll('input[role="switch"]')].find(input =>
-          [...input.labels].some(node => node.innerText.includes(label)));
-        if (control && !control.checked && !control.disabled && control.getAttribute('aria-disabled') !== 'true') {
-          return point([...control.labels].find(node => node.innerText.includes(label)));
-        }
-      }, agyLabels[index]));
-      await waitFor(() => reviews.length === count + 1, () => `No review for ${agyLabels[index]}`);
-      await expectPage(contents, `Antigravity opt-ins ${expected}`, async ({settings}, labels, expected) => {
+      const saved = async ({settings}, labels, expected) => {
         const {harnesses} = await window.omgui.preferencesSettings();
         const row = harnesses.find(row => row.id === 'antigravity');
         const controls = [...settings.querySelectorAll('input[role="switch"]')];
@@ -331,7 +321,16 @@ export async function exerciseInterop(window, {clickButton, expectPage, mouseCli
           labels.every((label, i) => controls.some(input => [...input.labels].some(node => node.innerText.includes(label)) &&
             !input.disabled && input.getAttribute('aria-disabled') !== 'true' && input.checked === (expected[i] === '1'))) &&
           settings.getAnimations({subtree: true}).every(animation => animation.playState !== 'running');
-      }, agyLabels, expected);
+      };
+      await click(contents, agyLabels[index], ({settings, point}, label) => {
+        const control = [...settings.querySelectorAll('input[role="switch"]')].find(input =>
+          [...input.labels].some(node => node.innerText.includes(label)));
+        if (control && !control.checked && !control.disabled && control.getAttribute('aria-disabled') !== 'true') {
+          return point([...control.labels].find(node => node.innerText.includes(label)));
+        }
+      }, {args: [agyLabels[index]], until: saved, untilArgs: [agyLabels, expected]});
+      await waitFor(() => reviews.length === count + 1, () => `No review for ${agyLabels[index]}`);
+      if (expected === '000') await expectPage(contents, 'Antigravity opt-ins off after cancellation', saved, agyLabels, expected);
     }
     assert.match(reviews[2], /Full access/);
     assert.match(reviews[3], /quota/);
@@ -339,38 +338,35 @@ export async function exerciseInterop(window, {clickButton, expectPage, mouseCli
   } finally {
     dialog.showMessageBox = original;
   }
-  pressKey(contents, 'Escape');
+  await press(contents, 'Escape', {in: ({settings}) => settings?.contains(document.activeElement) && document.activeElement,
+    until: ({settings}) => !settings});
 
-  await clickButton(contents, 'New session', 'nav');
-  mouseClick(contents, await expectPage(contents, 'the new session harness picker', ({harness, point}) => point(harness)));
-  mouseClick(contents, await expectPage(contents, 'the available Codex option', ({point, visible}) =>
-    point([...document.querySelectorAll('[role="option"]')].find(option => visible(option) && option.innerText.trim() === 'Codex'))));
-  const openPermissions = async () => mouseClick(contents, await expectPage(contents, 'the Codex permissions picker', ({main, point}) =>
-    point([...main.querySelectorAll('.session-settings-slot [role="combobox"]')].find(element =>
-      /Auto|Ask|Read only|Full access/.test(element.innerText)))));
-  const pick = async label => mouseClick(contents, await expectPage(contents, `the ${label} preset`, ({point, visible}, label) =>
-    point([...document.querySelectorAll('[role="option"]')].find(option =>
-      visible(option) && option.innerText.split('\n')[0].trim() === label)), label));
+  await clickButton(contents, 'New session', 'nav', {until: ({harness, ready}) => ready(harness)});
+  await selectHarness('Codex');
+  const openPermissions = () => click(contents, 'the Codex permissions picker', ({main}) =>
+    [...main.querySelectorAll('.session-settings-slot [role="combobox"]')].find(element =>
+      /Auto|Ask|Read only|Full access/.test(element.innerText)), {until: optionsOpen});
+  const pick = (label, until) => click(contents, `the ${label} preset`, ({visible}, label) =>
+    [...document.querySelectorAll('[role="option"]')].find(option =>
+      visible(option) && option.innerText.split('\n')[0].trim() === label), {args: [label], until});
   await openPermissions();
-  await pick('Full access');
-  await expectPage(contents, 'the rendered unsandboxed Full access warning', () => {
+  await pick('Full access', () => {
     const warning = document.querySelector('dialog[open][aria-label="Allow Full access for Codex?"]');
     return warning?.innerText.includes('outside the workspace') &&
       warning.getAnimations({subtree: true}).every(animation => animation.playState !== 'running');
   });
   await screenshot(contents, 'codex-full-warning');
-  await clickButton(contents, 'Cancel');
-  await expectPage(contents, 'the default preset unchanged after cancel', ({main}) =>
-    [...main.querySelectorAll('.session-settings-slot [role="combobox"]')].some(element => element.innerText.includes('Auto')));
+  await clickButton(contents, 'Cancel', null, {until: ({main}) =>
+    !document.querySelector('dialog[open][aria-label="Allow Full access for Codex?"]') &&
+    [...main.querySelectorAll('.session-settings-slot [role="combobox"]')].some(element => element.innerText.includes('Auto'))});
   await openPermissions();
-  await pick('Ask');
-  mouseClick(contents, await expectPage(contents, 'the Codex composer', ({composer, point}) => point(composer)));
-  await typeMessage(contents, orchard.prompt);
-  await expectPage(contents, 'the ready Codex Send action', ({button, main, ready}) => ready(button('Send', main)));
-  pressKey(contents, 'Enter');
-  await expectPage(contents, 'the Codex turn and locked active Ask preset', ({hasMessage, main, ready}, reply) =>
+  await pick('Ask', ({main}) => [...main.querySelectorAll('.session-settings-slot [role="combobox"]')]
+    .some(element => element.innerText.trim() === 'Ask'));
+  await click(contents, 'the Codex composer', editor);
+  await typeMessage(contents, orchard.prompt, {until: sendReady});
+  await press(contents, 'Enter', {in: editor, until: ({hasMessage, main, ready}, reply) =>
     hasMessage(reply) && [...main.querySelectorAll('.session-settings-slot [role="combobox"]')]
-      .some(element => element.innerText.trim() === 'Ask' && !ready(element)), orchard.reply);
+      .some(element => element.innerText.trim() === 'Ask' && !ready(element)), untilArgs: [orchard.reply]});
   const frames = (await readFile(protocolLog(root), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   const start = frames.find(frame => frame.method === 'thread/start');
   assert.equal(start?.params.approvalPolicy, 'untrusted');
