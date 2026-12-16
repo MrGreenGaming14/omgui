@@ -1,0 +1,13 @@
+name: Queue wake
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    types: [opened, reopened, edited, labeled, ready_for_review, synchronize, closed]
+permissions: {}
+
+jobs:
+  wake:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo 'Queue reconciliation requested for the default branch' >> "$GITHUB_STEP_SUMMARY"

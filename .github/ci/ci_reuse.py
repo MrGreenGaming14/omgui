@@ -22,6 +22,11 @@ def same_pr(run, pr, repo):
 
 
 def history(event):
+    if 'merge_group' in event:
+        group = event['merge_group']
+        if subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() != group['head_sha']:
+            raise ValueError('Checkout does not match merge group head')
+        return group['base_sha'], []
     pr = event.get('pull_request')
     if not pr and (os.getenv('GITHUB_EVENT_NAME') != 'push' or event['ref'] == 'refs/heads/main'):
         return event.get('before', ''), []

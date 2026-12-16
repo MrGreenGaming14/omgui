@@ -60,6 +60,18 @@ import {} from 'electron';`,
   ]);
 });
 
+test('only test files can use driver helpers from the renderer', t => {
+  const {root, check} = fixture(t);
+  mkdirSync(join(root, 'tooling/driver'), {recursive: true});
+  writeFileSync(join(root, 'tooling/driver/helper.mjs'), '');
+  const source = "import '../../../../tooling/driver/helper.mjs';";
+  const {problems} = check({[path]: source, [`${renderer}/index.test.ts`]: source});
+  assert.deepEqual(problems, [
+    [path, 1, `${renderer} cannot import tooling/driver: '../../../../tooling/driver/helper.mjs' (not in allow)`],
+    [path, 1, "renderer cannot import verify: '../../../../tooling/driver/helper.mjs' (tooling/driver)"],
+  ]);
+});
+
 test('cross-feature edges must be listed', t => {
   const {check, policy} = fixture(t);
   const files = {[path]: "import '../../beta/shared/model';", [`${shared}/model.ts`]: ''};

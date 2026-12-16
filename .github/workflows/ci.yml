@@ -1,8 +1,12 @@
 name: ci
+run-name: >-
+  ${{ github.event_name == 'pull_request' && format('CI #{0} {1} {2}', github.event.pull_request.number, github.sha, github.event.pull_request.base.ref) || format('CI {0} {1}', github.event_name, github.ref_name) }}
 on:
   push:
     branches: [tai-dev]
   pull_request:
+  merge_group:
+    types: [checks_requested]
   workflow_call:
   workflow_dispatch:
 permissions:
@@ -37,10 +41,7 @@ jobs:
       theme: ${{ steps.plan.outputs.theme }}
       rust_plan: ${{ steps.plan.outputs.rust_plan }}
       observe: ${{ steps.audit.outputs.observe }}
-      mutation_key: ${{ steps.plan.outputs.mutation_key }}
-      mutation_rust: ${{ steps.plan.outputs.mutation_rust }}
-      mutation_go: ${{ steps.plan.outputs.mutation_go }}
-      mutation_backend: ${{ steps.plan.outputs.mutation_backend }}
+      node: ${{ steps.node.outputs.node-version }}
     steps:
       - name: Require the branch to be up to date with its base
         if: github.event_name == 'pull_request'
@@ -66,20 +67,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/ci/ci_reuse.py history >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/toolchains
+        id: pins
       - name: Set up Node (v4)
+        id: node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '22.24.0'
+          node-version: ${{ steps.pins.outputs.nodeCI }}
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
         working-directory: desktop
-      - name: Audit coverage against the PR base
-        if: github.event_name == 'pull_request'
+      - name: Audit coverage against the PR or merge group base
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         id: audit
         shell: bash
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
+          BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           node tooling/omgui-dev.mjs audit --base "$BASE" | tee "$RUNNER_TEMP/audit.json"
@@ -87,13 +91,13 @@ jobs:
       - uses: ./.github/actions/rust
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
-          go-version-file: netd/go.mod
+          go-version-file: ${{ steps.pins.outputs.goMod }}
           cache-dependency-path: netd/go.sum
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         id: lean
         with:
           path: ${{ runner.temp }}/lean.tar.zst
-          key: lean-linux-4.21.0-455c6df09d5b
+          key: ${{ steps.pins.outputs.leanKey }}
       - name: Verify coverage of the scheduled jobs and reused receipts
         id: plan
         shell: bash
@@ -133,14 +137,18 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: ./.github/actions/toolchains
+        id: pins
       - name: Set up Node (v4)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '22.24.0'
+          node-version: ${{ steps.pins.outputs.nodeCI }}
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
         working-directory: desktop
+      - run: node --experimental-strip-types tooling/doctor/linux.ts actionlint
+      - run: actionlint
       - name: Check CI archive, evidence and reuse contracts
         run: python3 .github/ci/evidence.py unittest
       - name: Check release attempt isolation
@@ -148,8 +156,9 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ runner.temp }}/lean.tar.zst
-          key: lean-linux-4.21.0-455c6df09d5b
+          key: ${{ steps.pins.outputs.leanKey }}
       - name: Check tooling
+        timeout-minutes: 30
         shell: bash
         working-directory: desktop
         run: |
@@ -157,12 +166,15 @@ jobs:
           npx --no-install tsc -p ../tooling
           node --experimental-strip-types ../tooling/verification/result-tests.ts tooling quiet | python3 ../.github/ci/evidence.py tooling
       - run: node tooling/omgui-dev.mjs verify --all --plan
-      - run: python3 ../.github/ci/evidence.py command lint npm run lint
+      - run: python3 ../.github/ci/evidence.py command repo.lint npm run lint
         working-directory: desktop
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
           name: coverage-lint
-          path: ${{ runner.temp }}/passed.jsonl
+          path: |
+            ${{ runner.temp }}/results.jsonl
+            ${{ job.status == 'success' && format('{0}/passed.jsonl', runner.temp) || '' }}
           if-no-files-found: error
           overwrite: true
 
@@ -177,10 +189,12 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: ./.github/actions/toolchains
+        id: pins
       - name: Set up Node (v4)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '22.24.0'
+          node-version: ${{ steps.pins.outputs.nodeCI }}
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
@@ -190,9 +204,12 @@ jobs:
           CI_INPUT_KEY: ${{ needs.setup.outputs.theme_key }}
         working-directory: desktop
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
           name: coverage-theme
-          path: ${{ runner.temp }}/passed.jsonl
+          path: |
+            ${{ runner.temp }}/results.jsonl
+            ${{ job.status == 'success' && format('{0}/passed.jsonl', runner.temp) || '' }}
           if-no-files-found: error
           overwrite: true
 
@@ -242,11 +259,13 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust
         if: matrix.addon
+      - uses: ./.github/actions/toolchains
+        id: pins
       - name: Set up Node (v4)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         id: node
         with:
-          node-version: '22.24.0'
+          node-version: ${{ steps.pins.outputs.nodeCI }}
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
@@ -258,11 +277,13 @@ jobs:
         shell: bash
         run: |
           echo "OMGUI_TIMINGS=$RUNNER_TEMP/omgui-timings.json" >> "$GITHUB_ENV"
+          echo "OMGUI_RESULT_DIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
           echo "key=desktop-timings-v1-$RUNNER_OS-$(date -u +%F)" >> "$GITHUB_OUTPUT"
-          if [[ "$OMGUI_OBSERVE_FILES" != '[]' ]] && ! command -v strace >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y strace
-          fi
+      - name: Prepare Linux verification tools
+        if: runner.os == 'Linux' && (matrix.smoke || env.OMGUI_OBSERVE_FILES != '[]')
+        env:
+          SMOKE: ${{ matrix.smoke }}
+        run: node --experimental-strip-types ../tooling/doctor/linux.ts
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         id: timings
         if: matrix.units || matrix.smoke || matrix.native != 'none'
@@ -272,9 +293,10 @@ jobs:
           path: ${{ runner.temp }}/omgui-timings.json
       - run: npm run postinstall
         if: matrix.smoke
-      - run: python ../.github/ci/evidence.py command typecheck npm run typecheck
+      - run: python ../.github/ci/evidence.py command repo.typecheck npm run typecheck
         if: matrix.typecheck
       - name: Run desktop units
+        timeout-minutes: 30
         if: matrix.units
         working-directory: .
         shell: bash
@@ -322,6 +344,7 @@ jobs:
           key: ${{ steps.addon-key.outputs.key }}
           path: desktop/native
       - name: Run native integration tests
+        timeout-minutes: 30
         if: env.NATIVE_TESTS != 'none'
         working-directory: .
         shell: bash
@@ -335,6 +358,7 @@ jobs:
       - run: python ../.github/ci/evidence.py command bundle npm run build
         if: matrix.bundle
       - name: Run affected desktop scenarios
+        timeout-minutes: 60
         if: matrix.smoke
         shell: bash
         env:
@@ -342,9 +366,12 @@ jobs:
           RUNTIME_FILES: ${{ join(matrix.runtime_files, ' ') }}
         run: npx --no-install tsx --tsconfig ../tooling/tsconfig.json ../tooling/verification/shards.ts | python ../.github/ci/evidence.py verify
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
           name: coverage-desktop-${{ matrix.platform }}
-          path: ${{ runner.temp }}/passed.jsonl
+          path: |
+            ${{ runner.temp }}/results*.jsonl
+            ${{ job.status == 'success' && format('{0}/passed.jsonl', runner.temp) || '' }}
           if-no-files-found: error
           overwrite: true
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -473,6 +500,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: ./.github/actions/toolchains
+        id: pins
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: coverage-*
@@ -480,7 +509,7 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ runner.temp }}/lean.tar.zst
-          key: lean-linux-4.21.0-455c6df09d5b
+          key: ${{ steps.pins.outputs.leanKey }}
       - name: Prove execution coverage and reject incomplete certificates
         shell: bash
         run: |
@@ -501,6 +530,54 @@ jobs:
         run: |
           test "$PLAN" = success
           jq -e 'all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS"
+
+  history:
+    needs: [setup, lint, theme, backend, desktop]
+    if: always() && !cancelled() && needs.setup.outputs.node != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: coverage-*
+          path: ${{ runner.temp }}/history
+      - name: Collect verification results
+        run: python3 .github/ci/evidence.py history "$RUNNER_TEMP/history"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verification-history-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/history/results.jsonl
+          if-no-files-found: error
+          overwrite: true
+      - uses: ./.github/actions/toolchains
+        id: pins
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: ${{ steps.pins.outputs.nodeCI }}
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/cache/omgui-dev/history
+          key: verification-history-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: verification-history-v1-
+      - name: Report flaky checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XDG_CACHE_HOME: ${{ runner.temp }}/cache
+        run: timeout 120s node --experimental-strip-types tooling/verification/history.ts "$RUNNER_TEMP/history/results.jsonl" >> "$GITHUB_STEP_SUMMARY"
+      - name: Report unavailable history
+        if: failure()
+        run: echo 'Verification history unavailable. Check results are unchanged.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/cache/omgui-dev/history
+          key: verification-history-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
   required:
     name: setup

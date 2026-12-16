@@ -1,11 +1,56 @@
+import io
 import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from ci_backend import passed_binaries
-from evidence import merge
+from evidence import Results, history, merge
 
 
 class ExecutionEvidence(unittest.TestCase):
+    def test_partial_measurements_never_grant_coverage_or_leak_into_reruns(self):
+        metric = dict(name='liveP95', unit='ms', value=205, budget=dict(lt=200))
+        base = dict(platform=sys.platform, stale=False, executed=True, durationMs=321)
+        results = [base | dict(id='first', file='a', status='passed', metrics=[]),
+                   base | dict(id='second', file='b', status='failed', metrics=[metric])]
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = dict(RUNNER_TEMP=directory, CI_INPUT_KEY='inputs', GITHUB_SHA='sha', RUNNER_OS='Linux')
+            subprocess.run([sys.executable, Path(__file__).with_name('evidence.py'), 'verify'], check=True,
+                           input=json.dumps(dict(results=results)), text=True, env={**os.environ, **env}, stdout=subprocess.PIPE)
+            self.assertEqual(json.loads((root / 'passed.jsonl').read_bytes())['passed'], ['a'])
+            desktop = root / 'coverage-desktop-linux'
+            desktop.mkdir()
+            for attempt, result in enumerate(results, 1):
+                (desktop / f"results-{result['id']}.jsonl").write_text(json.dumps(result | dict(attempt=attempt)) + '\n')
+            history(root, 2)
+            self.assertEqual(json.loads((root / 'results.jsonl').read_bytes()), results[1] | dict(attempt=2))
+
+    def test_failure_inside_subtest_fails_enclosing_history_entry(self):
+        class Example(unittest.TestCase):
+            def runTest(self):
+                with self.subTest(value=1):
+                    self.fail('failed subtest')
+
+        with TemporaryDirectory() as directory, patch.dict(os.environ, RUNNER_TEMP=directory, CI_INPUT_KEY='key',
+                                                         GITHUB_SHA='sha', GITHUB_RUN_ATTEMPT='3'):
+            unittest.TextTestRunner(stream=io.StringIO(), resultclass=Results).run(Example())
+            row = json.loads((Path(directory) / 'results.jsonl').read_bytes())
+            self.assertEqual(row['status'], 'failed')
+            self.assertEqual(row['attempt'], 3)
+
+    def test_rust_library_and_binary_have_separate_histories(self):
+        suite = dict(type='suite', event='ok', passed=1, filtered_out=0, exec_time=0.5)
+        events = [json.dumps(suite | dict(nextest=dict(crate='pkg', kind=kind, test_binary='pkg'))) for kind in ['lib', 'bin']]
+        observed = []
+        list(passed_binaries(events, 'unit', lambda name, *_: observed.append(name)))
+        self.assertEqual(len(set(observed)), 2)
+
     def test_one_missing_file_prevents_reuse_of_whole_job(self):
         job = dict(id='unit', job='desktop:linux', selected=True, key='current', receipt='', matrix='current', platform='linux')
         a = job | dict(expected=['a.test.ts'])

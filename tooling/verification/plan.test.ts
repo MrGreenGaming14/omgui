@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
 import {plan} from './plan.ts';
 import {platforms, runners} from './platforms.ts';
 import {repository} from './repository.ts';
@@ -40,6 +42,26 @@ function desktop() {
     [`${app}/renderer/unrelated.test.ts`]: '',
   };
 }
+
+test('merge groups plan the checked-out group head against its event base, not a PR ancestor', t => {
+  const {root, base, commit} = repository(t, desktop());
+  const first = commit({[product]: 'export const screen = 2;'});
+  const head = commit({'netd/main.go': 'package main'});
+  const eventPath = join(root, 'event.json');
+  const script = fileURLToPath(new URL('../../.github/ci/ci_reuse.py', import.meta.url));
+  function history(sha: string) {
+    writeFileSync(eventPath, JSON.stringify({merge_group: {base_sha: base, head_sha: sha}}));
+    return execFileSync('python3', [script, 'history'], {cwd: root, encoding: 'utf8', stdio: 'pipe',
+      env: {...process.env, RUNNER_TEMP: root, GITHUB_EVENT_PATH: eventPath, GITHUB_EVENT_NAME: 'merge_group'}});
+  }
+  const from = history(head).trim().slice('base='.length);
+  const group = plan(root, from, 'HEAD', {name: 'merge_group', ref: 'refs/heads/gh-readonly-queue/main/pr-2'});
+  assert.deepEqual(group, plan(root, base, head, pr));
+  assert.equal(group.full, false);
+  assert.ok(group.desktop.some(row => row.typecheck));
+  assert.deepEqual(group.go, platforms.map(({os}) => os));
+  assert.throws(() => history(first), /Checkout does not match merge group head/);
+});
 
 test('expands Rust packages transitively across normal, build and dev dependencies', t => {
   const {root, base, commit} = repository(t, {

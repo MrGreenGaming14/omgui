@@ -8,5 +8,5 @@
     "types": ["node"],
     "paths": {"*": ["../desktop/node_modules/*"]}
   },
-  "include": ["cli/**/*.ts", "lint/**/*.ts", "mutation/**/*.ts", "verification/**/*.ts"]
+  "include": ["**/*.ts"]
 }

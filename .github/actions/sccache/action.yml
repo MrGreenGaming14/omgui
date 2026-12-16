@@ -12,10 +12,12 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Install sccache (v0.0.11)
+    - uses: ./.github/actions/toolchains
+      id: pins
+    - name: Install sccache
       uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
       with:
-        version: v0.21.0
+        version: v${{ steps.pins.outputs.sccache }}
         disable_annotations: "true"
     - name: Start sccache
       shell: bash

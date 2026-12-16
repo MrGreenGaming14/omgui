@@ -5,10 +5,11 @@ import {fileURLToPath} from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(join(root, 'desktop/package.json'));
-const child = spawn(process.execPath, [
-  require.resolve('tsx/cli'), '--tsconfig', join(root, 'tooling/tsconfig.json'),
-  join(root, 'tooling/cli/index.ts'), ...process.argv.slice(2),
-], {stdio: 'inherit'});
+const args = process.argv[2] === 'doctor'
+  ? ['--experimental-strip-types', join(root, 'tooling/doctor/cli.ts'), ...process.argv.slice(3)]
+  : [require.resolve('tsx/cli'), '--tsconfig', join(root, 'tooling/tsconfig.json'),
+    join(root, 'tooling/cli/index.ts'), ...process.argv.slice(2)];
+const child = spawn(process.execPath, args, {stdio: 'inherit'});
 
 const forward = signal => child.kill(signal);
 const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];

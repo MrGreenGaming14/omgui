@@ -1,0 +1,33 @@
+name: Reconcile merge queue
+on:
+  workflow_run:
+    workflows: [ci, Queue wake]
+    types: [completed]
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+permissions: {}
+
+jobs:
+  reconcile:
+    if: github.ref == 'refs/heads/main'
+    environment: queue
+    concurrency:
+      group: reconcile-queue
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout: .github/ci/stacked.py
+          sparse-checkout-cone-mode: false
+      - name: Reconcile live branches and verified pull requests
+        env:
+          QUEUE_TOKEN: ${{ secrets.QUEUE_TOKEN }}
+          ACTIONS_TOKEN: ${{ github.token }}
+        run: python3 -I .github/ci/stacked.py

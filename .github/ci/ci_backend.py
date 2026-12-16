@@ -6,10 +6,11 @@ import platform
 import shutil
 import subprocess
 import tempfile
+from time import monotonic
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import ci_reuse
-from evidence import record
+from evidence import record, report
 
 ROOT = Path(__file__).resolve().parents[2]
 ARCHIVE = 'backend.tar.zst'
@@ -129,19 +130,30 @@ def run_omp_smoke(bundle, run, env):
         if hashlib.file_digest(stream, 'sha256').hexdigest() != expected:
             raise ValueError(f'OMP archive fixture checksum mismatch: {asset}')
     exe.chmod(0o755)
-    subprocess.run((*run, '--run-ignored', 'only', '--no-tests', 'fail', '-E',
-                    'package(=omgui-mcp) & test(=bridge::tests::real_omp_rpc_smoke)'),
-                   env={**env, 'OMGUI_TEST_OMP': str(exe)}, check=True)
+    start = monotonic()
+    proc = subprocess.run((*run, '--run-ignored', 'only', '--no-tests', 'fail', '-E',
+                          'package(=omgui-mcp) & test(=bridge::tests::real_omp_rpc_smoke)'),
+                          env={**env, 'OMGUI_TEST_OMP': str(exe)})
+    report('cargo:omgui-mcp:real_omp_rpc_smoke', 'passed' if not proc.returncode else 'failed', (monotonic() - start) * 1000)
+    proc.check_returncode()
 
 
-def passed_binaries(events, stage):
+def passed_binaries(events, stage, observe=None):
     for line in events:
         event = json.loads(line)
-        if event['type'] != 'suite' or event['event'] != 'ok' or not event['passed'] or event['filtered_out']:
+        if event['type'] != 'suite' or event['event'] not in ('ok', 'failed'):
             continue
         info = event['nextest']
         if (info['kind'] == 'test') == (stage == 'integration'):
-            yield f"cargo:{info['crate']}:{stage}s:{info['test_binary']}"
+            name = f"cargo:{info['crate']}:{stage}s:{info['test_binary']}"
+            history_id = f"{name}:{info['kind']}"
+            if event['event'] == 'failed':
+                if observe:
+                    observe(history_id, 'failed', event['exec_time'] * 1000)
+            elif event['passed'] and not event['filtered_out']:
+                if observe:
+                    observe(history_id, 'passed', event['exec_time'] * 1000)
+                yield name
 
 
 def empty_units(cargo, binaries, passed, env):
@@ -189,7 +201,7 @@ def run_archive(bundle, stage, plan):
     command = (*run, '-E', 'not kind(test)' if unit else 'kind(test)', '--message-format', 'libtest-json-plus',
                '--no-tests', 'fail' if unit and plan['packages'] == 'all' else 'warn')
     with subprocess.Popen(command, stdout=subprocess.PIPE, env={**env, 'NEXTEST_EXPERIMENTAL_LIBTEST_JSON': '1'}) as result:
-        passed = set(passed_binaries(result.stdout, stage))
+        passed = set(passed_binaries(result.stdout, stage, report))
     if result.returncode:
         raise SystemExit(result.returncode)
     if unit and plan['omp']:
