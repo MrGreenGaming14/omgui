@@ -162,7 +162,15 @@ function implicitInput(check: Check, path: string) {
     || (path === 'tooling/verification/result-tests.ts' && (check.tier === 'unit' || check.tier === 'native'));
 }
 
-export function auditObservations(root: string, catalog: Catalog) {
+export interface ObservationAudit {
+  platform: NodeJS.Platform;
+  available: boolean;
+  observed: string[];
+  unobserved: string[];
+  violations: string[];
+}
+
+export function auditObservations(root: string, catalog: Catalog): ObservationAudit {
   root = realpathSync(root);
   const observed: string[] = [];
   const unobserved: string[] = [];
