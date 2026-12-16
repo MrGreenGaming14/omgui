@@ -200,15 +200,15 @@ impl GrantService {
     }
 
     pub fn infos(&self) -> Vec<GrantInfo> {
-        let issued = self.store.issued().unwrap_or_default().into_iter().filter_map(|r| {
+        let issued = self.store.issued().unwrap_or_default().into_iter().map(|r| {
             let (scopes, ended) = (r.scopes.unwrap_or_default(), r.revoked_ms.is_some());
             let peer = r.holder;
-            Some(GrantInfo { id: r.id, peer, direction: GrantDirection::Given, scopes, until_ms: r.until_ms, expires_ms: None, renews_at_ms: None, reshare: r.reshare, ended })
+            GrantInfo { id: r.id, peer, direction: GrantDirection::Given, scopes, until_ms: r.until_ms, expires_ms: None, renews_at_ms: None, reshare: r.reshare, ended }
         });
-        let received = self.store.received_all().unwrap_or_default().into_iter().filter_map(|r| {
+        let received = self.store.received_all().unwrap_or_default().into_iter().map(|r| {
             let (peer, scopes, ended) = (r.issuer, r.scopes().unwrap_or_default(), r.refused_ms.is_some());
             let renews_at_ms = (!ended).then(|| r.expires_ms - self.renew_margin_ms);
-            Some(GrantInfo { id: r.id, peer, direction: GrantDirection::Received, scopes, until_ms: None, expires_ms: Some(r.expires_ms), renews_at_ms, reshare: r.reshare, ended })
+            GrantInfo { id: r.id, peer, direction: GrantDirection::Received, scopes, until_ms: None, expires_ms: Some(r.expires_ms), renews_at_ms, reshare: r.reshare, ended }
         });
         issued.chain(received).collect()
     }

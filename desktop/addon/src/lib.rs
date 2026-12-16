@@ -1,6 +1,7 @@
 #[cfg(all(windows, not(test)))]
 mod chrome;
 #[cfg(not(test))]
+#[expect(clippy::too_many_arguments)]
 mod node_send;
 mod decisions;
 mod full_output;

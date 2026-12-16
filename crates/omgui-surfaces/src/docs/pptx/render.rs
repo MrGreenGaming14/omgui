@@ -445,7 +445,7 @@ fn cell_text_rect((x, y, w, h): (f32, f32, f32, f32), mirror: Option<f32>) -> (f
     (x, y, x + w, y + h)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn draw_outline(ctx: &Ctx, px: &mut PixmapMut, outline: &Outline, fill: &Fill, line: Option<&Line>, size: (f32, f32), ts: Transform, alpha: f32) {
     if !matches!(fill, Fill::None) {
         for sp in outline.paths.iter().filter(|p| p.fill) {
@@ -469,7 +469,7 @@ fn sk_color(c: Color, alpha: f32) -> tiny_skia::Color {
     tiny_skia::Color::from_rgba8(r, g, b, (f32::from(a) * alpha.clamp(0.0, 1.0)).round() as u8)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn fill_path(ctx: &Ctx, px: &mut PixmapMut, path: &Path, rule: FillRule, fill: &Fill, size: (f32, f32), ts: Transform, alpha: f32) {
     with_paint(ctx, fill, size, ts, alpha, |paint| px.fill_path(path, paint, rule, ts, None));
 }
@@ -989,7 +989,7 @@ fn box_blur(pixmap: &mut Pixmap, radius: usize) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn draw_shadow(
     ctx: &Ctx,
     px: &mut PixmapMut,

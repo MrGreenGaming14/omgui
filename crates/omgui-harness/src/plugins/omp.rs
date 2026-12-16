@@ -254,7 +254,7 @@ fn xdg_root(_base: &Path, _profile: Option<&str>) -> Option<PathBuf> {
             return None;
         }
         let root = profiled(data.join("omp"), _profile);
-        return root.is_dir().then_some(root);
+        root.is_dir().then_some(root)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     None

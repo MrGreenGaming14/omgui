@@ -74,6 +74,8 @@ pub trait LaunchGuard: Send + Sync + 'static {
     fn closed(&self, _status: Option<std::process::ExitStatus>, _stderr: &str) {}
 }
 
+type ImportSession = fn(&Path, &dyn PatchSink) -> Result<()>;
+
 pub struct Dialect<M: 'static> {
     pub harness: &'static str,
     pub framing: &'static dyn Framing,
@@ -89,7 +91,7 @@ pub struct Dialect<M: 'static> {
     pub quit: Option<fn() -> Json>,
     pub new_mapper: fn(NodeId, &SessionConfig) -> Result<M>,
     pub resume_mapper: fn(&Dom, &SessionConfig) -> Result<M>,
-    pub import: Option<fn(&Path, &dyn PatchSink) -> Result<()>>,
+    pub import: Option<ImportSession>,
     pub export: Option<fn(&Dom, &Path) -> Result<()>>,
     pub probe: Probe,
     pub delegation_access: &'static [AccessLevel],

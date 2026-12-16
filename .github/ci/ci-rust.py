@@ -77,7 +77,7 @@ def artifact_key(package, profile, *extra_inputs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("backend", "doctests", "addon"))
+    parser.add_argument("suite", choices=("backend", "clippy", "doctests", "addon"))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-only", action="store_true", help="check dependencies without building")
     mode.add_argument("--cache-key", action="store_true", help="emit the native addon cache key for Actions")
@@ -112,6 +112,10 @@ def main():
     packages = plan["packages"]
     if args.run_from:
         backend.run_archive(args.run_from, args.stage, plan)
+    elif args.suite == "clippy":
+        command = ("cargo", "clippy", "--color", "never", "--locked", "--profile", "ci",
+                   "--all-targets", *package_args(packages), "--", "-D", "warnings")
+        raise SystemExit(subprocess.call(command))
     elif args.suite == "doctests":
         if packages != "all":
             selected = set(packages)

@@ -970,7 +970,7 @@ mod tests {
         let (app, shutdowns) = bound(dir.path(), cwd.path(), None);
         let board = Arc::new(Board::default());
         let (cancel, trigger) = Cancel::pair();
-        let _registration = board.follow(&app, "parent", trigger);
+        board.follow(&app, "parent", trigger);
         let run = settling_run(&board, &cancel);
 
         let closing = tokio::spawn({
@@ -992,12 +992,12 @@ mod tests {
         let (app, _) = bound(dir.path(), cwd.path(), None);
         let board = Arc::new(Board::default());
         let (cancel, trigger) = Cancel::pair();
-        let _registration = board.follow(&app, "parent", trigger);
+        board.follow(&app, "parent", trigger);
         let run = settling_run(&board, &cancel);
 
         let binding = app.binding("parent").unwrap();
         let retirement = app.retire("parent", &binding).unwrap();
-        let retiring = tokio::spawn(async move { retirement.await });
+        let retiring = tokio::spawn(retirement);
         run.cancelled.await.unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(!retiring.is_finished(), "the retirement finished before its sandbox run stopped");

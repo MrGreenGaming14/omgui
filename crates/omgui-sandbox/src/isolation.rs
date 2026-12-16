@@ -139,9 +139,8 @@ impl Ovnfs {
 #[cfg(all(feature = "ovnfs", unix))]
 impl Drop for Ovnfs {
     fn drop(&mut self) {
-        if self.close().is_err() && self.started {
-            if let Some(scratch) = self.scratch.take() { let _ = scratch.keep(); }
-        }
+        if self.close().is_err() && self.started
+            && let Some(scratch) = self.scratch.take() { let _ = scratch.keep(); }
     }
 }
 

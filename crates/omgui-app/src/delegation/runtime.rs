@@ -213,7 +213,7 @@ impl Application {
     pub(crate) fn orchestration_services(&self) -> Result<&Services, String> {
         let services = &self.0.orchestration.services;
         if let Some(services) = services.get() { return Ok(services); }
-        let boards = Boards::open(&self.data_dir().join("boards")).map_err(|error| error.to_string())?;
+        let boards = Boards::open(self.data_dir().join("boards")).map_err(|error| error.to_string())?;
         let run_store = RunStore::open(self.data_dir().join("jam-runs")).map_err(|error| error.to_string())?;
         Ok(services.get_or_init(|| Services {
             config: self.config().clone(), boards, run_store,

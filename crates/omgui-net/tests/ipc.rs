@@ -32,7 +32,7 @@ fn process_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         let res = unsafe { libc::kill(pid as libc::pid_t, 0) };
-        return res == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
+        res == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
     }
     #[cfg(windows)]
     {
@@ -90,7 +90,7 @@ async fn protocol_acceptance() {
 
     let mut transcript = vec![0x20u8; 64];
     transcript.extend_from_slice(b"TLS 1.3, server CertificateVerify\0");
-    transcript.extend(std::iter::repeat(0xabu8).take(48));
+    transcript.extend(std::iter::repeat_n(0xabu8, 48));
     let resp: serde_json::Value = client.call("test.sign", &serde_json::json!({"payload_b64": BASE64.encode(&transcript)}))
         .await.unwrap_or_else(|e| panic!("test.sign failed: {e:?}"));
     let sig: [u8; 64] = BASE64.decode(resp["sig_b64"].as_str().expect("sig_b64 string").as_bytes()).expect("decodable signature").try_into().expect("64-byte signature");

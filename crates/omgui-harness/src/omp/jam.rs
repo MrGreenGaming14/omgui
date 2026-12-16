@@ -61,7 +61,8 @@ struct Ready {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
 enum Request<'a> {
-    StartJamWorker {
+    #[serde(rename = "start_jam_worker")]
+    Start {
         id: &'a str,
         attempt_id: &'a str,
         prompt: &'a str,
@@ -72,8 +73,10 @@ enum Request<'a> {
         access: &'static str,
         tools: Vec<Tool<'a>>,
     },
-    GetJamWorker { id: &'a str, attempt_id: &'a str },
-    CancelJamWorker { id: &'a str, attempt_id: &'a str },
+    #[serde(rename = "get_jam_worker")]
+    Get { id: &'a str, attempt_id: &'a str },
+    #[serde(rename = "cancel_jam_worker")]
+    Cancel { id: &'a str, attempt_id: &'a str },
 }
 
 #[derive(Serialize)]
@@ -167,7 +170,7 @@ fn enqueue(id: &str, op: Operation, bindings: &mut Bindings) -> Result<(Frame, S
             let Entry::Vacant(slot) = bindings.entry(config.attempt_id) else {
                 return Err(Error::new(Errc::Conflict, "jam attempt already has a native worker binding"));
             };
-            let frame = encode(&Request::StartJamWorker {
+            let frame = encode(&Request::Start {
                 id, attempt_id: slot.key(), prompt: &config.prompt, model: config.model.as_deref(), effort: config.effort.as_deref(),
                 access: "read-only",
                 tools: tools.iter().map(|tool| Tool {
@@ -179,11 +182,11 @@ fn enqueue(id: &str, op: Operation, bindings: &mut Bindings) -> Result<(Frame, S
             (frame, attempt_id, "start_jam_worker")
         }
         Operation::Status(attempt_id) => {
-            let frame = encode(&Request::GetJamWorker { id, attempt_id: &attempt_id })?;
+            let frame = encode(&Request::Get { id, attempt_id: &attempt_id })?;
             (frame, attempt_id, "get_jam_worker")
         }
         Operation::Cancel(attempt_id) => {
-            let frame = encode(&Request::CancelJamWorker { id, attempt_id: &attempt_id })?;
+            let frame = encode(&Request::Cancel { id, attempt_id: &attempt_id })?;
             (frame, attempt_id, "cancel_jam_worker")
         }
     })

@@ -21,14 +21,14 @@ pub type Stream = NamedPipeClient;
 pub fn new_endpoint() -> String {
     let suffix = omgui_util::text::random_hex(16);
     #[cfg(unix)]
-    { return std::env::temp_dir().join(format!("omgui-netd-{suffix}/ipc.sock")).to_string_lossy().into_owned(); }
+    { std::env::temp_dir().join(format!("omgui-netd-{suffix}/ipc.sock")).to_string_lossy().into_owned()}
     #[cfg(windows)]
     format!(r"\\.\pipe\omgui-netd-{suffix}")
 }
 
 pub fn split_stream(stream: Stream) -> (BoxReader, BoxWriter) {
     #[cfg(unix)]
-    { let (read, write) = stream.into_split(); return (Box::new(read), Box::new(write)); }
+    { let (read, write) = stream.into_split(); (Box::new(read), Box::new(write))}
     #[cfg(windows)]
     { let (read, write) = tokio::io::split(stream); (Box::new(read), Box::new(HalfCloseWriter(write))) }
 }
@@ -56,7 +56,7 @@ pub async fn connect_retry(
             Ok(stream) => return Ok(stream),
             Err(e) if is_transient(&e) && start.elapsed() < deadline => {
                 if let Some(reason) = abort() {
-                    return Err(std::io::Error::new(std::io::ErrorKind::Other, reason));
+                    return Err(std::io::Error::other(reason));
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }

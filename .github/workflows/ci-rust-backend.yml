@@ -118,6 +118,9 @@ jobs:
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.nextest }}
           fallback: none
+      - name: Lint the backend with Clippy
+        if: steps.plan.outputs.artifact == ''
+        run: python .github/ci/ci-rust.py clippy --skip-dependency-check
       - name: Compile and archive backend tests
         if: steps.plan.outputs.artifact == ''
         run: python .github/ci/ci-rust.py backend --skip-dependency-check --archive-to "$RUNNER_TEMP/backend-tests"

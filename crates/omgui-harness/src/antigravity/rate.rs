@@ -192,11 +192,10 @@ impl RateGuard {
 
     fn pause(&self) {
         let until = now_secs().saturating_add(self.cooldown.as_secs());
-        if self.cooldown_until().is_none_or(|current| current < until) {
-            if let Err(err) = self.write_marker(COOLDOWN_FILE, &until.to_string()) {
+        if self.cooldown_until().is_none_or(|current| current < until)
+            && let Err(err) = self.write_marker(COOLDOWN_FILE, &until.to_string()) {
                 tracing::warn!(%err, dir = %self.dir.display(), "couldn't write Antigravity's cooldown");
             }
-        }
     }
 }
 
