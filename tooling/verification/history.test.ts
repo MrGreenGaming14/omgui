@@ -60,7 +60,7 @@ test('a PR retry is reported only within that run, not as a matching pass on mai
   assert.doesNotMatch(report, /Flaky on main|Possibly flaky/);
 });
 
-test('main history loads distinct attempts and isolates missing files and damaged records', {skip: process.platform === 'win32'}, t => {
+test('main history loads distinct attempts and isolates missing files and damaged records', t => {
   const root = mkdtempSync(join(tmpdir(), 'omgui-history-'));
   const env = process.env;
   process.env = {...env, PATH: `${root}:${env.PATH}`, XDG_CACHE_HOME: root, GITHUB_REPOSITORY: 'owner/repo'};
