@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {delimiter, join} from 'node:path';
 import {test, type TestContext} from 'node:test';
@@ -14,6 +15,21 @@ function fixture(t: TestContext) {
   t.after(() => rmSync(root, {recursive: true, force: true}));
   return root;
 }
+
+test('doctor diagnoses missing desktop dependencies from a fresh checkout without tsx', t => {
+  const root = fixture(t);
+  for (const path of ['tooling/omgui-dev.mjs', 'tooling/doctor', 'tooling/toolchains.json', pins.goMod, 'desktop/package-lock.json']) {
+    cpSync(new URL(`../../${path}`, import.meta.url), join(root, path), {recursive: true});
+  }
+  const result = spawnSync(process.execPath, ['tooling/omgui-dev.mjs', 'doctor', '--json'], {
+    cwd: root, encoding: 'utf8', env: {...process.env, XDG_CACHE_HOME: root, PATH: root},
+  });
+  assert.equal(result.status, 1, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.ok, false);
+  assert.match(report.tools.find((tool: {name: string}) => tool.name === 'desktop').problem, /node tooling\/omgui-dev\.mjs doctor --fix/);
+  assert.equal(existsSync(join(root, 'desktop/node_modules')), false);
+});
 
 test('pins follow the module toolchain and reject floating versions', t => {
   const root = fixture(t);

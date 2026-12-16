@@ -1,6 +1,6 @@
 import {execFileSync, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {accessSync, constants, existsSync, readFileSync} from 'node:fs';
+import {accessSync, constants, existsSync, lstatSync, readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {delimiter, dirname, join, sep} from 'node:path';
 import {archives, install, readPins, type Key, type Versions} from './install.ts';
@@ -66,7 +66,7 @@ function provision(key: Key, versions: Versions, cache: string, fix: boolean) {
     const system = (process.env.PATH ?? '').split(delimiter).map(dir => join(dir, file)).find(candidate => existsSync(candidate));
     if (system && matches(key, versions, system)) return {name: key, version, path: system, ok: true, problem: null};
     return check(key, version, path, () => {
-      if (!fix) throw new Error(`Missing ${key} ${version}; run omgui-dev doctor --fix`);
+      if (!fix) throw new Error(`Missing ${key} ${version}; run node tooling/omgui-dev.mjs doctor --fix`);
       install(key, versions, target);
       if (!ready()) throw new Error(`Expected ${binary} ${version} at ${path}`);
     });
@@ -115,7 +115,8 @@ export function doctor(root: string, {fix = false} = {}): Report {
   const modules = join(desktop, 'node_modules');
   const deps = check('desktop', digest, modules, () => {
     if (desktopReady(desktop, packages)) return;
-    if (!fix) throw new Error('Missing or stale desktop dependencies; run omgui-dev doctor --fix');
+    if (!fix) throw new Error('Missing or stale desktop dependencies; run node tooling/omgui-dev.mjs doctor --fix');
+    if (lstatSync(modules, {throwIfNoEntry: false})?.isSymbolicLink()) throw new Error(`Remove the stale symlink at ${modules} before running npm ci`);
     if (!tools.find(tool => tool.name === 'nodeCI')?.ok) throw new Error('Requires CI Node');
     npm('ci', '--ignore-scripts');
     if (!desktopReady(desktop, packages)) throw new Error('Installed desktop dependencies do not match package-lock.json');
