@@ -52,7 +52,8 @@ function checkWorkflow(path, workflow) {
     assert.deepEqual(events.sort(), ['schedule', 'workflow_dispatch', 'workflow_run']);
     assert.deepEqual(triggers.workflow_run, { workflows: ['ci', 'Queue wake'], types: ['completed'] });
     const job = workflow.jobs.reconcile;
-    assert.equal(job.if, "github.ref == 'refs/heads/main'");
+    assert.equal(job.if, gate);
+    assert.ok(job['timeout-minutes'] > 0 && job['timeout-minutes'] < 15);
     assert.equal(job.environment, 'queue');
     assert.equal(job.concurrency['cancel-in-progress'], false);
     assert.doesNotMatch(job.concurrency.group, /\$\{\{/);
@@ -111,6 +112,7 @@ function checkDocuments(documents, goMod) {
   assert.ok(documents.has(stacked) && documents.has(queue));
   const ci = documents.get('.github/workflows/ci.yml');
   assert.deepEqual(ci.on.merge_group, { types: ['checks_requested'] });
+  assert.ok(ci.on.pull_request.types.includes('edited'));
   assert.equal(ci.jobs.coverage.if, 'always()');
   assert.equal(ci.jobs.required.name, 'setup');
   assert.equal(ci.jobs.required.needs, 'coverage');

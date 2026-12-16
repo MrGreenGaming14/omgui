@@ -59,9 +59,15 @@ def destination(repo, branch, request):
             raise RuntimeError('Cycle in merged stack parents')
         seen.add(branch)
         parents = pages(request, 'pulls', state='all', head=f"{repo.split('/')[0]}:{branch}", sort='created', direction='desc')
-        parent = next((p for p in parents if local_head(p, repo) and p['head']['ref'] == branch and
-                       (p['state'] == 'open' or p['merged_at'])), None)
-        if not parent or parent['state'] == 'open':
+        parent = None
+        for candidate in parents:
+            if not local_head(candidate, repo) or candidate['head']['ref'] != branch:
+                continue
+            if candidate['state'] == 'open':
+                return branch, live_tip(branch, request)
+            if not parent and candidate['merged_at']:
+                parent = candidate
+        if not parent:
             break
         branch = parent['base']['ref']
     return branch, live_tip(branch, request)
@@ -73,27 +79,40 @@ class Objects:
         auth = b64encode(('x-access-token:' + os.environ['QUEUE_TOKEN']).encode()).decode()
         self.env = dict(os.environ, GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0=f"http.{os.environ['GITHUB_SERVER_URL']}/.extraheader",
                         GIT_CONFIG_VALUE_0='Authorization: Basic ' + auth)
-        remote = subprocess.check_output(['git', 'remote', 'get-url', 'origin'], text=True).strip()
+        remote = subprocess.check_output(['git', 'remote', 'get-url', 'origin'], text=True, timeout=10).strip()
         self.git('init', '--bare', '--quiet', '--template=', '--initial-branch=stack')
         self.git('remote', 'add', 'origin', remote)
 
     def git(self, *args):
         return subprocess.check_output(['git', '-c', 'user.name=github-actions[bot]',
                                         '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com', *args],
-                                       cwd=self.folder, env=self.env, text=True).strip()
+                                       cwd=self.folder, env=self.env, text=True, timeout=90).strip()
 
-    def publish(self, branch, base, head, tree):
+    def prepare(self, branch, base, head, tree):
         if branch == 'main':
             raise ValueError('Only manual merges are allowed into main')
         ref = f'refs/heads/{branch}'
         self.git('check-ref-format', ref)
-        self.git('fetch', '--no-tags', '--filter=blob:none', 'origin', ref, head)
+        self.git('fetch', '--no-tags', '--filter=blob:none', 'origin', ref, head, 'refs/heads/main:refs/heads/main')
         if self.git('rev-parse', 'FETCH_HEAD') != base:
             return
         self.git('merge-base', '--is-ancestor', base, head)
         if self.git('rev-parse', f'{head}^{{tree}}') != tree:
             raise RuntimeError('Verified merge tree does not match the up-to-date head')
-        commit = self.git('commit-tree', tree, '-p', base, '-p', head, '-m', f'Merge {head} into {branch}')
+        controls = ('.github', 'tooling', '.config', '.cargo', '.gitattributes', '.gitmodules', 'package*.json',
+                    'node_modules', '*/node_modules/*', 'go.work*', 'rust-toolchain*',
+                    'Cargo.*', '*/Cargo.toml', '*/build.rs', 'netd/go.*', 'desktop/build', 'desktop/addon',
+                    'desktop/package*.json', 'desktop/tsconfig*.json', 'desktop/.npmrc', '.npmrc')
+        for source in (base, 'refs/heads/main'):
+            if self.git('diff', '--no-renames', '--name-only', source, head, '--', *controls):
+                print('Manual merge required: verification inputs differ from the base or main.')
+                return
+        return self.git('commit-tree', tree, '-p', base, '-p', head, '-m', f'Merge {head} into {branch}')
+
+    def publish(self, branch, base, commit):
+        if branch == 'main':
+            raise ValueError('Only manual merges are allowed into main')
+        ref = f'refs/heads/{branch}'
         self.git('push', f'--force-with-lease={ref}:{base}', 'origin', f'{commit}:{ref}')
 
 
@@ -102,7 +121,7 @@ def conflicts(base, head):
         objects = Objects(folder)
         objects.git('fetch', '--no-tags', '--filter=blob:none', 'origin', base, head)
         result = subprocess.run(['git', 'merge-tree', '--write-tree', '--name-only', '-z', base, head],
-                                cwd=folder, env=objects.env, stdout=subprocess.PIPE)
+                                cwd=folder, env=objects.env, stdout=subprocess.PIPE, timeout=90)
         if result.returncode == 0:
             return []
         if result.returncode != 1:
@@ -157,18 +176,28 @@ def update(repo, pr, base, request):
         head = pr['head']['sha']
         if not request('GET', f'compare/{base}...{head}?per_page=1')['behind_by']:
             return 'current'
+        files = request('GET', f'compare/{head}...{base}?per_page=1')['files']
+        if len(files) >= 300 or any(name.startswith('.github/workflows/') for file in files
+                                    for name in (file['filename'], file.get('previous_filename', ''))):
+            print(f"PR #{pr['number']}: sync manually; base changes include workflows or exceed GitHub's file limit.")
+            return
         try:
             request('PUT', path + '/update-branch', expected_head_sha=head)
             return 'updated'
         except HTTPError as error:
-            if error.code not in (409, 422):
+            if error.code not in (403, 409, 422):
+                raise
+            message = json.load(error)['message'].lower()
+            if 'workflow' in message:
+                print(f"PR #{pr['number']}: sync manually; workflow write access is intentionally disabled.")
+                return
+            if error.code == 403:
                 raise
             pr = request('GET', path)
             if not writable(pr, repo) or pr['base']['ref'] != branch:
                 return
             if error.code == 422 and pr['head']['sha'] != head and not attempt:
                 continue
-            message = json.load(error)['message'].lower() if error.code == 422 else ''
             if 'no new commits' in message:
                 return
             if error.code == 409 or pr['mergeable'] is False or 'conflict' in message:
@@ -181,8 +210,8 @@ def verified(repo, pr, base, request):
     head = pr['head']['sha']
     prefix = f"CI #{pr['number']} "
     runs = pages(request, 'actions/workflows/ci.yml/runs', 'workflow_runs', event='pull_request', head_sha=head)
-    run = next((r for r in runs if r['display_title'].startswith(prefix)), None)
-    if not run or run['conclusion'] != 'success' or run['head_repository']['full_name'] != repo:
+    run = max((r for r in runs if r['display_title'].startswith(prefix)), key=lambda r: r['run_number'], default=None)
+    if not run or run['conclusion'] != 'success' or (run['head_repository'] or {}).get('full_name') != repo:
         return
     merge, _, branch = run['display_title'][len(prefix):].partition(' ')
     if branch != pr['base']['ref'] or len(merge) != 40 or any(c not in '0123456789abcdef' for c in merge):
@@ -190,11 +219,44 @@ def verified(repo, pr, base, request):
     commit = request('GET', f'git/commits/{merge}')
     if [p['sha'] for p in commit['parents']] != [base, head]:
         return
+    jobs = pages(request, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs", 'jobs')
+    passed = {job['name'] for job in jobs if job['conclusion'] == 'success'}
+    if not {'Plan CI', 'coverage', 'setup'} <= passed:
+        return
     latest = request('GET', f"actions/runs/{run['id']}")
     if (latest['event'] == 'pull_request' and latest['path'] == '.github/workflows/ci.yml' and
+            (latest['head_repository'] or {}).get('full_name') == repo and
             latest['head_sha'] == head and latest['run_attempt'] == run['run_attempt'] and
             latest['conclusion'] == 'success' and latest['display_title'] == run['display_title']):
         return commit['tree']['sha']
+
+
+def authorized(number, request):
+    events = pages(request, f'issues/{number}/events')
+    last = max((e for e in events if e['event'] in ('labeled', 'unlabeled') and e['label']['name'] == 'automerge'),
+               key=lambda e: e['id'], default=None)
+    if not last or last['event'] != 'labeled' or not last['actor']:
+        return False
+    login = quote(last['actor']['login'], safe='')
+    access = request('GET', f'collaborators/{login}/permission')
+    return access['permission'] in ('admin', 'write', 'maintain') and access['user']['id'] == last['actor']['id']
+
+
+def cleanup(repo, pr, request):
+    branch = pr['head']['ref']
+    head = pr['head']['sha']
+    if not branch.startswith('task/') or live_tip(branch, request) != head:
+        return
+    merged = request('GET', f"pulls/{pr['number']}")
+    if (not merged['merged_at'] or not local_head(merged, repo) or merged['head']['ref'] != branch or
+            merged['head']['sha'] != head or merged['base']['ref'] != pr['base']['ref']):
+        return
+    for other in pages(request, 'pulls', state='open'):
+        if other['base']['ref'] == branch or (local_head(other, repo) and other['head']['ref'] == branch):
+            return
+    ref = f'refs/heads/{branch}'
+    with TemporaryDirectory() as folder:
+        Objects(folder).git('push', f'--force-with-lease={ref}:{head}', 'origin', f':{ref}')
 
 
 def merge_verified(repo, pr, base, request):
@@ -204,12 +266,19 @@ def merge_verified(repo, pr, base, request):
     tree = verified(repo, pr, base, request)
     if not tree:
         return
-    current = request('GET', f"pulls/{pr['number']}")
-    if (not writable(current, repo) or not labeled(current, 'automerge') or current['base']['ref'] != branch or
-            current['head']['sha'] != pr['head']['sha'] or destination(repo, branch, request) != (branch, base)):
-        return
+    head = pr['head']['sha']
     with TemporaryDirectory() as folder:
-        Objects(folder).publish(branch, base, current['head']['sha'], tree)
+        objects = Objects(folder)
+        commit = objects.prepare(branch, base, head, tree)
+        if not commit or not authorized(pr['number'], request):
+            return
+        current = request('GET', f"pulls/{pr['number']}")
+        if (not writable(current, repo) or not labeled(current, 'automerge') or current['base']['ref'] != branch or
+                current['head']['sha'] != head or current['head']['ref'] != pr['head']['ref'] or
+                destination(repo, branch, request) != (branch, base)):
+            return
+        objects.publish(branch, base, commit)
+        return 'merged'
 
 
 def refresh(repo, pr, branch, base, advanced, request):
@@ -233,24 +302,33 @@ def refresh(repo, pr, branch, base, advanced, request):
         return
     status = update(repo, pr, base, request)
     if status == 'current' and branch != 'main':
-        merge_verified(repo, pr, base, request)
+        return merge_verified(repo, pr, base, request)
     return status
 
 
 def reconcile(repo, request=api):
     advanced = False
-    bases = {}
     failures = []
-    for pr in pages(request, 'pulls', state='open', sort='created', direction='asc'):
-        original = pr['base']['ref']
+    merged = []
+    errors = (OSError, subprocess.SubprocessError, RuntimeError, ValueError, TypeError, KeyError, AttributeError)
+    for pr in list(pages(request, 'pulls', state='open', sort='created', direction='asc')):
         try:
-            if original not in bases:
-                bases[original] = destination(repo, original, request)
-            branch, base = bases[original]
-            if base and refresh(repo, pr, branch, base, advanced, request) == 'updated' and branch == 'main':
+            branch, base = destination(repo, pr['base']['ref'], request)
+            if not base:
+                continue
+            status = refresh(repo, pr, branch, base, advanced, request)
+            if status == 'updated' and branch == 'main':
                 advanced = True
-        except (HTTPError, subprocess.CalledProcessError, RuntimeError) as error:
-            error.add_note(f"Reconciling PR #{pr['number']}")
+            if status == 'merged':
+                merged.append(pr)
+        except errors as error:
+            error.add_note(f"Reconciling PR #{pr.get('number') if isinstance(pr, dict) else 'unknown'}")
+            failures.append(error)
+    for pr in merged:
+        try:
+            cleanup(repo, pr, request)
+        except errors as error:
+            error.add_note(f"Cleaning up PR #{pr['number']}")
             failures.append(error)
     if failures:
         raise ExceptionGroup('Queue reconciliation failed', failures)
