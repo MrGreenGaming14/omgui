@@ -139,12 +139,14 @@ impl RemoteServiceConfig {
     }
 }
 
+type GrantKey = (String, String, bool);
+
 pub struct RemoteService {
     hosts: HostRegistry,
     connector: Connector,
     audit: Arc<Audit>,
     prompts: Arc<PromptQueue>,
-    grants: Mutex<HashMap<(String, String, bool), (Host, u64)>>,
+    grants: Mutex<HashMap<GrantKey, (Host, u64)>>,
 }
 
 impl RemoteService {

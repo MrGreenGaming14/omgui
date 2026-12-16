@@ -108,7 +108,8 @@ fn checked_in_journals_open_and_rewrite_byte_for_byte() {
 #[test]
 fn torn_tails_are_cut_and_other_damage_is_refused() {
     let set_len = |p: &Path, len| OpenOptions::new().write(true).open(p).unwrap().set_len(len).unwrap();
-    let cases: [(&str, &dyn Fn(&Path, &[u64], u64), Option<Errc>); 7] = [
+    type Damage<'a> = &'a (dyn Fn(&Path, &[u64], u64) + 'a);
+    let cases: [(&str, Damage<'_>, Option<Errc>); 7] = [
         ("half a record", &|p, o, e| set_len(p, (o[20] + e) / 2), None),
         ("torn record header", &|p, o, _| set_len(p, o[20] + 3), None),
         ("zero filled tail", &|p, o, _| (set_len(p, o[20]), set_len(p, o[20] + 4096)).0, None),
@@ -139,7 +140,8 @@ fn torn_tails_are_cut_and_other_damage_is_refused() {
 #[test]
 fn damaged_snapshots_fall_back_to_older_ones_then_to_a_full_replay() {
     let flip_body = |s: &PathBuf| flip(s, fs::metadata(s).unwrap().len() - 1);
-    let cases: [(&dyn Fn(&[PathBuf]), bool); 4] =
+    type Damage<'a> = &'a (dyn Fn(&[PathBuf]) + 'a);
+    let cases: [(Damage<'_>, bool); 4] =
         [(&|_| {}, true), (&|s| flip_body(&s[1]), true), (&|s| flip(&s[1], 13), true), (&|s| s.iter().for_each(flip_body), false)];
     let patches = history(250);
     for (i, (damage, loads)) in cases.into_iter().enumerate() {

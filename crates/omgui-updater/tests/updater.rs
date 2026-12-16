@@ -59,7 +59,7 @@ impl Site {
     fn release_named(&self, repo: &str, version: &str, notes: &str, bytes: Vec<u8>, key: &SigningKey, name: &str) {
         let digest = Sha256::digest(&bytes);
         let url = |file: &str| format!("{}/files/{file}", self.base);
-        let asset = json!({"name": name, "browser_download_url": url(&name), "size": bytes.len(), "digest": format!("sha256:{}", hex::encode(&digest))});
+        let asset = json!({"name": name, "browser_download_url": url(name), "size": bytes.len(), "digest": format!("sha256:{}", hex::encode(digest))});
         let sig = json!({"name": format!("{name}.sig"), "browser_download_url": url(&format!("{name}.sig"))});
         let mut files = self.files.lock().unwrap();
         files.insert(format!("/files/{name}.sig"), format!("{}\n", hex::encode(key.sign(&digest).to_bytes())).into_bytes());

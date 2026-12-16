@@ -93,7 +93,6 @@ pub struct Placeholder {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[allow(clippy::large_enum_variant)]
 pub enum ElementKind {
     Shape(ShapeElement),
     Picture(Picture),

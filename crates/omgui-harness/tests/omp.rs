@@ -208,7 +208,8 @@ fn a_steered_message_lands_in_the_running_turn() {
 
 #[test]
 fn retry_compaction_and_notice_events_map_to_dom_rows() {
-    let cases: &[(&str, Vec<Value>, bool, Option<&str>, &str, &str)] = &[
+    type Case = (&'static str, Vec<Value>, bool, Option<&'static str>, &'static str, &'static str);
+    let cases: &[Case] = &[
         ("retry_ok", vec![json!({"type": "auto_retry_start", "attempt": 1, "maxAttempts": 3, "delayMs": 2000, "errorMessage": "503"}), json!({"type": "auto_retry_end", "success": true, "attempt": 1})], false, None, "done", "Retry succeeded on attempt 1"),
         ("retry_err", vec![json!({"type": "auto_retry_start", "attempt": 2, "maxAttempts": 2, "delayMs": 500, "errorMessage": "503"}), json!({"type": "auto_retry_end", "success": false, "attempt": 2, "finalError": "exhausted"})], false, None, "error", "Retry failed after attempt 2: exhausted"),
         ("fallback_applied", vec![json!({"type": "retry_fallback_applied", "from": "a/m1", "to": "b/m2", "role": "default", "reason": "429"})], false, Some("warning"), "done", "Fallback (default): a/m1 -> b/m2 (429)"),
@@ -937,7 +938,7 @@ async fn sandbox_only_omp_launch_offers_only_the_explicit_host_tools() {
     }
     assert!(!args.iter().any(|arg| arg.starts_with("--tools=")), "a worker gets no built-in tools: {args:?}");
     assert!(args.windows(2).any(|pair| pair[0] == "--approval-mode" && pair[1] == "always-ask"), "the parent's yolo must not carry over: {args:?}");
-    let policy = args.windows(2).filter(|pair| pair[0] == "--config").last().map(|pair| pair[1].clone()).unwrap();
+    let policy = args.windows(2).rfind(|pair| pair[0] == "--config").map(|pair| pair[1].clone()).unwrap();
     let overlay: Value = serde_json::from_slice(&std::fs::read(policy).unwrap()).unwrap();
     assert_eq!((overlay["extensions"].clone(), overlay["mcp"]["enableProjectConfig"].clone()), (json!([]), json!(false)), "{overlay}");
     let approvals = overlay["tools"]["approval"].as_object().unwrap();
@@ -1188,7 +1189,7 @@ async fn delegated_edits_keep_operator_denies_and_downgrade_grants_without_rewri
     let session = adapter.start(config, Arc::new(WatchSink::default())).await.unwrap();
     let args = fake.args();
     assert!(args.windows(2).any(|pair| pair[0] == "--approval-mode" && pair[1] == "always-ask"), "Edits must retain the lead's stricter mode");
-    let overlay = args.windows(2).filter(|pair| pair[0] == "--config").last().unwrap();
+    let overlay = args.windows(2).rfind(|pair| pair[0] == "--config").unwrap();
     let overlay: Value = serde_json::from_slice(&std::fs::read(&overlay[1]).unwrap()).unwrap();
     let approvals = overlay["tools"]["approval"].as_object().unwrap();
     assert!(!approvals.contains_key("write"), "must not replace an inherited deny");
@@ -2646,14 +2647,13 @@ await-file finish-bash
     let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
 
     tokio::time::timeout(Duration::from_secs(5), async {
-        let (first, mut stale) = tokio::join!(session.shell("first".into(), false), async {
+        let mut stale = Box::pin(session.interrupt());
+        let (first, ()) = tokio::join!(session.shell("first".into(), false), async {
             wait_for_omp_command(&fake, "bash", 1).await;
-            let mut interrupt = Box::pin(session.interrupt());
             tokio::select! {
-                result = &mut interrupt => panic!("the old abort answered before the newer shell started: {result:?}"),
+                result = &mut stale => panic!("the old abort answered before the newer shell started: {result:?}"),
                 () = wait_for_omp_command(&fake, "abort_bash", 1) => {}
             }
-            interrupt
         });
         first.unwrap();
 

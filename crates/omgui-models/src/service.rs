@@ -144,6 +144,8 @@ impl std::fmt::Debug for Backend {
     }
 }
 
+type LoginTarget = (Box<dyn LoginStrategy>, Option<Arc<dyn HarnessAccount>>);
+
 impl Backend {
     pub fn new(parts: Parts) -> Self {
         Self(Arc::new(Inner {
@@ -246,7 +248,7 @@ impl Backend {
         let oauth: Vec<String> = self.0.login_providers.locked().iter().map(|p| p.id.clone()).collect();
         let source = |provider: &str| keys::credential_source(&models, provider, keys::builtin_environment_names(provider), &keys::env_present);
         let custom = models.providers().into_iter().filter(|e| (e.api_key.is_some() || e.base_url.is_some()) && !oauth.contains(&e.id)).map(|e| e.id);
-        let builtin = keys::listed_builtins().filter(|p| !oauth.iter().any(|id| id.as_str() == *p) && models.provider(p).is_none() && matches!(source(*p), KeySource::Environment(_))).map(str::to_owned);
+        let builtin = keys::listed_builtins().filter(|p| !oauth.iter().any(|id| id.as_str() == *p) && models.provider(p).is_none() && matches!(source(p), KeySource::Environment(_))).map(str::to_owned);
         custom
             .chain(builtin)
             .map(|provider| {
@@ -271,7 +273,7 @@ impl Backend {
         update_rx
     }
 
-    fn login_strategy(&self, key: &ProviderKey) -> Result<(Box<dyn LoginStrategy>, Option<Arc<dyn HarnessAccount>>)> {
+    fn login_strategy(&self, key: &ProviderKey) -> Result<LoginTarget> {
         let unsupported = |e: &dyn std::fmt::Display| Error::new(Errc::Unsupported, e.to_string());
         if key.harness == OMP {
             let known = self.0.login_providers.locked().iter().find(|p| p.id == key.provider).cloned();

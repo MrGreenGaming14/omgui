@@ -116,7 +116,7 @@ async fn tools(executable: PathBuf) -> Result<Vec<ToolSchema>> {
                 return parse_dump_tools(&state?);
             }
             Err(RpcError::Exited { stderr, .. }) => match refused_tool(&stderr) {
-                Some(tool) if wanted.iter().any(|&name| name == tool) => wanted.retain(|t| *t != tool),
+                Some(tool) if wanted.contains(&tool) => wanted.retain(|t| *t != tool),
                 _ => return fail(Errc::Rejected, format!("omp refused to start: {stderr}")),
             },
             Err(e) => return Err(e.into()),

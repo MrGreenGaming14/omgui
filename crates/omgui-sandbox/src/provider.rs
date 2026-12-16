@@ -74,9 +74,11 @@ pub struct ProviderStatus {
     pub detail: String,
 }
 
+type Peers = Vec<(String, Option<String>)>;
+
 pub struct PeerLink {
-    pub peers: Box<dyn Fn() -> Option<Vec<(String, Option<String>)>> + Send + Sync>,
-    pub open: Box<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<Channel>> + Send>> + Send + Sync>,
+    pub peers: Box<dyn Fn() -> Option<Peers> + Send + Sync>,
+    pub open: Box<dyn Fn(String) -> Fut<Result<Channel>> + Send + Sync>,
 }
 
 #[derive(Clone, Default)]
@@ -490,7 +492,7 @@ async fn ssh_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     result
 }
 
-fn peers(m: &Machine) -> Option<Vec<(String, Option<String>)>> {
+fn peers(m: &Machine) -> Option<Peers> {
     m.peers.as_ref().and_then(|link| (link.peers)())
 }
 

@@ -807,7 +807,7 @@ pub(crate) fn measure(fonts: &Fonts, family: &str, bold: bool, size: f32, text: 
         .sum()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn label(fonts: &Fonts, family: &str, bold: bool, size: f32, color: Color, text: &str, x: f32, y: f32) -> Line {
     let font = resolve(fonts, family, bold, false);
     let fallback = resolve(fonts, "", bold, false);

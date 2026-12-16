@@ -483,8 +483,7 @@ mod tests {
 
     #[test]
     fn ending_keeps_started_error_and_undrained_finals_but_clears_live_state() {
-        let mut status = VoiceStatus::default();
-        status.voice = Some("sol".to_owned());
+        let mut status = VoiceStatus { voice: Some("sol".to_owned()), ..Default::default() };
         feed(&mut status, &[
             r#"{"type":"live_phase","phase":"listening"}"#,
             r#"{"type":"live_levels","input":0.5,"output":0.25}"#,

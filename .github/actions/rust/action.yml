@@ -9,6 +9,7 @@ runs:
       uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
       with:
         toolchain: ${{ steps.pins.outputs.rust }}
+        components: clippy
     - name: Configure Windows toolchain
       if: runner.os == 'Windows'
       shell: pwsh

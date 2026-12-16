@@ -47,13 +47,15 @@ pub enum Sniff {
     Image(ImageFormat),
 }
 
+type OpenDocument = fn(Format, &[u8]) -> Result<Box<dyn Paged>>;
+
 pub struct DocFormat {
     pub format: Format,
     pub name: &'static str,
     pub mime: &'static str,
     pub exts: &'static [&'static str],
     pub sniff: Sniff,
-    pub open: fn(Format, &[u8]) -> Result<Box<dyn Paged>>,
+    pub open: OpenDocument,
 }
 
 macro_rules! formats {

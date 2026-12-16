@@ -159,13 +159,19 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
                 Some(_) if agent["loadSession"] != true => return Err(unsupported(HARNESS, "resume")),
                 Some(native) => {
                     params["sessionId"] = native.into();
-                    e.with(|m, _| Ok(m.load(native)))?;
+                    e.with(|m, _| {
+                        let _: () = m.load(native);
+                        Ok(())
+                    })?;
                     (e.request_raw("session/load", params).await.map_err(|error| failed("session/load", error))?, None)
                 }
                 None => {
                     let created = e.request_raw("session/new", params).await.map_err(|error| failed("session/new", error))?;
                     let id = created["sessionId"].as_str().ok_or_else(|| Error::new(Errc::Protocol, "session/new returned no sessionId"))?.to_owned();
-                    e.with(|m, _| Ok(m.native = Some(id.clone())))?;
+                    e.with(|m, _| {
+                        let _: () = m.native = Some(id.clone());
+                        Ok(())
+                    })?;
                     (created, Some(id))
                 }
             };
@@ -404,7 +410,10 @@ fn command(e: Engine<AcpMapper>, cmd: Cmd) -> Fut<'static, Json> {
                     (Some(false), None) => return fail(Errc::Protocol, format!("the agent doesn't offer model {}", selection.model)),
                     (Some(true), None) => {
                         switch(&e, "model", &selection.model).await?;
-                        e.with(|m, _| Ok(m.model = Some(selection.model)))?;
+                        e.with(|m, _| {
+                            let _: () = m.model = Some(selection.model);
+                            Ok(())
+                        })?;
                     }
                 }
             }

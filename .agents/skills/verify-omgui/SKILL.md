@@ -20,6 +20,7 @@ For parallel work, start each agent with `task start <name>`. It creates `../omg
 | Understand a feature | `features`, `inspect <feature>`, `dependencies <feature>` |
 | Reproduce a bug | `verify <feature.behavior>`; drive the app with `launch`, `click`, `press`, `snapshot`, `screenshot` |
 | Prove a change | `verify --affected --plan`, then `verify --affected`; add `--artifacts <dir>` for screenshots as evidence |
+| Rust lint | `cargo clippy --locked --all-targets -p <crate> -- -D warnings` |
 | Coverage did not drop | `coverage <feature> --check`, `audit` |
 | Tests catch bugs | `mutate`; a viable survivor fails |
 | Flake or regression | `history --check <id>`; compare failure rates across main runs |

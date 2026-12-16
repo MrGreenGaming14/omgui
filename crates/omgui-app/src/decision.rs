@@ -178,7 +178,7 @@ impl Entry {
 }
 
 enum Source {
-    Manual { captured: Decision, request: Option<String>, answer: Answer },
+    Manual { captured: Box<Decision>, request: Option<String>, answer: Answer },
     Plan,
     Timer(Schedule),
 }
@@ -231,7 +231,7 @@ impl DispatchClaim {
         let mut answer = match &mut self.source {
             Source::Plan => denial.take().ok_or_else(|| Error::new(Errc::Conflict, "Plan mode no longer blocks this decision"))?,
             Source::Manual { captured, request, answer } => {
-                if *captured != decision || request.as_deref() != node.str_attr(attr::REQUEST_ID) {
+                if **captured != decision || request.as_deref() != node.str_attr(attr::REQUEST_ID) {
                     return Err(Error::new(Errc::Conflict, "the selected decision changed"));
                 }
                 std::mem::take(answer)
@@ -438,7 +438,7 @@ impl Application {
                 return Err(Error::new(Errc::Conflict, "the decision belongs to a retired binding"));
             }
             let source = match manual {
-                Some(answer) => Source::Manual { captured: capture(dom, node)?, request: node.str_attr(attr::REQUEST_ID).map(str::to_owned), answer },
+                Some(answer) => Source::Manual { captured: Box::new(capture(dom, node)?), request: node.str_attr(attr::REQUEST_ID).map(str::to_owned), answer },
                 None => Source::Plan,
             };
             let mut state = self.0.decisions.state.locked();

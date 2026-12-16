@@ -524,7 +524,7 @@ impl<'b> Loader<'b> {
         }))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn shape(
         &self,
         s: &Scope<'_>,

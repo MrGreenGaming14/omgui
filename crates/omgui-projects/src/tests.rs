@@ -164,7 +164,8 @@ async fn tools_search_and_read_the_callers_project() {
     turn(&c, "iroh elsewhere", "no", 310);
     let _z = open(&env, "z", Some("omgui"), "/w", 400);
 
-    let cases: &[(&str, Json, &[(&str, &str)])] = &[
+    type Matches<'a> = &'a [(&'a str, &'a str)];
+    let cases: &[(&str, Json, Matches<'_>)] = &[
         ("z", json!({"query": "IROH endpoint"}), &[("a", "message")]),
         ("z", json!({"query": "port endpoint"}), &[]),
         ("z", json!({"query": "31415 bound", "mode": "all_words"}), &[("a", "message")]),
@@ -313,7 +314,7 @@ async fn projects_are_listed_created_moved_and_deleted_with_their_folders_links_
     assert_eq!(svc.move_session("nope", Some("x")).unwrap_err().code, Errc::NotFound);
     svc.projects().unwrap();
     #[cfg(unix)]
-    assert_eq!(linked(&home), [api.clone()], "a session leaving takes its link");
+    assert_eq!(linked(&home), std::slice::from_ref(&api), "a session leaving takes its link");
 
     svc.set_folder("launch", moved.clone()).unwrap();
     svc.projects().unwrap();

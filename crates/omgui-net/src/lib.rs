@@ -43,12 +43,11 @@ pub fn find_netd() -> Option<PathBuf> {
         let path = PathBuf::from(path);
         if path.is_file() { return Some(path); }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent() {
             let name = if cfg!(windows) { "omgui-netd.exe" } else { "omgui-netd" };
             if dir.join(name).is_file() { return Some(dir.join(name)); }
         }
-    }
     omgui_util::exec::which("omgui-netd")
 }
 
@@ -139,8 +138,8 @@ fn handle_frame(this: &Arc<ClientInner>, frame: Value) {
         });
         return;
     }
-    if let Some(id) = frame.get("id").and_then(Value::as_u64) {
-        if let Some(tx) = this.pending.locked().remove(&id) {
+    if let Some(id) = frame.get("id").and_then(Value::as_u64)
+        && let Some(tx) = this.pending.locked().remove(&id) {
             let result = match frame.get("error") {
                 Some(err) => Err(rpc_error(
                     err.get("code").and_then(Value::as_str).unwrap_or("Internal"),
@@ -150,7 +149,6 @@ fn handle_frame(this: &Arc<ClientInner>, frame: Value) {
             };
             let _ = tx.send(result);
         }
-    }
 }
 
 pub struct NetdClient {
@@ -298,12 +296,11 @@ impl NetdClient {
     pub async fn shutdown(&self) {
         self.inner.stdin.locked().take();
         let child = self.inner.child.locked().take();
-        if let Some(mut child) = child {
-            if tokio::time::timeout(Duration::from_secs(1), child.wait()).await.is_err() {
+        if let Some(mut child) = child
+            && tokio::time::timeout(Duration::from_secs(1), child.wait()).await.is_err() {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
             }
-        }
     }
 
     pub fn pid(&self) -> Option<u32> { self.inner.child.locked().as_ref().and_then(|c| c.id()) }
