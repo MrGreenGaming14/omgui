@@ -188,6 +188,23 @@ jobs:
       - name: Run the backend test stage without compiling
         if: env.REUSED_SUITE != 'true'
         run: python .github/ci/ci-rust.py backend --run-from "$RUNNER_TEMP/backend-tests" --stage "${{ matrix.stage.suite }}"
+      - name: Save tested mutation fixtures without unmutated test binaries
+        id: runtime
+        if: runner.os == 'Linux' && env.REUSED_SUITE != 'true' && matrix.stage.suite == 'unit' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/mutation-runtime"
+          mkdir "$dir"
+          printf '%s\n' "$CI_RUST_PLAN" > "$dir/plan.json"
+          if jq -e .stub <<< "$CI_RUST_PLAN"; then cp target/ci/omgui-sandbox-stub "$dir/"; fi
+          if jq -e .netd <<< "$CI_RUST_PLAN"; then cp target/backend-runtime/omgui-netd "$dir/"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.runtime.outcome == 'success'
+        with:
+          name: mutation-runtime-${{ inputs.rust_key }}
+          path: ${{ runner.temp }}/mutation-runtime
+          if-no-files-found: error
+          overwrite: true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: env.REUSED_SUITE != 'true'
         with:

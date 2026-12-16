@@ -31,7 +31,7 @@ export interface Mutant {
 
 interface Point {line: number; column: number}
 interface Span {start: Point; end: Point}
-interface RustEdit {file: string; span: Span; function?: {span: Span}; genre: string; replacement: string}
+interface RustEdit {file: string; span: Span; function?: {span: Span; function_name: string}; genre: string; replacement: string}
 interface Edit {File: string; Line: number; Start: number; End: number; Scope: number; Limit: number; Before: string; Replacement: string}
 
 const operators = new Map(Object.entries({
@@ -53,7 +53,7 @@ function desktop(file: string, text: string, changed: Set<number>, emit: (edit: 
   }
   function visit(node: ts.Node, scope: ts.Node) {
     if (ts.isTypeNode(node)) return;
-    if (scope === source || ts.isFunctionLike(node) && node.name) scope = node;
+    if (scope === source) scope = node;
     function replace(token: ts.Node, replacement: string) {
       const pos = token.getStart(source);
       const line = source.getLineAndCharacterOfPosition(pos).line + 1;
@@ -76,7 +76,7 @@ function desktop(file: string, text: string, changed: Set<number>, emit: (edit: 
   ts.forEachChild(source, child => visit(child, source));
 }
 
-export function candidates(root: string, base: string, paths: string[], untracked: Set<string>, scratch: string) {
+export function candidates(root: string, base: string, paths: Map<string, string>, untracked: Set<string>, scratch: string) {
   const files = new Map<string, Buffer>();
   const lines = new Map<string, Set<number>>();
   const mutants: Mutant[] = [];
@@ -98,17 +98,26 @@ export function candidates(root: string, base: string, paths: string[], untracke
     const key = `${file}:${span}:${start - Scope}:${genre}→${replacement}`;
     mutants.push({key, file, line, start, end, replacement});
   }
-  for (const file of paths) {
+  const generated = new Set<string>();
+  if (paths.size) {
+    const attrs = execFileSync('git', ['check-attr', '-z', '--stdin', 'linguist-generated'], {
+      ...options, input: [...paths.keys()].join('\0') + '\0',
+    }).split('\0');
+    for (let i = 0; attrs[i]; i += 3) if (/^(?:set|true)$/.test(attrs[i + 2])) generated.add(attrs[i]);
+  }
+  for (const [file, old] of paths) {
+    if (generated.has(file)) continue;
     const source = readFileSync(join(root, file));
+    if (/^\s*(?:\/\/|\/\*+|\*)\s*(?:@generated\b|(?:code\s+)?generated\b.*(?:by\b|do not edit)|auto[- ]?generated\b)/im.test(source.toString('utf8', 0, 2048))) continue;
     files.set(file, source);
-    const diff = ['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '-U0'];
+    const diff = ['diff', '-M', '--no-ext-diff', '--no-textconv', '-U0'];
     let patch;
     if (untracked.has(file)) {
       const result = spawnSync('git', [...diff, '--no-index', '--', '/dev/null', file], options);
       if (result.error) throw result.error;
       if (result.status !== 1) throw new Error(`Cannot diff ${file}: ${result.stderr}`);
       patch = result.stdout;
-    } else patch = git(root, ...diff, base, '--', `:(literal)${file}`);
+    } else patch = git(root, ...diff, base, '--', ...(old ? [`:(literal)${old}`] : []), `:(literal)${file}`);
     const changed = new Set<number>();
     for (const [, first, count] of patch.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
       for (let i = 0; i < Number(count ?? 1); i++) changed.add(Number(first) + i);
@@ -159,7 +168,7 @@ export function candidates(root: string, base: string, paths: string[], untracke
       while (last >= span.start.line && changed.has(last)) last--;
       if (last >= span.start.line) continue;
       add({File: file, Line: span.start.line, Start: start, End: end, Scope: offset(scope.start), Limit: offset(scope.end),
-        Before: source.toString('utf8', start, end), Replacement: replacement}, genre);
+        Before: source.toString('utf8', start, end), Replacement: replacement}, `${edit.function?.function_name ?? ''}:${genre}`);
     }
   }
   return {files, mutants};

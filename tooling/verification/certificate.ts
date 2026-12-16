@@ -7,7 +7,7 @@ import {inventory} from './inventory.ts';
 import type {Inventory} from './inventory.ts';
 import {analyze, summary} from './plan.ts';
 import type {Analysis, Plan} from './plan.ts';
-import {platforms} from './platforms.ts';
+import {platforms, runners} from './platforms.ts';
 import {reachability} from './reachability.ts';
 
 type Desktop = Plan['desktop'][number];
@@ -57,7 +57,7 @@ export function certificate(raw: Inventory, {plan, paths, catalog}: Analysis, {o
     return instance;
   }
   if (plan.mutation.length) {
-    obligation('mutation', 'job:mutation', 'linux', 'mutation', true, outputs.mutation_key);
+    obligation('mutation', 'job:mutation', 'linux', 'mutation', true, outputs.mutation_key, ['mutation-report']);
     for (const path of plan.mutation) graph.get(path)?.add('job:mutation');
   }
   const lint = [...raw.items].filter(path => /^tooling\/.+\.test\.ts$|^\.github\/ci\/test[_A-Za-z0-9]*\.py$/.test(path) || path === '.github/ci/test-release-attempt.sh');
@@ -141,6 +141,9 @@ export function certify(root: string, base: string, ci = false) {
     : {name: 'pull_request', ref: ''});
   const cert = certificate(raw, analysis, schedule(analysis.plan, ci));
   if (ci) {
+    const helper = analysis.paths.some(path => path.startsWith('tooling/mutation/'));
+    const backend = analysis.plan.mutation.some(path => language(path) === 'rust') ? analysis.plan.jobs[`rust:${runners.linux}`]?.key : '';
+    appendFileSync(process.env.GITHUB_OUTPUT!, `mutation_helper=${helper}\nmutation_backend=${backend ?? ''}\n`);
     for (const kind of ['go', 'rust']) {
       appendFileSync(process.env.GITHUB_OUTPUT!, `mutation_${kind}=${analysis.plan.mutation.some(path => language(path) === kind)}\n`);
     }

@@ -87,13 +87,13 @@ async function main() {
   if (cmd === 'mutate') {
     if (target || Object.keys(values).some(option => option !== 'base' && option !== 'json')) throw new Error(`Usage: ${help.mutate}`);
     try {
-      const report = mutate(root, values.base ?? 'origin/main');
+      const report = await mutate(root, values.base ?? 'origin/main');
       if (!report.ok) process.exitCode = 1;
       return report;
     } catch (error) {
       if (!values.json || !(error instanceof Error)) throw error;
       process.exitCode = 1;
-      return {ok: false, error: error.message};
+      return {ok: false, evidence: 'none', status: 'infrastructure-failure', error: error.message};
     }
   }
   const inspectFeature = cmd === 'inspect' && !['focus', 'windows', 'text', 'input'].includes(target);

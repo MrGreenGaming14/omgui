@@ -32,30 +32,69 @@ def inventory(root, platforms):
                         yield dict(platform=platform, path=path, suite=f"go:{tags}:{pkg['ImportPath']}")
 
 
-def run(root, evidence=True):
+def applicable(root, tags, scope, source):
+    packages = subprocess.check_output([
+        'go', 'list', '-race', '-tags', tags, '-test',
+        '-json=Dir,ImportPath,GoFiles,CgoFiles,ForTest,Deps,TestGoFiles,XTestGoFiles', scope,
+    ], cwd=root, encoding='utf-8')
+    decoder = json.JSONDecoder()
+    offset = 0
+    target = None
+    tests = []
+    while offset < len(packages):
+        pkg, offset = decoder.raw_decode(packages, offset)
+        while offset < len(packages) and packages[offset].isspace():
+            offset += 1
+        name = pkg['ImportPath']
+        if not pkg.get('ForTest') and any(Path(pkg['Dir'], file) == source for field in ('GoFiles', 'CgoFiles') for file in pkg.get(field, ())):
+            target = name
+        if pkg.get('TestGoFiles') or pkg.get('XTestGoFiles') or pkg.get('ForTest'):
+            tests.append((pkg.get('ForTest', name), pkg.get('Deps', ())))
+    return sorted({name for name, deps in tests if target and (target == name or target in deps)})
+
+
+def run(root, source=None):
     from evidence import record
+    tested = skipped = False
     for tags, scope in suites(root):
-        args = ['go', 'test', '-race', '-count=1', '-bench=.', '-benchtime=1x', '-json', '-tags', tags, scope]
+        targets = applicable(root, tags, scope, source) if source else [scope]
+        if not targets:
+            continue
+        args = ['go', 'test', '-race', '-count=1', '-bench=.', '-benchtime=1x', '-json', '-tags', tags, *targets]
+        broken = failed = False
         passed = set()
         with subprocess.Popen(args, cwd=root, stdout=subprocess.PIPE, encoding='utf-8') as proc:
             for line in proc.stdout:
                 event = json.loads(line)
                 if 'Output' in event:
-                    print(event['Output'], end='')
+                    print(event['Output'], end='', file=sys.stderr if source else sys.stdout)
+                if event['Action'].startswith('build-'):
+                    broken |= event['Action'] == 'build-fail'
+                    continue
                 name = f"go:{tags}:{event['Package']}"
+                broken |= bool(event.get('FailedBuild'))
+                if 'Test' in event:
+                    tested |= event['Action'] == 'pass'
+                    skipped |= event['Action'] == 'skip'
+                    failed |= event['Action'] == 'fail'
                 if event['Action'] == 'pass':
                     passed.add(name + ':' + event['Test'] if 'Test' in event else name)
                 elif match := re.match(r'^(Benchmark\w+)(?:/\S+)?(?:-\d+)?\s+\d+\s+', event.get('Output', '')):
                     passed.add(name + ':' + match[1])
         if proc.returncode:
+            if source and (broken or failed):
+                return 'unviable' if broken else 'killed'
             raise SystemExit(proc.returncode)
-        if evidence:
+        if not source:
             record(passed)
+    return 'survived' if tested else 'skipped' if skipped else 'unexercised'
 
 
 if __name__ == '__main__':
     root = Path.cwd() / 'netd'
-    if sys.argv[1:] in (['test'], ['mutation']):
-        run(root, sys.argv[1] == 'test')
+    if sys.argv[1:] == ['test']:
+        run(root)
+    elif sys.argv[1] == 'mutation':
+        print(run(root, Path.cwd() / sys.argv[2]))
     else:
         print(json.dumps(list(inventory(root, sys.argv[1:]))))
