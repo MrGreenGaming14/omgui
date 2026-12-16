@@ -3,7 +3,7 @@ archive="$RUNNER_TEMP/lean.tar.zst"
 pins="$(dirname "${BASH_SOURCE[0]}")/../../tooling/toolchains.json"
 if [[ ! -f "$archive" ]]; then
   url=$(jq -er '.lean as $v | .leanUrl | gsub("\\{version\\}"; $v)' "$pins")
-  curl -fsSL --retry 3 "$url" -o "$archive"
+  curl -fsSL --proto '=https' --retry 3 "$url" -o "$archive"
 fi
 echo "$(jq -er .linuxX64Sha256.lean "$pins")  $archive" | sha256sum -c -
 mkdir -p "$RUNNER_TEMP/lean"

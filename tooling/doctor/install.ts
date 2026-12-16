@@ -13,9 +13,14 @@ export function readPins(root: string): Versions {
   const go = /^toolchain\s+go(\S+)/m.exec(mod)?.[1] ?? /^go\s+(\S+)/m.exec(mod)?.[1];
   if (!go) throw new Error(`Missing Go version in ${data.goMod}`);
   const versions = {...data, go};
+  for (const url of [data.leanUrl, data.ubuntuSnapshot]) {
+    if (!/^https:\/\/[^\s/]+\/\S+$/.test(url)) throw new Error(`Expected HTTPS download URL: ${url}`);
+  }
   for (const key of Object.keys(archives) as Key[]) {
     const exact = archives[key].deb ? /^[\d][\w.+:~-]+$/ : /^\d+\.\d+\.\d+$/;
-    if (!exact.test(versions[key]) || !/^[a-f0-9]{64}$/.test(data.linuxX64Sha256[key])) throw new Error(`Invalid pin for ${key}`);
+    if (typeof versions[key] !== 'string' || !exact.test(versions[key]) || !/^[a-f0-9]{64}$/.test(data.linuxX64Sha256[key])) {
+      throw new Error(`Invalid pin for ${key}`);
+    }
   }
   return versions;
 }
@@ -106,14 +111,16 @@ export function install(key: Key, versions: Versions, target: string, ready: () 
         '--components=rustc,rust-std-x86_64-unknown-linux-gnu,cargo,clippy-preview,rustfmt-preview']);
     }
     writeFileSync(join(prefix, '.sha256'), digest);
-    if (existsSync(target)) {
-      if (ready()) return;
-      renameSync(target, join(stage, 'previous'));
-    }
+    const lock = openSync(`${target}.lock`, 'a');
     try {
+      execFileSync('flock', ['-x', '3'], {stdio: ['ignore', 'ignore', 'pipe', lock]});
+      if (existsSync(target)) {
+        if (ready()) return;
+        renameSync(target, join(stage, 'previous'));
+      }
       renameSync(prefix, target);
-    } catch (error) {
-      if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code!) || !ready()) throw error;
+    } finally {
+      closeSync(lock);
     }
   } finally {
     rmSync(stage, {recursive: true, force: true});

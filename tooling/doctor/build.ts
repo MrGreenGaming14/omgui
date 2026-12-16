@@ -11,7 +11,13 @@ type Build = keyof typeof sources;
 export function buildInputs(root: string, name: Build, version: string) {
   const hash = createHash('sha256').update(JSON.stringify([name, version, process.platform, process.arch]));
   const paths = globSync([...sources[name], 'desktop/package*.json'], {cwd: root, withFileTypes: true})
-    .filter(entry => entry.isFile() || entry.isSymbolicLink()).map(entry => join(entry.parentPath, entry.name));
+    .filter(entry => entry.isFile() || entry.isSymbolicLink()).map(entry => {
+      const path = join(entry.parentPath, entry.name);
+      if (entry.isSymbolicLink() && !statSync(path, {throwIfNoEntry: false})?.isFile()) {
+        throw new Error(`Build input symlink must point to a regular file: ${relative(root, path)}`);
+      }
+      return path;
+    });
   for (const path of paths.sort()) {
     const bytes = readFileSync(path);
     hash.update(`\0${relative(root, path)}\0${bytes.length}\0`).update(bytes);
