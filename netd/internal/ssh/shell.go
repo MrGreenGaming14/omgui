@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -24,32 +25,44 @@ func (s *Service) openShell(_ context.Context, r request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	release, err := s.acquireOperation(pooled.host)
+	if err != nil {
+		return nil, err
+	}
 	active, err := pooled.client().NewSession()
 	if err != nil {
+		release()
 		return nil, rpc("Io", "ssh to %s: %v", pooled.host, err)
 	}
 	if err := active.RequestPty("xterm-256color", int(r.Rows), int(r.Cols), ssh.TerminalModes{}); err != nil {
 		_ = active.Close()
+		release()
 		return nil, rpc("Unsupported", "%s refused to open a terminal: %v", pooled.host, err)
 	}
 	stdin, err := active.StdinPipe()
 	if err != nil {
 		_ = active.Close()
+		release()
 		return nil, err
 	}
-	stream := &shellFrames{ctx: s.ctx, ready: make(chan struct{})}
+	stream := &shellFrames{ctx: s.ctx, ready: make(chan struct{}), idle: s.shellIdleTimeout()}
 	active.Stdout, active.Stderr = stream, stream
 	if err := active.Shell(); err != nil {
 		_ = active.Close()
+		release()
 		return nil, rpc("Unsupported", "%s refused to open a shell: %v", pooled.host, err)
 	}
 	token, conn, err := s.tokens.Register(s.ctx)
 	if err != nil {
 		_ = active.Close()
 		close(stream.ready)
+		release()
 		return nil, err
 	}
-	go func() { stream.run(<-conn, active, stdin) }()
+	go func() {
+		stream.run(<-conn, active, stdin)
+		release()
+	}()
 	return map[string]any{"stream_token": token}, nil
 }
 
@@ -57,6 +70,7 @@ type shellFrames struct {
 	ctx   context.Context
 	ready chan struct{}
 	wire  net.Conn
+	idle  time.Duration
 	mu    sync.Mutex
 }
 
@@ -98,15 +112,49 @@ func (s *shellFrames) run(wire net.Conn, active *ssh.Session, stdin io.WriteClos
 		return
 	}
 	defer wire.Close()
-
+	touch := make(chan struct{}, 1)
+	notify := func() {
+		select {
+		case touch <- struct{}{}:
+		default:
+		}
+	}
 	go func() {
-		_ = readShellFrames(wire, active, stdin)
+		_ = readShellFrames(wire, active, stdin, notify)
 		_ = stdin.Close()
 		_ = active.Close()
 	}()
-	stop := context.AfterFunc(s.ctx, func() { _ = wire.Close(); _ = active.Close() })
-	defer stop()
-	err := active.Wait()
+	done := make(chan error, 1)
+	go func() { done <- active.Wait() }()
+	timeout := s.idle
+	if timeout <= 0 {
+		timeout = shellIdleTimeout
+	}
+	idle := time.NewTimer(timeout)
+	defer idle.Stop()
+	var err error
+	for wait := true; wait; {
+		select {
+		case err = <-done:
+			wait = false
+		case <-touch:
+			if !idle.Stop() {
+				select {
+				case <-idle.C:
+				default:
+				}
+			}
+			idle.Reset(timeout)
+		case <-idle.C:
+			_ = active.Close()
+			_ = wire.Close()
+			return
+		case <-s.ctx.Done():
+			_ = active.Close()
+			_ = wire.Close()
+			return
+		}
+	}
 	var reply [6]byte
 	reply[0] = frameExit
 	var exit *ssh.ExitError
@@ -121,11 +169,14 @@ func (s *shellFrames) run(wire net.Conn, active *ssh.Session, stdin io.WriteClos
 	_, _ = wire.Write(reply[:])
 }
 
-func readShellFrames(wire io.Reader, active *ssh.Session, stdin io.Writer) error {
+func readShellFrames(wire io.Reader, active *ssh.Session, stdin io.Writer, touch func()) error {
 	var byteBuf [4]byte
 	for {
 		if _, err := io.ReadFull(wire, byteBuf[:1]); err != nil {
 			return err
+		}
+		if touch != nil {
+			touch()
 		}
 		switch byteBuf[0] {
 		case frameData:

@@ -475,11 +475,21 @@ fn peers(issued: &[IssuedRecord], servers: &[ServerRow], hosts: &BTreeMap<String
     }
     scopes.into_iter().map(|(key, (name, scopes))| {
         let may = |action: Right, resource: &dyn Fn(&Resource) -> bool| scopes.iter().any(|scope| scope.actions.contains(&action) && resource(&scope.resource));
+        let may_ssh = |action: Right, host: &str| scopes.iter().any(|scope| scope.actions.contains(&action)
+            && matches!(&scope.resource, Resource::Ssh { host: granted } if granted.as_str() == host));
         let builtin = may(Right::Drive, &|resource| matches!(resource, Resource::Session { .. } | Resource::Prompt { .. } | Resource::Project { .. } | Resource::FutureSessions { .. }));
         let tools = servers.iter().filter(|_| builtin).flat_map(|server| server.tools.iter().map(move |tool| (server, tool))).filter(|(server, tool)| {
             if server.name == omgui_remote::SERVER_NAME {
-                let action = if tool.name == omgui_remote::REMOTE_BASH { Right::Exec } else { Right::Read };
-                may(action, &|resource| matches!(resource, Resource::Ssh { host } if hosts.contains_key(host)))
+                hosts.iter().any(|(host, policy)| {
+                    let paths = !policy.allowed_paths.is_empty();
+                    if tool.name == omgui_remote::REMOTE_BASH {
+                        policy.commands && !policy.read_only && may_ssh(Right::Exec, host)
+                    } else if tool.name == omgui_remote::REMOTE_FILE {
+                        paths && (may_ssh(Right::Read, host) || (!policy.read_only && may_ssh(Right::Write, host)))
+                    } else {
+                        false
+                    }
+                })
             } else if tool.name.starts_with(SURFACE_TOOL) {
                 let action = if tool.name == "surface_screenshot" { Right::View } else { Right::Drive };
                 let prefix = format!("surface://{}/", server.name);
@@ -492,7 +502,7 @@ fn peers(issued: &[IssuedRecord], servers: &[ServerRow], hosts: &BTreeMap<String
 }
 
 fn sandbox_tool(settings: &ProjectTools, statuses: Option<&[ProviderStatus]>) -> ToolRow {
-    let description = "Runs a worker agent whose commands use the selected sandbox. Model calls stay on this machine. Request change isolation to get a patch without editing the original checkout.".to_owned();
+    let description = "Runs a worker agent whose commands use the selected sandbox. Model calls stay on this machine. Changes use an isolated Git checkout by default and return a patch without editing the original checkout; direct workspace writes require isolation: false. Checkout isolation is separate from OS containment.".to_owned();
     let mut row = tool_row(settings, "", omgui_sandbox::TOOL.to_owned(), description);
     row.details = statuses.unwrap_or_default().iter().map(provider_row).collect();
     row

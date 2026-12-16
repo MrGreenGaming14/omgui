@@ -1,6 +1,7 @@
 use crate::BuiltinTailscaleState;
 use omgui_settings::app::TailscaleSettings;
 use crate::discovery::{Availability, NearbyPeer, NearbySource};
+use crate::limits::{Limits, Permit};
 use crate::wire;
 use crate::{NodeId, protocol};
 use data_encoding::{BASE64, HEXLOWER, HEXLOWER_PERMISSIVE};
@@ -16,10 +17,12 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{Semaphore, broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
 const CLOSE_NO_HANDLER: u32 = 0x404;
+pub(crate) const CLOSE_IDLE: u32 = 0x408;
+pub(crate) const CLOSE_BUSY: u32 = 0x429;
 const INBOUND_QUEUE: usize = 64;
 const MAX_CLOSED: usize = 256;
 
@@ -78,11 +81,14 @@ struct ConnectionInner {
     remote_addr: Option<SocketAddr>,
     inbound: tokio::sync::Mutex<mpsc::Receiver<Stream>>,
     done: watch::Sender<Option<String>>,
+    _permit: Option<Permit>,
 }
 
 #[derive(Clone)]
 struct Link {
+    peer: NodeId,
     streams: mpsc::Sender<Stream>,
+    pending: Arc<Semaphore>,
     done: watch::Sender<Option<String>>,
 }
 
@@ -96,6 +102,7 @@ impl Connection {
         remote_addr: Option<SocketAddr>,
         conns: &Arc<Mutex<BTreeMap<u64, Link>>>,
         closed_ids: &Arc<Mutex<BTreeMap<u64, String>>>,
+        permit: Option<Permit>,
     ) -> Self {
         let (streams, inbound) = mpsc::channel(INBOUND_QUEUE);
         let (done, _) = watch::channel(None);
@@ -103,9 +110,9 @@ impl Connection {
         if let Some(reason) = reason {
             done.send_replace(Some(reason));
         } else {
-            conns.locked().insert(conn_id, Link { streams, done: done.clone() });
+            conns.locked().insert(conn_id, Link { peer, streams, pending: Arc::new(Semaphore::new(INBOUND_QUEUE)), done: done.clone() });
         }
-        Self { inner: Arc::new(ConnectionInner { netd, conn_id, peer, alpn, kind, remote_addr, inbound: tokio::sync::Mutex::new(inbound), done }) }
+        Self { inner: Arc::new(ConnectionInner { netd, conn_id, peer, alpn, kind, remote_addr, inbound: tokio::sync::Mutex::new(inbound), done, _permit: permit }) }
     }
 
     pub fn remote(&self) -> NodeId { self.inner.peer }
@@ -127,6 +134,9 @@ impl Connection {
     pub async fn accept_stream(&self) -> Result<Stream> {
         let mut inbound = self.inner.inbound.lock().await;
         let mut done = self.inner.done.subscribe();
+        if done.borrow_and_update().is_some() {
+            return Err(closed());
+        }
         loop {
             tokio::select! {
                 stream = inbound.recv() => match stream {
@@ -235,6 +245,7 @@ async fn run_events(
     on_discovery: OnDiscovery,
     conns: Arc<Mutex<BTreeMap<u64, Link>>>,
     closed_ids: Arc<Mutex<BTreeMap<u64, String>>>,
+    limits: Limits,
 ) {
     loop {
         let event = match events.recv().await {
@@ -252,7 +263,15 @@ async fn run_events(
                 let Some(kind) = parse_kind(event.data.get("transport_kind").and_then(Value::as_str)) else { continue };
                 let alpn = event.data.get("alpn").and_then(Value::as_str).unwrap_or_default().as_bytes().to_vec();
                 let remote_addr = event.data.get("remote_addr").and_then(Value::as_str).and_then(|a| a.parse().ok());
-                let conn = Connection::open(netd.clone(), conn_id, peer, alpn, kind, remote_addr, &conns, &closed_ids);
+                let permit = match limits.try_acquire_connection(peer) {
+                    Ok(permit) => permit,
+                    Err(error) => {
+                        tracing::debug!(%peer, %error, "refusing inbound connection");
+                        spawn_best_effort(close_conn(netd.clone(), conn_id, CLOSE_BUSY, Cow::Borrowed("peer connection limit reached")));
+                        continue;
+                    }
+                };
+                let conn = Connection::open(netd.clone(), conn_id, peer, alpn, kind, remote_addr, &conns, &closed_ids, Some(permit));
                 let router = router.clone();
                 tokio::spawn(async move { router.dispatch(conn).await });
             }
@@ -260,13 +279,37 @@ async fn run_events(
                 let Some(conn_id) = event.data.get("conn_id").and_then(Value::as_u64) else { continue };
                 let Some(token) = event.data.get("stream_token").and_then(Value::as_str).and_then(|hex| hex16(hex).ok()) else { continue };
                 let Some(link) = conns.locked().get(&conn_id).cloned() else { continue };
+                let pending_permit = match limits.try_acquire_pending(link.peer) {
+                    Ok(permit) => permit,
+                    Err(error) => {
+                        tracing::debug!(conn_id, %error, "inbound pending stream limit reached");
+                        link.done.send_replace(Some(format!("{CLOSE_BUSY}: peer pending stream limit reached")));
+                        spawn_best_effort(close_conn(netd.clone(), conn_id, CLOSE_BUSY, Cow::Borrowed("peer pending stream limit reached")));
+                        continue;
+                    }
+                };
+                let slot = match link.pending.clone().try_acquire_owned() {
+                    Ok(slot) => slot,
+                    Err(_) => {
+                        tracing::debug!(conn_id, "inbound stream queue is full");
+                        link.done.send_replace(Some(format!("{CLOSE_BUSY}: peer stream queue is full")));
+                        spawn_best_effort(close_conn(netd.clone(), conn_id, CLOSE_BUSY, Cow::Borrowed("peer stream queue is full")));
+                        continue;
+                    }
+                };
                 let netd = netd.clone();
+                let open_timeout = limits.connection_idle_timeout();
                 tokio::spawn(async move {
-                    match netd.open_data_stream(token).await {
-                        Ok((recv, send)) => {
-                            let _ = link.streams.send(Stream { send, recv }).await;
+                    let _slot = slot;
+                    let _pending_permit = pending_permit;
+                    match tokio::time::timeout(open_timeout, netd.open_data_stream(token)).await {
+                        Ok(Ok((recv, send))) => {
+                            if link.streams.try_send(Stream { send, recv }).is_err() {
+                                tracing::debug!(conn_id, "inbound stream queue is full");
+                            }
                         }
-                        Err(error) => tracing::debug!(%error, "inbound stream pipe failed"),
+                        Ok(Err(error)) => tracing::debug!(%error, "inbound stream pipe failed"),
+                        Err(_) => tracing::debug!(conn_id, "inbound stream pipe timed out"),
                     }
                 });
             }
@@ -339,6 +382,7 @@ impl Net {
         name: &str,
         router: Router,
         on_discovery: OnDiscovery,
+        limits: Limits,
     ) -> Result<(Self, Bound)> {
         let cert = BASE64.encode(&identity.self_signed_tls_cert_der());
         let alpns = router.0.keys().map(|label| alpn_text(label)).collect::<Result<Vec<_>>>()?;
@@ -360,7 +404,7 @@ impl Net {
         );
         let conns = Arc::new(Mutex::new(BTreeMap::new()));
         let closed_ids = Arc::new(Mutex::new(BTreeMap::new()));
-        let events = tokio::spawn(run_events(netd.clone(), events, router, on_discovery, conns.clone(), closed_ids.clone()));
+        let events = tokio::spawn(run_events(netd.clone(), events, router, on_discovery, conns.clone(), closed_ids.clone(), limits));
         Ok((Self { netd, conns, closed_ids, events, closed: AtomicBool::new(false) }, Bound { udp, tcp, mdns }))
     }
 
@@ -377,7 +421,7 @@ impl Net {
         let alpn = resp.get("alpn").and_then(Value::as_str).unwrap_or_default().as_bytes().to_vec();
         let kind = parse_kind(resp.get("transport_kind").and_then(Value::as_str))
             .ok_or_else(|| protocol("p2p.dial returned an unknown transport kind"))?;
-        Ok(Connection::open(self.netd.clone(), conn_id, got, alpn, kind, None, &self.conns, &self.closed_ids))
+        Ok(Connection::open(self.netd.clone(), conn_id, got, alpn, kind, None, &self.conns, &self.closed_ids, None))
     }
 
     pub async fn scan_tailscale(&self, cli: Option<&Path>, port: u16) -> Result<Vec<NearbyPeer>> {

@@ -26,10 +26,37 @@ pub fn split(id: &str) -> Option<(&str, &str)> { id.strip_prefix(PREFIX)?.split_
 pub(crate) struct RemoteSessions {
     peer: NodeSlot,
     bindings: Mutex<Bindings>,
+    drivers: Mutex<HashMap<String, Driver>>,
+}
+
+struct Driver {
+    writer: Weak<SessionWriter>,
+    peers: Vec<PeerId>,
 }
 
 impl RemoteSessions {
-    pub(crate) fn new(peer: NodeSlot) -> Self { Self { peer, bindings: Mutex::default() } }
+    pub(crate) fn new(peer: NodeSlot) -> Self { Self { peer, bindings: Mutex::default(), drivers: Mutex::default() } }
+
+    fn record_driver(&self, session: &str, peer: PeerId, writer: &Arc<SessionWriter>) {
+        let mut drivers = self.drivers.locked();
+        let entry = drivers.entry(session.to_owned()).or_insert_with(|| Driver { writer: Arc::downgrade(writer), peers: Vec::new() });
+        if entry.writer.upgrade().is_some_and(|current| Arc::ptr_eq(&current, writer)) {
+            if !entry.peers.contains(&peer) { entry.peers.push(peer); }
+        } else {
+            *entry = Driver { writer: Arc::downgrade(writer), peers: vec![peer] };
+        }
+    }
+
+    fn drivers(&self, session: &str, live: Option<&Arc<SessionWriter>>) -> Vec<PeerId> {
+        let mut drivers = self.drivers.locked();
+        let matches = drivers.get(session).and_then(|entry| entry.writer.upgrade())
+            .is_some_and(|writer| live.is_some_and(|live| Arc::ptr_eq(&writer, live)));
+        if !matches {
+            drivers.remove(session);
+            return Vec::new();
+        }
+        drivers.get(session).map(|entry| entry.peers.clone()).unwrap_or_default()
+    }
 }
 
 #[derive(Default)]
@@ -133,6 +160,26 @@ impl RemoteBinding {
 impl Application {
     pub fn peer_slot(&self) -> &NodeSlot { &self.0.remote.peer }
 
+    pub fn peer_drivers(&self, session: &str) -> Vec<PeerId> {
+        let live = self.library().live(session);
+        self.0.remote.drivers(session, live.as_ref().map(|live| &live.writer))
+    }
+
+    pub fn peer_remote_guard(&self) -> impl Fn(&str, &str, Action) -> bool + Send + Sync + 'static {
+        let weak = Arc::downgrade(&self.0);
+        let peers = self.peer_slot().clone();
+        move |session, host, action| {
+            let Some(inner) = weak.upgrade() else { return false };
+            let drivers = Application(inner).peer_drivers(session);
+            if drivers.is_empty() { return true; }
+            peers.get().is_some_and(|node| drivers.iter().all(|peer| node.allows_ssh(peer, host, action)))
+        }
+    }
+
+    fn record_peer_driver(&self, session: &str, peer: PeerId, writer: &Arc<SessionWriter>) {
+        self.0.remote.record_driver(session, peer, writer);
+    }
+
     pub async fn start_peer_node(&self, config: NodeConfig, identity: &NodeIdentity, key_source: KeySource, grants: Arc<GrantStore>) -> Result<()> {
         let node = Node::open(config, identity, key_source, Arc::clone(self.library()), grants)?;
         let generation = {
@@ -225,14 +272,20 @@ impl Application {
             NodeEvent::PromptRequested { peer, session, origin, text } => {
                 let prompt = Prompt { text, by: peer.to_string(), ..Default::default() };
                 let result = match origin.upgrade() {
-                    Some(writer) => self.send_peer_prompt(&session, &writer, prompt).await,
+                    Some(writer) => {
+                        self.record_peer_driver(&session, peer, &writer);
+                        self.send_peer_prompt(&session, &writer, prompt).await
+                    }
                     None => Err(expired_origin()),
                 };
                 (peer, session, "prompt", result)
             }
             NodeEvent::AnswerRequested { peer, session, origin, decision, values, reason } => {
                 let result = match origin.upgrade() {
-                    Some(writer) => self.answer_in(&session, &writer, decision, Answer { values, reason, by: peer.to_string() }).await,
+                    Some(writer) => {
+                        self.record_peer_driver(&session, peer, &writer);
+                        self.answer_in(&session, &writer, decision, Answer { values, reason, by: peer.to_string() }).await
+                    }
                     None => Err(expired_origin()),
                 };
                 (peer, session, "answer", result)
@@ -278,7 +331,7 @@ async fn accept_peer_requests(app: Weak<Inner>, events: broadcast::Receiver<Node
 mod tests {
     use super::*;
     use omgui_bus::NodeKey;
-    use omgui_core::{DecisionStatus, attr};
+    use omgui_core::{DecisionStatus, Draft, ElementKind, PatchSink, Value, attr};
     use omgui_harness::testing::ScriptedAdapter;
 
     fn owner(directory: &std::path::Path) -> Application {
@@ -374,5 +427,34 @@ mod tests {
         assert!(futures::poll!(&mut request).is_pending());
         drop(close);
         assert_eq!(request.await.unwrap_err().code, Errc::Closed);
+    }
+
+    #[tokio::test]
+    async fn peer_drivers_follow_authenticated_requests_not_journal_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = owner(dir.path());
+        let session = "shared";
+        start(&app, session).await;
+        let writer = app.library().live(session).unwrap().writer;
+        let peer = omgui_trust::PublicKey([2; 32]);
+        let root = writer.with_dom(|dom| dom.root().unwrap().id);
+        let spoof = Draft::insert(root, ElementKind::Message, [
+            (attr::ROLE, Value::from("user")),
+            (attr::BY, Value::from(peer.to_string().as_str())),
+        ], "spoof");
+        writer.commit(spoof).unwrap();
+        assert!(app.peer_drivers(session).is_empty(), "journal attributes are not authority");
+        assert!(app.peer_remote_guard()(session, "build", Action::Exec), "local sessions keep operating");
+
+        let origin = Arc::downgrade(&writer);
+        deliver(&app, NodeEvent::PromptRequested { peer, session: session.to_owned(), origin, text: "Run it".to_owned() }).await;
+        assert_eq!(app.peer_drivers(session), vec![peer]);
+        assert!(!app.peer_remote_guard()(session, "build", Action::Exec), "a peer-driven session without a running node is refused");
+
+        app.close(session, true).await.unwrap();
+        start(&app, session).await;
+        assert!(app.peer_drivers(session).is_empty(), "a replacement journal clears peer provenance");
+        assert!(app.peer_remote_guard()(session, "build", Action::Exec));
+        app.shutdown().await.unwrap();
     }
 }

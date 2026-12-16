@@ -10,6 +10,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 const SESSION_ACTIONS: [Action; 4] = [Action::View, Action::Fork, Action::Suggest, Action::Drive];
+const MAX_HELD_GRANTS_PER_PEER: usize = 128;
+const MAX_HELD_PEERS: usize = 1024;
 
 #[derive(Clone)]
 pub(crate) struct Clock(Arc<dyn Fn() -> i64 + Send + Sync>);
@@ -35,8 +37,58 @@ impl GrantAccess {
     }
 
     pub fn live_grants(&self, peer: &NodeKey, now: i64) -> Vec<VerifiedGrant> {
-        let held = self.held.locked();
-        held.get(peer).into_iter().flatten().filter(|g| self.is_live(g, now)).cloned().collect()
+        let mut held = self.held.locked();
+        let live = {
+            let Some(grants) = held.get_mut(peer) else { return Vec::new() };
+            grants.retain(|grant| self.is_live(grant, now));
+            (!grants.is_empty()).then(|| grants.clone())
+        };
+        match live {
+            Some(grants) => grants,
+            None => {
+                held.remove(peer);
+                Vec::new()
+            }
+        }
+    }
+
+    fn prune_locked(&self, held: &mut HashMap<NodeKey, Vec<VerifiedGrant>>, now: i64) {
+        held.retain(|_, grants| {
+            grants.retain(|grant| self.is_live(grant, now));
+            !grants.is_empty()
+        });
+    }
+
+    pub(crate) fn record(&self, peer: NodeKey, grants: &[VerifiedGrant], now: i64) -> Result<()> {
+        if grants.len() > MAX_HELD_GRANTS_PER_PEER {
+            return fail(Errc::Busy, format!("at most {MAX_HELD_GRANTS_PER_PEER} grants may be held for a peer"));
+        }
+        let mut held = self.held.locked();
+        self.prune_locked(&mut held, now);
+        let live: Vec<VerifiedGrant> = grants.iter().filter(|grant| self.is_live(grant, now)).cloned().collect();
+        if live.is_empty() {
+            held.remove(&peer);
+            return Ok(());
+        }
+        if !held.contains_key(&peer) && held.len() >= MAX_HELD_PEERS {
+            return fail(Errc::Busy, "too many peers hold live grants");
+        }
+        held.insert(peer, live);
+        Ok(())
+    }
+
+    pub(crate) fn prune(&self, now: i64) {
+        let mut held = self.held.locked();
+        self.prune_locked(&mut held, now);
+    }
+
+    pub(crate) fn clear(&self) {
+        self.held.locked().clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn held_peers(&self) -> usize {
+        self.held.locked().len()
     }
 
     pub fn allows(&self, peer: &NodeKey, request: &Request<'_>, now: i64) -> bool {
@@ -161,6 +213,9 @@ impl GrantService {
         let challenge = Challenge::random()?;
         let reply: Frame = wire::call(stream, &Frame::from(Body::Challenge(WireChallenge { nonce: challenge.0.to_vec() }))).await?;
         let Some(Body::Present(present)) = reply.body else { return Err(protocol("expected the requester's grants")) };
+        if present.grants.len() > MAX_HELD_GRANTS_PER_PEER {
+            return fail(Errc::Busy, format!("at most {MAX_HELD_GRANTS_PER_PEER} grants may be presented on one stream"));
+        }
         let (requester, root, now) = (peer, self.key(), self.access.now_ms());
         let proven: Vec<VerifiedGrant> = present
             .grants
@@ -173,7 +228,7 @@ impl GrantService {
                     .ok()
             })
             .collect();
-        self.access.held.locked().insert(requester.into(), proven.clone());
+        self.access.record(requester.into(), &proven, now)?;
         Ok(proven)
     }
 
@@ -241,5 +296,88 @@ impl GrantService {
     }
 }
 
+ #[cfg(test)]
+ mod native_write_tests;
+
 #[cfg(test)]
-mod native_write_tests;
+mod limit_tests {
+    use super::*;
+    use omgui_trust::{GrantSpec, NodeIdentity};
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    fn duplex_pair(buffer: usize) -> (Stream, Stream) {
+        let (a_rx, b_tx) = tokio::io::duplex(buffer);
+        let (b_rx, a_tx) = tokio::io::duplex(buffer);
+        (Stream { send: Box::new(a_tx), recv: Box::new(a_rx) }, Stream { send: Box::new(b_tx), recv: Box::new(b_rx) })
+    }
+
+    async fn present_with(
+        service: Arc<GrantService>,
+        peer: NodeId,
+        make: impl FnOnce(&Challenge) -> Vec<PresentedGrant> + Send + 'static,
+    ) -> Result<Vec<VerifiedGrant>> {
+        let (mut client, mut server) = duplex_pair(64 * 1024);
+        let task = tokio::spawn(async move { service.challenge(peer, &mut server).await });
+        let Some(Body::Challenge(wire_challenge)) = wire::expect::<Frame>(&mut client.recv).await.unwrap().body else {
+            panic!("expected a challenge");
+        };
+        let nonce: [u8; 32] = wire_challenge.nonce.try_into().unwrap();
+        let challenge = Challenge(nonce);
+        let grants = make(&challenge);
+        wire::send(&mut client.send, &Frame::from(Body::Present(Present { grants }))).await.unwrap();
+        task.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn inactive_grants_are_pruned_while_live_grants_remain_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(GrantStore::open(&dir.path().join("grants.db")).unwrap());
+        let owner = NodeIdentity::generate().unwrap();
+        let guest = NodeIdentity::generate().unwrap();
+        let now = Arc::new(AtomicI64::new(1_000));
+        let clock_now = Arc::clone(&now);
+        let clock = Clock::custom(move || clock_now.load(Ordering::Acquire));
+        let service = Arc::new(GrantService::with_clock(Arc::clone(&store), owner.clone(), 60_000, clock));
+        let scope = Scope::new(Resource::Sandbox, [Action::Exec]).unwrap();
+        let issued = store.issue(&owner, guest.public_key(), GrantSpec { scopes: vec![scope], ttl_ms: 1_000, reshare: false, until_ms: None }, 1_000).unwrap();
+        let token = issued.token.clone();
+        let signer = guest.clone();
+        let proven = present_with(Arc::clone(&service), guest.public_key(), move |challenge| {
+            let proof = prove(&signer, challenge, &token);
+            vec![PresentedGrant { token: token.clone(), proof: proof.0.to_vec() }]
+        })
+        .await
+        .unwrap();
+        assert_eq!(proven.len(), 1);
+        assert_eq!(service.access.held_peers(), 1);
+        service.access.prune(1_500);
+        assert_eq!(service.access.held_peers(), 1);
+        assert_eq!(service.access.live_grants(&guest.public_key().into(), 1_500).len(), 1);
+
+        now.store(2_000, Ordering::Release);
+        assert!(service.access.live_grants(&guest.public_key().into(), 2_000).is_empty());
+        assert_eq!(service.access.held_peers(), 0);
+
+        let removed = present_with(Arc::clone(&service), guest.public_key(), |_| Vec::new()).await.unwrap();
+        assert!(removed.is_empty());
+        assert_eq!(service.access.held_peers(), 0);
+    }
+
+    #[tokio::test]
+    async fn oversized_or_invalid_grant_presentations_do_not_grow_auth_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(GrantStore::open(&dir.path().join("grants.db")).unwrap());
+        let owner = NodeIdentity::generate().unwrap();
+        let guest = NodeIdentity::generate().unwrap();
+        let service = Arc::new(GrantService::with_clock(store, owner, 60_000, Clock::system()));
+        fn fake(count: usize) -> Vec<PresentedGrant> {
+            (0..count).map(|i| PresentedGrant { token: vec![i as u8], proof: vec![0; 64] }).collect()
+        }
+        let oversized = present_with(Arc::clone(&service), guest.public_key(), move |_| fake(MAX_HELD_GRANTS_PER_PEER + 1)).await;
+        assert_eq!(oversized.err().unwrap().code, Errc::Busy);
+        assert_eq!(service.access.held_peers(), 0);
+        let invalid = present_with(Arc::clone(&service), guest.public_key(), move |_| fake(1)).await.unwrap();
+        assert!(invalid.is_empty());
+        assert_eq!(service.access.held_peers(), 0);
+    }
+}

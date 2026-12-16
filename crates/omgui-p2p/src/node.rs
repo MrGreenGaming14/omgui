@@ -1,5 +1,6 @@
 use crate::auth::{Clock, GrantInfo, GrantService};
 use crate::discovery::{Availability, NearbyPeer};
+use crate::limits::{Limits, LimitsConfig};
 use crate::peers_db::{DiscoverySource, PeerDirectory, PeerInfo};
 use crate::protocols::extra::AddedProtocol;
 use crate::protocols::folder::{FolderEntry, SharedFolder};
@@ -57,6 +58,7 @@ pub struct NodeConfig {
     pub app_version: String,
     pub presence_interval: Duration,
     pub renew_margin_ms: i64,
+    pub limits: LimitsConfig,
 }
 
 impl NodeConfig {
@@ -73,6 +75,7 @@ impl NodeConfig {
             app_version: app_version.into(),
             presence_interval: Duration::from_secs(30),
             renew_margin_ms: 3 * 60_000,
+            limits: LimitsConfig::default(),
         }
     }
 }
@@ -124,6 +127,7 @@ pub(crate) struct Inner {
     key: NodeId,
     pub(crate) peers: PeerDirectory,
     pub(crate) grants: GrantService,
+    pub(crate) limits: Limits,
     pub(crate) sessions: Sessions,
     remote: Mutex<HashMap<NodeId, Vec<RemoteSession>>>,
     net: Mutex<Option<Arc<Net>>>,
@@ -183,6 +187,7 @@ impl Node {
         Ok(Self(Arc::new(Inner {
             peers: PeerDirectory::open(&config.data_dir.join("peers.sqlite"))?,
             grants: GrantService::with_clock(grants, identity.clone(), config.renew_margin_ms, clock),
+            limits: Limits::new(config.limits.clone()),
             sessions: Sessions::new(library),
             remote: Mutex::default(),
             tailscale: tokio::sync::Mutex::new(config.tailscale.clone()),
@@ -259,7 +264,7 @@ impl Node {
                 }
             }
         });
-        let (net, bound) = match Net::bind(netd, &identity, config.bind, config.mdns, &config.name, router, on_discovery).await {
+        let (net, bound) = match Net::bind(netd, &identity, config.bind, config.mdns, &config.name, router, on_discovery, self.0.limits.clone()).await {
             Ok(bound) => bound,
             Err(error) => return self.fail_start(error),
         };
@@ -279,6 +284,7 @@ impl Node {
         if let Some(net) = net {
             net.close().await;
         }
+        self.0.grants.access.clear();
         self.0.peers.clear_transports();
         self.status_with(|s| {
             s.endpoint = Endpoint::Stopped;
@@ -540,6 +546,10 @@ impl Node {
 
     pub fn grants(&self) -> Vec<GrantInfo> { self.0.grants.infos() }
 
+    pub fn allows_ssh(&self, peer: &NodeId, host: &str, action: Action) -> bool {
+        self.0.grants.covers(*peer, &Resource::Ssh { host: host.to_owned() }, action)
+    }
+
     pub fn resources(&self) -> Vec<(Resource, String)> {
         let sessions = self.0.sessions.list();
         let mut projects: Vec<&str> = sessions.iter().filter_map(|session| session.facts.project.as_deref()).collect();
@@ -646,6 +656,7 @@ async fn background(weak: Weak<Inner>, every: Duration) {
     loop {
         tick.tick().await;
         let Some(node) = weak.upgrade().map(Node) else { break };
+        node.0.grants.access.prune(node.now_ms());
         node.refresh_presence().await;
         node.renew_due().await;
     }

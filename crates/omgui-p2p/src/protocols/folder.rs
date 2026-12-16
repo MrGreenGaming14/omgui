@@ -4,14 +4,161 @@ use crate::transport::{Connection, SendHalf, Stream};
 use crate::wire::{self, Envelope, FolderReply, FolderRequest, WireEntry};
 use crate::{NodeId, protocol};
 use omgui_trust::{Action, Request, VerifiedGrant};
+use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashMap;
+use std::path::{Component, Path};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::watch;
+
+#[cfg_attr(unix, path = "folder/unix.rs")]
+#[cfg_attr(windows, path = "folder/windows.rs")]
+mod confined;
+use confined::Root;
 
 const MAX_FILE: u64 = 16 * 1024 * 1024;
 const CHUNK: usize = 512 * 1024;
+const MAX_LIST_ENTRIES: usize = 4096;
+const MAX_LIST_BYTES: usize = 512 * 1024;
+const MAX_BLOCKING_GLOBAL: usize = 16;
+const MAX_BLOCKING_PER_PEER: usize = 2;
+const MAX_TRANSFER_GLOBAL: usize = 64 * 1024 * 1024;
+const MAX_TRANSFER_PER_PEER: usize = 32 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+struct BudgetLimits {
+    global_blocking: usize,
+    peer_blocking: usize,
+    global_bytes: usize,
+    peer_bytes: usize,
+}
+
+impl Default for BudgetLimits {
+    fn default() -> Self {
+        Self {
+            global_blocking: MAX_BLOCKING_GLOBAL,
+            peer_blocking: MAX_BLOCKING_PER_PEER,
+            global_bytes: MAX_TRANSFER_GLOBAL,
+            peer_bytes: MAX_TRANSFER_PER_PEER,
+        }
+    }
+}
+
+#[derive(Default)]
+struct BudgetState {
+    blocking: usize,
+    bytes: usize,
+    peers_blocking: HashMap<NodeId, usize>,
+    peers_bytes: HashMap<NodeId, usize>,
+}
+
+struct Budget {
+    limits: BudgetLimits,
+    state: Mutex<BudgetState>,
+}
+
+impl Budget {
+    fn new(limits: BudgetLimits) -> Arc<Self> {
+        Arc::new(Self { limits, state: Mutex::default() })
+    }
+
+    fn try_acquire(self: &Arc<Self>, peer: NodeId, bytes: usize) -> std::result::Result<Permit, String> {
+        let mut state = self.state.locked();
+        let peer_blocking = state.peers_blocking.get(&peer).copied().unwrap_or(0);
+        let peer_bytes = state.peers_bytes.get(&peer).copied().unwrap_or(0);
+        if peer_blocking >= self.limits.peer_blocking
+            || state.blocking >= self.limits.global_blocking
+            || peer_bytes.checked_add(bytes).is_none_or(|total| total > self.limits.peer_bytes)
+            || state.bytes.checked_add(bytes).is_none_or(|total| total > self.limits.global_bytes)
+        {
+            return Err(budget_error());
+        }
+        state.blocking += 1;
+        state.peers_blocking.insert(peer, peer_blocking + 1);
+        state.bytes += bytes;
+        state.peers_bytes.insert(peer, peer_bytes + bytes);
+        drop(state);
+        Ok(Permit {
+            inner: Arc::new(PermitInner { budget: Arc::clone(self), peer, bytes: AtomicUsize::new(bytes) }),
+        })
+    }
+
+    #[cfg(test)]
+    fn usage(&self) -> (usize, usize) {
+        let state = self.state.locked();
+        (state.blocking, state.bytes)
+    }
+
+    #[cfg(test)]
+    fn peer_usage(&self, peer: NodeId) -> (usize, usize) {
+        let state = self.state.locked();
+        (
+            state.peers_blocking.get(&peer).copied().unwrap_or(0),
+            state.peers_bytes.get(&peer).copied().unwrap_or(0),
+        )
+    }
+}
+
+struct PermitInner {
+    budget: Arc<Budget>,
+    peer: NodeId,
+    bytes: AtomicUsize,
+}
+
+impl Drop for PermitInner {
+    fn drop(&mut self) {
+        let bytes = self.bytes.load(Ordering::Acquire);
+        let mut state = self.budget.state.locked();
+        state.blocking = state.blocking.saturating_sub(1);
+        let peer_blocking = state.peers_blocking.get(&self.peer).copied().unwrap_or(0);
+        if peer_blocking <= 1 {
+            state.peers_blocking.remove(&self.peer);
+        } else {
+            state.peers_blocking.insert(self.peer, peer_blocking - 1);
+        }
+        state.bytes = state.bytes.saturating_sub(bytes);
+        let peer_bytes = state.peers_bytes.get(&self.peer).copied().unwrap_or(0);
+        if peer_bytes <= bytes {
+            state.peers_bytes.remove(&self.peer);
+        } else {
+            state.peers_bytes.insert(self.peer, peer_bytes - bytes);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Permit {
+    inner: Arc<PermitInner>,
+}
+
+impl Permit {
+    fn try_add_bytes(&self, extra: usize) -> bool {
+        if extra == 0 {
+            return true;
+        }
+        let mut state = self.inner.budget.state.locked();
+        let peer_bytes = state.peers_bytes.get(&self.inner.peer).copied().unwrap_or(0);
+        if peer_bytes.checked_add(extra).is_none_or(|total| total > self.inner.budget.limits.peer_bytes)
+            || state.bytes.checked_add(extra).is_none_or(|total| total > self.inner.budget.limits.global_bytes)
+        {
+            return false;
+        }
+        state.bytes += extra;
+        state.peers_bytes.insert(self.inner.peer, peer_bytes + extra);
+        self.inner.bytes.fetch_add(extra, Ordering::AcqRel);
+        true
+    }
+}
+
+static BUDGET: LazyLock<Arc<Budget>> = LazyLock::new(|| Budget::new(BudgetLimits::default()));
+
+fn acquire_permit(peer: NodeId, bytes: usize) -> std::result::Result<Permit, String> {
+    let budget: &Arc<Budget> = &BUDGET;
+    budget.try_acquire(peer, bytes)
+}
+
+fn budget_error() -> String { "the folder work budget is full; try again later".to_owned() }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FolderEntry {
@@ -155,8 +302,36 @@ impl<T> From<std::result::Result<T, String>> for OpOutcome<T> {
 }
 
 struct ResolvedTarget {
-    target: PathBuf,
-    root: String,
+    root: Root,
+    rel: Vec<String>,
+    root_path: String,
+    path: String,
+    size: Option<u64>,
+}
+
+impl ResolvedTarget {
+    fn list(&self, max_entries: usize, max_bytes: usize) -> std::result::Result<Vec<WireEntry>, String> {
+        self.root.list(&self.rel, max_entries, max_bytes).map_err(|error| map_error(&self.path, error))
+    }
+
+    fn read(&self, max: u64) -> std::result::Result<Vec<u8>, String> {
+        self.root.read(&self.rel, max).map_err(|error| map_error(&self.path, error))
+    }
+
+    fn write_atomic(
+        &self,
+        bytes: &[u8],
+        before_commit: &mut dyn FnMut() -> std::io::Result<()>,
+    ) -> std::result::Result<(), String> {
+        self.root.write_atomic(&self.rel, bytes, before_commit).map_err(|error| {
+            let msg = error.to_string();
+            if matches!(msg.as_str(), "link" | "outside" | "folder" | "not a regular file" | "name a file to write") {
+                map_error(&self.path, error)
+            } else {
+                msg
+            }
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -258,7 +433,7 @@ async fn serve_inner(grants: &GrantService, peer: NodeId, stream: &mut Stream, e
     let proven = Arc::new(run_cancellable(&cancel, grants.challenge(peer, stream)).await?);
 
     let op = Op::parse(&request.op);
-    let (op, auth, resolved) = match op {
+    let (op, auth, resolved, permit, reserved) = match op {
         None => {
             let result = send_reply(&cancel, &mut stream.send, &reply("unknown folder request".to_owned())).await;
             if result.is_ok() {
@@ -282,17 +457,34 @@ async fn serve_inner(grants: &GrantService, peer: NodeId, stream: &mut Stream, e
                 folder: request.folder,
                 path: request.path,
             };
+            let reserved = match op {
+                Op::Write => request.size as usize,
+                Op::List => MAX_LIST_BYTES,
+                Op::Read => 0,
+            };
+            let permit = match acquire_permit(peer, reserved) {
+                Ok(permit) => permit,
+                Err(error) => {
+                    let result = send_reply(&cancel, &mut stream.send, &reply(error)).await;
+                    if result.is_ok() {
+                        drop_guard.disarm();
+                    }
+                    return result;
+                }
+            };
             let auth_check = auth.clone();
             let cancel_check = cancel.clone();
+            let permit_check = permit.clone();
             let checked = run_blocking(&cancel, move || {
+                let _permit = permit_check;
                 if cancel_check.is_cancelled() {
                     return OpOutcome::Cancelled;
                 }
                 auth_check.check_resolve().into()
             })
             .await?;
-            match checked {
-                OpOutcome::Ok(resolved) => (op, auth, resolved),
+            let resolved = match checked {
+                OpOutcome::Ok(resolved) => resolved,
                 OpOutcome::Denied(error) => {
                     let result = send_reply(&cancel, &mut stream.send, &reply(error)).await;
                     if result.is_ok() {
@@ -301,15 +493,29 @@ async fn serve_inner(grants: &GrantService, peer: NodeId, stream: &mut Stream, e
                     return result;
                 }
                 OpOutcome::Cancelled => return Err(cancelled_err()),
-            }
+            };
+            let reserved = if op == Op::Read {
+                let size = resolved.size.unwrap_or(0).min(MAX_FILE) as usize;
+                if !permit.try_add_bytes(size) {
+                    let result = send_reply(&cancel, &mut stream.send, &reply(budget_error())).await;
+                    if result.is_ok() {
+                        drop_guard.disarm();
+                    }
+                    return result;
+                }
+                size
+            } else {
+                reserved
+            };
+            (op, auth, resolved, permit, reserved)
         }
     };
 
     send_reply(&cancel, &mut stream.send, &FolderReply::ack(None)).await?;
     let result = match op {
-        Op::List => serve_list(&cancel, &mut stream.send, &auth, &hooks).await,
-        Op::Read => serve_read(&cancel, &mut stream.send, &auth, &hooks).await,
-        Op::Write => serve_write(&cancel, stream, &auth, resolved, request.size as usize, &hooks).await,
+        Op::List => serve_list(&cancel, &mut stream.send, &auth, &hooks, permit).await,
+        Op::Read => serve_read(&cancel, &mut stream.send, &auth, &hooks, permit, reserved).await,
+        Op::Write => serve_write(&cancel, stream, &auth, resolved, request.size as usize, &hooks, permit).await,
     };
     if result.is_ok() {
         drop_guard.disarm();
@@ -317,10 +523,18 @@ async fn serve_inner(grants: &GrantService, peer: NodeId, stream: &mut Stream, e
     result
 }
 
-async fn serve_list(cancel: &GuardedCancel, tx: &mut SendHalf, auth: &FolderAuth, hooks: &Hooks) -> Result<()> {
+async fn serve_list(
+    cancel: &GuardedCancel,
+    tx: &mut SendHalf,
+    auth: &FolderAuth,
+    hooks: &Hooks,
+    permit: Permit,
+) -> Result<()> {
     let auth_check = auth.clone();
     let cancel_check = cancel.clone();
+    let permit_check = permit.clone();
     let outcome = run_blocking(cancel, move || {
+        let _permit = permit_check;
         if cancel_check.is_cancelled() {
             return OpOutcome::Cancelled;
         }
@@ -328,27 +542,37 @@ async fn serve_list(cancel: &GuardedCancel, tx: &mut SendHalf, auth: &FolderAuth
             Ok(resolved) => resolved,
             Err(error) => return OpOutcome::Denied(error),
         };
-        match list(&resolved.target) {
-            Ok(entries) => OpOutcome::Ok((resolved, entries)),
+        match resolved.list(MAX_LIST_ENTRIES, MAX_LIST_BYTES) {
+            Ok(entries) => OpOutcome::Ok((resolved.root_path, entries)),
             Err(error) => OpOutcome::Denied(error),
         }
     })
     .await?;
 
-    let (resolved, entries) = match outcome {
+    let (root, entries) = match outcome {
         OpOutcome::Ok(ok) => ok,
         OpOutcome::Denied(error) => return send_reply(cancel, tx, &reply(error)).await,
         OpOutcome::Cancelled => return Err(cancelled_err()),
     };
 
     hooks.hit_list().await;
-    send_data(cancel, tx, &done_reply(entries, Vec::new()), auth, &resolved.root).await.map(drop)
+    let _permit = permit;
+    send_data(cancel, tx, &done_reply(entries, Vec::new()), auth, &root).await.map(drop)
 }
 
-async fn serve_read(cancel: &GuardedCancel, tx: &mut SendHalf, auth: &FolderAuth, hooks: &Hooks) -> Result<()> {
+async fn serve_read(
+    cancel: &GuardedCancel,
+    tx: &mut SendHalf,
+    auth: &FolderAuth,
+    hooks: &Hooks,
+    permit: Permit,
+    reserved: usize,
+) -> Result<()> {
     let auth_check = auth.clone();
     let cancel_check = cancel.clone();
+    let permit_check = permit.clone();
     let outcome = run_blocking(cancel, move || {
+        let _permit = permit_check;
         if cancel_check.is_cancelled() {
             return OpOutcome::Cancelled;
         }
@@ -356,29 +580,34 @@ async fn serve_read(cancel: &GuardedCancel, tx: &mut SendHalf, auth: &FolderAuth
             Ok(resolved) => resolved,
             Err(error) => return OpOutcome::Denied(error),
         };
-        match read(&resolved.target) {
-            Ok(bytes) => OpOutcome::Ok((resolved, bytes)),
+        match resolved.read(MAX_FILE) {
+            Ok(bytes) => OpOutcome::Ok((resolved.root_path, bytes)),
             Err(error) => OpOutcome::Denied(error),
         }
     })
     .await?;
 
-    let (resolved, bytes) = match outcome {
+    let (root, bytes) = match outcome {
         OpOutcome::Ok(ok) => ok,
         OpOutcome::Denied(error) => return send_reply(cancel, tx, &reply(error)).await,
         OpOutcome::Cancelled => return Err(cancelled_err()),
     };
+    let extra = bytes.len().saturating_sub(reserved);
+    if extra > 0 && !permit.try_add_bytes(extra) {
+        return send_reply(cancel, tx, &reply(budget_error())).await;
+    }
 
+    let _permit = permit;
     if bytes.is_empty() {
         hooks.hit_read(0).await;
-        return send_data(cancel, tx, &done_reply(Vec::new(), Vec::new()), auth, &resolved.root).await.map(drop);
+        return send_data(cancel, tx, &done_reply(Vec::new(), Vec::new()), auth, &root).await.map(drop);
     }
 
     let mut chunks = bytes.chunks(CHUNK).enumerate().peekable();
     while let Some((index, chunk)) = chunks.next() {
         hooks.hit_read(index).await;
         let frame = FolderReply { data: chunk.to_vec(), done: chunks.peek().is_none(), ..FolderReply::default() };
-        if !send_data(cancel, tx, &frame, auth, &resolved.root).await? { break; }
+        if !send_data(cancel, tx, &frame, auth, &root).await? { break; }
     }
     Ok(())
 }
@@ -390,13 +619,15 @@ async fn serve_write(
     resolved: ResolvedTarget,
     size: usize,
     hooks: &Hooks,
+    permit: Permit,
 ) -> Result<()> {
+    let ResolvedTarget { root_path, .. } = resolved;
     let mut bytes = Vec::with_capacity(size.min(CHUNK));
     while bytes.len() < size {
         if cancel.is_cancelled() {
             return Err(cancelled_err());
         }
-        if let Err(error) = auth.check_effective(&resolved.root) {
+        if let Err(error) = auth.check_effective(&root_path) {
             return send_reply(cancel, &mut stream.send, &reply(error)).await;
         }
         let chunk = run_cancellable(cancel, wire::recv::<FolderRequest>(&mut stream.recv))
@@ -412,13 +643,15 @@ async fn serve_write(
     if cancel.is_cancelled() {
         return Err(cancelled_err());
     }
-    if let Err(error) = auth.check_effective(&resolved.root) {
+    if let Err(error) = auth.check_effective(&root_path) {
         return send_reply(cancel, &mut stream.send, &reply(error)).await;
     }
 
     let auth_commit = auth.clone();
     let cancel_commit = cancel.clone();
+    let permit_commit = permit.clone();
     let written = run_blocking(cancel, move || {
+        let _permit = permit_commit;
         if cancel_commit.is_cancelled() {
             return OpOutcome::Cancelled;
         }
@@ -429,25 +662,60 @@ async fn serve_write(
         if cancel_commit.is_cancelled() {
             return OpOutcome::Cancelled;
         }
-        let written = omgui_util::fs::write_atomic_checked(&resolved.target, &bytes, None, || {
+        let mut before_commit = || {
             use std::io::{Error, ErrorKind};
-            auth_commit.check_effective(&resolved.root).map_err(|error| Error::new(ErrorKind::PermissionDenied, error))?;
+            auth_commit.check_effective(&resolved.root_path).map_err(|error| Error::new(ErrorKind::PermissionDenied, error))?;
             if cancel_commit.is_cancelled() {
                 return Err(Error::new(ErrorKind::Interrupted, "folder request cancelled"));
             }
             Ok(())
-        });
-        match written {
+        };
+        match resolved.write_atomic(&bytes, &mut before_commit) {
             Ok(()) => OpOutcome::Ok(()),
-            Err(error) => OpOutcome::Denied(error.to_string()),
+            Err(_) if cancel_commit.is_cancelled() => OpOutcome::Cancelled,
+            Err(error) => OpOutcome::Denied(error),
         }
     })
     .await?;
 
+    let _permit = permit;
     match written {
         OpOutcome::Ok(()) => send_reply(cancel, &mut stream.send, &done_reply(Vec::new(), Vec::new())).await,
         OpOutcome::Denied(error) => send_reply(cancel, &mut stream.send, &reply(error)).await,
         OpOutcome::Cancelled => Err(cancelled_err()),
+    }
+}
+
+fn relative_parts(path: &str) -> Result<Vec<String>, String> {
+    let mut parts = Vec::new();
+    for component in Path::new(path).components() {
+        match component {
+            Component::Normal(name) => {
+                let Some(name) = name.to_str() else {
+                    return Err(format!("{path} is outside the shared folder"));
+                };
+                if name.is_empty() || name.contains('\0') {
+                    return Err(format!("{path} is outside the shared folder"));
+                }
+                parts.push(name.to_owned());
+            }
+            Component::CurDir => {}
+            _ => return Err(format!("{path} is outside the shared folder")),
+        }
+    }
+    Ok(parts)
+}
+
+fn map_error(path: &str, error: std::io::Error) -> String {
+    match error.to_string().as_str() {
+        "link" => format!("{path} is a symlink"),
+        "outside" => format!("{path} is outside the shared folder"),
+        "folder" => format!("{path} is a folder"),
+        "not a file" => "not a file".to_owned(),
+        "too_big" => too_big("opened"),
+        "listing too large" => "folder listing is too large".to_owned(),
+        "name a file to write" => "name a file to write".to_owned(),
+        _ => format!("{path}: {error}"),
     }
 }
 
@@ -460,46 +728,10 @@ fn resolve(covered: &dyn Fn(&str) -> bool, write: bool, folder: &str, path: &str
     let Some(root_str) = root.to_str().filter(|s| covered(s)).map(str::to_owned) else {
         return Err(format!("{folder} leads outside the shared folder"));
     };
-    if write {
-        match std::fs::symlink_metadata(root.join(path)) {
-            Ok(meta) if meta.file_type().is_symlink() => return Err(format!("{path} is a symlink")),
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{path}: {e}")),
-            _ => {}
-        }
-    }
-    let target = omgui_util::fs::confine(&root, Path::new(path)).map_err(|e| match e.kind() {
-        std::io::ErrorKind::PermissionDenied => format!("{path} is outside the shared folder"),
-        _ => format!("{path}: {e}"),
-    })?;
-    if write && std::fs::symlink_metadata(&target).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        return Err(format!("{path} is a symlink"));
-    }
-    match (write, std::fs::metadata(&target)) {
-        (true, _) if target == root => Err("name a file to write".into()),
-        (true, Ok(meta)) if meta.is_dir() => Err(format!("{path} is a folder")),
-        (false, Err(e)) => Err(format!("{path}: {e}")),
-        _ => Ok(ResolvedTarget { target, root: root_str }),
-    }
-}
-
-fn list(dir: &Path) -> Result<Vec<WireEntry>, String> {
-    let mut entries = Vec::new();
-    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
-        let Ok(name) = entry.file_name().into_string() else { continue };
-        let meta = std::fs::metadata(entry.path()).or_else(|_| entry.metadata()).map_err(|e| e.to_string())?;
-        entries.push(WireEntry { name, dir: meta.is_dir(), size: if meta.is_dir() { 0 } else { meta.len() } });
-    }
-    entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-    Ok(entries)
-}
-
-fn read(path: &Path) -> Result<Vec<u8>, String> {
-    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    match () {
-        _ if !meta.is_file() => Err("not a file".into()),
-        _ if meta.len() > MAX_FILE => Err(too_big("opened")),
-        _ => std::fs::read(path).map_err(|e| e.to_string()),
-    }
+    let rel = relative_parts(path)?;
+    let root = Root::open(&root, write).map_err(|e| format!("{folder} can't be opened: {e}"))?;
+    let size = root.validate(&rel, write).map_err(|error| map_error(path, error))?;
+    Ok(ResolvedTarget { root, rel, root_path: root_str, path: path.to_owned(), size })
 }
 
 async fn request(node: &Node, peer: NodeId, op: Op, folder: &str, path: &str, upload: &[u8], mut on_reply: impl FnMut(FolderReply) -> Result<bool>) -> Result<()> {

@@ -11,7 +11,7 @@ use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_mcp::{CancellationToken, detached};
 use serde::{Deserialize, Serialize};
 use omgui_net::NetdSlot;
-use omgui_trust::NodeIdentity;
+use omgui_trust::{Action as SshAction, NodeIdentity};
 
 use crate::audit::{Action, Audit, AuditRecord, Outcome};
 use crate::hosts::{Host, HostRegistry, Limits, normalize, refused, split, within};
@@ -105,6 +105,14 @@ enum FileOutput {
     Edit { path: String, bytes: u64, mode: WriteMode },
 }
 
+fn ssh_action(action: Action) -> SshAction {
+    match action {
+        Action::Read | Action::List => SshAction::Read,
+        Action::Write | Action::Edit => SshAction::Write,
+        Action::Command | Action::Terminal => SshAction::Exec,
+    }
+}
+
 fn outcome_of(e: &Error) -> Outcome {
     match e.code {
         Errc::PermissionDenied | Errc::NotFound => Outcome::Refused,
@@ -145,6 +153,7 @@ pub struct RemoteService {
     audit: Arc<Audit>,
     prompts: Arc<PromptQueue>,
     grants: Mutex<HashMap<(String, String, bool), (Host, u64)>>,
+    peer_authority: Mutex<Option<Arc<dyn Fn(&str, &str, SshAction) -> bool + Send + Sync>>>,
 }
 
 impl RemoteService {
@@ -154,7 +163,29 @@ impl RemoteService {
 
     pub fn with_netd(audit: Audit, prompts: Arc<PromptQueue>, config: RemoteServiceConfig, slot: NetdSlot, identity: Option<NodeIdentity>) -> Self {
         let connector = Connector::new(config, &prompts, slot, identity);
-        Self { hosts: HostRegistry::default(), connector, audit: Arc::new(audit), prompts, grants: Mutex::default() }
+        Self { hosts: HostRegistry::default(), connector, audit: Arc::new(audit), prompts, grants: Mutex::default(), peer_authority: Mutex::default() }
+    }
+
+    pub fn set_peer_authority(&self, check: impl Fn(&str, &str, omgui_trust::Action) -> bool + Send + Sync + 'static) {
+        *self.peer_authority.locked() = Some(Arc::new(check));
+    }
+
+    fn peer_allows(&self, session_id: &str, host: &str, action: Action) -> Result<()> {
+        let check = self.peer_authority.locked().clone();
+        if let Some(check) = check && !check(session_id, host, ssh_action(action)) {
+            return Err(Error::new(Errc::PermissionDenied, format!("the peer driving this session has no live SSH grant for `{host}`")));
+        }
+        Ok(())
+    }
+
+    fn check_peer_access(&self, session_id: &str, host: &str, action: Action, path: Option<&str>) -> Result<Host> {
+        let current = self.host(host)?;
+        current.entry.check_action(action)?;
+        if let Some(path) = path {
+            current.entry.check_path(&normalize(path)?)?;
+        }
+        self.peer_allows(session_id, &current.name, action)?;
+        Ok(current)
     }
 
     pub fn hosts(&self) -> &HostRegistry {
@@ -260,9 +291,10 @@ impl RemoteService {
         if args.command.trim().is_empty() {
             return fail(Errc::InvalidArgument, "command is empty");
         }
-        let checked_cwd = args.cwd.as_deref()
-            .map(|cwd| host.entry.check_path(&normalize(cwd)?).map(|prefixes| (cwd, prefixes)))
-            .transpose()?;
+        if let Some(cwd) = args.cwd.as_deref() {
+            host.entry.check_path(&normalize(cwd)?)?;
+        }
+        self.check_peer_access(session_id, &host.name, Action::Command, args.cwd.as_deref())?;
         let secs = args.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, MAX_TIMEOUT_SECS);
         let detail = match &args.cwd {
             Some(cwd) => format!("in {cwd}, timeout {secs}s"),
@@ -272,20 +304,29 @@ impl RemoteService {
             r = async {
                 self.approve(session_id, &host, generation, Action::Command, &args.command, detail).await?;
                 let host = self.approved_host(&host, generation, Action::Command, args.cwd.as_deref())?;
+                self.check_peer_access(session_id, &host.name, Action::Command, args.cwd.as_deref())?;
                 self.connector.session(&host).await
             } => r?,
             () = cancel.cancelled() => return Err(cancelled()),
         };
-        if let Some((cwd, prefixes)) = checked_cwd
-            && !prefixes.iter().any(|p| p == "/")
-        {
-            real_target(&host, &session, cwd, false, &prefixes, &mut String::new()).await?;
+        let current = self.check_peer_access(session_id, &host.name, Action::Command, args.cwd.as_deref())?;
+        if let Some(cwd) = args.cwd.as_deref() {
+            let prefixes = current.entry.check_path(&normalize(cwd)?)?;
+            if !prefixes.iter().any(|p| p == "/") {
+                real_target(&current, &session, cwd, false, &prefixes, &mut String::new()).await?;
+            }
         }
-        session.exec(command, secs, cancel).await
+        let output = session.exec(command, secs, cancel).await?;
+        self.check_peer_access(session_id, &host.name, Action::Command, args.cwd.as_deref())?;
+        Ok(output)
     }
 
     pub async fn open_shell(&self, host: &str, cols: u16, rows: u16) -> Result<Shell> {
-        let result = async { self.connector.session(&self.host(host)?).await?.open_shell(cols, rows).await };
+        let result = async {
+            let host = self.host(host)?;
+            host.entry.check_action(Action::Terminal)?;
+            self.connector.session(&host).await?.open_shell(cols, rows).await
+        };
         self.audited(TERMINAL_SESSION, host, Action::Terminal, "login shell", result.await, |_| (Outcome::Ok, format!("{cols}x{rows}")))
     }
 
@@ -317,14 +358,17 @@ impl RemoteService {
         let path = normalize(path)?;
         let requested = path.clone();
         target.clone_from(&path);
-        let prefixes = host.entry.check_path(&path)?;
+        host.entry.check_path(&path)?;
         match op {
             FileOp::Write(content) if content.len() as u64 > MAX_FILE => return Err(too_large(&path, content.len() as u64)),
             FileOp::Edit { old, .. } if old.is_empty() => return fail(Errc::InvalidArgument, "edit needs a non-empty `old` string"),
             _ => {}
         }
+        self.check_peer_access(session_id, &host.name, action, Some(&requested))?;
         let sftp = self.connector.session(&host).await?;
-        let path = real_target(&host, &sftp, &path, matches!(op, FileOp::Write(_)), &prefixes, target).await?;
+        let current = self.check_peer_access(session_id, &host.name, action, Some(&requested))?;
+        let prefixes = current.entry.check_path(&requested)?;
+        let path = real_target(&current, &sftp, &path, matches!(op, FileOp::Write(_)), &prefixes, target).await?;
         match op {
             FileOp::Read => {
                 let bytes = sftp.read(&path).await?;
@@ -333,13 +377,20 @@ impl RemoteService {
                     Ok(s) => ("utf8", s),
                     Err(e) => ("base64", STANDARD.encode(e.as_bytes())),
                 };
+                self.check_peer_access(session_id, &host.name, action, Some(&requested))?;
                 Ok(FileOutput::Read { path, encoding, content, size })
             }
-            FileOp::List => Ok(FileOutput::List { entries: sftp.list(&path).await?, path }),
+            FileOp::List => {
+                let entries = sftp.list(&path).await?;
+                self.check_peer_access(session_id, &host.name, action, Some(&requested))?;
+                Ok(FileOutput::List { entries, path })
+            }
             FileOp::Write(content) => {
                 self.approve(session_id, &host, generation, Action::Write, &path, format!("{} bytes", content.len())).await?;
                 self.approved_host(&host, generation, Action::Write, Some(&requested))?;
+                self.check_peer_access(session_id, &host.name, Action::Write, Some(&requested))?;
                 let mode = sftp.write(&path, content).await?;
+                self.check_peer_access(session_id, &host.name, Action::Write, Some(&requested))?;
                 Ok(FileOutput::Write { bytes: content.len() as u64, path, mode })
             }
             FileOp::Edit { old, new } => {
@@ -355,7 +406,9 @@ impl RemoteService {
                 }
                 self.approve(session_id, &host, generation, Action::Edit, &path, format!("replace {:?} with {:?}", preview(old), preview(new))).await?;
                 self.approved_host(&host, generation, Action::Edit, Some(&requested))?;
+                self.check_peer_access(session_id, &host.name, Action::Edit, Some(&requested))?;
                 let mode = sftp.write(&path, edited.as_bytes()).await?;
+                self.check_peer_access(session_id, &host.name, Action::Edit, Some(&requested))?;
                 Ok(FileOutput::Edit { bytes: edited.len() as u64, path, mode })
             }
         }
@@ -431,6 +484,7 @@ pub fn tools(service: Arc<RemoteService>) -> Vec<ToolSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     use omgui_settings::app::RemoteHost;
@@ -599,5 +653,102 @@ mod tests {
         assert!(prompts.answer(id, Approval::AllowSession));
         let error = task.await.unwrap().expect_err("a tightened host must be refused");
         assert!(error.msg.contains("changed while approval was pending"), "unexpected error: {}", error.msg);
+    }
+
+    #[test]
+    fn remote_actions_map_to_ssh_grant_actions() {
+        assert_eq!(ssh_action(Action::Read), SshAction::Read);
+        assert_eq!(ssh_action(Action::List), SshAction::Read);
+        assert_eq!(ssh_action(Action::Write), SshAction::Write);
+        assert_eq!(ssh_action(Action::Edit), SshAction::Write);
+        assert_eq!(ssh_action(Action::Command), SshAction::Exec);
+        assert_eq!(ssh_action(Action::Terminal), SshAction::Exec);
+    }
+
+    #[tokio::test]
+    async fn peer_driven_remote_calls_require_a_live_grant_and_recheck_after_approval() {
+        let prompts = Arc::new(PromptQueue::new());
+        let service = service(prompts.clone());
+        let allowed = Arc::new(AtomicBool::new(false));
+        let permit = Arc::clone(&allowed);
+        service.set_peer_authority(move |_, _, _| permit.load(Ordering::SeqCst));
+        service.hosts().replace_all([host(entry())]);
+        let args = bash("build");
+        let error = service.bash("s", &args, &omgui_mcp::CancellationToken::new()).await.expect_err("no live grant");
+        assert_eq!(error.code, Errc::PermissionDenied);
+        assert!(prompts.pending().is_empty(), "no approval is asked without a grant");
+
+        allowed.store(true, Ordering::SeqCst);
+        let task = tokio::spawn({
+            let service = Arc::clone(&service);
+            let args = bash("build");
+            async move { service.bash("s", &args, &omgui_mcp::CancellationToken::new()).await }
+        });
+        let id = approval_id(&prompts).await;
+        allowed.store(false, Ordering::SeqCst);
+        assert!(prompts.answer(id, Approval::AllowOnce));
+        let error = task.await.unwrap().expect_err("a grant revoked during approval must refuse before connecting");
+        assert_eq!(error.code, Errc::PermissionDenied);
+        assert!(error.msg.contains("live SSH grant"), "unexpected error: {}", error.msg);
+    }
+
+    #[tokio::test]
+    async fn peer_checks_use_the_matching_host_action_and_current_host_policy() {
+        let remote = service(Arc::new(PromptQueue::new()));
+        let allowed = Arc::new(AtomicBool::new(true));
+        let permit = Arc::clone(&allowed);
+        remote.set_peer_authority(move |session, host, action| {
+            permit.load(Ordering::SeqCst) && session == "s" && host == "build" && action == SshAction::Read
+        });
+        let mut restricted = entry();
+        restricted.allowed_paths = vec!["/srv".into()];
+        restricted.read_only = true;
+        restricted.commands = false;
+        remote.hosts().replace_all([host(restricted.clone())]);
+        remote.check_peer_access("s", "build", Action::Read, Some("/srv/x")).unwrap();
+        remote.check_peer_access("s", "build", Action::List, Some("/srv")).unwrap();
+        assert!(remote.check_peer_access("s", "build", Action::Read, Some("/etc/x")).is_err());
+        assert!(remote.check_peer_access("s", "build", Action::Write, Some("/srv/x")).is_err());
+        assert!(remote.check_peer_access("s", "build", Action::Command, None).is_err());
+        assert!(remote.check_peer_access("other", "build", Action::Read, Some("/srv/x")).is_err());
+        assert!(remote.check_peer_access("s", "other", Action::Read, None).is_err());
+
+        let mut open = restricted;
+        open.read_only = false;
+        open.commands = true;
+        remote.hosts().replace_all([host(open)]);
+        assert!(remote.check_peer_access("s", "build", Action::Write, Some("/srv/x")).is_err(), "the grant must match the action");
+        let mut retargeted = entry();
+        retargeted.allowed_paths = vec!["/other".into()];
+        retargeted.commands = true;
+        remote.hosts().replace_all([host(retargeted)]);
+        assert!(remote.check_peer_access("s", "build", Action::Read, Some("/srv/x")).is_err(), "current host paths apply");
+
+        allowed.store(false, Ordering::SeqCst);
+        assert!(remote.check_peer_access("s", "build", Action::Read, None).is_err(), "a revoked grant stops access");
+
+        let local = service(Arc::new(PromptQueue::new()));
+        let mut open = entry();
+        open.allowed_paths = vec!["/srv".into()];
+        local.hosts().replace_all([host(open)]);
+        local.check_peer_access("local", "build", Action::Command, Some("/srv/x")).unwrap();
+    }
+
+    #[tokio::test]
+    async fn peer_driven_file_operations_are_refused_before_connecting_without_a_grant() {
+        let prompts = Arc::new(PromptQueue::new());
+        let service = service(prompts.clone());
+        service.set_peer_authority(|_, _, _| false);
+        let mut open = entry();
+        open.allowed_paths = vec!["/srv".into()];
+        service.hosts().replace_all([host(open)]);
+        let mut target = String::new();
+        let error = service.file_inner("s", "build", "/srv/x", &FileOp::Read, Action::Read, &mut target).await.expect_err("read needs a grant");
+        assert_eq!(error.code, Errc::PermissionDenied);
+        assert!(error.msg.contains("live SSH grant"), "unexpected error: {}", error.msg);
+        let error = service.file_inner("s", "build", "/srv/x", &FileOp::Write(b"x".to_vec()), Action::Write, &mut target).await.expect_err("write needs a grant");
+        assert_eq!(error.code, Errc::PermissionDenied);
+        assert!(error.msg.contains("live SSH grant"), "unexpected error: {}", error.msg);
+        assert!(prompts.pending().is_empty(), "writes must not ask for approval without a grant");
     }
 }
