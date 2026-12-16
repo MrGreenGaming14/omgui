@@ -34,7 +34,7 @@ function git(root: string, ...args: string[]) {
 function snapshot(root: string, commit: string, dest: string) {
   const files = new Map<string, BlobInfo>();
   const batch: (BlobInfo & {file: string})[] = [];
-  const content = /(?:\.(?:[cm]?[jt]s|[jt]sx|rs)|(?:^|\/)Cargo\.(?:toml|lock))$/;
+  const content = /(?:\.(?:[cm]?[jt]s|[jt]sx|rs)|(?:^|\/)Cargo\.(?:toml|lock)|^\.github\/ci\/[^/]+\.json)$/;
   const directories = new Set<string>();
   let bytes = 0;
   function output(file: string) {
@@ -73,7 +73,7 @@ function snapshot(root: string, commit: string, dest: string) {
     }
     const size = Number(length);
     files.set(file, {object, size});
-    if (file !== policy && file !== registry && file !== '.github/ci/linux-native.json' && !content.test(file)) {
+    if (!content.test(file)) {
       writeFileSync(output(file), '');
       continue;
     }
