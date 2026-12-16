@@ -2,7 +2,9 @@ import {execFileSync} from 'node:child_process';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
+import {doctor} from '../doctor/index.ts';
 import {commands, control} from '../driver/control.mjs';
+import {task, taskHelp} from '../tasks/index.ts';
 import {discover, select} from '../verification/catalog.ts';
 import {certify} from '../verification/certificate.ts';
 import {drift} from '../verification/drift.ts';
@@ -14,6 +16,7 @@ import {coverage, results, run} from '../verification/run.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const help = {
+  task: taskHelp,
   audit: `audit [--base <ref>] — check registration, observed file reads and coverage drift from origin/main
     Missing observations are reported separately. To trace a check on Linux, run verify <id> --observe.
     For dynamic reads, export const verificationInputs = ['repo/path', 'fixtures/'] from the check.
@@ -70,6 +73,7 @@ async function main() {
     plan: {type: 'boolean'}, check: {type: 'boolean'}, files: {type: 'boolean'}, dark: {type: 'boolean'},
     verbose: {type: 'boolean'}, artifacts: {type: 'string'}, observe: {type: 'boolean'},
     diff: {type: 'string'}, ci: {type: 'boolean'},
+    issue: {type: 'string'}, draft: {type: 'boolean'}, rebase: {type: 'boolean'},
   }});
   const [cmd, target, ...extra] = positionals;
   if (cmd && !Object.hasOwn(help, cmd)) throw new Error(`Unknown command ${cmd}. Run omgui-dev --help.`);
@@ -79,10 +83,12 @@ async function main() {
     return console.log('omgui-dev — isolated desktop development and verification\n' +
       'Use --instance <name> for a separate workspace. Commands return JSON.\n\n' + Object.values(help).join('\n'));
   }
+  if (cmd === 'task') return task(root, positionals.slice(1), values, doctor);
   const inspectFeature = cmd === 'inspect' && !['focus', 'windows', 'text', 'input'].includes(target);
   const live = !['features', 'dependencies', 'coverage', 'verify', 'audit', 'plan', 'certify', 'optimize'].includes(cmd) && !inspectFeature;
   for (const option of Object.keys(values)) {
     if (option === 'json') continue;
+    if (['issue', 'draft', 'rebase'].includes(option)) throw new Error(`--${option} is only valid for task.`);
     if (option === 'instance' && live) continue;
     if (option === 'dry-run' && cmd === 'cleanup') continue;
     if ((cmd === 'audit' || cmd === 'plan') && option === 'base') continue;
