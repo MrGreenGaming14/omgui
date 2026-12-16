@@ -42,8 +42,8 @@ export function schedule(plan: Plan, ci = false): Schedule {
   return JSON.parse(execFileSync('python3', [script, ci ? 'schedule' : 'preview'], {input: JSON.stringify(plan), encoding: 'utf8'}));
 }
 
-export function certificate(raw: Inventory, {plan, paths, catalog}: Analysis, {outputs, reused}: Schedule) {
-  const graph = reachability(raw, paths, catalog);
+export function certificate(raw: Inventory, {plan, paths, catalog, mutable}: Analysis, {outputs, reused}: Schedule) {
+  const graph = reachability(raw, paths, catalog, mutable);
   const obligations: Obligation[] = [];
   const claims = new Map<string, string>();
   const jobs = new Map<string, string>();
@@ -56,9 +56,9 @@ export function certificate(raw: Inventory, {plan, paths, catalog}: Analysis, {o
     if (!jobs.has(id)) jobs.set(id, instance);
     return instance;
   }
-  if (plan.mutation.length) {
-    obligation('mutation', 'job:mutation', 'linux', 'mutation', true, outputs.mutation_key, ['mutation-report']);
-    for (const path of plan.mutation) graph.get(path)?.add('job:mutation');
+  if (mutable) {
+    const selected = plan.mutation.length > 0;
+    obligation('mutation', 'job:mutation', 'linux', 'mutation', selected, selected ? outputs.mutation_key : '', ['mutation-report']);
   }
   const lint = [...raw.items].filter(path => /^tooling\/.+\.test\.ts$|^\.github\/ci\/test[_A-Za-z0-9]*\.py$/.test(path) || path === '.github/ci/test-release-attempt.sh');
   obligation('lint', 'job:lint', 'linux', 'lint', plan.lint, outputs.lint ? outputs.lint_key : '', ['lint', ...lint]);

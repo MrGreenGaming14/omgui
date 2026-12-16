@@ -115,6 +115,8 @@ jobs:
           lean --run .github/ci/Coverage.lean --plan "$RUNNER_TEMP/coverage.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Check the Go mutation helper
         if: steps.plan.outputs.mutation_helper == 'true'
+        env:
+          GOWORK: 'off'
         run: go -C tooling/mutation vet ./...
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -151,6 +153,15 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
         working-directory: desktop
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: ${{ steps.pins.outputs.goMod }}
+          cache-dependency-path: netd/go.sum
+      - uses: ./.github/actions/rust
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814
+        with:
+          tool: cargo-mutants@${{ steps.pins.outputs.mutants }}
+          fallback: none
       - run: node --experimental-strip-types tooling/doctor/linux.ts actionlint
       - run: actionlint
       - name: Check CI archive, evidence and reuse contracts
@@ -434,9 +445,7 @@ jobs:
         if: needs.setup.outputs.mutation_rust == 'true' || needs.setup.outputs.mutation_go == 'true'
         with:
           go-version-file: ${{ steps.pins.outputs.goMod }}
-          cache-dependency-path: |
-            netd/go.sum
-            tooling/mutation/go.sum
+          cache-dependency-path: netd/go.sum
       - uses: ./.github/actions/rust
         if: needs.setup.outputs.mutation_rust == 'true'
       - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814

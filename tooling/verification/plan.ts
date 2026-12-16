@@ -43,6 +43,7 @@ export interface Analysis {
   plan: Plan;
   paths: string[];
   catalog: Catalog;
+  mutable: boolean;
 }
 
 type Event = {name: string; ref: string; mutationBase?: string};
@@ -254,7 +255,7 @@ export function analyze(root: string, base: string, head: string, event: Event):
     }
     if (!reasons.length) reasons.push(paths.length ? `${paths.length} changed paths` : 'No changed paths');
     const plan: Plan = {full, reasons, lint, theme, mutation, go, rust, desktop, jobs};
-    return {plan, paths, catalog};
+    return {plan, paths, catalog, mutable: event.name === 'pull_request' || event.name === 'merge_group'};
   } finally {
     rmSync(temp, {recursive: true, force: true});
   }

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
 import {writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -45,9 +44,7 @@ test('recreating the old path cannot add hunks to a renamed file', t => {
   assert.deepEqual(mutants.map(m => [m.file, m.line, m.replacement]), [[input, 2, '>'], [old, 1, 'true']]);
 });
 
-test('Go swaps operators and increments numbers independently of the caller workspace', {
-  skip: spawnSync('go', ['version']).error ? 'Go required' : false,
-}, t => {
+test('Go swaps operators and increments numbers independently of the caller workspace', t => {
   const file = 'netd/limit.go';
   const {root, base, commit} = repository(t, {[file]: 'package limit\nconst unchanged = true\n'});
   commit({[file]: 'package limit\nconst unchanged = true\nfunc check(n int) bool { return n % 0x10 + 2 <= 3 && !false || 1.5 != float64(n / 2) }'});
@@ -62,9 +59,7 @@ test('Go swaps operators and increments numbers independently of the caller work
     ['*', '17', '-', '3', '<', '4', '||', '', '!false', '&&', '2.5', '==', '*', '3']);
 });
 
-test('one Rust line selects overlapping function and match arm spans but not siblings', {
-  skip: spawnSync('cargo', ['mutants', '--version']).status === 0 ? false : 'cargo-mutants required',
-}, t => {
+test('one Rust line selects overlapping function and match arm spans but not siblings', t => {
   const file = 'src/lib.rs';
   const old = 'src/old.rs';
   const source = `pub fn value(n: i32) -> i32 {
