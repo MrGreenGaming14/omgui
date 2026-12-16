@@ -187,7 +187,7 @@ test('harness retry honors executable edits and resets after the runtime is load
 });
 
 test('caption styling rejects a truncated native handle before calling Windows', {
-  skip: process.platform !== 'win32',
+  skip: process.platform !== 'win32' && 'caption colours are a Windows window API',
 }, () => {
   assert.throws(() => binding.themeWindowCaption(Buffer.alloc(1), null, null, null, true), /Invalid native window handle/);
 });

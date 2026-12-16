@@ -69,9 +69,10 @@ inclusion. It says nothing about individual test duration, caching, sharding or
 whether the dependency graph requested unnecessary work.
 
 For a refactor, keep the policy fixed and compare `ci_electron.py` with the rows
-emitted below. The parity check enumerates eight binary choices (including the
-base) and three native selections per platform: 2^8 × 3^2 cases. Extend both
-the enumeration and the Python completeness check when adding a dimension.
+emitted below. The parity check enumerates five demand flags, the base, one
+runtime flag per platform and three native selections per platform for Linux,
+Windows and macOS: 2^9 × 3^3 cases. Extend both the enumeration and the Python
+completeness check when adding a dimension.
 -/
 theorem minimal (d : Demand) (c : Checks) (h : Covers d c) : Included (schedule d) c := by
   simp only [Covers, Included, schedule] at *
@@ -90,11 +91,11 @@ structure Row where
   base : String
   deriving ToJson
 
-def row (d : Demand) (tests base : String) (checked : Bool) : List Row :=
+def row (d : Demand) (os platform tests base : String) (checked : Bool) : List Row :=
   let c := schedule d
   if !c.runner then [] else [{
-    os := if d.linux then "ubuntu-24.04" else "windows-latest"
-    platform := if d.linux then "linux" else "windows"
+    os := os
+    platform := platform
     native := if d.full then "full" else if c.native then tests else "none"
     units := c.units, typecheck := c.typecheck, bundle := c.bundle, smoke := c.smoke
     addon := c.addon, check_addon := c.addon && !checked
@@ -112,12 +113,18 @@ def main : IO Unit := do
             for base in ["", "ancestor"] do
               for linux in selections do
                 for windows in selections do
-                  for linuxRuntime in bits do
-                    for windowsRuntime in bits do
-                      let demand (os : Bool) (tests : String) (runtime : Bool) : Demand :=
-                        ⟨os, full, units, typecheck, bundle, quota, tests != "none", tests == "full", runtime⟩
-                      let first := row (demand true linux linuxRuntime) linux base false
-                      let second := row (demand false windows windowsRuntime) windows base (first.any (·.addon))
-                      let inputs := Json.arr #[toJson full, toJson units, toJson typecheck, toJson bundle,
-                        toJson quota, toJson base, toJson linux, toJson windows, toJson linuxRuntime, toJson windowsRuntime]
-                      IO.println (Json.arr #[inputs, toJson (first ++ second)]).compress
+                  for macos in selections do
+                    for linuxRuntime in bits do
+                      for windowsRuntime in bits do
+                        for macosRuntime in bits do
+                          let demand (os : Bool) (tests : String) (runtime : Bool) : Demand :=
+                            ⟨os, full, units, typecheck, bundle, quota, tests != "none", tests == "full", runtime⟩
+                          let first := row (demand true linux linuxRuntime) "ubuntu-24.04" "linux" linux base false
+                          let second := row (demand false windows windowsRuntime) "windows-latest" "windows" windows base
+                            (first.any (·.addon))
+                          let third := row (demand false macos macosRuntime) "macos-latest" "macos" macos base
+                            ((first ++ second).any (·.addon))
+                          let inputs := Json.arr #[toJson full, toJson units, toJson typecheck, toJson bundle,
+                            toJson quota, toJson base, toJson linux, toJson windows, toJson macos,
+                            toJson linuxRuntime, toJson windowsRuntime, toJson macosRuntime]
+                          IO.println (Json.arr #[inputs, toJson (first ++ second ++ third)]).compress

@@ -38,9 +38,12 @@ class ElectronSelection(unittest.TestCase):
                  'tooling/driver/fixtures/codex.mjs', 'crates/omgui-bus/tests/fixtures/journal/s/log']
         native_inputs = classification.catalog(paths)['native']
         for path in paths[:-1]:
-            self.assertEqual(set(self.select(path, native_inputs=native_inputs).command('linux', 'select').split()),
-                             {'addon/test.mjs', 'features/images/native/local-image.test.mjs',
-                              'features/projects/native/project-root.test.mjs'})
+            native = self.select(path, native_inputs=native_inputs)
+            for platform in ('linux', 'macos'):
+                self.assertEqual(set(native.command(platform, 'select').split()),
+                                 {'addon/test.mjs', 'features/images/native/local-image.test.mjs',
+                                  'features/projects/native/project-root.test.mjs'})
+            self.assertEqual(native.command('windows', 'select'), 'addon/test.mjs')
         self.assertEqual(set(self.select(paths[-1], native_inputs=native_inputs).command('windows', 'select').split()),
                          {'addon/test.mjs', 'features/projects/native/sidebar-projects.test.mjs',
                           'features/sessions/native/sidebar-sessions.test.mjs'})
@@ -56,21 +59,36 @@ class ElectronSelection(unittest.TestCase):
             with self.subTest(path=path):
                 native = self.select(path)
                 self.assertEqual(native.command('linux', 'select'), test)
+                self.assertEqual(native.command('macos', 'select'), test)
                 self.assertEqual(native.command('windows', 'select'), 'none')
-        files_tests = {'features/diff/native/project-diff.test.mjs', 'features/files/native/project-files.test.mjs'}
+                self.assertEqual(native.decision('windows', 'desktop/' + test), ('Skip', 'No enabled Windows cases'))
+        diff = 'features/diff/native/project-diff.test.mjs'
+        native = self.select('desktop/' + diff)
+        self.assertEqual([native.command(platform, 'select') for platform in electron.PLATFORMS], [diff, diff, 'none'])
+        self.assertEqual(native.decision('macos', 'desktop/' + diff), ('Skip', 'No enabled macOS cases'))
+        files = 'features/files/native/project-files.test.mjs'
+        files_tests = {diff, files}
         windows = self.select(electron.FILES + 'windows.rs')
         self.assertEqual(windows.command('linux', 'select'), 'none')
+        self.assertEqual(windows.command('macos', 'select'), 'none')
         self.assertEqual(set(windows.command('windows', 'select').split()), files_tests)
         both = self.select(electron.FILES + 'linux.rs', electron.FILES + 'windows.rs')
-        for platform in electron.PLATFORMS:
+        for platform in ('linux', 'windows'):
             self.assertEqual(set(both.command(platform, 'select').split()), files_tests)
+        self.assertEqual(both.command('macos', 'select'), 'none')
         for path in sorted(electron.MACOS_ONLY):
             with self.subTest(path=path):
                 macos = self.select(path)
-                self.assertEqual([macos.command(platform, 'select') for platform in electron.PLATFORMS], ['none', 'none'])
+                self.assertEqual([macos.command(platform, 'select') for platform in electron.PLATFORMS],
+                                 ['none', 'none', files])
+                self.assertEqual(macos.decision('linux', 'desktop/' + files), ('Skip', 'Changed binding is for another platform'))
         shared = self.select(electron.FILES + 'lib.rs')
-        for platform in electron.PLATFORMS:
+        for platform in ('linux', 'windows'):
             self.assertEqual(set(shared.command(platform, 'select').split()), files_tests)
+        self.assertEqual(shared.command('macos', 'select'), files)
+        caption = self.select('desktop/addon/src/chrome.rs')
+        self.assertEqual([caption.command(platform, 'select') for platform in electron.PLATFORMS],
+                         ['none', 'addon/test.mjs', 'none'])
 
     def test_backend_only_and_mixed_production_changes_schedule_the_addon(self):
         for path in ('crates/omgui-settings/src/lib.rs', 'crates/omgui-jam/src/lib.rs',
@@ -79,6 +97,10 @@ class ElectronSelection(unittest.TestCase):
                 jobs, _, _, native = scope([path], ci.inventory(), 'pull_request', '', 'select')
                 self.assertTrue({'rust', 'electron'} <= jobs)
                 self.assertIn(path, native.full)
+                self.assertEqual(native.decision('macos', 'desktop/features/diff/native/project-diff.test.mjs'),
+                                 ('Skip', 'No enabled macOS cases'))
+                self.assertEqual(native.decision('macos', 'desktop/features/files/native/project-files.test.mjs'),
+                                 ('Run', native.full))
                 self.assertEqual(self.select('desktop/features/diff/host/projectDiff.ts', path).command('windows', 'select'), 'full')
         for path in ('crates/omgui-app/tests/jam_board.rs', 'crates/omgui-sandbox-stub/src/main.rs',
                      'crates/omgui-harness/fixtures/omp/native/test.jsonl'):
@@ -116,7 +138,8 @@ class ElectronSelection(unittest.TestCase):
         path = 'desktop/features/diff/host/projectDiff.ts'
         native = self.select(path, native_inputs=classification.catalog([path])['native'])
         summary = '\n'.join(driver['native_summary'](native, 'select'))
-        self.assertIn(f'Run: {path} | Run: {path}', summary)
+        self.assertIn('| Test | Linux | Windows | macOS |\n|---|---|---|---|', summary)
+        self.assertIn(f'Run: {path} | Run: {path} | Skip: No enabled macOS cases', summary)
         self.assertIn('Skip: No changed dependency or input', summary)
         reason = self.select('desktop/features/notes/native/odd|<file>\nname')
         self.assertIn('odd&#124;&lt;file&gt; name', '\n'.join(driver['native_summary'](reason, 'select')))
@@ -130,6 +153,8 @@ class ElectronSelection(unittest.TestCase):
             self.assertEqual(set(self.select(*order, native_inputs=native_inputs).command('linux', 'select').split()),
                              shared_tests | {'features/files/native/project-files.test.mjs'})
             self.assertEqual(set(self.select(*order, native_inputs=native_inputs).command('windows', 'select').split()), shared_tests)
+            self.assertEqual(self.select(*order, native_inputs=native_inputs).command('macos', 'select'),
+                             'features/notes/native/notes.test.mjs')
             for shared in ('desktop/package-lock.json', 'desktop/addon/build.mjs',
                            'desktop/features/notes/native/new.test.mjs', 'desktop/addon/src/runtime.rs',
                            'crates/omgui-settings/src/lib.rs', '.github/workflows/ci.yml'):
@@ -185,9 +210,17 @@ class ElectronSelection(unittest.TestCase):
             self.assertTrue(row['units'] and row['base'])
             self.assertFalse(row['bundle'] or row['addon'])
         rows = plan(native)
-        self.assertEqual(set(rows), {'linux'})
-        self.assertTrue(rows['linux']['addon'])
-        self.assertFalse(rows['linux']['bundle'] or rows['linux']['units'] or rows['linux']['smoke'])
+        self.assertEqual(set(rows), {'linux', 'macos'})
+        for row in rows.values():
+            self.assertTrue(row['addon'])
+            self.assertFalse(row['bundle'] or row['units'] or row['smoke'])
+        self.assertEqual([row['check_addon'] for row in rows.values()], [True, False])
+        helper = electron.FILES + 'macos.rs'
+        rows = {row['platform']: row for row in electron.matrix([helper], self.select(helper), 'select', 'base')}
+        self.assertEqual(set(rows), {'macos'})
+        self.assertEqual(rows['macos']['native'], 'features/files/native/project-files.test.mjs')
+        self.assertTrue(rows['macos']['addon'] and rows['macos']['check_addon'])
+        self.assertFalse(rows['macos']['bundle'] or rows['macos']['units'] or rows['macos']['smoke'])
         for row in plan('desktop/addon/test.mjs').values():
             self.assertEqual(row['native'], 'addon/test.mjs')
             self.assertFalse(row['bundle'])
@@ -200,10 +233,13 @@ class ElectronSelection(unittest.TestCase):
         diff = 'desktop/features/diff/host/projectDiff.ts'
         rows = plan(diff, native_inputs=classification.catalog([diff])['native'])
         self.assertTrue(rows['linux']['bundle'])
-        self.assertFalse(rows['windows']['bundle'])
-        for row in rows.values():
-            self.assertTrue(row['units'] and row['addon'])
-            self.assertEqual(row['native'], 'features/diff/native/project-diff.test.mjs')
+        self.assertFalse(rows['windows']['bundle'] or rows['macos']['bundle'])
+        for platform in ('linux', 'windows'):
+            self.assertTrue(rows[platform]['units'] and rows[platform]['addon'])
+            self.assertEqual(rows[platform]['native'], 'features/diff/native/project-diff.test.mjs')
+        self.assertTrue(rows['macos']['units'])
+        self.assertFalse(rows['macos']['addon'])
+        self.assertEqual(rows['macos']['native'], 'none')
 
     def test_main_manual_full_and_uncertain_comparisons_force_electron(self):
         for paths, event, ref, mode in [
@@ -226,6 +262,7 @@ class ElectronSelection(unittest.TestCase):
         self.assertEqual(preview.command('linux', 'shadow'), 'full')
         voice = 'desktop/features/voice/native/voice.test.mjs'
         self.assertEqual(preview.decision('linux', voice)[0], 'Run')
+        self.assertEqual(preview.decision('macos', voice)[0], 'Run')
         self.assertEqual(preview.decision('windows', voice)[0], 'Skip')
 
 
@@ -271,10 +308,11 @@ class ClassificationCoverage(unittest.TestCase):
         graph = {'runtime': files, 'checks': [{'file': files[0], 'platforms': ['linux', 'win32']},
                                              {'file': files[1], 'platforms': ['linux']}]}
         runtime = classification.runtime_files(graph)
-        self.assertEqual(runtime, {'linux': files, 'windows': [files[0]]})
+        self.assertEqual(runtime, {'linux': files, 'windows': [files[0]], 'macos': []})
         rows = electron.matrix(files, None, 'select', 'base', runtime=runtime)
         self.assertEqual({row['platform'] for row in rows if row['bundle'] and row['smoke'] and row['addon']},
-                         set(electron.PLATFORMS))
+                         {'linux', 'windows'})
+        self.assertNotIn('macos', {row['platform'] for row in rows})
 
     def test_rust_graph_respects_dev_boundaries_and_reviewed_behavior(self):
         tests = ci.inventory()

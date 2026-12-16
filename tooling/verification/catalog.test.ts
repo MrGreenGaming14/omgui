@@ -14,7 +14,7 @@ const quota = `${alpha}/verify/quota.runtime.mjs`;
 const restart = `${alpha}/verify/restart.lifecycle.mjs`;
 const details = `${beta}/verify/details.runtime.mjs`;
 const native = `${alpha}/native/binding.test.mjs`;
-const policy = '.github/ci/linux-native.json';
+const policy = '.github/ci/native-exclusions.json';
 const script = 'export async function run() {}';
 const statics = ['repo.lint', 'repo.tooling', 'repo.typecheck'];
 
@@ -41,7 +41,7 @@ test('discovers desktop checks with stable IDs and filters exact targets and pla
     [`${alpha}/renderer/config.test.tsx`]: '',
     [`${alpha}/host/config.test.ts`]: '',
     [native]: '',
-    [policy]: JSON.stringify([native]),
+    [policy]: JSON.stringify({win32: [native]}),
     'desktop/addon/test.mjs': '',
     'desktop/app/host/ipc.test.ts': '',
     'desktop/ui/panel.test.tsx': '',
@@ -61,6 +61,11 @@ test('discovers desktop checks with stable IDs and filters exact targets and pla
   assert.deepEqual(ids(catalog, {target: 'alpha', platform: 'win32'}), [
     'alpha.config.host', 'alpha.config.renderer', 'alpha.quota.renderer', 'alpha.restart',
   ]);
+  assert.deepEqual(ids(catalog, {target: 'alpha', platform: 'darwin'}), [
+    'alpha.binding', 'alpha.config.host', 'alpha.config.renderer', 'alpha.quota.renderer',
+  ]);
+  assert.deepEqual(select(catalog, {target: 'alpha.binding'})[0].platforms, ['linux', 'darwin']);
+  assert.deepEqual(select(catalog, {target: 'addon.test'})[0].platforms, ['linux', 'win32', 'darwin']);
   assert.deepEqual(ids(catalog, {failed: ['alpha.restart', 'alpha.removed', 'alpha.binding'], tiers: ['lifecycle']}), ['alpha.restart']);
   assert.deepEqual(ids(catalog, {failed: []}), []);
   assert.deepEqual(ids(catalog, {affected: []}), statics);
@@ -209,7 +214,12 @@ test('rejects malformed or missing scenario promises during discovery', t => {
     [{[quota]: `${script}\nexport function group() { return 'account'; }`}, /invalid group export/],
     [{[`${alpha}/verify/bad id.runtime.mjs`]: script}, /expected <behavior>/],
     [{[quota]: script, [`${alpha}/verify/quota.lifecycle.mjs`]: script}, /duplicate check id alpha.quota/i],
-    [{[policy]: JSON.stringify([native])}, /missing native check/i],
+    [{[policy]: JSON.stringify({win32: [native]})}, /missing native check/i],
+    [{[native]: '', [policy]: JSON.stringify([native])}, /keyed by platform/],
+    [{[native]: '', [policy]: JSON.stringify({freebsd: [native]})}, /unknown platform "freebsd"/],
+    [{[native]: '', [policy]: JSON.stringify({darwin: [native, native]})}, /invalid darwin native test path/],
+    [{[native]: '', [policy]: JSON.stringify({darwin: [quota]})}, /invalid darwin native test path/],
+    [{[native]: '', [policy]: JSON.stringify({linux: [native], win32: [native], darwin: [native]})}, /excluded on every platform/],
   ];
   for (const [files, message] of cases) assert.throws(() => discover(fixture(t, files)), message);
 });
