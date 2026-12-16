@@ -78,7 +78,7 @@ mod platform {
 
 pub(crate) fn open_scoped_file(root: &Path, relative: &Path) -> io::Result<File> {
     #[cfg(windows)]
-    return platform::open_for_history(root, relative);
+    { platform::open_for_history(root, relative) }
     #[cfg(not(windows))]
     platform::open(root, relative)
 }
