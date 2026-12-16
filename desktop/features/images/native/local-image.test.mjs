@@ -6,11 +6,11 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
-import {localImages} from '../smoke/image-smoke.mjs';
-import {orchard} from '../../../smoke/smoke-codex.mjs';
+import {localImages} from '../verify/image.mjs';
+import {orchard} from '../../../../tooling/driver/fixtures/codex.mjs';
 
 const addon = fileURLToPath(new URL('../../../native/omgui_app.node', import.meta.url));
-const fixture = fileURLToPath(new URL('../../../smoke/smoke-codex.mjs', import.meta.url));
+const fixture = fileURLToPath(new URL('../../../../tooling/driver/fixtures/codex.mjs', import.meta.url));
 const run = promisify(execFile);
 
 test('reopened local history only inspects verified rasters in its recorded workspace', {

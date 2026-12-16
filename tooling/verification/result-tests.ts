@@ -1,0 +1,94 @@
+import {resolve} from 'node:path';
+import {run} from 'node:test';
+import type {TestEvent} from 'node:test/reporters';
+import {inspect} from 'node:util';
+
+type Summary = Extract<TestEvent, {type: 'test:summary'}>['data'];
+
+interface FileResult {
+  file: string;
+  summary?: Summary;
+  skippedSuite: boolean;
+  failure?: string;
+  output: string;
+}
+
+const [tier, verbosity, ...paths] = process.argv.slice(2);
+if (tier === 'unit') delete process.env.TSX_TSCONFIG_PATH;
+const files = new Map<string, FileResult>();
+for (const file of paths) files.set(resolve('..', file), {file, skippedSuite: false, output: ''});
+
+function log(file: FileResult, text: string) {
+  file.output = (file.output + text).slice(-16_384);
+}
+
+const stream = run({
+  concurrency: true,
+  files: [...files.keys()],
+  execArgv: tier === 'unit' ? ['--import', 'tsx'] : [],
+});
+for await (const event of stream as AsyncIterable<TestEvent>) {
+  if (!event.data || !('file' in event.data) || !event.data.file) continue;
+  const file = files.get(event.data.file);
+  switch (event.type) {
+    case 'test:summary':
+      if (file) file.summary = event.data;
+      break;
+    case 'test:stdout':
+    case 'test:stderr':
+      if (file) log(file, event.data.message);
+      break;
+    case 'test:pass':
+      if (file && event.data.details.type === 'suite' && (event.data.skip !== undefined || event.data.todo !== undefined)) {
+        file.skippedSuite = true;
+      }
+      break;
+    case 'test:fail': {
+      if (event.data.skip !== undefined || event.data.todo !== undefined) break;
+      const {name, details: {error}} = event.data;
+      const cause = error.cause ?? error;
+      const diagnostic = `${name}\n${inspect(cause, {depth: 3, colors: false})}\n`;
+      if (file) {
+        file.failure ??= `${name}: ${cause instanceof Error ? cause.message : String(cause)}`;
+        log(file, diagnostic);
+      } else {
+        process.stderr.write(diagnostic);
+      }
+      break;
+    }
+  }
+}
+
+for (const {file, summary, skippedSuite, failure, output} of files.values()) {
+  const counts = summary?.counts;
+  let status: 'failed' | 'passed' | 'skipped';
+  let message: string | undefined;
+  if (failure || summary?.success === false) {
+    status = 'failed';
+    message = failure ?? 'Node reported a test failure';
+  } else if (counts?.passed) {
+    status = 'passed';
+  } else if (counts?.skipped || counts?.todo || skippedSuite) {
+    status = 'skipped';
+    message = 'All test cases were skipped or marked todo';
+  } else {
+    status = 'failed';
+    message = 'No test cases ran';
+  }
+  if (status === 'failed') process.exitCode = 1;
+  process.stdout.write(JSON.stringify({
+    check: file,
+    status,
+    message,
+    durationMs: summary?.duration_ms,
+    tests: counts && {
+      total: counts.tests,
+      passed: counts.passed,
+      failed: counts.tests - counts.passed - counts.skipped - counts.todo - counts.cancelled,
+      skipped: counts.skipped,
+      todo: counts.todo,
+      cancelled: counts.cancelled,
+    },
+    output: output && (status === 'failed' || verbosity === 'verbose') ? output.trimEnd() : undefined,
+  }) + '\n');
+}

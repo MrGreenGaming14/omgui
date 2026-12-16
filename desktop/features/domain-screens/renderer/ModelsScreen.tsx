@@ -373,7 +373,7 @@ export function ModelsScreen({session, harness, project, onOpenAccounts, isDetac
     navigate(saved ? 'Providers' : page);
     setEditor(item);
   };
-  return <VStack ref={screen} className="preferences-panel standalone-domain models-screen" gap={4} role="region" aria-label="Models">
+  return <VStack ref={screen} className="preferences-panel standalone-domain models-screen" width="100%" gap={4} role="region" aria-label="Models">
     {editor ? <HStack gap={2} vAlign="center">
       <ComposerIcon name="model" />
       <Heading level={2}>{editor === 'new' ? 'Add provider' : `Edit ${editor.id}`}</Heading>
