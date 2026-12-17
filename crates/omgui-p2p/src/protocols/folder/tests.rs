@@ -3,7 +3,9 @@ use crate::auth::{Clock, Refuse};
 use crate::node::{Node, NodeConfig};
 use omgui_bus::{JournalOptions, NodeKey, Store};
 use omgui_session::library::Library;
-use omgui_trust::{GrantId, GrantSpec, GrantStore, KeySource, Narrowing, NodeIdentity, Resource, Scope};
+#[cfg(any(target_os = "linux", windows))]
+use omgui_trust::Narrowing;
+use omgui_trust::{GrantId, GrantSpec, GrantStore, KeySource, NodeIdentity, Resource, Scope};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicI64;
@@ -34,12 +36,14 @@ fn duplex_pair(buffer: usize) -> (Stream, Stream) {
     )
 }
 
+#[cfg(any(target_os = "linux", windows))]
 struct StageBarrier {
     reached: tokio::sync::oneshot::Receiver<()>,
     release: tokio::sync::oneshot::Sender<()>,
     hook: StageHook,
 }
 
+#[cfg(any(target_os = "linux", windows))]
 fn stage_barrier(target: Stage) -> StageBarrier {
     let (reached_tx, reached) = tokio::sync::oneshot::channel();
     let (release, release_rx) = tokio::sync::oneshot::channel();
@@ -69,6 +73,7 @@ struct FolderHarness {
     owner_grants: Arc<GrantService>,
     guest_grants: Arc<GrantService>,
     share_dir: PathBuf,
+    #[cfg(any(target_os = "linux", windows))]
     outside_dir: PathBuf,
 }
 
@@ -77,10 +82,14 @@ impl FolderHarness {
         let dir = tempfile::tempdir().unwrap();
         let base = omgui_util::fs::canonicalize(dir.path()).unwrap();
         let share_dir = base.join("share");
-        let outside_dir = base.join("outside");
         std::fs::create_dir_all(share_dir.join("docs")).unwrap();
-        std::fs::create_dir_all(&outside_dir).unwrap();
-        std::fs::write(outside_dir.join("secret.txt"), b"outside").unwrap();
+        #[cfg(any(target_os = "linux", windows))]
+        let outside_dir = {
+            let outside_dir = base.join("outside");
+            std::fs::create_dir_all(&outside_dir).unwrap();
+            std::fs::write(outside_dir.join("secret.txt"), b"outside").unwrap();
+            outside_dir
+        };
         std::fs::write(share_dir.join("notes.txt"), b"original").unwrap();
         std::fs::write(share_dir.join("empty.txt"), b"").unwrap();
 
@@ -101,6 +110,7 @@ impl FolderHarness {
             owner_grants,
             guest_grants,
             share_dir,
+            #[cfg(any(target_os = "linux", windows))]
             outside_dir,
         }
     }
@@ -119,6 +129,7 @@ impl FolderHarness {
         issued.id
     }
 
+    #[cfg(any(target_os = "linux", windows))]
     fn revoke(&self, id: &GrantId) {
         self.owner_store.revoke(&self.owner_identity.public_key(), id, self.clock.now()).unwrap();
     }
@@ -212,6 +223,7 @@ impl FolderHarness {
     }
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn authorized_list_read_and_write_succeed_before_expiry() {
     let h = FolderHarness::new(1_000);
@@ -245,6 +257,7 @@ async fn authorized_list_read_and_write_succeed_before_expiry() {
     assert_eq!(std::fs::read(h.share_dir.join("empty_out.txt")).unwrap(), b"");
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn list_refuses_data_release_when_grant_expires_or_is_revoked_before_reply() {
     let h = FolderHarness::new(1_000);
@@ -301,6 +314,7 @@ async fn list_refuses_data_release_when_grant_expires_or_is_revoked_before_reply
     assert!(task.await.unwrap().is_ok());
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn read_refuses_data_release_when_grant_expires_before_first_chunk_or_empty_file() {
     for path in ["empty.txt", "notes.txt"] {
@@ -333,6 +347,7 @@ async fn read_refuses_data_release_when_grant_expires_before_first_chunk_or_empt
     }
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn read_stops_releasing_chunks_when_grant_expires_or_revokes_between_chunks() {
     let big: Vec<u8> = (0..1_300_000u32).map(|i| (i % 251) as u8).collect();
@@ -396,6 +411,7 @@ async fn read_stops_releasing_chunks_when_grant_expires_or_revokes_between_chunk
     assert!(task.await.unwrap().is_ok());
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn revoking_root_grant_of_reshared_chain_stops_read_release() {
     let h = FolderHarness::new(1_000);
@@ -436,6 +452,7 @@ async fn revoking_root_grant_of_reshared_chain_stops_read_release() {
     assert!(task.await.unwrap().is_ok());
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn write_refuses_commit_when_grant_expires_or_revokes_without_partial_mutation() {
     let h = FolderHarness::new(1_000);
@@ -498,6 +515,7 @@ async fn write_refuses_commit_when_grant_expires_or_revokes_without_partial_muta
     assert!(!h.share_dir.join("never_created").exists());
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn cancellation_aborts_list_and_read_before_data_release() {
     let h = FolderHarness::new(1_000);
@@ -554,6 +572,7 @@ async fn cancellation_aborts_list_and_read_before_data_release() {
     assert_eq!(task.await.unwrap().unwrap_err().code, Errc::Cancelled);
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn cancellation_and_abort_prevent_write_commit_without_partial_mutation() {
     let h = FolderHarness::new(1_000);
@@ -629,7 +648,7 @@ async fn cancellation_and_abort_prevent_write_commit_without_partial_mutation() 
     assert_eq!(std::fs::read(h.share_dir.join("notes.txt")).unwrap(), b"original");
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn write_rejects_symlink_introduced_before_commit_without_mutating_target() {
     let h = FolderHarness::new(1_000);
@@ -738,6 +757,7 @@ async fn node_open_with_clock_respects_injected_clock_for_grants_and_shared_fold
     assert_eq!(owner.grant_store().issued().unwrap()[0].revoked_ms, Some(5_500));
 }
 
+#[cfg(any(target_os = "linux", windows))]
 fn blocking_barrier(target: BlockingStage) -> (tokio::sync::oneshot::Receiver<()>, std::sync::mpsc::Sender<()>, tokio::sync::oneshot::Receiver<()>, BlockingHook) {
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -763,6 +783,7 @@ fn blocking_barrier(target: BlockingStage) -> (tokio::sync::oneshot::Receiver<()
     (entered_rx, release_tx, done_rx, hook)
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn folder_list_enforces_frame_entry_and_byte_caps() {
     let h = FolderHarness::new(1_000);
@@ -811,6 +832,7 @@ async fn folder_list_enforces_frame_entry_and_byte_caps() {
     assert_eq!(budget.used(), (0, 0));
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn per_peer_memory_limit_isolates_unrelated_peers_and_reclaims_on_completion() {
     let h = FolderHarness::new(1_000);
@@ -888,6 +910,7 @@ async fn per_peer_memory_limit_isolates_unrelated_peers_and_reclaims_on_completi
     assert_eq!(budget.used(), (0, 0));
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn detached_blocking_work_retains_owned_memory_reservation_until_finish() {
     let h = FolderHarness::new(1_000);
@@ -944,6 +967,7 @@ async fn detached_blocking_work_retains_owned_memory_reservation_until_finish() 
     assert_eq!(budget.used(), (0, 0));
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn idle_deadlines_timeout_stalls_but_allow_active_slow_progress() {
     let h = FolderHarness::new(1_000);
@@ -984,6 +1008,7 @@ async fn idle_deadlines_timeout_stalls_but_allow_active_slow_progress() {
     assert_eq!(budget.used(), (0, 0));
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn detached_blocking_jobs_are_bounded_per_peer_without_starving_unrelated_peers() {
     let h = FolderHarness::new(1_000);
@@ -1057,4 +1082,31 @@ async fn detached_blocking_jobs_are_bounded_per_peer_without_starving_unrelated_
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
     assert_eq!(blocking_jobs.used(), (0, 0));
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+#[tokio::test]
+async fn unsupported_platform_folder_requests_fail_closed_without_mutating_files() {
+    let h = FolderHarness::new(1_000);
+    h.issue(&[Action::Write], Some(10_000), false);
+
+    let (listed, srv) = h.list("", CancelToken::new(), None).await;
+    assert!(srv.is_ok());
+    let err = listed.unwrap_err();
+    assert_eq!(err.code, Errc::Rejected);
+    assert!(err.msg.contains("only supported on Linux and Windows"), "{err:?}");
+
+    let (read, _, srv) = h.read("notes.txt", CancelToken::new(), None).await;
+    assert!(srv.is_ok());
+    let err = read.unwrap_err();
+    assert_eq!(err.code, Errc::Rejected);
+    assert!(err.msg.contains("only supported on Linux and Windows"), "{err:?}");
+
+    let (written, srv) = h.write("blocked.txt", b"denied", CancelToken::new(), None).await;
+    assert!(srv.is_ok());
+    let err = written.unwrap_err();
+    assert_eq!(err.code, Errc::Rejected);
+    assert!(err.msg.contains("only supported on Linux and Windows"), "{err:?}");
+    assert!(!h.share_dir.join("blocked.txt").exists());
+    assert_eq!(std::fs::read(h.share_dir.join("notes.txt")).unwrap(), b"original");
 }

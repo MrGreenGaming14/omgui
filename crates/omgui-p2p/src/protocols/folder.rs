@@ -164,7 +164,7 @@ impl Default for Hooks {
 }
 
 impl Hooks {
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", windows)))]
     fn with_budget(limits: ResourceLimits, transfer_memory: Arc<PeerQuota>) -> Self {
         let blocking_jobs = PeerQuota::new(
             limits.max_blocking_jobs_per_peer,

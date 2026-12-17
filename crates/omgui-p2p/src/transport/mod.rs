@@ -102,10 +102,8 @@ impl Connection {
         conn_id: u64,
         peer: NodeId,
         alpn: Vec<u8>,
-        kind: TransportKind,
-        remote_addr: Option<SocketAddr>,
-        conns: &Arc<Mutex<BTreeMap<u64, Link>>>,
-        closed_ids: &Arc<Mutex<BTreeMap<u64, String>>>,
+        (kind, remote_addr): (TransportKind, Option<SocketAddr>),
+        (conns, closed_ids): (&Mutex<BTreeMap<u64, Link>>, &Mutex<BTreeMap<u64, String>>),
         permit: Option<QuotaReservation>,
     ) -> Self {
         let (streams, inbound) = mpsc::channel(INBOUND_QUEUE);
@@ -307,7 +305,7 @@ async fn run_events(
                         continue;
                     }
                 };
-                let conn = Connection::open(netd.clone(), conn_id, peer, alpn, kind, remote_addr, &conns, &closed_ids, Some(permit));
+                let conn = Connection::open(netd.clone(), conn_id, peer, alpn, (kind, remote_addr), (&conns, &closed_ids), Some(permit));
                 let router = router.clone();
                 tokio::spawn(async move { router.dispatch(conn).await });
             }
@@ -447,7 +445,7 @@ impl Net {
         let alpn = resp.get("alpn").and_then(Value::as_str).unwrap_or_default().as_bytes().to_vec();
         let kind = parse_kind(resp.get("transport_kind").and_then(Value::as_str))
             .ok_or_else(|| protocol("p2p.dial returned an unknown transport kind"))?;
-        Ok(Connection::open(self.netd.clone(), conn_id, got, alpn, kind, None, &self.conns, &self.closed_ids, None))
+        Ok(Connection::open(self.netd.clone(), conn_id, got, alpn, (kind, None), (&self.conns, &self.closed_ids), None))
     }
 
     pub async fn scan_tailscale(&self, cli: Option<&Path>, port: u16) -> Result<Vec<NearbyPeer>> {

@@ -182,7 +182,7 @@ impl Root {
         self.inner.open_read(rel.segments())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", windows)))]
     fn list(&self, rel: &RelativePath) -> Result<Vec<WireEntry>, FsError> {
         let mut entries = Vec::new();
         self.visit(rel, |entry| {
@@ -193,7 +193,7 @@ impl Root {
         Ok(entries)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", windows)))]
     fn read(&self, rel: &RelativePath, max_bytes: u64) -> Result<Vec<u8>, FsError> {
         use std::io::Read;
         let mut bytes = Vec::new();
@@ -337,5 +337,15 @@ mod tests {
         root.write_atomic_checked(&RelativePath::parse("sub/new.txt", true).unwrap(), b"safe", || Ok(())).unwrap();
         assert_eq!(std::fs::read(replacement.join("sub/new.txt")).unwrap(), b"safe");
         assert!(!share.join("sub").exists());
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
+    #[test]
+    fn unsupported_platform_root_open_fails_closed() {
+        let temp = tempfile::tempdir().unwrap();
+        let share = temp.path().join("share");
+        std::fs::create_dir_all(&share).unwrap();
+        let err = Root::open(&share).err().unwrap();
+        assert!(matches!(err, FsError::Io(ref io_err) if io_err.kind() == io::ErrorKind::Unsupported));
     }
 }

@@ -433,6 +433,7 @@ async fn added_protocols_serve_only_peers_with_a_covering_grant() {
     assert!(guest.node.open_stream(owner.node.key(), "omgui-echo", 1).await.is_err());
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn folder_grants_list_read_and_write_only_inside_the_folder() {
     let (owner, guest) = pair("owner-box", "guest-box").await;
@@ -488,6 +489,34 @@ async fn folder_grants_list_read_and_write_only_inside_the_folder() {
     }
     assert!(g.list_folder(&owner_key, &folder, "").await.is_err());
 }
+
+#[cfg(not(any(target_os = "linux", windows)))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn folder_operations_fail_closed_on_unsupported_platforms() {
+    let (owner, guest) = pair("owner-box", "guest-box").await;
+    let files = tempfile::tempdir().unwrap();
+    let share = omgui_util::fs::canonicalize(files.path()).unwrap();
+    std::fs::write(share.join("notes.txt"), "hello").unwrap();
+    let folder = share.to_str().unwrap().to_owned();
+    let (owner_key, g) = (owner.node.key().to_string(), &guest.node);
+
+    grant(&owner.node, g, Resource::Folder { path: folder.clone() }, Action::Write).await;
+    eventually("the folder grant at the guest", || !g.shared_folders().is_empty()).await;
+
+    let list_err = g.list_folder(&owner_key, &folder, "").await.unwrap_err();
+    assert_eq!(list_err.code, Errc::Rejected);
+    assert!(list_err.msg.contains("only supported on Linux and Windows"), "{list_err:?}");
+
+    let read_err = g.read_folder_file(&owner_key, &folder, "notes.txt").await.unwrap_err();
+    assert_eq!(read_err.code, Errc::Rejected);
+    assert!(read_err.msg.contains("only supported on Linux and Windows"), "{read_err:?}");
+
+    let write_err = g.write_folder_file(&owner_key, &folder, "blocked.txt", b"denied").await.unwrap_err();
+    assert_eq!(write_err.code, Errc::Rejected);
+    assert!(write_err.msg.contains("only supported on Linux and Windows"), "{write_err:?}");
+    assert!(!share.join("blocked.txt").exists());
+    assert_eq!(std::fs::read(share.join("notes.txt")).unwrap(), b"hello");
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_inbound_sighting_saves_a_dial_back_address() {
     let (a, b) = (peer("a").await, peer("b").await);
@@ -519,31 +548,27 @@ async fn per_peer_stream_overload_does_not_starve_unrelated_peers_and_reclaims_o
 
     let session_id = "s-overload";
     session(&owner, session_id);
-    let dir = tempfile::tempdir().unwrap();
-    let share = omgui_util::fs::canonicalize(dir.path()).unwrap();
-    std::fs::write(share.join("hello.txt"), "hi").unwrap();
-    let folder = share.to_str().unwrap().to_owned();
 
     for g in [&guest_a.node, &guest_b.node] {
         grant(&owner.node, g, Resource::Session { id: session_id.into() }, Action::View).await;
-        grant(&owner.node, g, Resource::Folder { path: folder.clone() }, Action::Read).await;
     }
 
     let owner_key = owner.node.key().to_string();
     let view1 = guest_a.node.open_remote(&owner_key, session_id).await.unwrap();
     let view2 = guest_a.node.open_remote(&owner_key, session_id).await.unwrap();
 
-    assert!(guest_a.node.list_folder(&owner_key, &folder, "").await.is_err());
+    assert!(guest_a.node.list_remote(&owner_key).await.is_err());
 
     let view_b = guest_b.node.open_remote(&owner_key, session_id).await.unwrap();
-    let listed_b = guest_b.node.list_folder(&owner_key, &folder, "").await.unwrap();
+    let listed_b = guest_b.node.list_remote(&owner_key).await.unwrap();
     assert_eq!(listed_b.len(), 1);
+    assert_eq!(listed_b[0].id, session_id);
     drop(view_b);
 
     drop((view1, view2));
     let mut recovered = false;
     for _ in 0..100 {
-        if guest_a.node.list_folder(&owner_key, &folder, "").await.is_ok() {
+        if guest_a.node.list_remote(&owner_key).await.is_ok() {
             recovered = true;
             break;
         }
@@ -552,6 +577,7 @@ async fn per_peer_stream_overload_does_not_starve_unrelated_peers_and_reclaims_o
     assert!(recovered, "stream slots were not reclaimed after disconnect");
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn folder_list_frame_and_entry_caps_work_end_to_end() {
     let owner = peer_with("owner", |cfg| {
