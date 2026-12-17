@@ -10,6 +10,8 @@ The app is in active development and ships as **nightly prereleases** — there 
 
 Get the latest build from the [releases page](https://github.com/Security-Society-at-LSU/omgui/releases).
 
+The repository moved from `MrGreenGaming14/omgui` to `Security-Society-at-LSU/omgui` on December 17, 2026. Builds published before the move can't verify newer releases, so in-app updates fail on them. Download and install a current build from the releases page once; later builds update in the app again.
+
 Each release provides one archive per platform:
 
 | Asset | Platform |
