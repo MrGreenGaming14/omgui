@@ -30,7 +30,7 @@ interface TimelineView {
 }
 
 const empty: TimelineView = {};
-const updateDelayMs = 80;
+const readIntervalMs = 80;
 
 export function useSessionTimeline(id: string | null, shown: boolean) {
   const subscribe = useSessionChanges();
@@ -47,12 +47,14 @@ export function useSessionTimeline(id: string | null, shown: boolean) {
     let revision: string | null = null;
     let view = empty;
     let timer: number | undefined;
+    let nextReadAt = 0;
     let needsRead = false;
     let reading = false;
 
     async function read() {
       needsRead = false;
       reading = true;
+      nextReadAt = performance.now() + readIntervalMs;
       const readingGeneration = generation;
       try {
         const next = await window.omgui.sessionTimeline(sessionId, revision);
@@ -76,10 +78,9 @@ export function useSessionTimeline(id: string | null, shown: boolean) {
     function schedule() {
       needsRead = true;
       if (reading || timer !== undefined) return;
-      timer = window.setTimeout(() => {
-        timer = undefined;
-        void read();
-      }, updateDelayMs);
+      const remaining = nextReadAt - performance.now();
+      if (remaining <= 0) void read();
+      else timer = window.setTimeout(readNow, remaining);
     }
     function readNow() {
       window.clearTimeout(timer);
