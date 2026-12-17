@@ -61,10 +61,53 @@ export function references(file: ts.SourceFile, check: (line: number, name: stri
   visit(file);
 }
 
+const featureApi = /^desktop\/features\/[^/]+\/(?:renderer|host|shared|native|verify)\/api\.ts$/;
+const entry = /^desktop\/app\/(?:host\/main\.ts|renderer\/(?:index|bootstrap)\.tsx|web\/main\.tsx)$/;
+
+function feature(path: string) {
+  return path.startsWith('desktop/features/') ? path.split('/')[2] : undefined;
+}
+
+function apiCycles(graph: Map<string, Set<string>>, report: (path: string, message: string) => void) {
+  const indices = new Map<string, number>();
+  const stack: string[] = [];
+  const active = new Set<string>();
+  function visit(path: string): number {
+    const index = indices.size;
+    indices.set(path, index);
+    stack.push(path);
+    active.add(path);
+    let low = index;
+    for (const target of graph.get(path) ?? []) {
+      const seen = indices.get(target);
+      if (seen === undefined) low = Math.min(low, visit(target));
+      else if (active.has(target)) low = Math.min(low, seen);
+    }
+    if (low === index) {
+      const apis: string[] = [];
+      for (;;) {
+        const member = stack.pop()!;
+        active.delete(member);
+        if (featureApi.test(member)) apis.push(member);
+        if (member === path) break;
+      }
+      if (apis.some(api => feature(api) !== feature(apis[0]))) {
+        const message = `cyclic feature APIs: ${apis.sort().join(', ')}`;
+        for (const api of apis) report(api, message);
+      }
+    }
+    return low;
+  }
+  for (const path of graph.keys()) if (featureApi.test(path) && !indices.has(path)) visit(path);
+}
+
 export function importRules(root: string, paths: string[], policy: Policy) {
   const patterns = Object.entries(policy.modules).map(([pattern, layer]) => ({parts: pattern.split('/'), layer}));
   const allow = new Map(Object.entries(policy.allow).map(([from, targets]) => [from, targets.map(t => t.split('/'))]));
   const observed = new Map<string, Set<string>>();
+  const graph = paths.some(path => featureApi.test(path)) ? new Map<string, Set<string>>() : undefined;
+  const enforce = process.env.OMGUI_ENFORCE_FEATURE_API === '1';
+  const counts = new Map<string, Map<string, number>>();
 
   function locate(path: string) {
     const parts = path.split('/');
@@ -91,12 +134,38 @@ export function importRules(root: string, paths: string[], policy: Policy) {
     if (extensions.some(ext => sources.has(`${target}/index${ext}`))) return {target, directory: true};
   }
 
-  function check(file: ts.SourceFile, problems: Problem[]) {
+  function violation(problems: Problem[], path: string, line: number, rule: string, message: string) {
+    if (enforce) {
+      problems.push([path, line, `${rule}: ${message}`]);
+      return;
+    }
+    const name = sources.get(path)!.name;
+    if (!counts.has(rule)) counts.set(rule, new Map());
+    const modules = counts.get(rule)!;
+    modules.set(name, (modules.get(name) ?? 0) + 1);
+  }
+
+  function inspect(file: ts.SourceFile, problems: Problem[]) {
     const path = file.fileName;
     const source = sources.get(path);
     const report = (line: number, message: string) => problems.push([path, line, message]);
     if (!source) return report(1, 'file is outside every module; add it to tooling/lint/imports.json');
     const {name, layer} = source;
+    const owner = feature(path);
+    if (featureApi.test(path)) {
+      for (const statement of file.statements) {
+        const star = ts.isExportDeclaration(statement) && !statement.exportClause;
+        const defaults = ts.isExportAssignment(statement) ||
+          (ts.canHaveModifiers(statement) && ts.getModifiers(statement)?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword)) ||
+          (ts.isExportDeclaration(statement) && statement.exportClause &&
+            (ts.isNamedExports(statement.exportClause) ? statement.exportClause.elements.some(e => e.name.text === 'default') :
+              statement.exportClause.name.text === 'default'));
+        if (star || defaults) {
+          const {line} = file.getLineAndCharacterOfPosition(statement.getStart(file));
+          violation(problems, path, line + 1, 'api-named-exports', 'feature APIs require named exports');
+        }
+      }
+    }
     references(file, (line, specifier, typeOnly, url) => {
       let relative = specifier;
       if (url) {
@@ -122,6 +191,26 @@ export function importRules(root: string, paths: string[], policy: Policy) {
         if (!directory) report(line, `import does not resolve: '${specifier}'`);
         return;
       }
+      if (graph) {
+        const dependency = directory ? extensions.map(ext => `${target}/index${ext}`).find(p => sources.has(p)) : target;
+        if (dependency && sources.has(dependency)) {
+          if (!graph.has(path)) graph.set(path, new Set());
+          graph.get(path)!.add(dependency);
+        }
+      }
+      const other = feature(target);
+      if (other && other !== owner) {
+        if (name === 'desktop/app/shared') {
+          violation(problems, path, line, 'app-shared', `app/shared cannot import ${target}`);
+        } else if (name.startsWith('desktop/app/') && !entry.test(path)) {
+          violation(problems, path, line, 'app-composition', `only app entry files may import ${target}`);
+        } else if (!featureApi.test(target)) {
+          violation(problems, path, line, 'feature-api', `import ${dest.name}/api instead of ${target}`);
+        }
+      }
+      if (owner && dest.name === 'desktop/app/host' && target !== 'desktop/app/host/api.ts') {
+        violation(problems, path, line, 'app-host-api', `feature cannot import ${target}`);
+      }
       if (dest.name === 'tooling/driver' && posix.basename(path).includes('.test.')) return;
       if (!policy.layers[layer].includes(dest.layer) &&
         !(typeOnly && policy.typeOnlyAcross.some(([from, to]) => from === layer && to === dest.layer))) {
@@ -135,6 +224,17 @@ export function importRules(root: string, paths: string[], policy: Policy) {
         report(line, `${name} cannot import ${dest.name}: '${specifier}' (not in allow)`);
       }
     });
+  }
+  let remaining = sources.size;
+  function check(file: ts.SourceFile, problems: Problem[]) {
+    inspect(file, problems);
+    if (--remaining) return;
+    if (graph) apiCycles(graph, (path, message) => violation(problems, path, 1, 'api-cycle', message));
+    for (const [rule, modules] of counts) {
+      const total = [...modules.values()].reduce((a, b) => a + b);
+      const details = [...modules].sort().map(([name, count]) => `${name}=${count}`);
+      console.error(`[feature API report] ${rule}: ${total} (${details.join(', ')})`);
+    }
   }
   return {sources, check, observed};
 }

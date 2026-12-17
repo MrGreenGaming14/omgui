@@ -13,7 +13,13 @@ const shared = 'desktop/features/beta/shared';
 const host = 'desktop/features/beta/host';
 const path = `${renderer}/index.ts`;
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, enforce = false) {
+  const previous = process.env.OMGUI_ENFORCE_FEATURE_API;
+  process.env.OMGUI_ENFORCE_FEATURE_API = enforce ? '1' : '0';
+  t.after(() => {
+    if (previous === undefined) delete process.env.OMGUI_ENFORCE_FEATURE_API;
+    else process.env.OMGUI_ENFORCE_FEATURE_API = previous;
+  });
   const root = mkdtempSync(join(tmpdir(), 'omgui-imports-'));
   t.after(() => rmSync(root, {recursive: true, force: true}));
   const policy: Policy = {...base, allow: {}};
@@ -80,6 +86,98 @@ test('cross-feature edges must be listed', t => {
   assert.deepEqual(problems, [[path, 1, `${renderer} cannot import ${shared}: '../../beta/shared/model' (not in allow)`]]);
   policy.allow[renderer] = ['desktop/features/*/shared'];
   assert.deepEqual(check(files), {problems: [], observed});
+});
+
+test('report mode counts private imports by module without rejecting allowed edges', t => {
+  const {check, policy} = fixture(t);
+  const other = 'desktop/features/gamma/renderer';
+  policy.allow[renderer] = policy.allow[other] = [shared];
+  const reports: string[] = [];
+  t.mock.method(console, 'error', (message: string) => reports.push(message));
+  const {problems} = check({
+    [path]: "import '../../beta/shared/model'; import type {X} from '../../beta/shared/model';",
+    [`${other}/view.ts`]: "export {x} from '../../beta/shared/model';",
+    [`${shared}/model.ts`]: '',
+  });
+  assert.deepEqual(problems, []);
+  assert.deepEqual(reports, [`[feature API report] feature-api: 3 (${renderer}=2, ${other}=1)`]);
+});
+
+test('only a layer api.ts is public, including for dynamic and type imports', t => {
+  const {check, policy} = fixture(t, true);
+  policy.allow[renderer] = [shared];
+  const {problems} = check({
+    [path]: `import type {X} from '../../beta/shared/api';
+import './private';
+import('../../beta/shared/nested/api');
+type X = import('../../beta/shared/model').X;
+export {x} from '../../beta/shared/api.ts';`,
+    [`${renderer}/private.ts`]: '',
+    [`${shared}/api.ts`]: "export {x, type X} from './model';",
+    [`${shared}/nested/api.ts`]: '',
+    [`${shared}/model.ts`]: '',
+  });
+  assert.deepEqual(problems.map(([, line, message]) => [line, message.split(':')[0]]), [[3, 'feature-api'], [4, 'feature-api']]);
+});
+
+test('feature APIs reject wildcard and default exports but private files may use them', t => {
+  const {check} = fixture(t, true);
+  const exports = `export * from './model';
+export type * from './model';
+export default class Demo {}
+export {x as default} from './model';
+export {default as demo, type X} from './model';`;
+  const api = `${shared}/api.ts`;
+  const {problems} = check({[api]: exports, [`${shared}/private.ts`]: exports, [`${shared}/model.ts`]: ''});
+  assert.deepEqual(problems, [1, 2, 3, 4].map(line => [api, line, 'api-named-exports: feature APIs require named exports']));
+});
+
+test('API cycles traverse private re-exports and type edges but exclude upstream APIs and local cycles', t => {
+  const {check, policy} = fixture(t, true);
+  const alpha = `${renderer}/api.ts`;
+  const beta = 'desktop/features/beta/renderer';
+  const gamma = 'desktop/features/gamma/renderer';
+  for (const module of [renderer, beta, gamma]) policy.allow[module] = ['desktop/features/*/renderer'];
+  const files = {
+    [`${gamma}/api.ts`]: "import '../../alpha/renderer/api';",
+    [alpha]: "export {view} from './index';",
+    [path]: "import './api'; import '../../beta/renderer/api';",
+    [`${beta}/api.ts`]: "export type {View} from '../../alpha/renderer/api';",
+  };
+  const {problems} = check(files);
+  assert.deepEqual(problems.map(([file, , message]) => [file, message.split(':')[0]]), [[alpha, 'api-cycle'], [`${beta}/api.ts`, 'api-cycle']]);
+  assert.deepEqual(check({...files, [`${beta}/api.ts`]: ''}).problems, []);
+});
+
+test('app shared contracts cannot depend on features and only composition entries can consume their APIs', t => {
+  const {check, policy} = fixture(t, true);
+  policy.allow['desktop/app/shared'] = policy.allow['desktop/app/renderer'] = [shared];
+  const source = "import type {X} from '../../features/beta/shared/api';";
+  const {problems} = check({
+    'desktop/app/shared/ipc.ts': source,
+    'desktop/app/shared/api.ts': 'export type X = string;',
+    'desktop/app/renderer/index.tsx': source,
+    'desktop/app/renderer/widget.tsx': source,
+    [`${shared}/api.ts`]: '',
+  });
+  assert.deepEqual(problems.map(([file, , message]) => [file, message.split(':')[0]]), [
+    ['desktop/app/renderer/widget.tsx', 'app-composition'],
+    ['desktop/app/shared/ipc.ts', 'app-shared'],
+  ]);
+});
+
+test('features can consume host contracts but not private host modules', t => {
+  const {check, policy} = fixture(t, true);
+  policy.allow[host] = ['desktop/app/host', 'desktop/app/shared'];
+  const file = `${host}/register.ts`;
+  assert.deepEqual(check({
+    [file]: `import '../../../app/host/api';
+import '../../../app/host/private';
+import '../../../app/shared/api';`,
+    'desktop/app/host/api.ts': '',
+    'desktop/app/host/private.ts': '',
+    'desktop/app/shared/api.ts': '',
+  }).problems, [[file, 2, 'app-host-api: feature cannot import desktop/app/host/private.ts']]);
 });
 
 test('same-feature imports require layers but no whitelist', t => {
