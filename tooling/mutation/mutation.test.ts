@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {delimiter, join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
+import {cargoWorkspace} from '../verification/discovery-cargo.ts';
 import {certificate, certify, schedule} from '../verification/certificate.ts';
 import {inventory} from '../verification/inventory.ts';
 import {analyze} from '../verification/plan.ts';
 import {check, repository} from '../verification/repository.ts';
 import {policy} from './discover.ts';
+import type {Mutant} from './discover.ts';
 import {mutate} from './index.ts';
-import {fitsBaseline} from './run.ts';
+import {precompilePlan, runtimeArchive} from './precompile.ts';
+import {canReuse, fitsBaseline, orderMutants, rustDocPackages} from './run.ts';
 
 const input = 'desktop/app/compare.ts';
 const unit = 'desktop/app/compare.test.ts';
@@ -179,17 +182,28 @@ test('a skipped baseline fails and a mutant causing a skip is not a kill', async
   assert.equal(skipped.results[0].status, 'skipped');
 });
 
-test('a fresh suite defers only when overlapping exercised work exhausts the PR tail', () => {
-  const first = {file: 'first', checks: ['app', 'addon'], total: 1, sampled: 1, viable: 1, costMs: 6000, elapsedMs: 19000};
-  const next = {...first, file: 'next', checks: ['models', 'addon'], sampled: 0, viable: 0, costMs: 0, elapsedMs: 0};
-  const reports = new Map([[first.file, first], [next.file, next]]);
-  const result = {key: 'a', line: 1, file: first.file, durationMs: first.elapsedMs, status: 'killed' as const};
-  assert.ok(fitsBaseline(next, reports, [result], 19001));
-  assert.ok(fitsBaseline({...next, checks: ['netd']}, reports, [result], 11000));
-  assert.ok(fitsBaseline(next, reports, [{...result, status: 'timeout'}], 11000));
-  assert.equal(fitsBaseline(next, reports, [result], 11000), false);
-  assert.equal(next.costMs, 19000);
-  assert.equal(next.sampled, 0);
+test('fitsBaseline only lower-bounds subsets and exact suites without smearing across shared crates', () => {
+  const wide = {file: 'crates/omgui-app/src/lib.rs', checks: ['omgui-app', 'omgui-app-node'], total: 1, sampled: 1, viable: 1, costMs: 6000, elapsedMs: 19000};
+  const sibling = {...wide, file: 'crates/omgui-models/src/lib.rs', checks: ['omgui-models', 'omgui-app-node'], sampled: 0, viable: 0, costMs: 0, elapsedMs: 0};
+  const leaf = {...wide, file: 'crates/omgui-app-node/src/lib.rs', checks: ['omgui-app-node'], sampled: 0, viable: 0, costMs: 0, elapsedMs: 0};
+  const superset = {...wide, file: 'crates/omgui-core/src/lib.rs', checks: ['omgui-core', 'omgui-app-node'], sampled: 0, viable: 0, costMs: 0, elapsedMs: 0};
+  const desktop = {...wide, file: 'desktop/app/shared.ts', checks: ['omgui-app-node'], sampled: 0, viable: 0, costMs: 0, elapsedMs: 0};
+  const empty = {...wide, file: 'crates/empty/src/lib.rs', checks: [] as string[]};
+  const reports = new Map([wide, sibling, leaf, superset, desktop, empty].map(report => [report.file, report]));
+  const wideKilled = {key: 'a', line: 1, file: wide.file, durationMs: 19000, status: 'killed' as const};
+  assert.equal(fitsBaseline(sibling, reports, [wideKilled], 11000), true);
+  assert.equal(sibling.costMs, 0);
+  assert.equal(fitsBaseline(leaf, reports, [wideKilled], 11000), true);
+  assert.equal(leaf.costMs, 0);
+  assert.equal(fitsBaseline(wide, reports, [wideKilled], 19001), true);
+  assert.equal(fitsBaseline(wide, reports, [{...wideKilled, status: 'timeout'}], 11000), true);
+  assert.equal(fitsBaseline(wide, reports, [{key: 'e', line: 1, file: empty.file, durationMs: 19000, status: 'killed'}], 11000), true);
+  assert.equal(fitsBaseline(desktop, reports, [{key: 'l', line: 1, file: leaf.file, durationMs: 15000, status: 'killed'}], 11000), true);
+  const leafTruncated = {key: 'b', line: 1, file: leaf.file, durationMs: 15000, status: 'truncated' as const};
+  assert.equal(fitsBaseline(superset, reports, [leafTruncated], 11000), false);
+  assert.equal(superset.costMs, 15000);
+  assert.equal(fitsBaseline(superset, reports, [{...leafTruncated, status: 'survived', durationMs: 22000}], 11000), false);
+  assert.equal(superset.costMs, 22000);
 });
 
 test('a stuck baseline is bounded', async t => {
@@ -235,6 +249,11 @@ test('flags', () => {
   assert.ok(report.ok);
   const cut = await mutate(root, base, {prCount: 2, fileCount: 1, prMs: 40000, fileMs: 2500});
   assert.equal(cut.results[0].status, 'truncated');
+  assert.equal(cut.truncated, 1);
+  assert.equal(cut.sampled, 1);
+  assert.equal(cut.unsampled, cut.total - cut.sampled);
+  assert.equal(cut.sampled + cut.truncated, cut.results.length);
+  assert.equal(cut.files.find(row => row.file === first.file)!.sampled, 0);
   assert.equal(cut.files.find(row => row.file === first.file)!.viable, 0);
   assert.ok(!cut.violations.some(violation => violation.includes(first.file)), cut.violations.join('\n'));
 });
@@ -419,4 +438,375 @@ test('CI requires the original mutation base and provisions tools for changed an
   const unchanged = readFileSync(output, 'utf8');
   assert.match(unchanged, /^mutation_go=true$/m);
   assert.match(unchanged, /^mutation_rust=true$/m);
+});
+
+test('canReuse requires archived coverage of packages, stub, and netd', () => {
+  assert.equal(canReuse(undefined, {packages: ['omgui-app']}), false);
+  assert.equal(canReuse({packages: 'all', stub: false, netd: false}, {packages: ['omgui-app', 'omgui-app-node']}), true);
+  assert.equal(canReuse({packages: 'all', stub: false, netd: false}, {packages: 'all'}), true);
+  assert.equal(canReuse({packages: ['omgui-app', 'omgui-app-node', 'omgui-models'], stub: true, netd: true}, {packages: ['omgui-app', 'omgui-app-node']}), true);
+  assert.equal(canReuse({packages: ['omgui-app', 'omgui-app-node'], stub: false, netd: false}, {packages: ['omgui-app', 'omgui-other']}), false);
+  assert.equal(canReuse({packages: ['omgui-app'], stub: false, netd: false}, {packages: 'all'}), false);
+  assert.equal(canReuse({packages: 'all', stub: false, netd: true}, {packages: ['omgui-app'], stub: true}), false);
+  assert.equal(canReuse({packages: 'all', stub: true, netd: false}, {packages: ['omgui-app'], netd: true}), false);
+});
+
+test('reuse skips baseline and runs nextest for all and strict-subset archives, but not uncovered packages', async t => {
+  const file = 'crates/alpha/src/lib.rs';
+  const {root, base, commit} = repository(t, {
+    'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n',
+    'crates/alpha/Cargo.toml': '[package]\nname="alpha"\nversion="0.1.0"\nedition="2021"\n',
+    'crates/beta/Cargo.toml': '[package]\nname="beta"\nversion="0.1.0"\nedition="2021"\n',
+    'crates/beta/src/lib.rs': 'pub fn b() -> bool { true }',
+    [file]: '',
+  });
+  const lock = spawnSync('cargo', ['generate-lockfile', '--offline'], {cwd: root});
+  assert.equal(lock.status, 0, lock.stderr.toString());
+  commit({
+    [file]: `pub fn equal(n: u8) -> bool { n == 1 }
+pub fn unused(n: u8) -> bool { n == 1 }
+#[test] fn check() {
+    if let Some(log) = std::env::var_os("MUTATION_TEST_LOG") {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(log).unwrap();
+        let runner = if std::env::var_os("NEXTEST").is_some() { "nextest" } else { "cargo" };
+        writeln!(f, "{runner}").unwrap();
+    }
+    assert!(equal(1));
+}`,
+  });
+  const log = join(root, 'runs.log');
+  const archive = join(root, 'runtime');
+  mkdirSync(archive, {recursive: true});
+  const originalArchive = process.env.OMGUI_MUTATION_RUNTIME;
+  const originalLog = process.env.MUTATION_TEST_LOG;
+  t.after(() => {
+    if (originalArchive === undefined) delete process.env.OMGUI_MUTATION_RUNTIME;
+    else process.env.OMGUI_MUTATION_RUNTIME = originalArchive;
+    if (originalLog === undefined) delete process.env.MUTATION_TEST_LOG;
+    else process.env.MUTATION_TEST_LOG = originalLog;
+  });
+  const expectedRunner = spawnSync('cargo', ['nextest', '--version']).status === 0 ? 'nextest' : 'cargo';
+  process.env.OMGUI_MUTATION_RUNTIME = archive;
+  process.env.MUTATION_TEST_LOG = log;
+  writeFileSync(join(archive, 'plan.json'), JSON.stringify({packages: 'all', netd: false, stub: false}));
+  const allReport = await mutate(root, base, {prCount: 12, fileCount: 12, prMs: 60000, fileMs: 45000});
+  assert.ok(allReport.results.some(row => row.status === 'killed'));
+  assert.ok(allReport.results.some(row => row.status === 'survived'));
+  const allRuns = readFileSync(log, 'utf8').trim().split('\n');
+  assert.equal(allRuns.length, allReport.results.length);
+  assert.ok(allRuns.every(line => line === expectedRunner));
+  writeFileSync(log, '');
+  writeFileSync(join(archive, 'plan.json'), JSON.stringify({packages: ['alpha', 'beta'], netd: false, stub: false}));
+  const subsetReport = await mutate(root, base, {prCount: 12, fileCount: 12, prMs: 60000, fileMs: 45000});
+  assert.ok(subsetReport.results.some(row => row.status === 'killed'));
+  assert.ok(subsetReport.results.some(row => row.status === 'survived'));
+  const subsetRuns = readFileSync(log, 'utf8').trim().split('\n');
+  assert.equal(subsetRuns.length, subsetReport.results.length);
+  assert.ok(subsetRuns.every(line => line === expectedRunner));
+  writeFileSync(log, '');
+  writeFileSync(join(archive, 'plan.json'), JSON.stringify({packages: ['beta'], netd: false, stub: false}));
+  const uncoveredReport = await mutate(root, base, {prCount: 12, fileCount: 12, prMs: 60000, fileMs: 45000});
+  const uncoveredRuns = readFileSync(log, 'utf8').trim().split('\n');
+  assert.equal(uncoveredRuns.length, uncoveredReport.results.length + 1);
+  assert.ok(uncoveredRuns.every(line => line === expectedRunner));
+});
+
+test('precompilePlan collapses changed Rust crates into one invocation and tracks stub/netd/runtimeArchive', t => {
+  const {root} = repository(t, {
+    'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n',
+    'crates/omgui-ci-features/Cargo.toml': '[package]\nname="omgui-ci-features"\nversion="0.1.0"\nedition="2021"\n',
+    'crates/omgui-ci-features/src/lib.rs': 'pub fn ci() {}',
+    'crates/omgui-sandbox-stub/Cargo.toml': '[package]\nname="omgui-sandbox-stub"\nversion="0.1.0"\nedition="2021"\n[dependencies]\nstub-dep = { path = "../stub-dep" }\n',
+    'crates/omgui-sandbox-stub/src/main.rs': 'fn main() {}',
+    'crates/stub-dep/Cargo.toml': '[package]\nname="stub-dep"\nversion="0.1.0"\nedition="2021"\n',
+    'crates/stub-dep/src/lib.rs': 'pub fn helper() {}',
+    'crates/alpha/Cargo.toml': '[package]\nname="alpha"\nversion="0.1.0"\nedition="2021"\n',
+    'crates/alpha/src/lib.rs': 'pub fn a() {}',
+    'crates/alpha/src/extra.rs': 'pub fn b() {}',
+    'crates/alpha/tests/it.rs': '#[test] fn t() {}',
+    'crates/beta/Cargo.toml': '[package]\nname="beta"\nversion="0.1.0"\nedition="2021"\n',
+    'crates/beta/src/lib.rs': 'pub const STUB: &str = "omgui-sandbox-stub";',
+    'crates/gamma/Cargo.toml': '[package]\nname="gamma"\nversion="0.1.0"\nedition="2021"\n',
+    'crates/gamma/src/lib.rs': 'pub const NETD: &str = "OMGUI_NETD";',
+  });
+  const lock = spawnSync('cargo', ['generate-lockfile', '--offline'], {cwd: root});
+  assert.equal(lock.status, 0, lock.stderr.toString());
+  const paths = [
+    'Cargo.toml',
+    'crates/omgui-ci-features/Cargo.toml', 'crates/omgui-ci-features/src/lib.rs',
+    'crates/omgui-sandbox-stub/Cargo.toml', 'crates/omgui-sandbox-stub/src/main.rs',
+    'crates/stub-dep/Cargo.toml', 'crates/stub-dep/src/lib.rs',
+    'crates/alpha/Cargo.toml', 'crates/alpha/src/lib.rs', 'crates/alpha/src/extra.rs', 'crates/alpha/tests/it.rs',
+    'crates/beta/Cargo.toml', 'crates/beta/src/lib.rs',
+    'crates/gamma/Cargo.toml', 'crates/gamma/src/lib.rs',
+  ];
+  const cargo = cargoWorkspace(root, paths);
+  assert.deepEqual(
+    precompilePlan(cargo, ['desktop/app/a.ts', 'netd/a.go', 'crates/alpha/tests/it.rs']),
+    {checks: [], packages: [], stub: false, netd: false},
+  );
+  assert.deepEqual(
+    precompilePlan(cargo, ['crates/alpha/src/lib.rs', 'crates/alpha/src/extra.rs', 'crates/beta/src/lib.rs', 'crates/gamma/src/lib.rs']),
+    {checks: ['alpha', 'beta', 'gamma'], packages: ['-p', 'alpha', '-p', 'beta', '-p', 'gamma', '-p', 'omgui-ci-features'], stub: true, netd: true},
+  );
+  assert.deepEqual(
+    precompilePlan(cargo, ['crates/beta/src/lib.rs', 'crates/gamma/src/lib.rs'], {stub: true, netd: true}),
+    {checks: ['beta', 'gamma'], packages: ['-p', 'beta', '-p', 'gamma', '-p', 'omgui-ci-features'], stub: false, netd: false},
+  );
+  assert.deepEqual(
+    precompilePlan(cargo, ['crates/beta/src/lib.rs', 'crates/stub-dep/src/lib.rs'], {stub: true, netd: true}),
+    {checks: ['beta', 'omgui-sandbox-stub', 'stub-dep'], packages: ['-p', 'beta', '-p', 'omgui-sandbox-stub', '-p', 'stub-dep', '-p', 'omgui-ci-features'], stub: true, netd: false},
+  );
+  assert.deepEqual(
+    precompilePlan(cargo, ['crates/omgui-ci-features/src/lib.rs']),
+    {checks: ['omgui-ci-features'], packages: ['-p', 'omgui-ci-features'], stub: false, netd: false},
+  );
+  const archive = join(root, 'archive');
+  assert.deepEqual(runtimeArchive(archive), {});
+  mkdirSync(archive, {recursive: true});
+  writeFileSync(join(archive, 'plan.json'), JSON.stringify({stub: true, netd: true}));
+  assert.deepEqual(runtimeArchive(archive), {stub: false, netd: false});
+  const exe = process.platform === 'win32' ? '.exe' : '';
+  writeFileSync(join(archive, `omgui-sandbox-stub${exe}`), '');
+  writeFileSync(join(archive, `omgui-netd${exe}`), '');
+  assert.deepEqual(runtimeArchive(archive), {stub: true, netd: true});
+  const target = join(root, 'target');
+  mkdirSync(join(target, 'ci'), {recursive: true});
+  mkdirSync(join(target, 'backend-runtime'), {recursive: true});
+  writeFileSync(join(target, 'ci', `omgui-sandbox-stub${exe}`), '');
+  writeFileSync(join(target, 'backend-runtime', `omgui-netd${exe}`), '');
+  assert.deepEqual(runtimeArchive(undefined, target, ['crates/alpha/src/lib.rs']), {stub: true, netd: true});
+  assert.deepEqual(runtimeArchive(undefined, target, ['Cargo.toml']), {stub: false, netd: true});
+  assert.deepEqual(runtimeArchive(undefined, target, ['netd/cmd/omgui-netd/main.go']), {stub: true, netd: false});
+});
+
+test('orderMutants interleaves files in deterministic round-robin order', async t => {
+  const mutant = (file: string, n: number): Mutant => ({
+    key: `${file}:${'a'.repeat(64)}:${n}:0:1:true→false`,
+    file,
+    line: n,
+    start: n,
+    end: n + 1,
+    replacement: 'false',
+  });
+  const sample = [
+    mutant('desktop/app/a.ts', 1),
+    mutant('desktop/app/a.ts', 2),
+    mutant('desktop/app/a.ts', 3),
+    mutant('desktop/app/b.ts', 1),
+    mutant('desktop/app/b.ts', 2),
+    mutant('desktop/app/c.ts', 1),
+  ];
+  const ordered = orderMutants(sample);
+  assert.equal(ordered.length, 6);
+  assert.equal(new Set(ordered.slice(0, 3).map(row => row.file)).size, 3);
+  assert.equal(new Set(ordered.slice(3, 5).map(row => row.file)).size, 2);
+  assert.equal(ordered[5].file, 'desktop/app/a.ts');
+  assert.deepEqual(orderMutants([...sample].reverse()), ordered);
+  const {root, base, commit} = repository(t, {
+    [policy]: '[]',
+    'desktop/app/first.test.ts': `import {test} from 'node:test'; import assert from 'node:assert/strict'; import {a, b, c} from './first.ts'; test('first', () => assert.ok(a && b && c));`,
+    'desktop/app/second.test.ts': `import {test} from 'node:test'; import assert from 'node:assert/strict'; import {a, b, c} from './second.ts'; test('second', () => assert.ok(a && b && c));`,
+  });
+  commit({
+    'desktop/app/first.ts': 'export const a = true;\nexport const b = true;\nexport const c = true;\n',
+    'desktop/app/second.ts': 'export const a = true;\nexport const b = true;\nexport const c = true;\n',
+  });
+  symlinkSync(modules, join(root, 'desktop/node_modules'), 'junction');
+  const report = await mutate(root, base, {prCount: 2, fileCount: 4, prMs: 30000, fileMs: 15000});
+  assert.equal(report.ok, true);
+  assert.equal(report.sampled, 2);
+  assert.equal(new Set(report.results.map(row => row.file)).size, 2);
+});
+
+test('sampled, unsampled, and truncated counts remain consistent across partial truncation and resume', async t => {
+  const {root, base, commit} = repository(t, {
+    [policy]: '[]',
+    'desktop/app/slow.test.ts': `import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {flag} from './slow.ts';
+test('slow', () => {
+  if (!flag) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
+  assert.ok(flag);
+});`,
+    'desktop/app/fast.test.ts': `import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {flag} from './fast.ts';
+test('fast', () => assert.ok(flag));`,
+  });
+  commit({
+    'desktop/app/slow.ts': 'export const flag = true;',
+    'desktop/app/fast.ts': 'export const flag = true;',
+  });
+  symlinkSync(modules, join(root, 'desktop/node_modules'), 'junction');
+  const report = await mutate(root, base, {prCount: 4, fileCount: 4, prMs: 20000, fileMs: 1800});
+  assert.equal(report.ok, true);
+  assert.equal(report.truncated, 1);
+  assert.equal(report.sampled, 1);
+  assert.equal(report.sampled, report.files.reduce((sum, file) => sum + file.sampled, 0));
+  assert.equal(report.unsampled, report.total - report.sampled);
+  assert.equal(report.sampled + report.truncated, report.results.length);
+  assert.equal(report.files.find(file => file.file === 'desktop/app/slow.ts')!.sampled, 0);
+  assert.equal(report.files.find(file => file.file === 'desktop/app/fast.ts')!.sampled, 1);
+});
+
+test('nextest preserves doctest mutant kills and falls back to cargo test when nextest is absent', async t => {
+  const file = 'crates/doconly/src/lib.rs';
+  const {root, base, commit} = repository(t, {
+    'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n',
+    'crates/doconly/Cargo.toml': '[package]\nname="doconly"\nversion="0.1.0"\nedition="2021"\n',
+    [file]: '',
+  });
+  const lock = spawnSync('cargo', ['generate-lockfile', '--offline'], {cwd: root});
+  assert.equal(lock.status, 0, lock.stderr.toString());
+  commit({
+    [file]: `/// \`\`\`
+/// assert!(doconly::positive(1));
+/// assert!(!doconly::positive(0));
+/// \`\`\`
+pub fn positive(n: i32) -> bool {
+    n > 0
+}`,
+  });
+  const originalPath = process.env.PATH ?? '';
+  t.after(() => {
+    process.env.PATH = originalPath;
+  });
+  const nextestReport = await mutate(root, base, {prCount: 12, fileCount: 12, prMs: 60000, fileMs: 45000});
+  assert.equal(nextestReport.ok, true);
+  assert.ok(nextestReport.results.length > 0);
+  assert.ok(nextestReport.results.every(row => row.status === 'killed'));
+  const exe = process.platform === 'win32' ? '.exe' : '';
+  const withoutNextest = originalPath
+    .split(delimiter)
+    .filter(dir => dir && (!existsSync(join(dir, `cargo-nextest${exe}`)) || existsSync(join(dir, `cargo${exe}`))))
+    .join(delimiter);
+  process.env.PATH = withoutNextest;
+  if (spawnSync('cargo', ['nextest', '--version'], {env: process.env}).status !== 0) {
+    const fallbackReport = await mutate(root, base, {prCount: 12, fileCount: 12, prMs: 60000, fileMs: 45000});
+    assert.equal(fallbackReport.ok, true);
+    assert.deepEqual(fallbackReport.results.map(row => row.status), nextestReport.results.map(row => row.status));
+  }
+});
+
+test('OMGUI_MUTATION_TARGET reuses prebuilt backend-runtime netd and ci stub without rebuilding', async t => {
+  if (process.platform === 'win32') return;
+  const file = 'crates/consumer/src/lib.rs';
+  const stubFile = 'crates/omgui-sandbox-stub/src/main.rs';
+  const {root, base, commit} = repository(t, {
+    'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n[profile.ci]\ninherits = "dev"\n',
+    'crates/omgui-sandbox-stub/Cargo.toml': '[package]\nname="omgui-sandbox-stub"\nversion="0.1.0"\nedition="2021"\n',
+    [stubFile]: 'fn main() { println!("rebuilt"); }',
+    'crates/consumer/Cargo.toml': '[package]\nname="consumer"\nversion="0.1.0"\nedition="2021"\n',
+    [file]: '',
+  });
+  const lock = spawnSync('cargo', ['generate-lockfile', '--offline'], {cwd: root});
+  assert.equal(lock.status, 0, lock.stderr.toString());
+  commit({
+    [file]: `pub fn check(n: u8) -> bool { n == 1 }
+#[test] fn uses_prebuilt_runtime() {
+    let stub = std::env::var("OMGUI_SANDBOX_STUB").expect("omgui-sandbox-stub");
+    let out = std::process::Command::new(stub).output().unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "prebuilt-stub");
+    let netd = std::env::var("OMGUI_NETD").expect("OMGUI_NETD");
+    assert_eq!(std::fs::read_to_string(netd).unwrap().trim(), "prebuilt-netd");
+    assert!(check(1));
+    assert!(!check(2));
+}`,
+  });
+  const target = join(root, 'shared-target');
+  mkdirSync(join(target, 'ci'), {recursive: true});
+  mkdirSync(join(target, 'backend-runtime'), {recursive: true});
+  const stubBin = join(target, 'ci', 'omgui-sandbox-stub');
+  writeFileSync(stubBin, '#!/bin/sh\necho prebuilt-stub\n');
+  chmodSync(stubBin, 0o755);
+  writeFileSync(join(target, 'backend-runtime', 'omgui-netd'), 'prebuilt-netd\n');
+  const originalTarget = process.env.OMGUI_MUTATION_TARGET;
+  t.after(() => {
+    if (originalTarget === undefined) delete process.env.OMGUI_MUTATION_TARGET;
+    else process.env.OMGUI_MUTATION_TARGET = originalTarget;
+  });
+  process.env.OMGUI_MUTATION_TARGET = target;
+  const report = await mutate(root, base, {prCount: 12, fileCount: 12, prMs: 60000, fileMs: 45000});
+  assert.equal(report.ok, true);
+  assert.ok(report.results.length > 0);
+  assert.ok(report.results.every(row => row.status === 'killed'));
+});
+
+test('rustDocPackages retains cdylib feature unification while omitting bin-only crates', async t => {
+  const docInfo = {
+    doctest: new Set(['omgui-app']),
+    library: new Set(['omgui-app', 'omgui-app-node', 'omgui-ci-features']),
+  };
+  assert.deepEqual(rustDocPackages(['omgui-app-node', 'omgui-sandbox-stub'], docInfo, true), []);
+  assert.deepEqual(
+    rustDocPackages(['omgui-app', 'omgui-app-node', 'omgui-sandbox-stub'], docInfo, true),
+    ['-p', 'omgui-app', '-p', 'omgui-app-node', '-p', 'omgui-ci-features'],
+  );
+  assert.deepEqual(
+    rustDocPackages(['omgui-app', 'omgui-ci-features'], docInfo, true),
+    ['-p', 'omgui-app', '-p', 'omgui-ci-features'],
+  );
+  const file = 'crates/app/src/lib.rs';
+  const {root, base, commit} = repository(t, {
+    'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n',
+    'crates/shared/Cargo.toml': '[package]\nname="shared"\nversion="0.1.0"\nedition="2021"\n[features]\nextra = []\n',
+    'crates/shared/src/lib.rs': 'pub fn enabled() -> bool { cfg!(feature = "extra") }',
+    'crates/node-addon/Cargo.toml': '[package]\nname="node-addon"\nversion="0.1.0"\nedition="2021"\n[lib]\ncrate-type = ["cdylib"]\n[dependencies]\napp = { path = "../app" }\nshared = { path = "../shared", features = ["extra"] }\n',
+    'crates/node-addon/src/lib.rs': 'pub fn addon() -> bool { shared::enabled() && app::check(1) }',
+    'crates/helper-bin/Cargo.toml': '[package]\nname="helper-bin"\nversion="0.1.0"\nedition="2021"\n[dependencies]\napp = { path = "../app" }\n',
+    'crates/helper-bin/src/main.rs': 'fn main() { let _ = app::check(1); }',
+    'crates/app/Cargo.toml': '[package]\nname="app"\nversion="0.1.0"\nedition="2021"\n[dependencies]\nshared = { path = "../shared" }\n',
+    [file]: '',
+  });
+  const lock = spawnSync('cargo', ['generate-lockfile', '--offline'], {cwd: root});
+  assert.equal(lock.status, 0, lock.stderr.toString());
+  commit({
+    [file]: `/// \`\`\`
+/// assert!(app::check(1) && shared::enabled());
+/// assert!(!app::check(0));
+/// \`\`\`
+pub fn check(n: u8) -> bool { n == 1 }`,
+  });
+  const report = await mutate(root, base, {prCount: 12, fileCount: 12, prMs: 60000, fileMs: 45000});
+  assert.equal(report.ok, true);
+  assert.ok(report.results.length > 0);
+  assert.ok(report.results.every(row => row.status === 'killed'));
+});
+
+test('unmeasuredMutant does not learn a fail-fast timeout from a fast killed mutant', async t => {
+  const fastFile = 'crates/timing/src/fast.rs';
+  const slowFile = 'crates/timing/src/slow.rs';
+  const {root, base, commit} = repository(t, {
+    'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n',
+    'crates/timing/Cargo.toml': '[package]\nname="timing"\nversion="0.1.0"\nedition="2021"\n',
+    'crates/timing/src/lib.rs': `pub mod fast;
+pub mod slow;
+#[test] fn fast_then_slow() {
+    assert!(fast::check(1));
+    assert!(!fast::check(2));
+    std::thread::sleep(std::time::Duration::from_millis(6200));
+}`,
+    [fastFile]: '',
+    [slowFile]: '',
+  });
+  const lock = spawnSync('cargo', ['generate-lockfile', '--offline'], {cwd: root});
+  assert.equal(lock.status, 0, lock.stderr.toString());
+  commit({
+    [fastFile]: 'pub fn check(n: u8) -> bool { n == 1 }',
+    [slowFile]: 'pub fn check(n: u8) -> bool { n == 1 }',
+  });
+  const archive = join(root, 'runtime');
+  mkdirSync(archive, {recursive: true});
+  writeFileSync(join(archive, 'plan.json'), JSON.stringify({packages: ['timing'], netd: false, stub: false}));
+  const originalArchive = process.env.OMGUI_MUTATION_RUNTIME;
+  t.after(() => {
+    if (originalArchive === undefined) delete process.env.OMGUI_MUTATION_RUNTIME;
+    else process.env.OMGUI_MUTATION_RUNTIME = originalArchive;
+  });
+  process.env.OMGUI_MUTATION_RUNTIME = archive;
+  const report = await mutate(root, base, {prCount: 2, fileCount: 1, prMs: 40000, fileMs: 25000});
+  assert.equal(report.results.find(row => row.file === fastFile)?.status, 'killed');
+  assert.equal(report.results.find(row => row.file === slowFile)?.status, 'survived');
 });
