@@ -90,50 +90,67 @@ impl Authorize for WeakSlot {
 }
 
 pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream, protocol: AddedProtocol) -> Result<()> {
+    let mut closed = conn.closed_watch();
     let peer = conn.remote();
-    let opening = wire::expect::<Frame>(&mut stream.recv).await?;
-    let proven = Arc::new(node.0.grants.challenge(peer, &mut stream).await?);
-    let uri = match &protocol.handler {
-        ProtocolHandler::SurfaceView { server, .. } => match opening.body {
-            Some(Body::ViewSurface(request)) if request.uri.len() <= 512 => {
-                request.uri.parse::<SurfaceUri>().ok().filter(|uri| uri.server() == *server)
+    let limits = node.0.config.limits.clone();
+    tokio::select! {
+        biased;
+        _ = closed.wait_for(Option::is_some) => Err(Error::new(Errc::Cancelled, "protocol stream closed")),
+        result = async {
+            let opening = wire::expect_idle::<Frame>(&mut stream.recv, limits.handshake_idle_timeout).await?;
+            let (proven, _lease) = tokio::time::timeout(
+                limits.handshake_idle_timeout,
+                node.0.grants.challenge_proven_leased(peer, &mut stream),
+            )
+            .await
+            .map_err(|_| Error::new(Errc::Timeout, "protocol challenge timed out"))??;
+            let proven = Arc::new(proven);
+            let uri = match &protocol.handler {
+                ProtocolHandler::SurfaceView { server, .. } => match opening.body {
+                    Some(Body::ViewSurface(request)) if request.uri.len() <= 512 => {
+                        request.uri.parse::<SurfaceUri>().ok().filter(|uri| uri.server() == *server)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            let surface_auth = |uri: &SurfaceUri| -> SurfaceAuth {
+                let access = Arc::clone(&node.0.grants.access);
+                let proven = Arc::clone(&proven);
+                let request_uri = uri.to_string();
+                Arc::new(move || access.allows_grants(&proven, &Request::surface(Action::View, &request_uri), access.now_ms()))
+            };
+            let auth = match &protocol.handler {
+                ProtocolHandler::Fixed { required: (resource, action), .. } => {
+                    node.0.grants.covers(peer, resource, *action).then_some(None)
+                }
+                ProtocolHandler::SurfaceView { .. } => uri.as_ref().map(surface_auth).filter(|check| check()).map(Some),
+            };
+            let error = auth.is_none().then(|| format!("no grant for {} on this node", protocol.name));
+            wire::send_idle(&mut stream.send, &Frame::ack(error.clone()), limits.io_idle_timeout).await?;
+            if let Some(error) = error {
+                return Err(refused(error));
             }
-            _ => None,
-        },
-        _ => None,
-    };
-    let surface_auth = |uri: &SurfaceUri| -> SurfaceAuth {
-        let access = Arc::clone(&node.0.grants.access);
-        let proven = Arc::clone(&proven);
-        let request_uri = uri.to_string();
-        Arc::new(move || access.allows_grants(&proven, &Request::surface(Action::View, &request_uri), access.now_ms()))
-    };
-    let auth = match &protocol.handler {
-        ProtocolHandler::Fixed { required: (resource, action), .. } => {
-            node.0.grants.covers(peer, resource, *action).then_some(None)
-        }
-        ProtocolHandler::SurfaceView { .. } => uri.as_ref().map(surface_auth).filter(|check| check()).map(Some),
-    };
-    let error = auth.is_none().then(|| format!("no grant for {} on this node", protocol.name));
-    wire::send(&mut stream.send, &Frame::ack(error.clone())).await?;
-    if let Some(error) = error {
-        return Err(refused(error));
+            match protocol.handler {
+                ProtocolHandler::Fixed { serve, .. } => serve(peer, stream).await,
+                ProtocolHandler::SurfaceView { serve, .. } => {
+                    let uri = uri.ok_or_else(|| crate::protocol("invalid surface scope"))?;
+                    let check = auth.flatten().ok_or_else(|| crate::protocol("invalid surface scope"))?;
+                    serve(peer, uri, check, stream).await;
+                }
+            }
+            Ok(())
+        } => result,
     }
-    match protocol.handler {
-        ProtocolHandler::Fixed { serve, .. } => serve(peer, stream).await,
-        ProtocolHandler::SurfaceView { serve, .. } => {
-            let uri = uri.ok_or_else(|| crate::protocol("invalid surface scope"))?;
-            let check = auth.flatten().ok_or_else(|| crate::protocol("invalid surface scope"))?;
-            serve(peer, uri, check, stream).await;
-        }
-    }
-    Ok(())
 }
 
 pub(crate) async fn open(node: &Node, peer: NodeId, name: &str, version: u32, uri: Option<&SurfaceUri>) -> Result<Stream> {
     let opening = uri.map_or_else(|| Body::Ack(Ack::default()), |uri| Body::ViewSurface(wire::ViewSurface { uri: uri.to_string() }));
     let (conn, mut stream) = super::open(node, peer, &label(name, version), &Frame::from(opening)).await?;
-    wire::expect::<Frame>(&mut stream.recv).await?;
+    if let Err(error) = wire::expect_idle::<Frame>(&mut stream.recv, node.0.config.limits.io_idle_timeout).await {
+        conn.close(0, b"handshake failed");
+        return Err(error);
+    }
     Ok(Stream { send: Box::new(Held(stream.send, conn.clone())), recv: Box::new(Held(stream.recv, conn)) })
 }
 
