@@ -14,7 +14,7 @@ mod icon_names;
 pub use recipe::{Corners, Interaction, Rail};
 pub use tokens::{Backdrop, ChatSpec, ChromePaint, GroundAlign, GroundAttach, GroundFit, GroundGradient, GroundPattern, GroundSpec, IconSpec, Look, MotionSpec, Paint, PatternKind, StyleKey, StyleSpec, StyleStates, ThoughtStreamMode, TokenSet, TokenValue, WindowSpec, font_name, hex_string, override_value, set_override};
 pub use icon_names::ICONS;
-pub use user::{MAX_THEMES, SIZING_KINDS, ThemeCatalog, UserTheme, asset_paths, delete_theme, export_theme, export_theme_named, local_metadata, local_paths, read_local, themes_stamp};
+pub use user::{MAX_THEMES, SIZING_KINDS, SaveOptions, ThemeCatalog, UserTheme, asset_paths, delete_theme, export_theme, export_theme_named, local_metadata, local_paths, read_local, themes_stamp};
 
 use omgui_settings::app::{Appearance, ThemeRef};
 use omgui_util::error::{Errc, Error};

@@ -248,10 +248,11 @@ impl EntrySink {
         if target.as_os_str().is_empty() {
             return Err(unsafe_entry(shown, "symlink without target"));
         }
-        #[cfg_attr(not(unix), expect(unused_variables))]
-        let dest = self.leaf(rel, shown)?;
         #[cfg(unix)]
-        return std::os::unix::fs::symlink(target, &dest).context(dest.display());
+        {
+            let dest = self.leaf(rel, shown)?;
+            std::os::unix::fs::symlink(target, &dest).context(dest.display())
+        }
         #[cfg(not(unix))]
         Err(unsafe_entry(shown, "symlinks are unsupported here"))
     }

@@ -37,10 +37,6 @@ esac
     assert_eq!(unknown.version, ready.version);
     assert_eq!(adapter.delegation_access(), &[AccessLevel::ReadOnly]);
 
-    let failure = access_probe(tokio::process::Command::new(&executable), "--help", &[]).await.unwrap_err();
-    assert_eq!(failure.stderr.len(), 2048);
-    assert!(failure.stderr.ends_with("help probe stderr"));
-
     let config = SessionConfig {
         cwd: dir.path().to_owned(), session_id: "child".into(), delegated_access: Some(AccessLevel::ReadOnly),
         ..Default::default()

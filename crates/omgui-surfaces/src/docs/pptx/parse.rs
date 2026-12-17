@@ -74,6 +74,14 @@ pub(crate) struct Layout {
     pub master: Arc<Master>,
 }
 
+struct ShapeContext<'a> {
+    sources: &'a [&'a Node],
+    placeholder: Option<&'a Placeholder>,
+    map: &'a Map,
+    raw: &'a RawXfrm,
+    group_fill: &'a Fill,
+}
+
 pub(crate) struct Scope<'a> {
     pub rels: &'a Rels,
     pub colors: Colors<'a>,
@@ -510,7 +518,10 @@ impl<'b> Loader<'b> {
                 Some(kind) => kind,
                 None => return Ok(None),
             },
-            _ => ElementKind::Shape(self.shape(s, node, &sources, placeholder.as_ref(), map, &raw, group_fill)),
+            _ => {
+                let context = ShapeContext { sources: &sources, placeholder: placeholder.as_ref(), map, raw: &raw, group_fill };
+                ElementKind::Shape(self.shape(s, node, context))
+            }
         };
         Ok(Some(Element {
             id: c_nv.and_then(|c| c.int("id")).unwrap_or(0).max(0) as u32,
@@ -524,17 +535,8 @@ impl<'b> Loader<'b> {
         }))
     }
 
-    #[expect(clippy::too_many_arguments)]
-    fn shape(
-        &self,
-        s: &Scope<'_>,
-        node: &Node,
-        sources: &[&Node],
-        placeholder: Option<&Placeholder>,
-        map: &Map,
-        raw: &RawXfrm,
-        group_fill: &Fill,
-    ) -> ShapeElement {
+    fn shape(&self, s: &Scope<'_>, node: &Node, context: ShapeContext<'_>) -> ShapeElement {
+        let ShapeContext { sources, placeholder, map, raw, group_fill } = context;
         let sp_pr = node.child("spPr");
         let props: Vec<&Node> = sources.iter().filter_map(|n| n.child("spPr")).chain(sp_pr).collect();
         let style = node.child("style");

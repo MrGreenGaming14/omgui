@@ -21,10 +21,20 @@ struct PromptFileInput {
     pub bytes: Buffer,
 }
 
+#[napi(object, object_to_js = false)]
+struct SendInput<'env> {
+    pub data_dir: String,
+    pub id: String,
+    pub text: String,
+    pub images: Option<Array<'env>>,
+    pub mode: Option<String>,
+    pub files: Option<Array<'env>>,
+    pub turn: Option<String>,
+}
+
 #[napi]
-fn send(env: Env, data_dir: String, id: String, text: String, images: Option<Array<'_>>, mode: Option<String>,
-    files: Option<Array<'_>>, turn: Option<String>) -> Result<AsyncBlock<SendOutcome>>
-{
+fn send(env: Env, request: SendInput<'_>) -> Result<AsyncBlock<SendOutcome>> {
+    let SendInput { data_dir, id, text, images, mode, files, turn } = request;
     let input = validate_session_id(&id).and_then(|()| {
         let mode = match mode.as_deref() {
             None => None,

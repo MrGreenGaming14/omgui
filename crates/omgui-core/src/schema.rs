@@ -40,12 +40,10 @@ macro_rules! schema {
             }
 
             pub fn spec(self) -> &'static ElementSpec {
-                #[allow(unused_imports)]
-                use ElementKind::*;
                 match self {$(
-                    $kind => {
+                    ElementKind::$kind => {
                         static SPEC: ElementSpec = ElementSpec {
-                            kind: $kind,
+                            kind: ElementKind::$kind,
                             parents: schema!(@parents $parents),
                             attrs: &[$(AttrSpec {
                                 name: attr::$name,
@@ -62,7 +60,7 @@ macro_rules! schema {
         }
     };
     (@parents *) => { ElementKind::ALL };
-    (@parents [$($p:ident),*]) => { &[$($p),*] };
+    (@parents [$($p:ident),*]) => { &[$(ElementKind::$p),*] };
     (@req req) => { true };
     (@req opt) => { false };
 }

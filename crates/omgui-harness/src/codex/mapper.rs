@@ -46,6 +46,13 @@ struct Item {
     diff: String,
 }
 
+struct DecisionSpec {
+    kind: DecisionKind,
+    attrs: Attrs,
+    text: String,
+    pending: Pending,
+}
+
 enum Pending {
     Command { session_option: bool },
     FileChange,
@@ -662,8 +669,8 @@ impl Mapper {
         }
     }
 
-    #[expect(clippy::too_many_arguments)]
-    fn decide(&mut self, (parent, call): (NodeId, Option<NodeId>), rpc_id: &Json, kind: DecisionKind, mut attrs: Attrs, text: String, pending: Pending, w: &DomWriter) -> Result<()> {
+    fn decide(&mut self, (parent, call): (NodeId, Option<NodeId>), rpc_id: &Json, spec: DecisionSpec, w: &DomWriter) -> Result<()> {
+        let DecisionSpec { kind, mut attrs, text, pending } = spec;
         attrs.extend([(attr::KIND, kind.into()), (attr::STATUS, DecisionStatus::Waiting.into()), (attr::REQUEST_ID, id_key(rpc_id).into()), (attr::CREATED, now_ms().into())]);
         attrs.extend(call.map(|c| (attr::CALL, c.into())));
         let decision = w.insert(parent, E::Decision, attrs, text)?;
@@ -704,7 +711,7 @@ impl Mapper {
             body.push_str(reason);
         }
         let attrs = vec![(attr::TITLE, title.into()), (attr::OPTIONS, Self::options(session))];
-        self.decide(target, &id, DecisionKind::Approval, attrs, body, pending, w).map(|()| None)
+        self.decide(target, &id, DecisionSpec { kind: DecisionKind::Approval, attrs, text: body, pending }, w).map(|()| None)
     }
 
     fn command_approval(&mut self, id: Json, params: &Json, w: &DomWriter) -> Result<Option<Reply>> {
@@ -733,7 +740,7 @@ impl Mapper {
             attrs.extend(str_at(question, "header").map(|h| (attr::TITLE, h.into())));
             let text = str_at(question, "question").unwrap_or_default().to_owned();
             let pending = Pending::Question { group: group.clone(), question: str_at(question, "id").unwrap_or_default().to_owned() };
-            self.decide(target, &id, DecisionKind::Question, attrs, text, pending, w)?;
+            self.decide(target, &id, DecisionSpec { kind: DecisionKind::Question, attrs, text, pending }, w)?;
         }
         Ok(None)
     }
@@ -744,11 +751,12 @@ impl Mapper {
         if matches!(str_at(params, "mode"), Some("form" | "openai/form")) {
             let schema = params.get("requestedSchema").map(|v| canonical(v.clone())).unwrap_or_default();
             let attrs = vec![(attr::TITLE, server.into()), (attr::FIELDS, schema.into())];
-            return self.decide(target, &id, DecisionKind::Form, attrs, message.to_owned(), Pending::Form, w).map(|()| None);
+            let spec = DecisionSpec { kind: DecisionKind::Form, attrs, text: message.to_owned(), pending: Pending::Form };
+            return self.decide(target, &id, spec, w).map(|()| None);
         }
         let body = format!("{message}\n\n{}", str_at(params, "url").unwrap_or_default());
         let attrs = vec![(attr::TITLE, server.into()), (attr::OPTIONS, Self::options(false))];
-        self.decide(target, &id, DecisionKind::Approval, attrs, body, Pending::Url, w).map(|()| None)
+        self.decide(target, &id, DecisionSpec { kind: DecisionKind::Approval, attrs, text: body, pending: Pending::Url }, w).map(|()| None)
     }
 
     pub fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Option<Reply>> {

@@ -30,9 +30,9 @@ fn main() {
             std::thread::sleep(Duration::from_secs(60));
             return;
         }
-        #[expect(clippy::zombie_processes)]
-        let child = std::process::Command::new(std::env::current_exe().unwrap()).env(DESCENDANT_ENV, "leaf").spawn().unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap()).env(DESCENDANT_ENV, "leaf").spawn().unwrap();
         std::fs::write(pid_file, child.id().to_string()).unwrap();
+        std::thread::spawn(move || child.wait().unwrap());
     }
     if std::env::var_os(ROLE_ENV).is_some() {
         return fake::serve_stdio();

@@ -359,7 +359,8 @@ fn edit(data: &Path, dark: bool, command: ThemeCommand) -> Result<()> {
         }
         ThemeCommand::Save { id, name, include_sizing, extend } => {
             validate_id(&id)?;
-            appearance = ThemeCatalog::scan(&dir).0.save_as_theme_named(&dir, &id, validate_name(&name)?, &appearance, preferred, include_sizing, extend)
+            let options = crate::SaveOptions { variant: preferred, include_sizing, extend };
+            appearance = ThemeCatalog::scan(&dir).0.save_as_theme_named(&dir, &id, validate_name(&name)?, &appearance, options)
                 .context("Save theme")?;
         }
         ThemeCommand::Export { id, name } => {

@@ -435,14 +435,21 @@ fn write_theme(dir: &Path, id: &str, name: &str, variant: Variant, mut table: to
     Ok(())
 }
 
+pub struct SaveOptions {
+    pub variant: Variant,
+    pub include_sizing: bool,
+    pub extend: bool,
+}
+
 impl ThemeCatalog {
     pub fn save_as_theme(&self, dir: &Path, name: &str, current: &Appearance, variant: Variant, include_sizing: bool, extend: bool) -> Result<(String, Appearance)> {
         let id = slug_free(dir, slugify(name));
-        self.save_as_theme_named(dir, &id, name, current, variant, include_sizing, extend).map(|appearance| (id, appearance))
+        let options = SaveOptions { variant, include_sizing, extend };
+        self.save_as_theme_named(dir, &id, name, current, options).map(|appearance| (id, appearance))
     }
 
-    #[expect(clippy::too_many_arguments)]
-    pub fn save_as_theme_named(&self, dir: &Path, id: &str, name: &str, current: &Appearance, variant: Variant, include_sizing: bool, extend: bool) -> Result<Appearance> {
+    pub fn save_as_theme_named(&self, dir: &Path, id: &str, name: &str, current: &Appearance, options: SaveOptions) -> Result<Appearance> {
+        let SaveOptions { variant, include_sizing, extend } = options;
         let moved = |k: &str| {
             let kind = k.split('.').next().unwrap_or("");
             LOOK_KINDS.contains(&kind) || (include_sizing && SIZING_KINDS.contains(&kind))

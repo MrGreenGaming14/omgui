@@ -1,3 +1,4 @@
+#[path = "common/fixture.rs"]
 mod common;
 
 use std::{path::Path, sync::Arc, time::Duration};

@@ -18,6 +18,18 @@ type ParaFn<'a> = &'a dyn Fn(u32, usize) -> Option<ShapeState>;
 const MAX_IMAGE: u32 = 2048;
 const MAX_PIXELS: u64 = 64 << 20;
 
+#[derive(Clone, Copy)]
+struct PaintSpace {
+    size: (f32, f32),
+    ts: Transform,
+    alpha: f32,
+}
+
+struct OutlineStyle<'a> {
+    fill: &'a Fill,
+    line: Option<&'a Line>,
+}
+
 struct Ctx<'a> {
     pres: &'a Presentation,
     fonts: &'a Fonts,
@@ -49,7 +61,8 @@ pub(crate) fn render_slide(
     let page = Transform::from_scale(scale, scale);
     if let Some(bg) = &slide.background {
         let full = PathBuilder::from_rect(Rect::from_xywh(0.0, 0.0, pres.size.width, pres.size.height).expect("positive page size"));
-        fill_path(&ctx, &mut pixmap.as_mut(), &full, FillRule::Winding, bg, (pres.size.width, pres.size.height), page, 1.0);
+        let space = PaintSpace { size: (pres.size.width, pres.size.height), ts: page, alpha: 1.0 };
+        fill_path(&ctx, &mut pixmap.as_mut(), &full, FillRule::Winding, bg, space);
     }
     if let Some(error) = &slide.error {
         draw_error(&ctx, &mut pixmap, opts, error);
@@ -390,14 +403,12 @@ fn lines_bounds(lines: &[&TextLine]) -> Option<(f32, f32, f32, f32)> {
 fn draw_leaf(ctx: &Ctx, px: &mut PixmapMut, e: &Element, xf: &Xfrm, slide_ts: Transform, alpha: f32, own_text: &dyn Fn(usize) -> bool) {
     let (w, h) = (xf.width, xf.height);
     let ts = slide_ts.pre_concat(own_transform(xf));
+    let space = PaintSpace { size: (w, h), ts, alpha };
     match &e.kind {
         ElementKind::Shape(shape) => {
             let outline = outline(&shape.geometry, w, h);
-            if let Some(shadow) = &shape.shadow {
-                let fill = !matches!(shape.fill, Fill::None);
-                draw_shadow(ctx, px, &outline, fill, shape.line.as_ref(), shadow, ts, xf.rotation, alpha);
-            }
-            draw_outline(ctx, px, &outline, &shape.fill, shape.line.as_ref(), (w, h), ts, alpha);
+            let style = OutlineStyle { fill: &shape.fill, line: shape.line.as_ref() };
+            draw_outline(ctx, px, &outline, style, shape.shadow.as_ref(), xf.rotation, space);
             if let Some(text) = &shape.text {
                 let (text_ts, mirrored) = text_space(slide_ts, xf);
                 let layout = text_layout::layout(text, text_rect(shape, text, xf, mirrored), ctx.fonts);
@@ -409,11 +420,9 @@ fn draw_leaf(ctx: &Ctx, px: &mut PixmapMut, e: &Element, xf: &Xfrm, slide_ts: Tr
         }
         ElementKind::Picture(pic) => {
             let outline = outline(&pic.geometry, w, h);
-            if let Some(shadow) = &pic.shadow {
-                draw_shadow(ctx, px, &outline, true, pic.line.as_ref(), shadow, ts, xf.rotation, alpha);
-            }
             let fill = Fill::Image(pic.fill.clone());
-            draw_outline(ctx, px, &outline, &fill, pic.line.as_ref(), (w, h), ts, alpha);
+            let style = OutlineStyle { fill: &fill, line: pic.line.as_ref() };
+            draw_outline(ctx, px, &outline, style, pic.shadow.as_ref(), xf.rotation, space);
             if let Some(media) = &pic.media {
                 draw_play_badge(px, media, w, h, ts, alpha);
             }
@@ -445,15 +454,19 @@ fn cell_text_rect((x, y, w, h): (f32, f32, f32, f32), mirror: Option<f32>) -> (f
     (x, y, x + w, y + h)
 }
 
-#[expect(clippy::too_many_arguments)]
-fn draw_outline(ctx: &Ctx, px: &mut PixmapMut, outline: &Outline, fill: &Fill, line: Option<&Line>, size: (f32, f32), ts: Transform, alpha: f32) {
+fn draw_outline(ctx: &Ctx, px: &mut PixmapMut, outline: &Outline, style: OutlineStyle<'_>, shadow: Option<&Shadow>, rotation: f32, space: PaintSpace) {
+    if let Some(shadow) = shadow {
+        draw_shadow(ctx, px, outline, &style, shadow, rotation, space);
+    }
+    let OutlineStyle { fill, line } = style;
+    let PaintSpace { size, ts, alpha } = space;
     if !matches!(fill, Fill::None) {
         for sp in outline.paths.iter().filter(|p| p.fill) {
             let rule = if sp.even_odd { FillRule::EvenOdd } else { FillRule::Winding };
-            fill_path(ctx, px, &sp.path, rule, fill, size, ts, alpha);
+            fill_path(ctx, px, &sp.path, rule, fill, space);
             if sp.shade != 1.0 {
                 let (tint, a) = if sp.shade < 1.0 { (Color([0, 0, 0, 255]), 1.0 - sp.shade) } else { (Color([255, 255, 255, 255]), (sp.shade - 1.0) * 1.5) };
-                fill_path(ctx, px, &sp.path, rule, &Fill::Solid(tint), size, ts, alpha * a.min(1.0));
+                fill_path(ctx, px, &sp.path, rule, &Fill::Solid(tint), PaintSpace { alpha: alpha * a.min(1.0), ..space });
             }
         }
     }
@@ -469,8 +482,8 @@ fn sk_color(c: Color, alpha: f32) -> tiny_skia::Color {
     tiny_skia::Color::from_rgba8(r, g, b, (f32::from(a) * alpha.clamp(0.0, 1.0)).round() as u8)
 }
 
-#[expect(clippy::too_many_arguments)]
-fn fill_path(ctx: &Ctx, px: &mut PixmapMut, path: &Path, rule: FillRule, fill: &Fill, size: (f32, f32), ts: Transform, alpha: f32) {
+fn fill_path(ctx: &Ctx, px: &mut PixmapMut, path: &Path, rule: FillRule, fill: &Fill, space: PaintSpace) {
+    let PaintSpace { size, ts, alpha } = space;
     with_paint(ctx, fill, size, ts, alpha, |paint| px.fill_path(path, paint, rule, ts, None));
 }
 
@@ -989,18 +1002,10 @@ fn box_blur(pixmap: &mut Pixmap, radius: usize) {
     }
 }
 
-#[expect(clippy::too_many_arguments)]
-fn draw_shadow(
-    ctx: &Ctx,
-    px: &mut PixmapMut,
-    outline: &Outline,
-    filled: bool,
-    line: Option<&Line>,
-    shadow: &Shadow,
-    ts: Transform,
-    rotation: f32,
-    alpha: f32,
-) {
+fn draw_shadow(ctx: &Ctx, px: &mut PixmapMut, outline: &Outline, style: &OutlineStyle<'_>, shadow: &Shadow, rotation: f32, space: PaintSpace) {
+    let PaintSpace { ts, alpha, .. } = space;
+    let filled = !matches!(style.fill, Fill::None);
+    let line = style.line;
     let dev = device_scale(&ts);
     let blur = shadow.blur * dev;
     let pad = blur.ceil() + 2.0;
@@ -1052,7 +1057,8 @@ fn draw_text_line(ctx: &Ctx, px: &mut PixmapMut, line: &TextLine, ts: Transform,
         let top = line.baseline - size;
         let Some(rect) = Rect::from_xywh(0.0, 0.0, size, size) else { continue };
         let at = ts.pre_translate(seg.x, top);
-        fill_path(ctx, px, &PathBuilder::from_rect(rect), FillRule::Winding, &Fill::Image(fill), (size, size), at, alpha);
+        let space = PaintSpace { size: (size, size), ts: at, alpha };
+        fill_path(ctx, px, &PathBuilder::from_rect(rect), FillRule::Winding, &Fill::Image(fill), space);
     }
 }
 
@@ -1073,7 +1079,8 @@ fn draw_error(ctx: &Ctx, pixmap: &mut Pixmap, opts: &RenderOpts, error: &str) {
     let ts = Transform::from_scale(ctx.scale, ctx.scale);
     let mut y = 36.0;
     for text in lines {
-        let line = text_layout::label(ctx.fonts, family, false, size, opts.palette.text, &text, 36.0, y);
+        let style = text_layout::LabelStyle { family, bold: false, size, color: opts.palette.text };
+        let line = text_layout::label(ctx.fonts, &text, (36.0, y), style);
         y += line.height;
         text_layout::draw_line(&mut pixmap.as_mut(), &line, ts, 1.0);
     }
@@ -1127,7 +1134,8 @@ fn draw_table(ctx: &Ctx, px: &mut PixmapMut, table: &Table, xf: &Xfrm, slide_ts:
     for &(ri, ci, (x, y, w, h)) in &cells {
         let cell = &table.rows[ri].cells[ci];
         if let Some(rect) = Rect::from_xywh(0.0, 0.0, w.max(0.01), h.max(0.01)) {
-            fill_path(ctx, px, &PathBuilder::from_rect(rect), FillRule::Winding, &cell.fill, (w, h), ts.pre_translate(x, y), alpha);
+            let space = PaintSpace { size: (w, h), ts: ts.pre_translate(x, y), alpha };
+            fill_path(ctx, px, &PathBuilder::from_rect(rect), FillRule::Winding, &cell.fill, space);
         }
     }
     for &(ri, ci, (x, y, w, h)) in &cells {
