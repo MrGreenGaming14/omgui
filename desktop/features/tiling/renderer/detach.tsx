@@ -3,6 +3,7 @@ import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {attachTheme} from '../../theme/renderer/liveTheme';
 import type {Tile} from '../shared/layout';
+import {appendMount} from '../../../ui/resizeOwners';
 
 interface DetachedWindow {
   readonly popup: Window;
@@ -22,12 +23,17 @@ function prepareDocument(child: Document, title: string) {
   policy.httpEquiv = 'Content-Security-Policy';
   policy.content = "script-src 'none'";
   child.head.append(policy);
+  const styles: Promise<void>[] = [];
   for (const source of document.head.querySelectorAll<HTMLLinkElement>('link[rel~="stylesheet"][href]')) {
     const link = child.createElement('link');
     link.rel = 'stylesheet';
     link.href = source.href;
     link.media = source.media;
     link.disabled = source.disabled;
+    if (!link.disabled) styles.push(new Promise((resolve, reject) => {
+      link.onload = () => resolve();
+      link.onerror = () => reject(new Error(`Failed to load ${link.href}`));
+    }));
     child.head.append(link);
   }
   const devStyles = process.env.NODE_ENV === 'development' ? new MutationObserver(syncStyles) : null;
@@ -63,7 +69,12 @@ function prepareDocument(child: Document, title: string) {
   root.id = 'root';
   child.body.append(root);
   const detachTheme = attachTheme(target);
-  return {root, dispose() { observer.disconnect(); devStyles?.disconnect(); detachTheme(); }};
+  const loaded = Promise.all(styles).then(() => {
+    const active = [...document.fonts].filter(font => font.status === 'loaded');
+    return Promise.all([...child.fonts].filter(font => active.some(source => source.family === font.family &&
+      source.weight === font.weight && source.style === font.style && source.unicodeRange === font.unicodeRange)).map(font => font.load()));
+  });
+  return {root, loaded, dispose() { observer.disconnect(); devStyles?.disconnect(); detachTheme(); }};
 }
 
 export function useDetachedTiles(onRestore: (tile: Tile) => void) {
@@ -78,7 +89,12 @@ export function useDetachedTiles(onRestore: (tile: Tile) => void) {
     if (!record) return;
     entries.delete(tile);
     record.dispose();
-    setWindows(new Map(entries));
+    setWindows(current => {
+      if (!current.has(tile)) return current;
+      const next = new Map(current);
+      next.delete(tile);
+      return next;
+    });
     restore.current(tile);
   }, [entries]);
 
@@ -105,7 +121,7 @@ export function useDetachedTiles(onRestore: (tile: Tile) => void) {
     }
     popup.opener = null;
 
-    const {root, dispose} = prepareDocument(child, title);
+    const {root, loaded, dispose} = prepareDocument(child, title);
     let closing = false;
     const closed = () => {
       closing = true;
@@ -123,7 +139,14 @@ export function useDetachedTiles(onRestore: (tile: Tile) => void) {
     };
     popup.addEventListener('pagehide', closed, {once: true});
     entries.set(tile, record);
-    setWindows(new Map(entries));
+    loaded.then(() => {
+      if (entries.get(tile) === record) setWindows(current => new Map(current).set(tile, record));
+    }, error => {
+      if (entries.get(tile) === record) {
+        console.error(error);
+        redock(tile);
+      }
+    });
     return true;
   }, [entries, redock]);
 
@@ -170,7 +193,7 @@ export function DetachedTile({tile, window: detached, mount, onReturn, locked}: 
   const body = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const slot = body.current!;
-    slot.append(mount);
+    appendMount(slot, mount);
     return () => { if (mount.parentNode === slot) mount.remove(); };
   }, [detached.root, mount]);
 

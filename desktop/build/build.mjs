@@ -10,6 +10,19 @@ const common = {
   target: 'es2022',
   define: {'process.env.NODE_ENV': '"production"'},
 };
+const resizeObserver = {
+  name: 'astryx-document-resize-observers',
+  setup(build) {
+    let matched = false;
+    build.onLoad({filter: /[\\/]@astryxdesign[\\/]core[\\/]dist[\\/]utils[\\/]sharedResizeObserver\.js$/}, () => {
+      matched = true;
+      return {contents: "export * from './ui/sharedResizeObserver.ts';", resolveDir: common.absWorkingDir};
+    });
+    build.onEnd(() => {
+      if (!matched) throw new Error('Astryx sharedResizeObserver.js was not found in the renderer bundle');
+    });
+  },
+};
 const browser = {
   ...common,
   platform: 'browser',
@@ -30,7 +43,7 @@ await Promise.all([
     format: 'cjs',
     external: ['electron', '*.node'],
   }),
-  build({...browser, entryPoints: {index: 'app/renderer/bootstrap.tsx', 'composerGlow.worker': glowWorker}, outdir: 'dist/renderer'}),
+  build({...browser, plugins: [resizeObserver], entryPoints: {index: 'app/renderer/bootstrap.tsx', 'composerGlow.worker': glowWorker}, outdir: 'dist/renderer'}),
   build({
     ...browser,
     define: {...common.define, 'process.platform': '"win32"'},
