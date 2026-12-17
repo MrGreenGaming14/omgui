@@ -8,7 +8,7 @@ use omgui_updater::model::{GateCheck, HoldChoice, InstalledStatus, ProductKind, 
 use omgui_updater::gates::{Adapters, Ask};
 use omgui_updater::attest::Attester;
 use omgui_updater::{Feed, Gates, Installed, Product, SwapOutcome, TurnGate, Updater, UpdaterConfig};
-use omgui_util::error::{Errc, Error};
+use omgui_util_api::error::{Errc, Error};
 use semver::Version;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256, Sha512};
@@ -88,7 +88,7 @@ fn product(id: &str, kind: ProductKind, installed: Installed, gates: Gates) -> P
 }
 
 fn no_probe<T: Send + 'static>() -> Ask<T> {
-    Arc::new(|_: PathBuf| futures::future::ready(Err::<T, _>(Error::new(Errc::Unsupported, "no omp here"))).boxed())
+    Arc::new(|_: PathBuf| futures::future::ready(Err::<T, _>(omgui_util::error::err(Errc::Unsupported, "no omp here"))).boxed())
 }
 
 fn adapters(reply: Arc<Mutex<String>>) -> Adapters {
@@ -391,7 +391,7 @@ async fn check_stage_gate_swap_rollback() {
     assert_eq!(updater.check("tool").await.unwrap().map(|r| r.version), Some(v("1.1.0")));
     assert!(updater.check("tool").await.unwrap().is_some(), "a 304 keeps the cached offer");
     assert!(matches!((status(0).current, status(0).installed), (Some(c), InstalledStatus::System(_)) if c == v("1.0.0")));
-    assert!(updater.gate("tool").await.unwrap_err().msg.contains("not staged"));
+    assert!(updater.gate("tool").await.unwrap_err().message.contains("not staged"));
     assert_eq!(updater.stage("tool").await.unwrap(), v("1.1.0"));
     assert_eq!(status(0).error, None, "a success clears the error");
 

@@ -1,6 +1,7 @@
 use biscuit_auth::builder::{Term, int, string};
 use omgui_core::{Dom, ElementKind, NodeId, attr};
-use omgui_util::error::{Errc, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

@@ -238,7 +238,7 @@ impl Rig {
         {
             Ok(out) if !out.is_error => Ok(out.joined_text()),
             Ok(out) => Err(out.joined_text()),
-            Err(e) => Err(e.msg),
+            Err(e) => Err(e.message),
         }
     }
 

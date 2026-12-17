@@ -266,7 +266,7 @@ async fn list_refuses_data_release_when_grant_expires_or_is_revoked_before_reply
 
     let err = client_task.await.unwrap().unwrap_err();
     assert_eq!(err.code, Errc::Rejected);
-    assert!(err.msg.contains("no grant"), "{err:?}");
+    assert!(err.message.contains("no grant"), "{err:?}");
     assert!(task.await.unwrap().is_ok());
 
     let h = FolderHarness::new(1_000);
@@ -292,7 +292,7 @@ async fn list_refuses_data_release_when_grant_expires_or_is_revoked_before_reply
 
     let err = client_task.await.unwrap().unwrap_err();
     assert_eq!(err.code, Errc::Rejected);
-    assert!(err.msg.contains("no grant"), "{err:?}");
+    assert!(err.message.contains("no grant"), "{err:?}");
     assert!(task.await.unwrap().is_ok());
 }
 
@@ -323,7 +323,7 @@ async fn read_refuses_data_release_when_grant_expires_before_first_chunk_or_empt
 
         let err = client_task.await.unwrap().unwrap_err();
         assert_eq!(err.code, Errc::Rejected);
-        assert!(err.msg.contains("no grant"), "{err:?}");
+        assert!(err.message.contains("no grant"), "{err:?}");
         assert!(task.await.unwrap().is_ok());
     }
 }
@@ -462,7 +462,7 @@ async fn write_refuses_commit_when_grant_expires_or_revokes_without_partial_muta
 
     let err = client_task.await.unwrap().unwrap_err();
     assert_eq!(err.code, Errc::Rejected);
-    assert!(err.msg.contains("no grant"), "{err:?}");
+    assert!(err.message.contains("no grant"), "{err:?}");
     assert!(task.await.unwrap().is_ok());
     assert_eq!(std::fs::read(h.share_dir.join("notes.txt")).unwrap(), b"original");
 

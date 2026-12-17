@@ -649,7 +649,7 @@ pub(crate) async fn tools_set_enabled(data_dir: String, project: String, tools: 
 
 #[napi]
 pub(crate) async fn tools_server_action(data_dir: String, name: String, action: String) -> Result<()> {
-    omgui_mcp::validate_name(&name).map_err(|e| invalid(e.msg))?;
+    omgui_mcp::validate_name(&name).map_err(|e| invalid(e.message))?;
     let lease = Lease::acquire(data_dir).await?;
     let registry = lease.tools().mcp_registry(lease.data_dir()).await.map_err(Error::from_reason)?;
     drop(lease);
@@ -680,9 +680,9 @@ fn server_spec(form: &ServerForm, existing: &[ServerSpec]) -> std::result::Resul
     let name = form.name.trim();
     let reserved = name == omgui_remote::SERVER_NAME || name == omgui_mcp::bridge::SERVER_NAME;
     let name_error = if reserved || existing.iter().any(|other| other.name == name) { Some("a server with this name already exists".to_owned()) }
-        else { omgui_mcp::validate_name(name).err().map(|e| e.msg) };
-    let transport = if form.http { omgui_mcp::http(form.url.trim(), []).map_err(|e| ("url", e.msg)) }
-        else { omgui_mcp::parse_command(form.command.trim()).map_err(|e| ("command", e.msg)) };
+        else { omgui_mcp::validate_name(name).err().map(|e| e.message) };
+    let transport = if form.http { omgui_mcp::http(form.url.trim(), []).map_err(|e| ("url", e.message)) }
+        else { omgui_mcp::parse_command(form.command.trim()).map_err(|e| ("command", e.message)) };
     match (name_error, transport) {
         (None, Ok(transport)) => Ok(ServerSpec { name: name.into(), enabled: true, transport }),
         (name, transport) => Err(name.map(|e| ("name", e)).into_iter().chain(transport.err()).collect()),

@@ -7,7 +7,8 @@ use omgui_core::{Dom, Draft, ElementKind, attr};
 use crate::model::{DigestState, Notes, ProjectOverview, ProjectSettings, SessionRow};
 use omgui_session::library::ProjectMember;
 use omgui_util::LockExt;
-use omgui_util::error::{Context, Errc, Result, fail};
+use omgui_util::error::{Context, fail};
+use omgui_util_api::error::{Errc, Result};
 use omgui_util::fs::Snapshot;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -219,7 +220,7 @@ impl ProjectService {
                     self.sessions.commit(id, Draft::set(root.id, attr::PROJECT, member.project.as_str())).map(drop)
                 });
                 if let Err(rollback) = restored {
-                    error.msg.push_str(&format!("; can't restore the project of session {id}: {rollback}"));
+                    error.message.push_str(&format!("; can't restore the project of session {id}: {rollback}"));
                 }
             }
             return Err(error);

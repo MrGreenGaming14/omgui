@@ -6,7 +6,7 @@ use futures::future::BoxFuture;
 use omgui_bus::Authorize;
 use omgui_trust::{Action, Resource};
 use omgui_util::RwLockExt;
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Result};
 use std::pin::Pin;
 use std::sync::{Arc, RwLock, Weak};
 use std::task::{Context, Poll};
@@ -60,7 +60,7 @@ impl Authorize for WeakSlot {
     fn authorize(&self, session: &omgui_bus::SessionId, requester: &omgui_bus::NodeKey, draft: &omgui_core::Draft, dom: &omgui_core::Dom) -> Result<()> {
         match self.0.upgrade().and_then(|slot| slot.read_ok().0.clone()) {
             Some(node) => node.authorizer().authorize(session, requester, draft, dom),
-            None => Err(Error::new(Errc::PermissionDenied, "this node has issued no grants")),
+            None => Err(omgui_util::error::err(Errc::PermissionDenied, "this node has issued no grants")),
         }
     }
 }

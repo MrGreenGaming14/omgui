@@ -16,7 +16,8 @@ use omgui_settings::models::login::{
     Auth, Credential, LoginUpdate, ProviderEntry, ProviderKey, Removal, UrlOpener,
 };
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Result as UtilResult, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result as UtilResult};
 use omgui_util::text::{is_http_url, random_hex};
 use serde::Serialize;
 use tokio::sync::{Mutex as AsyncMutex, watch};

@@ -1,7 +1,7 @@
 use omgui_contracts_account::McpServerSpec;
 use omgui_contracts_base::tools::{CallCtx, ToolSpec};
 use omgui_mcp::{HttpHost, ToolServer};
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 
 use crate::service::SERVER_NAME;
 

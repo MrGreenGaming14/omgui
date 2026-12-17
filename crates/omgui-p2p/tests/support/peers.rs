@@ -3,7 +3,7 @@ use omgui_bus::{JournalOptions, SessionId, Store};
 use omgui_core::{Dom, Draft};
 use omgui_session::library::Library;
 use omgui_trust::{GrantStore, KeySource, NodeIdentity};
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;

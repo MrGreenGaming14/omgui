@@ -6,7 +6,8 @@ use omgui_core::{Draft, PatchSink, attr};
 use omgui_harness::native::{OPENCODE, harness_of};
 use omgui_harness::registry::find;
 use omgui_projects::FileSettingsStore;
-use omgui_util::error::{Errc, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::Errc;
 
 use crate::runtime::{Lease, blocking};
 use crate::sidebar_projects::{configured_folder, registered_folder_available};

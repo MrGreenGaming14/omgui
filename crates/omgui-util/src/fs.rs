@@ -1,4 +1,5 @@
-use crate::error::{Context, Errc, Error, Result, fail};
+use crate::error::{Context, fail};
+use omgui_util_api::error::{Errc, Result};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
@@ -90,7 +91,7 @@ impl Snapshot {
     pub fn contents(&self) -> Option<&[u8]> { self.original.as_deref() }
 
     pub fn text(&self) -> Result<&str> {
-        std::str::from_utf8(self.original.as_deref().unwrap_or_default()).map_err(|e| Error::new(Errc::Parse, format!("{}: {e}", self.path.display())))
+        std::str::from_utf8(self.original.as_deref().unwrap_or_default()).map_err(|e| crate::error::err(Errc::Parse, format!("{}: {e}", self.path.display())))
     }
 
     pub fn is_current(&self) -> io::Result<bool> { Ok(read_optional(&self.path)? == self.original) }

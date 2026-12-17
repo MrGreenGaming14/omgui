@@ -1,6 +1,6 @@
 use super::model::*;
 use super::*;
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use proptest::prelude::*;
 use std::io::{Cursor, Write};
 

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 pub use omgui_session::library::SessionRow;
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
 use omgui_core::{Dom, ElementKind, NodeId, SessionMode, attr};
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 use serde::{Deserialize, Serialize};
 
 use crate::Application;

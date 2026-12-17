@@ -7,8 +7,10 @@ use omgui_bus::SessionWriter;
 use omgui_util::LockExt;
 use super::no_session;
 use omgui_contracts_harness::{Answer, HarnessSession};
-use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, MessageKind, Node, NodeId, Op, Patch, PatchSink, Role, SessionMode, TodoState, TurnStatus, Value, answer, attr};
-use omgui_util::error::{Errc, Result, fail};
+use omgui_core::{DecisionStatus, Dom, DomWriter, Draft, ElementKind, MessageKind, Node, NodeId, Op, Patch, PatchSink, Role, SessionMode, TodoState, TurnStatus, Value, attr};
+use omgui_core_api::{DecisionKind, answer};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 
 pub const PLAN_STEP: &str = "[Plan mode] Tools that change files or run commands are blocked until the user \
 approves a plan. Investigate with read-only tools only, then answer with a concise numbered plan for the \
@@ -322,7 +324,7 @@ pub fn submit(sink: &dyn PatchSink, session: NodeId, step: NodeId, plan: &str) -
 pub fn is_app_plan(dom: &Dom, decision: NodeId) -> bool {
     let Some(node) = dom.get(decision) else { return false };
     node.kind == ElementKind::Decision
-        && node.str_attr(attr::KIND) == Some(DecisionKind::Plan.as_str())
+        && node.str_attr(attr::KIND) == Some(DecisionKind::Plan.into())
         && node.attr(attr::OPTIONS).is_none()
         && dom.root().is_some_and(|root| node.parent == root.id)
 }

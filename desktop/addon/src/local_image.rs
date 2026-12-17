@@ -29,7 +29,7 @@ async fn with_local_image<T: Send + 'static>(data_dir: String, id: String, targe
     lease.load().await?;
     lease.history(move |app| {
         let app = app.expect("workspace loaded before reading local images");
-        let dom = app.snapshot(&id).map_err(|error| operation_error("Find local image session", error))?;
+        let dom = app.snapshot(&id).map_err(|error| operation_error("Find local image session", error.message))?;
         Ok(run(local_root(&dom, &id, app.node()), Path::new(&target)))
     }).await
 }

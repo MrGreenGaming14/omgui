@@ -46,7 +46,7 @@ esac
         ..Default::default()
     };
     let error = adapter.start(config, Arc::new(MemorySink::new())).await.err().unwrap();
-    assert_eq!(error.msg, "probe_failed: --help exit 1");
+    assert_eq!(error.message, "probe_failed: --help exit 1");
 }
 
 #[cfg(unix)]
@@ -71,7 +71,7 @@ esac
         delegation_source_cwd: Some(source.clone()), ..Default::default()
     };
     let launch_error = || async {
-        adapter.start(config.clone(), Arc::new(MemorySink::new())).await.err().unwrap().msg
+        adapter.start(config.clone(), Arc::new(MemorySink::new())).await.err().unwrap().message
     };
 
     assert_eq!(launch_error().await, "probe_failed: config exit 1");
@@ -386,7 +386,7 @@ fn broker_configuration_fails_closed_before_writing_a_credential() {
         assert!(opts.env.is_empty() && opts.args.is_empty() && dir.path().read_dir().unwrap().next().is_none());
         error
     };
-    assert_eq!(reject(&route).msg, "OMGUI shared LSP endpoint is unavailable");
+    assert_eq!(reject(&route).message, "OMGUI shared LSP endpoint is unavailable");
     route.endpoint = "192.0.2.1:12345".parse().unwrap();
     assert_eq!(reject(&route).code, Errc::InvalidArgument);
     route.endpoint = "[::1]:12345".parse().unwrap();
@@ -740,7 +740,7 @@ async fn app_plan_rejects_unsafe_or_unverified_roster() {
     let (adapter, _) = launch(dir.path(), "  --no-tools    Run the named tools.", r#"{"sessionId":"native-1","isStreaming":false}"#);
     let error = adapter.start(plan(dir.path()), Arc::new(MemorySink::new())).await.err().unwrap();
     assert_eq!(error.code, Errc::Unsupported);
-    assert!(error.msg.contains("verified read-only plan session"), "{}", error.msg);
+    assert!(error.message.contains("verified read-only plan session"), "{}", error.message);
 
     for (state, code, needle) in [
         (r#"{"sessionId":"native-1","isStreaming":false}"#, Errc::Unsupported, "read-only roster"),
@@ -749,8 +749,8 @@ async fn app_plan_rejects_unsafe_or_unverified_roster() {
         let dir = tempfile::tempdir().unwrap();
         let (adapter, fake) = launch(dir.path(), HELP, state);
         let error = adapter.start(plan(dir.path()), Arc::new(MemorySink::new())).await.err().unwrap();
-        assert_eq!(error.code, code, "{}", error.msg);
-        assert!(error.msg.contains(needle), "{}", error.msg);
+        assert_eq!(error.code, code, "{}", error.message);
+        assert!(error.message.contains(needle), "{}", error.message);
         assert!(!fake.args().is_empty(), "the roster is checked on the running process");
     }
 
@@ -758,8 +758,8 @@ async fn app_plan_rejects_unsafe_or_unverified_roster() {
     let state = r#"{"sessionId":"native-1","isStreaming":false,"dumpTools":[{"name":"read"},{"description":"missing name"}]}"#;
     let (adapter, _) = launch(dir.path(), HELP, state);
     let error = adapter.start(plan(dir.path()), Arc::new(MemorySink::new())).await.err().unwrap();
-    assert_eq!(error.code, Errc::PermissionDenied, "{}", error.msg);
-    assert!(error.msg.contains("unnamed tool"), "{}", error.msg);
+    assert_eq!(error.code, Errc::PermissionDenied, "{}", error.message);
+    assert!(error.message.contains("unnamed tool"), "{}", error.message);
 
     let dir = tempfile::tempdir().unwrap();
     let state = json!({"sessionId":"native-1","isStreaming":false,"dumpTools":[{"name":"read"},{"name":"glob"}]}).to_string();

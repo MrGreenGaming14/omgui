@@ -1,5 +1,5 @@
 use omgui_settings::app::{ActivityBarPlacement, Appearance, Axis, Bar, Button, Instances, Layout, Origin, ParamSpec, ParamType, Place, Profile, ProfileStore, ThemeRef, Tile, TileDef, TilePresentation, valid_slug};
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
@@ -150,7 +150,7 @@ fn load_errors_validate_version_slug_and_disk() {
 
     fs::write(store.path("v2"), "version = 2\nname = \"Future\"\n").unwrap();
     let err = store.load("v2").unwrap_err();
-    assert!(err.code == Errc::Unsupported && err.msg.contains("schema version 2") && err.msg.contains("update the app"), "{err:?}");
+    assert!(err.code == Errc::Unsupported && err.message.contains("schema version 2") && err.message.contains("update the app"), "{err:?}");
 
     fs::write(store.path("v2"), "name = \"NoVersion\"\n").unwrap();
     assert_eq!(store.load("v2").unwrap().version, 1);

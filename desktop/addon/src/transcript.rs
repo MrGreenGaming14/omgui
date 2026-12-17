@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
-use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, ElementKind, JobKind, JobStatus, MessageStatus, Node, NodeId, Role, TodoState, TurnStatus, answer, attr, current_todos};
+use omgui_core::{CallStatus, DecisionStatus, Dom, ElementKind, JobKind, JobStatus, MessageStatus, Node, NodeId, Role, TodoState, TurnStatus, attr, current_todos};
+use omgui_core_api::{DecisionKind, answer};
 use omgui_core::schema::native_attr;
 use omgui_contracts_harness::DraftAttachments;
 use omgui_harness::{acp, antigravity};
@@ -218,7 +219,7 @@ fn collect_approvals<'a>(dom: &'a Dom) -> ApprovalLookup<'a> {
     let Some(root) = dom.root() else { return approvals; };
     let owner = root.str_attr(attr::NODE);
     let mut record = |node: &'a Node| {
-        if node.str_attr(attr::KIND) != Some(DecisionKind::Approval.as_str()) { return; }
+        if node.str_attr(attr::KIND) != Some(DecisionKind::Approval.into()) { return; }
         let Some(call) = linked_call(dom, node) else {
             if root.str_attr(attr::HARNESS) == Some("omp")
                 && node.attr(attr::OPTIONS).and_then(|options| options.as_list()).is_some_and(|options| {

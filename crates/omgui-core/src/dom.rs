@@ -1,7 +1,8 @@
 use crate::patch::{Attrs, Draft, Op, Patch};
 use crate::schema::{self, ElementKind, TEXT};
 use crate::value::Value;
-use omgui_util::error::{Errc, Result, fail};
+use crate::fail;
+use omgui_util_api::error::{Errc, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -39,7 +40,7 @@ impl Node {
     }
 
     pub fn is_waiting_approval(&self) -> bool {
-        self.is_waiting_decision() && self.str_attr(schema::attr::KIND) == Some(schema::DecisionKind::Approval.as_str())
+        self.is_waiting_decision() && self.str_attr(schema::attr::KIND) == Some(omgui_core_api::DecisionKind::Approval.into())
     }
 
     pub fn is_user_message(&self) -> bool {

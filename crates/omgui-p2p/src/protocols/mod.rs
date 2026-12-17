@@ -9,7 +9,7 @@ use crate::transport::{Connection, Handler, Stream};
 use crate::wire;
 use futures::FutureExt;
 use futures::future::BoxFuture;
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 use std::sync::{Arc, Weak};
 
 pub(crate) struct Protocol {

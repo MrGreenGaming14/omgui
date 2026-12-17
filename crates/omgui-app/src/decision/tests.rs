@@ -13,7 +13,7 @@ struct LocalOnly;
 
 impl Authorize for LocalOnly {
     fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> Result<()> {
-        Err(Error::new(Errc::PermissionDenied, "local only"))
+        Err(omgui_util::error::err(Errc::PermissionDenied, "local only"))
     }
 }
 

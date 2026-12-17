@@ -23,7 +23,7 @@ pub(crate) async fn theme_edit(data_dir: String, json: String) -> Result<()> {
     let lease = Lease::acquire(data_dir).await?;
     lease.user_tiles(move |lease, _| preferences::with_config_edit(|| {
         ThemeService::new(lease.data_dir()).edit(lease.theme_system_dark(), command)
-            .map_err(|e| Error::from_reason(e.to_string()))
+            .map_err(|e| Error::from_reason(e.message))
     })).await
 }
 

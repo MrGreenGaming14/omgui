@@ -1,5 +1,6 @@
 use crate::model::ArchiveFormat;
-use omgui_util::error::{Context, Errc, Error, Result};
+use omgui_util::error::Context;
+use omgui_util_api::error::{Errc, Error, Result};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
@@ -57,7 +58,7 @@ pub(crate) fn expected_tree(format: ArchiveFormat, artifact: &Path) -> Result<BT
             }
         }
         ArchiveFormat::Zip => {
-            let zip_err = |e: zip::result::ZipError| Error::new(Errc::Corrupt, format!("archive: {e}"));
+            let zip_err = |e: zip::result::ZipError| omgui_util::error::err(Errc::Corrupt, format!("archive: {e}"));
             let mut archive = zip::ZipArchive::new(io::BufReader::new(file)).map_err(zip_err)?;
             for index in 0..archive.len() {
                 let mut entry = archive.by_index(index).map_err(zip_err)?;
@@ -77,7 +78,7 @@ pub(crate) fn expected_tree(format: ArchiveFormat, artifact: &Path) -> Result<BT
             }
         }
         ArchiveFormat::Raw => {
-            let name = artifact.file_name().ok_or_else(|| Error::new(Errc::InvalidArgument, format!("{} has no file name", artifact.display())))?;
+            let name = artifact.file_name().ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, format!("{} has no file name", artifact.display())))?;
             let leaf = file_entry(&mut file, 0o755, &name.to_string_lossy())?;
             add(&mut tree, PathBuf::from(name), leaf);
         }
@@ -105,7 +106,7 @@ pub(crate) fn unpack(format: ArchiveFormat, artifact: &Path, payload: &Path) -> 
         ArchiveFormat::NpmTarball => tar_gz(&sink, file, 1),
         ArchiveFormat::Zip => zip(&sink, file),
         ArchiveFormat::Raw => {
-            let name = artifact.file_name().ok_or_else(|| Error::new(Errc::InvalidArgument, format!("{} has no file name", artifact.display())))?;
+            let name = artifact.file_name().ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, format!("{} has no file name", artifact.display())))?;
             sink.file(Path::new(name), &name.to_string_lossy(), &mut file, 0o755)
         }
     }
@@ -142,7 +143,7 @@ fn tar_gz(sink: &EntrySink, file: fs::File, strip: usize) -> Result<()> {
 }
 
 fn zip(sink: &EntrySink, file: fs::File) -> Result<()> {
-    let zip_err = |e: zip::result::ZipError| Error::new(Errc::Corrupt, format!("archive: {e}"));
+    let zip_err = |e: zip::result::ZipError| omgui_util::error::err(Errc::Corrupt, format!("archive: {e}"));
     let mut archive = zip::ZipArchive::new(io::BufReader::new(file)).map_err(zip_err)?;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(zip_err)?;
@@ -163,7 +164,7 @@ fn zip(sink: &EntrySink, file: fs::File) -> Result<()> {
 }
 
 fn unsafe_entry(entry: &str, reason: &str) -> Error {
-    Error::new(Errc::PermissionDenied, format!("archive entry {entry:?} rejected: {reason}"))
+    omgui_util::error::err(Errc::PermissionDenied, format!("archive entry {entry:?} rejected: {reason}"))
 }
 
 fn relative(raw: &Path, strip: usize, shown: &str) -> Result<Option<PathBuf>> {

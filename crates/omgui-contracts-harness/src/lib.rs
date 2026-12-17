@@ -13,7 +13,7 @@ use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::ToolSpec;
 use async_trait::async_trait;
 use omgui_core::{Dom, Draft, Node, NodeId, PatchSink, SessionMode, TodoState, attr, is_harness_root_todo};
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -23,7 +23,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 pub fn unsupported(harness: &str, what: &str) -> Error {
-    Error::new(Errc::Unsupported, format!("{harness} doesn't support {what}"))
+    omgui_util::error::err(Errc::Unsupported, format!("{harness} doesn't support {what}"))
 }
 
 pub fn refuse_sandbox_launch(harness: &str, config: &SessionConfig) -> Result<()> {
@@ -507,7 +507,7 @@ pub trait HarnessSession: Send + Sync {
     }
 
     async fn steer_with_delivery(&self, _turn: NodeId, _prompt: Prompt) -> Result<(), DeliveryError> {
-        Err(DeliveryError::Rejected(Error::new(Errc::Unsupported,
+        Err(DeliveryError::Rejected(omgui_util::error::err(Errc::Unsupported,
             "This harness does not support steering a running turn. Use Queue to send after the turn ends.")))
     }
 

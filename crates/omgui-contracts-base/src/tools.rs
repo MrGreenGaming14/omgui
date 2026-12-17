@@ -1,6 +1,7 @@
 use bytes::Bytes;
 use futures::future::{BoxFuture, FutureExt};
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
 use std::sync::Arc;
@@ -83,7 +84,7 @@ impl ToolSpec {
             match serde_json::from_value::<A>(args) {
                 Ok(args) => run(ctx, args).boxed(),
                 Err(e) => {
-                    let err = Error::new(Errc::InvalidArgument, format!("invalid arguments for `{tool}`: {e}"));
+                    let err = omgui_util::error::err(Errc::InvalidArgument, format!("invalid arguments for `{tool}`: {e}"));
                     futures::future::ready(Err(err)).boxed()
                 }
             }

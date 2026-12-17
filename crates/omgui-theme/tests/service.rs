@@ -55,7 +55,7 @@ fn chat_thought_stream_override_and_reset_persist() {
     assert_eq!(reset.values["chat.thought_stream"], "omp", "resetting the override falls back to the theme value");
     assert!(!reset.overrides.contains_key("chat.thought_stream"));
     let invalid = ThemeCommand::Override { key: "chat.thought_stream".into(), value: Some("unknown".into()) };
-    assert_eq!(service.edit(true, invalid).unwrap_err().code, omgui_util::error::Errc::InvalidArgument);
+    assert_eq!(service.edit(true, invalid).unwrap_err().code, omgui_util_api::error::Errc::InvalidArgument);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use std::{fs, io::{self, Read}, path::{Path, PathBuf}};
 
 use omgui_contracts_harness::LaunchReviewFile;
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Result};
 
 pub(crate) fn review(cwd: &Path, project_files: &[&str]) -> Result<Vec<LaunchReviewFile>> {
     let mut files = Vec::new();
@@ -37,9 +37,9 @@ pub(crate) fn visit(cwd: &Path, project_files: &[&str], mut found: impl FnMut(us
 fn entry(path: &Path, directory: bool) -> Result<Option<fs::Metadata>> {
     match fs::symlink_metadata(path) {
         Ok(meta) if !linked(&meta) && (if directory { meta.is_dir() } else { meta.is_file() }) => Ok(Some(meta)),
-        Ok(_) => Err(Error::new(Errc::InvalidArgument, format!("{} isn't a plain {}; a delegated launch won't run a linked or special startup file", path.display(), if directory { "folder" } else { "file" }))),
+        Ok(_) => Err(omgui_util::error::err(Errc::InvalidArgument, format!("{} isn't a plain {}; a delegated launch won't run a linked or special startup file", path.display(), if directory { "folder" } else { "file" }))),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(Error::new(Errc::Io, format!("{}: {err}", path.display()))),
+        Err(err) => Err(omgui_util::error::err(Errc::Io, format!("{}: {err}", path.display()))),
     }
 }
 
@@ -50,13 +50,13 @@ fn linked(meta: &fs::Metadata) -> bool {
 const REVIEW_LIMIT: u64 = 64 * 1024;
 
 fn content(path: &Path, meta: &fs::Metadata) -> Result<String> {
-    let too_large = |size: u64| Error::new(Errc::InvalidArgument, format!("{} is {size} bytes; a startup file shown for approval must be at most 64 KiB", path.display()));
+    let too_large = |size: u64| omgui_util::error::err(Errc::InvalidArgument, format!("{} is {size} bytes; a startup file shown for approval must be at most 64 KiB", path.display()));
     if meta.len() > REVIEW_LIMIT { return Err(too_large(meta.len())); }
     let mut bytes = Vec::new();
     fs::File::open(path).and_then(|file| file.take(REVIEW_LIMIT + 1).read_to_end(&mut bytes))
-        .map_err(|err| Error::new(Errc::Io, format!("{}: {err}", path.display())))?;
+        .map_err(|err| omgui_util::error::err(Errc::Io, format!("{}: {err}", path.display())))?;
     if bytes.len() as u64 > REVIEW_LIMIT { return Err(too_large(bytes.len() as u64)); }
-    String::from_utf8(bytes).map_err(|_| Error::new(Errc::Parse, format!("{} isn't valid UTF-8", path.display())))
+    String::from_utf8(bytes).map_err(|_| omgui_util::error::err(Errc::Parse, format!("{} isn't valid UTF-8", path.display())))
 }
 
 #[cfg(test)]
@@ -96,7 +96,7 @@ mod tests {
         fs::write(&path, &bytes[..REVIEW_LIMIT as usize]).unwrap();
         assert_eq!(review(root.path(), FILES).unwrap()[0].content.len(), REVIEW_LIMIT as usize);
         fs::write(&path, bytes).unwrap();
-        assert!(review(root.path(), FILES).unwrap_err().msg.contains("at most 64 KiB"));
+        assert!(review(root.path(), FILES).unwrap_err().message.contains("at most 64 KiB"));
     }
 
     #[cfg(unix)]
@@ -109,9 +109,9 @@ mod tests {
         fs::create_dir(&real).unwrap();
         fs::write(real.join("settings.json"), "{}").unwrap();
         symlink(&real, root.path().join(".claude")).unwrap();
-        assert!(review(root.path(), FILES).unwrap_err().msg.contains("isn't a plain folder"));
+        assert!(review(root.path(), FILES).unwrap_err().message.contains("isn't a plain folder"));
         fs::remove_file(root.path().join(".claude")).unwrap();
         symlink(real.join("settings.json"), root.path().join(".mcp.json")).unwrap();
-        assert!(review(root.path(), FILES).unwrap_err().msg.contains("isn't a plain file"));
+        assert!(review(root.path(), FILES).unwrap_err().message.contains("isn't a plain file"));
     }
 }

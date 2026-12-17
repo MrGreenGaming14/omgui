@@ -14,7 +14,7 @@ use omgui_harness::omp::{MEMORY_OFF, OmpAdapter, OmpAdapterConfig, OmpNative, On
 use omgui_harness::testing::{FakeProcess, WatchSink, handshake_v2, round_trip};
 use omgui_settings::models::login::OmpProviderAccount;
 use omgui_settings::models::rpc::{LoginProvider, LogoutAccount, OmpRpc};
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -615,11 +615,11 @@ async fn one_shot_runs_a_role_without_session_or_memory_and_reports_failures() {
     assert_eq!(args[args.iter().position(|a| *a == "--model").unwrap() + 1], "@smol");
     assert_eq!((read("overlay"), read("stdin")), (MEMORY_OFF.to_owned(), "Summarize: the input".to_owned()));
     assert_eq!(omp.pick(Some(" a/b ")), "a/b");
-    assert!(omp.ask("@smol", "fail").await.unwrap_err().msg.contains("no smol model configured"));
+    assert!(omp.ask("@smol", "fail").await.unwrap_err().message.contains("no smol model configured"));
     let echoed = (omp.summarize())("".into(), "echo mail@host and @local://x".into()).await.unwrap();
     assert_eq!(read("stdin"), "echo mail@\u{200B}host and @\u{200B}local://x", "omp sees no `@path` mentions in the input");
     assert_eq!(echoed, "echo mail@host and @local://x", "the reply comes back without the guard");
-    assert!(OneShot::new(dir.path().join("absent"), dir.path()).ask("@smol", "hi").await.unwrap_err().msg.contains("can't run"));
+    assert!(OneShot::new(dir.path().join("absent"), dir.path()).ask("@smol", "hi").await.unwrap_err().message.contains("can't run"));
 }
 
 #[tokio::test]
@@ -898,7 +898,7 @@ async fn delegated_omp_requires_verified_tool_isolation_and_approval_support() {
     ] {
         let error = modern.start(SessionConfig { delegated_access: Some(level), ..config.clone() }, Arc::new(WatchSink::default())).await.err().unwrap();
         assert_eq!(error.code, Errc::Unsupported);
-        assert!(error.msg.contains(message), "{}", error.msg);
+        assert!(error.message.contains(message), "{}", error.message);
     }
     assert!(fake.args().is_empty(), "the configured default's support must not authorize launching a different executable");
 }
@@ -956,7 +956,7 @@ async fn sandbox_only_omp_launch_refuses_an_unverified_help_page() {
     let (adapter, fake) = delegated_fake_with_help(dir.path(), "", DELEGATION_HELP);
     let error = adapter.start(sandbox_config(dir.path()), Arc::new(WatchSink::default())).await.err().unwrap();
     assert_eq!(error.code, Errc::Unsupported);
-    assert!(error.msg.contains("sandbox-only"), "{}", error.msg);
+    assert!(error.message.contains("sandbox-only"), "{}", error.message);
     assert!(fake.args().is_empty(), "an unverified OMP must not be spawned");
 }
 
@@ -970,8 +970,8 @@ async fn sandbox_only_omp_launch_refuses_an_unverifiable_or_wider_tool_roster() 
         let dir = tempfile::tempdir().unwrap();
         let (adapter, fake) = delegated_fake_with_help(dir.path(), &sandbox_script(&state.to_string()), SANDBOX_HELP);
         let error = adapter.start(sandbox_config(dir.path()), Arc::new(WatchSink::default())).await.err().unwrap();
-        assert_eq!(error.code, code, "{}", error.msg);
-        assert!(error.msg.contains(needle), "{}", error.msg);
+        assert_eq!(error.code, code, "{}", error.message);
+        assert!(error.message.contains(needle), "{}", error.message);
         assert!(!fake.args().is_empty(), "the roster is checked on the running session");
     }
 }
@@ -1167,7 +1167,7 @@ async fn delegated_omp_refuses_app_mcp() {
             session_id: "child".into(), cwd: dir.path().to_owned(), ..Default::default()
         };
         let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().unwrap();
-        assert_eq!((error.code, error.msg.as_str()), (Errc::Unsupported, "target_access_unsupported"));
+        assert_eq!((error.code, error.message.as_str()), (Errc::Unsupported, "target_access_unsupported"));
     }
     assert!(fake.args().is_empty(), "must not start RPC with unsupported MCP");
 }
@@ -1215,7 +1215,7 @@ async fn delegated_omp_refuses_a_bash_grant_and_missing_source_restrictions_in_a
     ]));
     let error = adapter.start(config.clone(), Arc::new(WatchSink::default())).await.err().unwrap();
     assert_eq!(error.code, Errc::Unsupported);
-    assert!(error.msg.contains("Bash allow patterns") && !error.msg.contains("use Full"));
+    assert!(error.message.contains("Bash allow patterns") && !error.message.contains("use Full"));
     assert!(fake.args().is_empty());
 
     let checkout = cwd.join("worktree");
@@ -1244,7 +1244,7 @@ async fn delegated_omp_refuses_a_bash_grant_and_missing_source_restrictions_in_a
         for level in [AccessLevel::Ask, AccessLevel::Full] {
             let error = adapter.start(SessionConfig { delegated_access: Some(level), ..config.clone() }, Arc::new(WatchSink::default())).await.err().unwrap();
             assert_eq!(error.code, Errc::Unsupported, "{key} at {level:?}");
-            assert!(error.msg.contains("lead's settings"), "{key}: {}", error.msg);
+            assert!(error.message.contains("lead's settings"), "{key}: {}", error.message);
         }
     }
     assert!(fake.args().is_empty(), "must not start RPC with a weaker checkout policy");
@@ -1644,8 +1644,8 @@ async fn startup_errors_name_the_stage_and_hide_omp_output() {
         }
         let error = adapter(dir.path(), &fake).start(config, Arc::new(WatchSink::default())).await.err().unwrap();
         assert_eq!(error.code, code, "{stage}");
-        assert!(error.msg.contains(stage), "{stage}: {error}");
-        assert!(!error.msg.contains("private-startup-value"), "{stage}: {error}");
+        assert!(error.message.contains(stage), "{stage}: {error}");
+        assert!(!error.message.contains("private-startup-value"), "{stage}: {error}");
     }
 }
 
@@ -1675,8 +1675,8 @@ async fn rejected_startup_shuts_down_with_a_full_event_queue() {
         .await.expect("startup rejection should shut down the child even with a full notification queue");
     let error = result.err().expect("the fake rejected startup");
     assert_eq!(error.code, Errc::Rejected);
-    assert!(error.msg.contains("get_state"), "{error}");
-    assert!(!error.msg.contains("private-startup-value"), "{error}");
+    assert!(error.message.contains("get_state"), "{error}");
+    assert!(!error.message.contains("private-startup-value"), "{error}");
 }
 
 #[tokio::test]
@@ -2439,8 +2439,8 @@ async fn closing_omp_persists_unfinished_work_without_overwriting_completed_work
 
     struct LocalOnly;
     impl Authorize for LocalOnly {
-        fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> omgui_util::error::Result<()> {
-            Err(omgui_util::error::Error::new(Errc::PermissionDenied, "local only"))
+        fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> omgui_util_api::error::Result<()> {
+            Err(omgui_util::error::err(Errc::PermissionDenied, "local only"))
         }
     }
 
@@ -2731,7 +2731,7 @@ async fn subagent_transcripts_and_messages_use_the_parent_rpc() {
     session.message_subagent("alpha", "hello".into()).await.unwrap();
     for (code, msg) in [(Errc::Closed, "alpha has finished, so omp no longer accepts messages for it"), (Errc::Rejected, "alpha refused the message: busy")] {
         let error = session.message_subagent("alpha", "again".into()).await.unwrap_err();
-        assert_eq!((error.code, error.msg.as_str()), (code, msg));
+        assert_eq!((error.code, error.message.as_str()), (code, msg));
     }
     assert_eq!(session.message_subagent("alpha", "  ".into()).await.unwrap_err().code, Errc::InvalidArgument);
     session.shutdown().await.unwrap();
@@ -2825,7 +2825,7 @@ async fn side_questions_stream_records_and_deltas_against_a_fake_omp() {
 struct Opener(Mutex<Vec<String>>);
 
 impl UrlOpener for Opener {
-    fn open_url(&self, url: &str) -> omgui_util::error::Result<()> {
+    fn open_url(&self, url: &str) -> omgui_util_api::error::Result<()> {
         self.0.lock().unwrap().push(url.to_owned());
         Ok(())
     }
@@ -2903,7 +2903,7 @@ async fn the_validator_runs_omp_in_a_temporary_agent_dir_and_reports_refusals() 
     let roles = |smol: &str| [("modelRoles".to_owned(), json!({"smol": smol}))];
     validator.check_config("modelRoles:\n  smol: openai/gpt\n", &roles("openai/gpt")).await.unwrap();
     assert_eq!(validator.check_config("", &roles("x/y")).await.unwrap_err().code, Errc::Rejected);
-    assert!(validator.check_config("bad: 1\n", &roles("openai/gpt")).await.unwrap_err().msg.contains("bad key"));
+    assert!(validator.check_config("bad: 1\n", &roles("openai/gpt")).await.unwrap_err().message.contains("bad key"));
 }
 
 #[tokio::test]

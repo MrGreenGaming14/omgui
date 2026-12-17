@@ -3,7 +3,8 @@ use crate::kit::residual::{join_parts, split_parts};
 use crate::kit::{NativeCodec, NativeSession, native};
 use omgui_contracts_base::activity_timeline::{USAGE_MODE, UsageMode};
 use omgui_core::{CallStatus, Dom, DomWriter, ElementKind as E, MessageKind, MessageStatus, Node, NodeId, PatchSink, Role, SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr};
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::time::{format_iso_ms, parse_iso_ms};
 use serde_json::{Map, Value as Json, json};
 use std::collections::HashMap;
@@ -26,7 +27,7 @@ const REASONING: &str = "\n\n";
 const INJECTED: &[&str] = &["<environment_context>", "<user_instructions>", "# AGENTS.md instructions", "<permissions instructions>", "<turn_aborted>"];
 
 fn format_error(line: usize, detail: impl std::fmt::Display) -> Error {
-    Error::new(Errc::Parse, format!("line {}: {detail}", line + 1))
+    omgui_util::error::err(Errc::Parse, format!("line {}: {detail}", line + 1))
 }
 
 fn take_str(obj: &mut Obj, key: &str) -> Option<String> {

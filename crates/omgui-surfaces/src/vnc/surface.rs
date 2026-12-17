@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use omgui_contracts_base::surface::{Document, Encoding, Frame, InputEvent, Rect, Surface, SurfaceInfo, SurfaceMode, SurfaceUri};
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::time::now_us;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -108,7 +108,7 @@ impl Surface for RfbSurface {
 
     async fn screenshot(&self) -> Result<Bytes> {
         let fb = self.shared.picture.locked().fb.clone();
-        let png = tokio::task::spawn_blocking(move || encode_png(fb.width, fb.height, &fb.data)).await??;
+        let png = tokio::task::spawn_blocking(move || encode_png(fb.width, fb.height, &fb.data)).await.map_err(omgui_util::error::join_error)??;
         Ok(Bytes::from(png))
     }
 }
@@ -138,7 +138,7 @@ impl Shared {
             let init = proto::handshake(&mut stream, address, password).await?;
             Ok::<_, Error>((stream, init))
         };
-        let timed_out = |_| Error::new(Errc::Timeout, format!("connecting to {address} timed out"));
+        let timed_out = |_| omgui_util::error::err(Errc::Timeout, format!("connecting to {address} timed out"));
         let (stream, init) = tokio::time::timeout(CONNECT_TIMEOUT, connect).await.map_err(timed_out)??;
         let (rd, wr) = stream.into_split();
         {
@@ -263,7 +263,7 @@ impl Shared {
         let (width, height) = self.size();
         let mut link = self.link.lock().await;
         let Link { stream, input, last_input_seq, buf } = &mut *link;
-        let stream = stream.as_mut().ok_or_else(|| Error::new(Errc::Closed, "not connected, reconnecting"))?;
+        let stream = stream.as_mut().ok_or_else(|| omgui_util::error::err(Errc::Closed, "not connected, reconnecting"))?;
         buf.clear();
         if let Some(event) = event {
             input.encode(&event.input, width, height, SCROLL_STEP, buf)?;

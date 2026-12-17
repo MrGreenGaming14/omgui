@@ -1,5 +1,6 @@
 use crate::model::{Notes, ProjectSettings};
-use omgui_util::error::{Context, Errc, Error, Result};
+use omgui_util::error::Context;
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::fs::Snapshot;
 use serde::Deserialize;
 use serde_json::Value;
@@ -17,7 +18,7 @@ const SETTINGS: &str = ".json";
 const NOTES: &str = ".ideas.md";
 
 fn at(path: &Path, code: Errc, e: impl std::fmt::Display) -> Error {
-    Error::new(code, format!("{}: {e}", path.display()))
+    omgui_util::error::err(code, format!("{}: {e}", path.display()))
 }
 
 fn remove_file(path: &Path) -> Result<()> {
@@ -59,7 +60,7 @@ impl SettingsRename {
             if let Some((from, to)) = settings
                 && let Err(rollback) = move_file(&to, &from)
             {
-                error.msg.push_str(&format!("; can't restore settings: {rollback}"));
+                error.message.push_str(&format!("; can't restore settings: {rollback}"));
             }
             return Err(error);
         }
@@ -211,7 +212,7 @@ impl FileSettingsStore {
     pub(crate) fn plan_rename(&self, from: &str, to: &str, has_sessions: bool) -> Result<SettingsRename> {
         let [settings, notes] = self.project_files(from)?;
         if !has_sessions && settings.is_none() && notes.is_none() {
-            return Err(Error::new(Errc::NotFound, format!("project {from} not found")));
+            return Err(omgui_util::error::err(Errc::NotFound, format!("project {from} not found")));
         }
         if from == to {
             return Ok(SettingsRename([None, None]));
@@ -219,7 +220,7 @@ impl FileSettingsStore {
         let targets = [self.file(to, SETTINGS), self.file(to, NOTES)];
         for path in &targets {
             if path.file_name().unwrap().len() > 255 {
-                return Err(Error::new(Errc::InvalidArgument, "Invalid project name: it is too long"));
+                return Err(omgui_util::error::err(Errc::InvalidArgument, "Invalid project name: it is too long"));
             }
             if exists(path)? {
                 return Err(at(path, Errc::AlreadyExists, format_args!("a project named {to} already exists")));

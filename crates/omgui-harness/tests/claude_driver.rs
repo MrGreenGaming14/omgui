@@ -3,10 +3,11 @@ use omgui_contracts_harness::{Adapter, Answer, DeliveryError, Feature, HarnessSe
 use omgui_contracts_account::{McpServerSpec, McpTransport};
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
-use omgui_core::{Dom, DomWriter, ElementKind, MemorySink, Node, SessionMode, answer, attr};
+use omgui_core::{Dom, DomWriter, ElementKind, MemorySink, Node, SessionMode, attr};
+use omgui_core_api::answer;
 use omgui_harness::claude::{ClaudeAdapter, HOST_SERVER};
 use omgui_harness::testing::WatchSink;
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -66,7 +67,7 @@ impl Files {
                 destructive: false,
                 run: Arc::new(move |ctx: CallCtx, args: Value| {
                     calls.lock().unwrap().push((ctx.session_id, "project_search".into(), args));
-                    async { Ok::<_, omgui_util::error::Error>(ToolOutput::text("3 hits in auth.rs")) }.boxed()
+                    async { Ok::<_, omgui_util_api::error::Error>(ToolOutput::text("3 hits in auth.rs")) }.boxed()
                 }),
             }];
         }
@@ -144,7 +145,7 @@ async fn recovered_rename_requires_the_bound_destination_and_distinguishes_denia
     assert!(!files.stdin().iter().any(|frame| frame["request"]["subtype"] == "rename_session"));
     session.send(prompt("native title fixture")).await.unwrap();
     session.wait_idle().await.unwrap();
-    assert!(matches!(recover("Rejected title").await, Err(DeliveryError::Rejected(error)) if error.msg == "rename denied"));
+    assert!(matches!(recover("Rejected title").await, Err(DeliveryError::Rejected(error)) if error.message == "rename denied"));
     assert!(matches!(recover("Unsupported title").await, Err(DeliveryError::Rejected(error)) if error.code == Errc::Unsupported));
     recover("App title before native change").await.unwrap();
     assert_eq!(root_attr(&sink, attr::TITLE).as_deref(), Some("Newer native title"));
@@ -286,7 +287,7 @@ async fn mcp_sign_in_uses_private_control_frames_and_reconnects() {
     let missing = session.finish_mcp_auth("browser", "http://localhost:1234/callback?state=sample").await.unwrap_err();
     assert_eq!(missing.code, Errc::Parse);
     let rejected = session.finish_mcp_auth("browser", "http://localhost:1234/callback?code=wrong-test-code&state=sample").await.unwrap_err();
-    assert!(!rejected.msg.contains("wrong-test-code"));
+    assert!(!rejected.message.contains("wrong-test-code"));
     let callback = "http://localhost:1234/callback?code=valid-test-code&state=sample";
     session.finish_mcp_auth("browser", callback).await.unwrap();
     session.reconnect_mcp("browser").await.unwrap();
@@ -391,7 +392,7 @@ async fn stop_without_a_terminal_closes_the_cli_and_allows_resume() {
     session.send(prompt("hold stop result")).await.unwrap();
     let error = tokio::time::timeout(Duration::from_secs(8), session.interrupt()).await.unwrap().unwrap_err();
     assert_eq!(error.code, Errc::Timeout);
-    assert!(error.msg.contains("acknowledged the interrupt"));
+    assert!(error.message.contains("acknowledged the interrupt"));
     assert_eq!(session.state(), SessionState::Closed);
     assert_eq!(session.send(prompt("next after stop")).await.unwrap_err().code, Errc::Closed);
     session.shutdown().await.unwrap();
@@ -421,7 +422,7 @@ fn confirmed_rewind(outcome: RewindOutcome) -> RewindReceipt {
     }
 }
 
-fn apply_rewind_receipt(sink: &WatchSink, receipt: &RewindReceipt) -> omgui_util::error::Result<()> {
+fn apply_rewind_receipt(sink: &WatchSink, receipt: &RewindReceipt) -> omgui_util_api::error::Result<()> {
     let writer = DomWriter::new(&sink.inner);
     let root = sink.inner.with_dom(|dom| dom.root().unwrap().id);
     for (name, value) in &receipt.root_attrs {
@@ -505,7 +506,7 @@ async fn claude_records_only_a_correlated_ack_and_keeps_projection_writes_after_
         let record = move |_: &RewindReceipt| {
             assert_eq!(outcome, "journal-failed", "wrote a receipt for an unconfirmed mutation");
             assert_eq!(root_attr(&record_sink, "x-claude-resume-at"), None);
-            Err(omgui_util::error::Error::new(Errc::Io, "journal unavailable"))
+            Err(omgui_util::error::err(Errc::Io, "journal unavailable"))
         };
         let result = session.rewind_in_place(&binding, &dom, 1, &selected.text, &record).await;
         match outcome {
@@ -742,8 +743,8 @@ async fn startup_errors_are_specific_and_exclude_claude_output() {
         config.env.insert("STARTUP_KIND".into(), kind.into());
         let error = claude().start(config, Arc::<WatchSink>::default()).await.err().unwrap();
         assert_eq!(error.code, code, "{kind}");
-        assert!(error.msg.contains(guidance), "{kind}: {error}");
-        assert!(!error.msg.contains("private-startup-value"), "{kind}: {error}");
+        assert!(error.message.contains(guidance), "{kind}: {error}");
+        assert!(!error.message.contains("private-startup-value"), "{kind}: {error}");
     }
     #[cfg(unix)]
     {
@@ -752,7 +753,7 @@ async fn startup_errors_are_specific_and_exclude_claude_output() {
         config.env.insert("STARTUP_KIND".into(), "signal".into());
         let error = claude().start(config, Arc::<WatchSink>::default()).await.err().unwrap();
         assert_eq!(error.code, Errc::Closed);
-        assert!(error.msg.contains("signal"), "{error}");
+        assert!(error.message.contains("signal"), "{error}");
     }
 
     let files = Files::new();
@@ -765,8 +766,8 @@ async fn startup_errors_are_specific_and_exclude_claude_output() {
     config.env.insert("STARTUP_KIND".into(), "missing".into());
     let error = claude().resume(config, &sink.inner.dom(), sink.clone()).await.err().unwrap();
     assert_eq!(error.code, Errc::NotFound);
-    assert!(error.msg.contains("Claude conversation was not found"), "{error}");
-    assert!(!error.msg.contains("private-startup-value"));
+    assert!(error.message.contains("Claude conversation was not found"), "{error}");
+    assert!(!error.message.contains("private-startup-value"));
 }
 
 #[tokio::test]
@@ -801,7 +802,7 @@ async fn ordinary_fork_reopens_before_its_first_native_receipt() {
     use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
     use omgui_core::Draft;
     use omgui_session::library::Library;
-    use omgui_util::error::Result;
+    use omgui_util_api::error::Result;
 
     struct LocalOnly;
     impl Authorize for LocalOnly {
@@ -916,10 +917,10 @@ async fn gateway_version_requirement_names_the_endpoint_during_startup_and_turns
     rejected.env.insert("CLAUDE_TEST_REJECT_INIT".into(), "yes".into());
     let error = claude().start(rejected.clone(), Arc::<WatchSink>::default()).await.err().unwrap();
     assert_eq!(error.code, Errc::Protocol);
-    assert!(error.msg.contains("gateway.example.org"));
-    assert!(error.msg.contains("2.1.320"));
+    assert!(error.message.contains("gateway.example.org"));
+    assert!(error.message.contains("2.1.320"));
     for hidden in ["secret", "example-user", "key=hidden", "claude update"] {
-        assert!(!error.msg.contains(hidden));
+        assert!(!error.message.contains(hidden));
     }
 
     let sink = Arc::<WatchSink>::default();
@@ -937,7 +938,7 @@ async fn gateway_version_requirement_names_the_endpoint_during_startup_and_turns
 
     std::fs::remove_file(settings_dir.join("settings.json")).unwrap();
     let error = claude().start(rejected, Arc::<WatchSink>::default()).await.err().unwrap();
-    assert!(error.msg.contains("claude update"));
+    assert!(error.message.contains("claude update"));
 }
 
 #[tokio::test]
@@ -1887,7 +1888,7 @@ async fn claude_refuses_a_sandbox_only_worker_launch() {
     let files = Files::new();
     let config = SessionConfig { sandbox_only: true, ..files.config(None) };
     let error = claude().start(config, Arc::new(WatchSink::default())).await.err().unwrap();
-    assert_eq!((error.code, error.msg.as_str()), (Errc::Unsupported, "claude-code doesn't support sandbox-only launches"));
+    assert_eq!((error.code, error.message.as_str()), (Errc::Unsupported, "claude-code doesn't support sandbox-only launches"));
     assert!(!files.dir.path().join("args").exists(), "Claude must not start for a worker");
 }
 

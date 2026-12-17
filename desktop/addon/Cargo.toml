@@ -22,6 +22,7 @@ omgui-contracts-account.workspace = true
 omgui-contracts-base.workspace = true
 omgui-contracts-harness.workspace = true
 omgui-core.workspace = true
+omgui-core-api.workspace = true
 omgui-harness = { workspace = true, features = ["omp", "acp", "claude", "codex", "opencode", "omp2"] }
 omgui-mcp = { path = "../../crates/omgui-mcp" }
 omgui-models = { path = "../../crates/omgui-models" }
@@ -38,6 +39,7 @@ omgui-tile-api = { path = "../../crates/omgui-tile-api" }
 omgui-trust = { path = "../../crates/omgui-trust" }
 omgui-updater = { path = "../../crates/omgui-updater" }
 omgui-util.workspace = true
+omgui-util-api.workspace = true
 roxmltree = "0.20"
 semver = "1"
 serde.workspace = true

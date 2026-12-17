@@ -14,8 +14,11 @@ use omgui_settings::app::{ConfigStore, Relay, TailscaleMode, TailscaleSettings};
 use omgui_trust::{Action, GrantId, GrantStore, NodeIdentity, Resource, Scope, load_app_identity};
 use omgui_updater::model::Standing;
 use omgui_updater::peers::{parse_version, standing};
-use omgui_util::error::{Context as _, Errc, Error as UtilError, Result as UtilResult, fail};
-use omgui_util::time::{ago, now_ms};
+use omgui_util::error::Context as _;
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error as UtilError, Result as UtilResult};
+use omgui_util::time::ago;
+use omgui_util::time::now_ms;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
@@ -268,12 +271,12 @@ fn scopes(mut resource: Resource, permission: Permission, future: bool, now: i64
                 return fail(Errc::InvalidArgument, format!("Can't share {path}: not a folder"));
             }
             *path = real.into_os_string().into_string()
-                .map_err(|_| UtilError::new(Errc::InvalidArgument, format!("Can't share {path}: not a UTF-8 path")))?;
+                .map_err(|_| omgui_util::error::err(Errc::InvalidArgument, format!("Can't share {path}: not a UTF-8 path")))?;
         }
         _ => {}
     }
     let actions = permission.actions(&resource)
-        .ok_or_else(|| UtilError::new(Errc::InvalidArgument, format!("{} does not apply to this resource", permission.as_str())))?;
+        .ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, format!("{} does not apply to this resource", permission.as_str())))?;
     let add_future = future && matches!(resource, Resource::Prompt { .. });
     let mut out = vec![Scope::new(resource, actions.iter().copied())?];
     if add_future {

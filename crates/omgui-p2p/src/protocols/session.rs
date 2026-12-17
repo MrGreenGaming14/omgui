@@ -8,7 +8,8 @@ use omgui_bus::{Authorize, Event, Journal, NodeKey, Persist, Policy, SessionId, 
 use omgui_core::{Dom, Draft, ElementKind, NodeId as DomNodeId, Patch, attr};
 use omgui_trust::{Action, SessionFacts};
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use omgui_util::time::now_ms;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};

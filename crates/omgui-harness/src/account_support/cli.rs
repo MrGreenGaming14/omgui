@@ -12,7 +12,7 @@ impl LoginStrategy for CliLogin {
     async fn run(self: Box<Self>, mut controls: mpsc::Receiver<LoginControl>, updates: mpsc::Sender<LoginUpdate>) {
         let mut child = match process::spawn(&self.command) {
             Ok(child) => child,
-            Err(err) => return drop(updates.send(LoginUpdate::Failed(err.to_string())).await),
+            Err(err) => return drop(updates.send(LoginUpdate::Failed(err.message)).await),
         };
         let mut stdin = child.stdin.take();
         let (text_tx, mut text_rx) = unbounded_channel::<String>();

@@ -1,6 +1,8 @@
 pub mod form;
 
-use omgui_core::{DecisionKind as K, DecisionStatus, Dom, ElementKind, Node, NodeId, answer, attr};
+use omgui_core::{DecisionStatus, Dom, ElementKind, Node, NodeId, attr};
+use omgui_core_api::{DecisionKind as K, answer};
+use serde::{Deserialize, de::value::{Error, StrDeserializer}};
 
 use form::Form;
 
@@ -24,7 +26,7 @@ impl Decision {
         let attr_text = |name: &str| node.str_attr(name).map(str::to_owned);
         let named = node.int_attr(attr::CALL).and_then(|id| dom.get(NodeId(u64::try_from(id).ok()?))).filter(|n| n.kind == ElementKind::Call);
         let call = named.or_else(|| dom.ancestors(node.id).find(|n| n.kind == ElementKind::Call));
-        let kind = node.str_attr(attr::KIND).and_then(K::parse)?;
+        let kind = K::deserialize(StrDeserializer::<Error>::new(node.str_attr(attr::KIND)?)).ok()?;
         let tool = call.and_then(|c| c.str_attr(attr::TOOL)).map(str::to_owned);
         let target = call.filter(|_| kind == K::Approval).zip(tool.as_deref()).and_then(|(call, tool)| file_target(dom, call, tool));
         Some(Self {
@@ -65,6 +67,7 @@ impl Decision {
             K::Question => d.len() == 1 || (d.len() > 1 && self.multi && d.iter().all(|a| self.options.contains(a))),
             K::Plan => matches!(d.as_slice(), [a] if find(&PLANS, a).is_some_and(|c| c.0 != answer::EDIT)),
             K::Form => matches!(d.as_slice(), [json] if serde_json::from_str::<serde_json::Value>(json).is_ok_and(|v| v.is_object())),
+            _ => false,
         };
         valid.then(|| d.clone())
     }
@@ -81,6 +84,7 @@ impl Decision {
                 values.extend(overrides);
                 Some((serde_json::Value::Object(values).to_string(), false))
             }
+            _ => None,
         }
     }
 
@@ -117,8 +121,8 @@ pub fn find(choices: &[Choice], value: &str) -> Option<Choice> { choices.iter().
 pub fn presets(kind: K) -> Vec<(&'static str, &'static str)> {
     match kind {
         K::Approval => APPROVALS.iter().rev().map(|c| (c.0, c.1)).collect(),
-        K::Question => Vec::new(),
         K::Plan => vec![(PLANS[2].0, PLANS[2].1), (PLANS[0].0, PLANS[0].1)],
         K::Form => vec![("{}", "Submit the form's defaults")],
+        _ => Vec::new(),
     }
 }

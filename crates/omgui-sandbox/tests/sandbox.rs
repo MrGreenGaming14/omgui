@@ -6,7 +6,7 @@ use omgui_core::{Dom, Draft, ElementKind, NodeId, Patch, PatchSink, SessionMode,
 use omgui_sandbox::isolation::{apply_patch, patch_files};
 use omgui_sandbox::proto::ExecRequest;
 use omgui_sandbox::{Admission, Approvals, Machine, OpenJournal, Sandbox, SandboxEvent, SandboxKind, SandboxService, SandboxSpec, SandboxTaskResult, StubClient};
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Result};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -72,7 +72,7 @@ impl Authorize for AllowAll {
 }
 
 fn service() -> SandboxService {
-    let journal: OpenJournal = Arc::new(|id: &str| -> omgui_util::error::Result<Arc<SessionWriter>> {
+    let journal: OpenJournal = Arc::new(|id: &str| -> omgui_util_api::error::Result<Arc<SessionWriter>> {
         let key = NodeKey([1; 32]);
         Ok(Arc::new(SessionWriter::new(WriterConfig { session: SessionId::new(id), owner: key, local: key, dom: Dom::new(), persist: Box::new(NoPersist), authorize: Arc::new(AllowAll) })))
     });
@@ -146,7 +146,7 @@ impl Adapter for Scripted {
         Ok(Box::new(Session { tools: config.host_tools, id: config.session_id, sink, calls, asks, hang, answered: Notify::new(), closed, log }))
     }
     async fn resume(&self, _: SessionConfig, _: &Dom, _: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
-        Err(Error::new(Errc::Unsupported, "unexpected resume"))
+        Err(omgui_util::error::err(Errc::Unsupported, "unexpected resume"))
     }
 }
 
@@ -297,7 +297,7 @@ async fn an_admitted_run_is_rechecked_before_any_provider_starts() {
         lock_options: true,
         approvals: Approvals::Deny,
         check: Some(Arc::new(|ctx: &omgui_sandbox::CallCtx| {
-            if ctx.session_id == "parent" { Ok(()) } else { Err(Error::new(Errc::PermissionDenied, "the caller is not admitted")) }
+            if ctx.session_id == "parent" { Ok(()) } else { Err(omgui_util::error::err(Errc::PermissionDenied, "the caller is not admitted")) }
         })),
         cancel: None,
     };
@@ -306,7 +306,7 @@ async fn an_admitted_run_is_rechecked_before_any_provider_starts() {
 
     let denied = (spec.run)(CallCtx { session_id: "delegate".into(), ..Default::default() }, serde_json::json!({"task": "x", "kind": "local"}))
         .await.unwrap_err();
-    assert_eq!((denied.code, denied.msg.as_str()), (Errc::PermissionDenied, "the caller is not admitted"));
+    assert_eq!((denied.code, denied.message.as_str()), (Errc::PermissionDenied, "the caller is not admitted"));
     assert!(events.try_recv().is_err(), "a denied caller starts nothing and emits no run");
     assert_eq!(seen.load(Ordering::Relaxed), 0, "a denied caller never reaches the run lifecycle");
 
@@ -340,7 +340,7 @@ async fn cancellation_stops_the_worker_and_waits_for_its_teardown() {
     trigger.cancel();
 
     let error = tokio::time::timeout(std::time::Duration::from_secs(30), run).await.expect("the cancelled run ends").unwrap().unwrap_err();
-    assert_eq!(error.code, Errc::Cancelled, "{}", error.msg);
+    assert_eq!(error.code, Errc::Cancelled, "{}", error.message);
     tokio::time::timeout(std::time::Duration::from_secs(5), closed.notified()).await.expect("the worker session shut down before the call returned");
     let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
     assert!(matches!(event, SandboxEvent::Failed { .. }), "a cancelled run reports failure, not a finished patch: {event:?}");
@@ -403,9 +403,9 @@ async fn a_failed_run_is_reported() {
     let spec = service.host_tool(Arc::new(Scripted::default()), &template).unwrap();
     let ctx = CallCtx { session_id: "parent".into(), ..Default::default() };
     let error = (spec.run)(ctx.clone(), serde_json::json!({"task": "x", "kind": "local", "isolation": true})).await.unwrap_err();
-    assert!(error.msg.contains("isolation"), "{error}");
+    assert!(error.message.contains("isolation"), "{error}");
     assert!(matches!(events.recv().await.unwrap(), SandboxEvent::Started(_)));
-    assert!(matches!(events.recv().await.unwrap(), SandboxEvent::Failed { error: reported, .. } if error.msg.contains(&reported)));
+    assert!(matches!(events.recv().await.unwrap(), SandboxEvent::Failed { error: reported, .. } if error.message.contains(&reported)));
     let error = (spec.run)(ctx, serde_json::json!({"task": "x", "kind": "firecracker"})).await.unwrap_err();
-    assert!(error.msg.contains("firecracker"), "{error}");
+    assert!(error.message.contains("firecracker"), "{error}");
 }

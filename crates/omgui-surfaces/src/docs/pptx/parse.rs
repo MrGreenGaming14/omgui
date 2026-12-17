@@ -5,7 +5,7 @@ use super::timing::{parse_timing, parse_transition};
 use super::xml::{self, Node, UNSUPPORTED};
 use crate::docs::ooxml::{Package, resolve_target};
 use crate::docs::{Format, PageSize, Result, invalid};
-use omgui_util::error::Error;
+use omgui_util_api::error::Error;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -281,7 +281,7 @@ pub(crate) fn parse_presentation(bytes: &[u8]) -> Result<Presentation> {
             Some(part) => loader.slide(index, part),
             None => Err(invalid(Format::Pptx, format!("slide relationship {rid} is missing"))),
         };
-        let mut slide = parsed.unwrap_or_else(|e| SlideModel { error: Some(e.msg.clone()), ..SlideModel::default() });
+        let mut slide = parsed.unwrap_or_else(|e| SlideModel { error: Some(e.message.clone()), ..SlideModel::default() });
         slide.index = index;
         slide.part = part.unwrap_or_default();
         slide.section = sections.iter().position(|s| s.slides.contains(&index));
@@ -340,7 +340,7 @@ impl<'b> Loader<'b> {
                 None
             }
             Err(e) => {
-                self.notice(e.msg);
+                self.notice(e.message);
                 None
             }
         }

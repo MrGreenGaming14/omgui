@@ -129,11 +129,11 @@ async fn probe_harnesses_overview(lease: &Lease) -> Result<HarnessesOverview> {
     let (default_id, targets) = blocking(move || {
         let settings = ConfigStore::in_dir(&data_dir)
             .load()
-            .map_err(|error| operation_error("Load harness settings", error))?
+            .map_err(|error| operation_error("Load harness settings", error.message))?
             .harness;
         let default_id = if let Some(app) = &app {
             app.refresh_harnesses()
-                .map_err(|error| operation_error("Load harness settings", error))?
+                .map_err(|error| operation_error("Load harness settings", error.message))?
         } else {
             settings.default.clone()
         };
@@ -209,7 +209,7 @@ pub(crate) async fn session_activity(data_dir: String, session_id: String) -> Re
             let app = app.ok_or_else(|| Error::from_reason(format!("Session {session_id} doesn't exist")))?;
             let snapshot = app
                 .session_activity(&session_id)
-                .map_err(|error| operation_error("Read session activity", error))?;
+                .map_err(|error| operation_error("Read session activity", error.message))?;
             serde_json::to_string(&snapshot)
                 .map_err(|error| operation_error("Serialize session activity", error))
         })
@@ -225,7 +225,7 @@ async fn agent_transcript(data_dir: String, session_id: String, node_id: String)
         .ok_or_else(|| Error::from_reason(format!("Session {session_id} doesn't exist")))?;
     let snapshot = |id: String| {
         let app = history.clone();
-        blocking(move || app.snapshot(&id).map_err(|error| operation_error("Read subagent transcript", error)))
+        blocking(move || app.snapshot(&id).map_err(|error| operation_error("Read subagent transcript", error.message)))
     };
     let parent = snapshot(session_id.clone()).await?;
     let job = parent
@@ -249,7 +249,7 @@ async fn agent_transcript(data_dir: String, session_id: String, node_id: String)
         let known = history
             .library()
             .ids()
-            .map_err(|error| operation_error("List sessions", error))?
+            .map_err(|error| operation_error("List sessions", error.message))?
             .iter()
             .any(|id| id == reference);
         if known {
@@ -271,7 +271,7 @@ async fn agent_transcript(data_dir: String, session_id: String, node_id: String)
                 let sink = MemorySink::new();
                 adapter
                     .import(&path, &sink)
-                    .map_err(|error| operation_error("Read subagent transcript", error))?;
+                    .map_err(|error| operation_error("Read subagent transcript", error.message))?;
                 Ok(Arc::new(sink.dom()))
             })
             .await?
@@ -293,7 +293,7 @@ async fn agent_transcript(data_dir: String, session_id: String, node_id: String)
         let read = running
             .subagent_transcript(agent_id)
             .await
-            .map_err(|error| operation_error("Read subagent transcript", error))?;
+            .map_err(|error| operation_error("Read subagent transcript", error.message))?;
         Arc::new(read.dom)
     } else {
         return Err(Error::from_reason("No transcript is available for this subagent"));
@@ -318,7 +318,7 @@ pub(crate) async fn session_timeline(data_dir: String, session_id: String, revis
     Lease::acquire(data_dir).await?.history(move |app| {
         let app = app.ok_or_else(|| Error::from_reason(format!("Session {session_id} doesn't exist")))?;
         let update = app.library().activity_timeline(&session_id, after)
-            .map_err(|error| operation_error("Read session activity timeline", error))?;
+            .map_err(|error| operation_error("Read session activity timeline", error.message))?;
         let live = app.binding(&session_id).is_some_and(|binding|
             binding.state() != omgui_contracts_harness::SessionState::Closed);
         serde_json::to_string(&TimelineResponse { update, live })
@@ -358,7 +358,7 @@ pub(crate) async fn session_agent_detach(
     let app = lease.app().ok_or_else(|| not_running(&session_id))?.clone();
     blocking(move || {
         app.detach_session_agent(&session_id, node_id)
-            .map_err(|error| operation_error("Detach subagent", error))
+            .map_err(|error| operation_error("Detach subagent", error.message))
     })
     .await
 }
@@ -375,7 +375,7 @@ pub(crate) async fn session_job_stop(
     let app = lease.app().ok_or_else(|| not_running(&session_id))?;
     app.stop_session_job(&session_id, node_id)
         .await
-        .map_err(|error| operation_error("Stop job", error))
+        .map_err(|error| operation_error("Stop job", error.message))
 }
 
 #[napi]
@@ -387,7 +387,7 @@ pub(crate) async fn session_tree(data_dir: String, session_id: String) -> Result
             let app = app.ok_or_else(|| Error::from_reason(format!("Session {session_id} doesn't exist")))?;
             let snapshot = app
                 .session_tree(&session_id, harness_label)
-                .map_err(|error| operation_error("Read session tree", error))?;
+                .map_err(|error| operation_error("Read session tree", error.message))?;
             serde_json::to_string(&snapshot)
                 .map_err(|error| operation_error("Serialize session tree", error))
         })
@@ -409,14 +409,14 @@ pub(crate) async fn session_tree_fork(
         let app = app.clone();
         move || {
             app.refresh_harnesses()
-                .map_err(|error| operation_error("Load harness settings", error))
+                .map_err(|error| operation_error("Load harness settings", error.message))
                 .map(drop)
         }
     })
     .await?;
     app.fork_at_turn(&session_id, node_id)
         .await
-        .map_err(|error| operation_error("Fork session", error))
+        .map_err(|error| operation_error("Fork session", error.message))
 }
 
 #[napi]
@@ -434,7 +434,7 @@ pub(crate) async fn session_tree_rewind(
         let app = app.clone();
         move || {
             app.refresh_harnesses()
-                .map_err(|error| operation_error("Load harness settings", error))
+                .map_err(|error| operation_error("Load harness settings", error.message))
                 .map(drop)
         }
     })
@@ -442,7 +442,7 @@ pub(crate) async fn session_tree_rewind(
     let outcome = app
         .rewind_to_turn(&session_id, node_id)
         .await
-        .map_err(|error| operation_error("Rewind session", error))?;
+        .map_err(|error| operation_error("Rewind session", error.message))?;
     serde_json::to_string(&outcome)
         .map_err(|error| operation_error("Serialize rewind result", error))
 }
@@ -456,7 +456,7 @@ pub(crate) async fn session_btw(data_dir: String, session_id: String) -> Result<
             let app = app.ok_or_else(|| Error::from_reason(format!("Session {session_id} doesn't exist")))?;
             let snapshot = app
                 .btw_snapshot(&session_id)
-                .map_err(|error| operation_error("Read side questions", error))?;
+                .map_err(|error| operation_error("Read side questions", error.message))?;
             serde_json::to_string(&snapshot)
                 .map_err(|error| operation_error("Serialize side questions", error))
         })
@@ -482,7 +482,7 @@ pub(crate) async fn session_btw_ask(
     let record = app
         .btw_ask(&session_id, question, record_id)
         .await
-        .map_err(|error| operation_error("Ask side question", error))?;
+        .map_err(|error| operation_error("Ask side question", error.message))?;
     serde_json::to_string(&record)
         .map_err(|error| operation_error("Serialize side question", error))
 }
@@ -499,7 +499,7 @@ pub(crate) async fn session_btw_cancel(
     let app = lease.app().ok_or_else(|| not_running(&session_id))?;
     app.btw_cancel(&session_id, record_id)
         .await
-        .map_err(|error| operation_error("Cancel side question", error))
+        .map_err(|error| operation_error("Cancel side question", error.message))
 }
 
 #[napi]
@@ -519,12 +519,12 @@ pub(crate) async fn harnesses_set_default(data_dir: String, id: String) -> Resul
     let adapter = blocking(move || {
         if let Some(app) = &app_for_probe {
             app.refresh_harnesses()
-                .map_err(|error| operation_error("Load harness settings", error))?;
+                .map_err(|error| operation_error("Load harness settings", error.message))?;
             Ok(app.adapter(entry.id).unwrap_or_else(|| (entry.build)(&HarnessEnv::default(), None)))
         } else {
             let settings = ConfigStore::in_dir(&data_for_probe)
                 .load()
-                .map_err(|error| operation_error("Load harness settings", error))?
+                .map_err(|error| operation_error("Load harness settings", error.message))?
                 .harness;
             Ok((entry.build)(&HarnessEnv::default(), settings.executables.get(entry.id).cloned()))
         }
@@ -542,7 +542,7 @@ pub(crate) async fn harnesses_set_default(data_dir: String, id: String) -> Resul
             preferences::set_harness_default(&path, &id_for_edit)?;
             if let Some(app) = app {
                 app.refresh_harnesses()
-                    .map_err(|error| operation_error("Reload harness settings", error))?;
+                    .map_err(|error| operation_error("Reload harness settings", error.message))?;
             }
             Ok(())
         })
@@ -579,7 +579,7 @@ pub(crate) async fn harnesses_set_executable(
             preferences::set_harness_executable(&path, &id_for_edit, path_value.as_deref())?;
             if let Some(app) = app {
                 app.refresh_harnesses()
-                    .map_err(|error| operation_error("Reload harness settings", error))?;
+                    .map_err(|error| operation_error("Reload harness settings", error.message))?;
             }
             Ok(())
         })

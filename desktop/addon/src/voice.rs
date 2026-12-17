@@ -10,7 +10,8 @@ use omgui_app::Application;
 use omgui_contracts_harness::{AudioCommand, AudioEvent, AudioRequest, AudioResponse, Feature, HarnessSession, LivePhase, LiveRole, SessionConfig, SessionState};
 use omgui_core::{ElementKind, attr};
 use omgui_harness::registry::{HarnessEnv, find};
-use omgui_util::{LockExt, error::Errc};
+use omgui_util::LockExt;
+use omgui_util_api::error::Errc;
 use serde::Serialize;
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -333,7 +334,7 @@ async fn run(capture: &Capture, lease: Lease, mut control: watch::Receiver<Contr
     error.or(stop_error)
 }
 
-async fn audio_reply(request: &mut Option<AudioRequest>) -> omgui_util::error::Result<AudioResponse> {
+async fn audio_reply(request: &mut Option<AudioRequest>) -> omgui_util_api::error::Result<AudioResponse> {
     match request {
         Some(request) => request.await,
         None => pending().await,

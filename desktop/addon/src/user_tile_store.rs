@@ -292,7 +292,7 @@ fn profile_observed(data_dir: &Path, create_default: bool, mut watch: impl FnMut
     if checked_entry(config_store.path(), false)?.is_some_and(|meta| meta.len() > MAX_MANIFEST as u64) {
         return Err(malformed("Tile profile config is too large"));
     }
-    let config = config_store.load().map_err(malformed)?;
+    let config = config_store.load().map_err(|error| malformed(error.message))?;
     if config.profile.len() > 255 || !valid_slug(&config.profile) {
         return Err(invalid("Invalid active profile slug"));
     }

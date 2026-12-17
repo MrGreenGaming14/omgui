@@ -1,5 +1,5 @@
 use omgui_settings::app::{ActivityBarPlacement, Appearance, Bar, Button, Layout, Origin, Place, Profile, ProfileStore, ThemeRef, TileDef, TileInstance, TilePresentation};
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use std::fs;
 use std::io::{Cursor, Write};
 use std::path::PathBuf;

@@ -12,7 +12,7 @@ use omgui_settings::app::{
     Axis, Bar, Button, Config, ConfigStore, HiddenStack, Layout, Origin, Place, Profile, ProfileStore, Tile, WindowTab,
     valid_control_id, valid_slug,
 };
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use serde::{Deserialize, Serialize};
 
 use crate::{operation_error, preferences, runtime::Lease};
@@ -1123,7 +1123,7 @@ mod tests {
             _: &omgui_bus::NodeKey,
             _: &omgui_core::Draft,
             _: &omgui_core::Dom,
-        ) -> omgui_util::error::Result<()> {
+        ) -> omgui_util_api::error::Result<()> {
             Ok(())
         }
     }

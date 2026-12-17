@@ -1,5 +1,5 @@
 use omgui_core::{Attrs, ElementKind, NodeId};
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result};
 
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Value { #[prost(oneof = "value::Kind", tags = "1, 2, 3, 4, 5, 6")] pub kind: Option<value::Kind> }
@@ -138,7 +138,7 @@ impl From<&omgui_core::Dom> for Dom {
     }
 }
 
-fn parse_error(msg: String) -> Error { Error::new(Errc::Parse, msg) }
+fn parse_error(msg: String) -> Error { omgui_util::error::err(Errc::Parse, msg) }
 
 impl TryFrom<Value> for omgui_core::Value {
     type Error = Error;

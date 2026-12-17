@@ -3,7 +3,8 @@ use omgui_contracts_base::session::shared_text;
 use omgui_core::schema::is_shared_field;
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_core::{Dom, ElementKind, Node, NodeId, Value, attr};
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use omgui_util::text::clip;
 use serde::Deserialize;
 use serde_json::json;
@@ -34,7 +35,7 @@ pub(crate) fn tools(sessions: LiveSessions) -> Vec<ToolSpec> {
 }
 
 fn project_of(sessions: &LiveSessions, session: &str) -> Result<String> {
-    session_project(&*sessions.get(session)?).ok_or_else(|| Error::new(Errc::InvalidArgument, "this session is not in a project"))
+    session_project(&*sessions.get(session)?).ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, "this session is not in a project"))
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
@@ -76,7 +77,7 @@ struct ReadArgs {
 
 fn search(sessions: &LiveSessions, caller: &str, args: SearchArgs) -> Result<ToolOutput> {
     let project = project_of(sessions, caller)?;
-    let kind = args.element.as_deref().map(|e| ElementKind::parse(e).ok_or_else(|| Error::new(Errc::InvalidArgument, format!("unknown element `{e}`")))).transpose()?;
+    let kind = args.element.as_deref().map(|e| ElementKind::parse(e).ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, format!("unknown element `{e}`")))).transpose()?;
     let text = args.query.as_deref().map(str::trim).unwrap_or_default();
     let needles: Vec<String> = match args.mode {
         _ if text.is_empty() => Vec::new(),
@@ -87,7 +88,7 @@ fn search(sessions: &LiveSessions, caller: &str, args: SearchArgs) -> Result<Too
         return fail(Errc::InvalidArgument, "give a text query, an element type or an attribute");
     }
     let skip = match &args.cursor {
-        Some(cursor) => cursor.parse::<usize>().map_err(|_| Error::new(Errc::InvalidArgument, format!("bad cursor `{cursor}`")))?,
+        Some(cursor) => cursor.parse::<usize>().map_err(|_| omgui_util::error::err(Errc::InvalidArgument, format!("bad cursor `{cursor}`")))?,
         None => 0,
     };
     let limit = match args.limit {

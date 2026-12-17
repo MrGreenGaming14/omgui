@@ -13,4 +13,4 @@ pub use token::{GrantId, Link, VerifiedGrant};
 
 pub const DEFAULT_TTL_MS: i64 = 10 * 60_000;
 
-pub(crate) fn denied<T>(msg: impl Into<String>) -> omgui_util::error::Result<T> { omgui_util::error::fail(omgui_util::error::Errc::PermissionDenied, msg) }
+pub(crate) fn denied<T>(msg: impl Into<String>) -> omgui_util_api::error::Result<T> { omgui_util::error::fail(omgui_util_api::error::Errc::PermissionDenied, msg) }

@@ -38,14 +38,14 @@ pub(crate) async fn read_bounded(
 pub(crate) async fn image_base64<'a>(
     attachment: &'a omgui_contracts_harness::Attachment,
     remaining: &mut usize,
-) -> omgui_util::error::Result<Option<(&'a str, String)>> {
+) -> omgui_util_api::error::Result<Option<(&'a str, String)>> {
     use base64::Engine as _;
-    use omgui_util::error::{Errc, Error};
+    use omgui_util_api::error::Errc;
 
     let Some(mime) = attachment.image_mime() else { return Ok(None) };
     let file = tokio::fs::File::open(&attachment.path).await?;
     let bytes = read_bounded(file, Vec::new(), *remaining).await?.ok_or_else(|| {
-        Error::new(Errc::InvalidArgument, format!("Image exceeds the {remaining} bytes available in this prompt’s local image budget"))
+        omgui_util::error::err(Errc::InvalidArgument, format!("Image exceeds the {remaining} bytes available in this prompt’s local image budget"))
     })?;
     *remaining -= bytes.len();
     Ok(Some((mime, base64::engine::general_purpose::STANDARD.encode(bytes))))

@@ -92,7 +92,7 @@ fn fonts_scales_and_line_height_apply() {
 fn chat_thought_stream_defaults_validates_and_inherits() {
     let (t, errors) = ThemeCatalog::default().resolve(&appearance("dark", "chat.thought_stream = \"peek\""), Variant::Dark);
     assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].to_string().contains("chat.thought_stream"), "{errors:?}");
+    assert!(errors[0].message.contains("chat.thought_stream"), "{errors:?}");
     assert_eq!(t.chat.thought_stream, ThoughtStreamMode::Omgui, "invalid values leave the resolved token untouched");
     let (_, errors) = ThemeCatalog::default().resolve(&appearance("dark", "chat.thought_stream = 3\nchat.nope = \"x\""), Variant::Dark);
     assert_eq!(errors.len(), 2, "{errors:?}");
@@ -742,7 +742,7 @@ fn ground_alias_normalises_and_canonical_wins_per_key() {
     let catalog = scan(dir.path());
     let (t, errors) = catalog.resolve(&appearance("alias", ""), Variant::Dark);
     assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].to_string().contains("min_contrast"), "{errors:?}");
+    assert!(errors[0].message.contains("min_contrast"), "{errors:?}");
     let g = t.active_ground().expect("ground active");
     assert_eq!(g.image, Some(canonicalize(folder.join("images").join("other.png")).unwrap()), "canonical window.ground.image wins");
     assert_eq!(g.fit, GroundFit::Contain, "canonical window.ground.fit applies");
@@ -973,7 +973,7 @@ fn ground_image_paths_escape_refused() {
         assert!(notices.is_empty(), "{notices:?}");
         let (t, errors) = catalog.resolve(&appearance(id, ""), Variant::Dark);
         assert_eq!(errors.len(), 1, "{id}: {errors:?}");
-        assert!(errors[0].to_string().contains("window.ground.image"), "{id}: {errors:?}");
+        assert!(errors[0].message.contains("window.ground.image"), "{id}: {errors:?}");
         assert!(t.ground.is_none(), "{id}: {errors:?}");
     }
 }
@@ -1004,7 +1004,7 @@ fn container_ground_transparent_only_while_ground_active() {
 fn profile_ground_image_and_custom_icons_need_folder_themes() {
     let (t, errors) = ThemeCatalog::default().resolve(&appearance("dark", "window.ground.image = \"images/x.png\"\nicon.set = \"custom\"\n"), Variant::Dark);
     assert_eq!(errors.len(), 2, "{errors:?}");
-    assert!(errors[0].to_string().contains("needs a folder theme"), "{errors:?}");
+    assert!(errors[0].message.contains("needs a folder theme"), "{errors:?}");
     assert!(t.ground.is_none());
     assert!(t.icon.dir.is_none());
     let (t, errors) = ThemeCatalog::default().resolve(&appearance("dark", "icon.set = \"lucide\"\n"), Variant::Dark);

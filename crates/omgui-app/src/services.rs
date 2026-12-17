@@ -7,7 +7,7 @@ use omgui_harness::omp::{OmpProgram, OneShot};
 use omgui_harness::registry::{HARNESSES, HarnessEnv};
 use omgui_projects::Summarizers;
 use omgui_session::{hooks::SMALL_MODEL, library::Library};
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 use omgui_util::LockExt;
 
 use crate::Application;

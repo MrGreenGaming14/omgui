@@ -2,7 +2,7 @@ use super::{append_context, push_turn};
 use omgui_contracts_base::Summarize;
 use omgui_contracts_harness::SessionConfig;
 use omgui_core::{Dom, Draft, ElementKind, MessageStatus, NodeId, PatchSink, Role, Value, attr};
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 use omgui_settings::models::agents::split_front_matter;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

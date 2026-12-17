@@ -2,7 +2,7 @@ use crate::wire::Seed;
 use omgui_contracts_base::session::{is_opencode_record, shared_text};
 use omgui_core::{Attrs, Dom, Draft, ElementKind, NodeId, Op, Patch, Value, attr, schema::{TEXT, is_shared_field}};
 use omgui_trust::Action;
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) type Access<'a> = &'a dyn Fn(&Dom, Action, Option<NodeId>) -> bool;

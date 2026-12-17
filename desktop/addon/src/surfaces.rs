@@ -232,7 +232,7 @@ fn capture_name(capture: CaptureMode) -> &'static str {
     }
 }
 
-fn surface_error(operation: &str) -> impl Fn(omgui_util::error::Error) -> Error + '_ {
+fn surface_error(operation: &str) -> impl Fn(omgui_util_api::error::Error) -> Error + '_ {
     move |error| operation_error(operation, error)
 }
 
@@ -620,8 +620,9 @@ fn full_jpeg(frame: &Frame) -> bool {
 }
 
 impl Picture {
-    fn apply(&mut self, frame: &Frame) -> omgui_util::error::Result<()> {
-        use omgui_util::error::{Errc, fail};
+    fn apply(&mut self, frame: &Frame) -> omgui_util_api::error::Result<()> {
+        use omgui_util::error::fail;
+        use omgui_util_api::error::Errc;
         if !(1..=MAX_EDGE).contains(&frame.width) || !(1..=MAX_EDGE).contains(&frame.height) {
             return fail(Errc::InvalidArgument, format!("a {}x{} frame is too large to show", frame.width, frame.height));
         }
@@ -706,7 +707,7 @@ impl Viewer {
         self.generation.send_replace(next_generation());
     }
 
-    fn encoded(&self) -> omgui_util::error::Result<Option<Encoded>> {
+    fn encoded(&self) -> omgui_util_api::error::Result<Option<Encoded>> {
         let (seq, width, height, rgba) = {
             let picture = self.picture.locked();
             if picture.seq == 0 {
@@ -730,13 +731,13 @@ impl Viewer {
     }
 }
 
-fn png(width: u32, height: u32, rgba: &[u8]) -> omgui_util::error::Result<Vec<u8>> {
+fn png(width: u32, height: u32, rgba: &[u8]) -> omgui_util_api::error::Result<Vec<u8>> {
     use image::ImageEncoder;
     use image::codecs::png::{CompressionType, FilterType, PngEncoder};
     let mut out = Vec::new();
     PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Sub)
         .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
-        .map_err(|error| omgui_util::error::Error::new(omgui_util::error::Errc::Parse, format!("PNG: {error}")))?;
+        .map_err(|error| omgui_util::error::err(omgui_util_api::error::Errc::Parse, format!("PNG: {error}")))?;
     Ok(out)
 }
 

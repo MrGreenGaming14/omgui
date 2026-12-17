@@ -30,7 +30,7 @@ fn read_installed(path: &Path, config: &Path, cwd: &Path, out: &mut Listing) {
     let value = match read_json::<Value>(path) {
         Ok(Some(value)) => value,
         Ok(None) => return,
-        Err(err) => return out.notices.push(format!("Could not read Claude's installed plugin registry: {err}")),
+        Err(err) => return out.notices.push(format!("Could not read Claude's installed plugin registry: {err}", err = err.message)),
     };
     let cwd = omgui_util::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
     let git = git_root(&cwd);
@@ -108,7 +108,7 @@ fn read_catalogs(path: &Path, installed: &mut [Plugin], out: &mut Listing) {
     let marketplaces = match read_json::<BTreeMap<String, Value>>(path) {
         Ok(Some(marketplaces)) if !marketplaces.is_empty() => marketplaces,
         Ok(_) => return out.notices.push("No Claude plugin marketplaces are cached.".into()),
-        Err(err) => return out.notices.push(format!("Could not read Claude's plugin marketplaces: {err}")),
+        Err(err) => return out.notices.push(format!("Could not read Claude's plugin marketplaces: {err}", err = err.message)),
     };
     for (name, marketplace) in marketplaces {
         let Some(location) = marketplace.get("installLocation").and_then(Value::as_str).map(Path::new).filter(|p| p.is_absolute()) else {

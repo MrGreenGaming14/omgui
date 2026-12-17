@@ -22,7 +22,7 @@ pub fn run_bridge_command(command: &str, args: impl Iterator<Item = String>) -> 
         return match lsp::bridge() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("lsp-bridge: {error}");
+                eprintln!("lsp-bridge: {error}", error = error.message);
                 ExitCode::FAILURE
             }
         };
@@ -44,7 +44,7 @@ pub fn run_bridge_command(command: &str, args: impl Iterator<Item = String>) -> 
     match runtime.block_on(run_loa_bridge()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("mcp-bridge: {error}");
+            eprintln!("mcp-bridge: {error}", error = error.message);
             ExitCode::FAILURE
         }
     }

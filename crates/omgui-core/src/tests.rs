@@ -1,6 +1,7 @@
 use crate::schema::TEXT;
 use crate::*;
-use omgui_util::error::Errc;
+use omgui_core_api::DecisionKind;
+use omgui_util_api::error::Errc;
 
 const TURN: NodeId = NodeId(2);
 const MSG: NodeId = NodeId(3);

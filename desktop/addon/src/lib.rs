@@ -320,7 +320,7 @@ async fn harnesses(data_dir: String, target: Option<String>) -> Result<String> {
     serde_json::to_string(&choices).map_err(|error| operation_error("Serialize harnesses", error))
 }
 
-fn infer_workspace_project(projects: &FileSettingsStore, cwd: &Path) -> omgui_util::error::Result<Option<String>> {
+fn infer_workspace_project(projects: &FileSettingsStore, cwd: &Path) -> omgui_util_api::error::Result<Option<String>> {
     if !is_local_absolute(cwd) {
         return Ok(None);
     }

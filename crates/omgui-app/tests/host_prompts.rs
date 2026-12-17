@@ -4,12 +4,14 @@ use omgui_app::{Application, TIMEOUT_BY};
 use omgui_bus::{Authorize, Event, JournalOptions, NodeKey, Policy, SessionId, Store};
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec, call};
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
-use omgui_core::{DecisionKind, DecisionStatus, Dom, Draft, ElementKind, NodeId, PatchSink, Value, answer, attr};
+use omgui_core::{DecisionStatus, Dom, Draft, ElementKind, NodeId, PatchSink, Value, attr};
+use omgui_core_api::{DecisionKind, answer};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_remote::{AgentSocket, Audit, Endpoint, Host, REMOTE_BASH, RemoteServiceConfig};
 use omgui_session::library::Library;
 use omgui_settings::app::{DecisionDefault, RemoteHost, UnattendedSettings};
-use omgui_util::error::{Errc, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use serde_json::json;
 
 struct LocalOnly;

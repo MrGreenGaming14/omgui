@@ -1,6 +1,6 @@
 use crate::docs::ooxml::{Package, each_element, find_attr, xml_reader};
 use crate::docs::{Format, invalid, request};
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result};
 use quick_xml::events::Event;
 use std::fmt::Write;
 use hayro::hayro_syntax::Pdf;
@@ -93,7 +93,7 @@ fn no_source(format: Format) -> Error {
 }
 
 fn missing(format: Format, part: &str) -> Error {
-    Error::new(Errc::NotFound, format!("the {format} file has no part `{part}`"))
+    omgui_util::error::err(Errc::NotFound, format!("the {format} file has no part `{part}`"))
 }
 
 fn limit(part: &str, text: String) -> Result<String> {

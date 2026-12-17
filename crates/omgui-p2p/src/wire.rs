@@ -1,6 +1,6 @@
 use crate::transport::{RecvHalf, SendHalf, Stream};
 use crate::{protocol, refused};
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 use omgui_trust::Action;
 use prost::{Message, Oneof};
 use std::future::poll_fn;
@@ -32,7 +32,7 @@ pub(crate) async fn send_checked<M: Message>(
     while !remaining.is_empty() {
         let written = poll_fn(|cx| {
             check()?;
-            Pin::new(&mut *tx).poll_write(cx, remaining).map_err(omgui_util::error::Error::from)
+            Pin::new(&mut *tx).poll_write(cx, remaining).map_err(omgui_util_api::error::Error::from)
         }).await?;
         if written == 0 {
             return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into());
@@ -41,7 +41,7 @@ pub(crate) async fn send_checked<M: Message>(
     }
     poll_fn(|cx| {
         check()?;
-        Pin::new(&mut *tx).poll_flush(cx).map_err(omgui_util::error::Error::from)
+        Pin::new(&mut *tx).poll_flush(cx).map_err(omgui_util_api::error::Error::from)
     }).await
 }
 
@@ -233,7 +233,7 @@ async fn checked_send_does_not_resume_writing_after_authorization_ends() {
         assert!(futures::poll!(&mut send).is_pending());
         allowed.set(false);
         assert_eq!(rx.read_u8().await.unwrap(), 0);
-        assert_eq!(send.await.unwrap_err().code, omgui_util::error::Errc::Rejected);
+        assert_eq!(send.await.unwrap_err().code, omgui_util_api::error::Errc::Rejected);
     }
     drop(tx);
     assert_eq!(rx.read(&mut [0u8]).await.unwrap(), 0);

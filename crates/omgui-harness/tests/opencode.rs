@@ -3,7 +3,8 @@ use axum::response::sse::{Event as SseEvent, Sse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use omgui_contracts_harness::{Adapter, Answer, AvailabilityStatus, Prompt, SessionConfig, SessionState};
-use omgui_core::{ElementKind as K, MemorySink, answer, attr};
+use omgui_core::{ElementKind as K, MemorySink, attr};
+use omgui_core_api::answer;
 use omgui_harness::opencode::OpenCodeAdapter;
 use serde_json::{Value, json};
 use std::convert::Infallible;
@@ -160,7 +161,7 @@ async fn a_session_prompts_answers_and_aborts_against_a_fake_server() {
             session.wait_closed().await;
         })
     }).await.unwrap();
-    assert_eq!(idle.unwrap_err().code, omgui_util::error::Errc::Closed);
+    assert_eq!(idle.unwrap_err().code, omgui_util_api::error::Errc::Closed);
     assert_eq!(session.state(), SessionState::Closed);
     session.shutdown().await.unwrap();
     server.abort();

@@ -1,7 +1,7 @@
 use crate::kit::insert_root;
 use omgui_contracts_harness::{SessionConfig, SubagentTranscript};
 use omgui_core::{DomWriter, ElementKind, JobKind, JobStatus, MemorySink, MessageStatus, Node, NodeId, Role, TurnStatus, Value as V, attr};
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

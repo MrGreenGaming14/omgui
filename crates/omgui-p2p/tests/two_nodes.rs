@@ -4,7 +4,7 @@ use omgui_core::{Dom, Draft, ElementKind, NodeId as DomNodeId, PatchSink, Value,
 use omgui_util::time::now_ms;
 use omgui_p2p::{AddedProtocol, DriveOutcome, Endpoint, GrantDirection, Node, NodeConfig, NodeEvent, NearbySource, Stream, TransportKind};
 use omgui_trust::{Action, GrantId, NodeIdentity, Resource, Scope};
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, UdpSocket};
@@ -468,7 +468,7 @@ async fn folder_grants_list_read_and_write_only_inside_the_folder() {
     }
     assert!(g.list_folder(&owner_key, base.to_str().unwrap(), "").await.is_err(), "the folder above");
     let write = g.write_folder_file(&owner_key, &folder, "notes.txt", b"changed").await;
-    assert!(matches!(&write, Err(e) if e.code == Errc::Rejected && e.msg.contains("no grant")), "{write:?}");
+    assert!(matches!(&write, Err(e) if e.code == Errc::Rejected && e.message.contains("no grant")), "{write:?}");
 
     grant(&owner.node, g, Resource::Folder { path: folder.clone() }, Action::Write).await;
     eventually("the write grant at the guest", || g.shared_folders().first().is_some_and(|f| f.can_write)).await;

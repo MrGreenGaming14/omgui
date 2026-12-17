@@ -7,7 +7,8 @@ use napi_derive::napi;
 use omgui_app::Application;
 use omgui_contracts_base::session::title;
 use omgui_contracts_harness::Answer;
-use omgui_core::{DecisionKind, DecisionStatus, Dom, ElementKind, Node, NodeId, answer as value, attr};
+use omgui_core::{DecisionStatus, Dom, ElementKind, Node, NodeId, attr};
+use omgui_core_api::{DecisionKind, answer as value};
 use omgui_session::decision::form::{FieldType, Form};
 use omgui_session::decision::{APPROVALS, Choice, Decision, PLANS};
 use serde::Serialize;
@@ -111,6 +112,7 @@ impl<'a> Pending<'a> {
             DecisionKind::Plan if self.is_editor() => ("editor", "Edit text"),
             DecisionKind::Plan => ("plan", "Review plan"),
             DecisionKind::Form => ("form", "Form"),
+            kind => (kind.into(), "Decision"),
         };
         let option = |value: &str, label: &str| json!({ "value": value, "label": label });
         let options: Vec<_> = if d.kind == DecisionKind::Question {
@@ -175,6 +177,7 @@ impl<'a> Pending<'a> {
                 [submission] => *submission = validate_form(d.fields.as_deref(), submission)?,
                 _ => return Err(invalid("Submit one JSON object for the form")),
             },
+            kind => return Err(invalid(format!("Unsupported decision kind: {}", <&str>::from(kind)))),
         }
         Ok(Answer { values, reason, ..Answer::default() })
     }
@@ -230,6 +233,7 @@ fn project_notices(session: &str, dom: &Dom, notices: &mut Vec<DecisionNotice>) 
             DecisionKind::Question => "has a question",
             DecisionKind::Plan => "has a plan to review",
             DecisionKind::Form => "needs a form filled in",
+            _ => "needs a decision",
         };
         notices.push(DecisionNotice {
             session: session.to_owned(),

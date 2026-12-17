@@ -43,9 +43,9 @@ pub enum Approval {
 impl Approval {
     pub fn from_answer(answer: &str, reason: Option<String>) -> Option<Self> {
         match answer {
-            omgui_core::answer::ALLOW_ONCE => Some(Approval::AllowOnce),
-            omgui_core::answer::ALLOW_SESSION => Some(Approval::AllowSession),
-            omgui_core::answer::DENY => Some(Approval::Deny { reason }),
+            omgui_core_api::answer::ALLOW_ONCE => Some(Approval::AllowOnce),
+            omgui_core_api::answer::ALLOW_SESSION => Some(Approval::AllowSession),
+            omgui_core_api::answer::DENY => Some(Approval::Deny { reason }),
             _ => None,
         }
     }

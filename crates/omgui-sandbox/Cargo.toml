@@ -9,6 +9,7 @@ publish.workspace = true
 default = ["host"]
 host = [
     "dep:omgui-core",
+    "dep:omgui-core-api",
     "dep:omgui-bus",
     "dep:omgui-contracts-base",
     "dep:omgui-contracts-harness",
@@ -25,9 +26,11 @@ ovnfs = ["host"]
 
 [dependencies]
 omgui-util.workspace = true
+omgui-util-api.workspace = true
 postcard = { version = "1", features = ["use-std"] }
 serde.workspace = true
 omgui-core = { workspace = true, optional = true }
+omgui-core-api = { workspace = true, optional = true }
 omgui-bus = { path = "../omgui-bus", optional = true }
 omgui-contracts-base = { workspace = true, optional = true }
 omgui-contracts-harness = { workspace = true, optional = true }

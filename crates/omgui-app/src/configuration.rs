@@ -6,7 +6,6 @@ use omgui_contracts_harness::{SessionConfig, UsageParent};
 use omgui_core::{Dom, SessionMode, attr, schema::native_attr::OMP_SESSION_FILE};
 use omgui_harness::omp::HARNESS as OMP;
 use omgui_projects::{FileSettingsStore, LiveSessions, project_context};
-use omgui_util::error::Error;
 
 use crate::{AppEvent, Application};
 
@@ -72,7 +71,7 @@ impl Application {
         let settings = FileSettingsStore::in_data_dir(self.data_dir());
         let (name, id) = (project.clone(), config.session_id.clone());
         let result = tokio::task::spawn_blocking(move || project_context(&sessions, &settings, &name, Some(&id), ""))
-            .await.map_err(Error::from).and_then(|context| context);
+            .await.map_err(omgui_util::error::join_error).and_then(|context| context);
         match result {
             Ok(Some(context)) => match &mut config.context {
                 Some(caller) => {
@@ -114,7 +113,7 @@ mod tests {
     use omgui_harness::{omp::{OmpAdapter, OmpAdapterConfig}, registry::OMP_APPROVAL_MODES};
     use omgui_session::library::Library;
     use omgui_settings::app::ApprovalPreference;
-    use omgui_util::error::Result;
+    use omgui_util_api::error::Result;
 
     struct Authorizer;
 

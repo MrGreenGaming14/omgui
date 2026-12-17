@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use bytes::Bytes;
 pub use omgui_core::SurfaceMode;
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -26,7 +26,7 @@ impl std::str::FromStr for SurfaceUri {
         let rest = text.strip_prefix(SCHEME).and_then(|r| r.strip_prefix("://"));
         match rest.and_then(|r| r.split_once('/')) {
             Some((server, name)) if !server.is_empty() && !name.is_empty() => Ok(Self(text.to_owned())),
-            _ => Err(Error::new(Errc::InvalidArgument, format!("`{text}` isn't a surface://<server>/<name> uri"))),
+            _ => Err(omgui_util::error::err(Errc::InvalidArgument, format!("`{text}` isn't a surface://<server>/<name> uri"))),
         }
     }
 }

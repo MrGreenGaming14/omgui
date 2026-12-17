@@ -1,5 +1,5 @@
 use crate::browser::display_error;
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 use omgui_util::workload::{Owner, track_tokio};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

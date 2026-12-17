@@ -96,7 +96,7 @@ impl Lease {
     pub(crate) async fn load(&self) -> Result<&Application> {
         let app = self.state.app.get_or_try_init(|| {
             let path = self.data_dir.clone();
-            blocking(move || Application::load(path).map_err(|error| operation_error("Load workspace", error)))
+            blocking(move || Application::load(path).map_err(|error| operation_error("Load workspace", error.message)))
         }).await?;
         crate::session_changes::attach(&self.data_dir, app);
         self.state.history.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
@@ -128,7 +128,7 @@ impl Lease {
         let mut history = self.state.history.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(app) = self.app().or(history.as_ref()) { return Ok(app.clone()); }
         let app = Application::open_local(self.data_dir.clone(), NodeKey([0; 32]), String::new())
-            .map_err(|error| operation_error("Open session store", error))?;
+            .map_err(|error| operation_error("Open session store", error.message))?;
         *history = Some(app.clone());
         Ok(app)
     }
@@ -200,7 +200,7 @@ pub(crate) async fn shutdown(data_dir: String) -> Result<()> {
     state.remote_shells.close_all().await;
     state.peers.stop().await;
     let shut = match state.app.take() {
-        Some(app) => app.shutdown().await.map_err(|error| operation_error("Shut down workspace", error)),
+        Some(app) => app.shutdown().await.map_err(|error| operation_error("Shut down workspace", error.message)),
         None => Ok(()),
     };
     state.netd.shutdown().await;

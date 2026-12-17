@@ -1,6 +1,6 @@
 use super::UnknownKey;
 use omgui_contracts_account::McpTransport;
-use omgui_core::DecisionKind;
+use omgui_core_api::DecisionKind;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -586,6 +586,7 @@ impl UnattendedSettings {
             DecisionKind::Question => self.question.as_ref(),
             DecisionKind::Plan => self.plan.as_ref(),
             DecisionKind::Form => self.form.as_ref(),
+            _ => None,
         }
     }
 }

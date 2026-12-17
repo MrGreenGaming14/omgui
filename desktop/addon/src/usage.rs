@@ -8,7 +8,7 @@ use napi_derive::napi;
 use omgui_harness::{antigravity::{self, usage::{LiveUsageError, QuotaLimit}}, omp::{HARNESS, account::{OmpLaunch, OmpService}}, registry::{self, HARNESSES}};
 use omgui_models::{service::subscription_accounts, usage as quota};
 use omgui_settings::app::{Config, ConfigStore, ProfileStore};
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use serde::Serialize;
 use tokio::io::AsyncWriteExt;
 

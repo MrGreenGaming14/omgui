@@ -1,10 +1,12 @@
 use crate::kit::{EndEvent, TurnLedger};
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::{
-    CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as K, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId, Role,
-    SCHEMA_VERSION, TextUpdate, TodoState, TurnStatus, Value, answer, attr, is_harness_root_todo,
+    CallStatus, DecisionStatus, Dom, DomWriter, ElementKind as K, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId, Role,
+    SCHEMA_VERSION, TextUpdate, TodoState, TurnStatus, Value, attr, is_harness_root_todo,
 };
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_core_api::{DecisionKind, answer};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, HashMap};
@@ -308,7 +310,7 @@ fn todo_state(status: &str) -> Option<TodoState> {
 }
 
 fn unknown_decision(decision: NodeId) -> Error {
-    Error::new(Errc::NotFound, format!("unknown decision {decision}"))
+    omgui_util::error::err(Errc::NotFound, format!("unknown decision {decision}"))
 }
 
 impl<'a> ToolState<'a> {
@@ -639,7 +641,7 @@ impl Mapper {
     }
 
     pub(super) fn part_updated(&mut self, w: &DomWriter, part: &Json) -> Result<()> {
-        let protocol = |what: String| Error::new(Errc::Protocol, what);
+        let protocol = |what: String| omgui_util::error::err(Errc::Protocol, what);
         let id = str_at(part, "/id").ok_or_else(|| protocol("part without id".into()))?;
         let message = str_at(part, "/messageID").ok_or_else(|| protocol(format!("part {id} has no message")))?;
         let msg = self.messages.get(message).ok_or_else(|| protocol(format!("part {id} of unknown message {message}")))?;

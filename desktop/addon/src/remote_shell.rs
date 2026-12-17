@@ -248,7 +248,7 @@ async fn remote_shell_open(data_dir: String, host: String) -> Result<String> {
     let task = tokio::spawn(async move {
         let shell = match service.open_shell(&host, DEFAULT_COLS, DEFAULT_ROWS).await {
             Ok(shell) => shell,
-            Err(error) => return running.set(State::Failed(format!("Remote host {host}: {}", error.msg))),
+            Err(error) => return running.set(State::Failed(format!("Remote host {host}: {}", error.message))),
         };
         let mut reader = shell.reader;
         *running.writer.lock().await = Some(shell.writer);

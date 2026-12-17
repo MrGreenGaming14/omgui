@@ -6,7 +6,8 @@ use std::str::FromStr;
 use biscuit_auth::{Algorithm, KeyPair, PrivateKey};
 use data_encoding::{BASE32_NOPAD, Encoding, HEXLOWER, HEXLOWER_PERMISSIVE};
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
-use omgui_util::error::{Context, Errc, Error, Result, fail};
+use omgui_util::error::{Context, fail};
+use omgui_util_api::error::{Errc, Error, Result};
 use zeroize::Zeroizing;
 
 use omgui_util::error::OrCode;
@@ -38,7 +39,7 @@ impl NodeIdentity {
         let tls13 = matches!(transcript.len(), 130 | 146)
             && transcript[..64] == SPACES
             && (transcript[64..98] == *SERVER || transcript[64..98] == *CLIENT);
-        if tls13 { Ok(self.sign(transcript)) } else { Err(Error::new(Errc::PermissionDenied, "not a TLS 1.3 CertificateVerify transcript")) }
+        if tls13 { Ok(self.sign(transcript)) } else { Err(omgui_util::error::err(Errc::PermissionDenied, "not a TLS 1.3 CertificateVerify transcript")) }
     }
 
     pub fn self_signed_tls_cert_der(&self) -> Vec<u8> {
@@ -77,7 +78,7 @@ pub(crate) fn load_identity(primary: &Slot, file: &Path) -> Result<(NodeIdentity
     match primary.load() {
         Ok(Some(secret)) => return Ok((NodeIdentity::from_secret_bytes(&seed_of(&secret)?), KeySource::Keychain)),
         Ok(None) => {}
-        Err(e) if e.code == Errc::Unsupported => return load_file_identity(file, e.msg),
+        Err(e) if e.code == Errc::Unsupported => return load_file_identity(file, e.message),
         Err(e) => return Err(e),
     }
     let fallback = Slot::File(file.to_owned());
@@ -159,9 +160,9 @@ fn migrate_legacy_keychain() -> Result<Option<Zeroizing<Vec<u8>>>> {
 
 fn keychain_error(e: keyring::Error) -> Error {
     match e {
-        keyring::Error::NoDefaultStore => Error::new(Errc::Unsupported, "no platform credential store"),
-        keyring::Error::NoStorageAccess(_) | keyring::Error::PlatformFailure(_) => Error::new(Errc::Unsupported, e.to_string()),
-        e => Error::new(Errc::Io, format!("os keychain: {e}")),
+        keyring::Error::NoDefaultStore => omgui_util::error::err(Errc::Unsupported, "no platform credential store"),
+        keyring::Error::NoStorageAccess(_) | keyring::Error::PlatformFailure(_) => omgui_util::error::err(Errc::Unsupported, e.to_string()),
+        e => omgui_util::error::err(Errc::Io, format!("os keychain: {e}")),
     }
 }
 
@@ -192,7 +193,7 @@ impl PublicKey {
     pub fn fmt_short(&self) -> String { HEXLOWER.encode(&self.0[..5]) }
     fn decode(encoding: &Encoding, text: &str) -> Result<Self> {
         let bytes = encoding.decode(text.as_bytes()).ok().and_then(|b| b.try_into().ok());
-        bytes.map(Self).ok_or_else(|| Error::new(Errc::InvalidArgument, format!("not a public key: {text:?}")))
+        bytes.map(Self).ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, format!("not a public key: {text:?}")))
     }
 
     pub fn verify(&self, message: &[u8], signature: &[u8; 64]) -> bool {

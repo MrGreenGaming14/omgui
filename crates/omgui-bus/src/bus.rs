@@ -1,7 +1,8 @@
 use crate::{NodeKey, SessionId};
 use omgui_core::{Dom, Draft, NodeId, Op, Patch, PatchSink, TextUpdate};
 use omgui_util::LockExt;
-use omgui_util::error::{Context, Errc, Result, fail};
+use omgui_util::error::{Context, fail};
+use omgui_util_api::error::{Errc, Result};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::{Notify, watch};

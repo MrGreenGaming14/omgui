@@ -6,7 +6,8 @@ use base64::engine::general_purpose::STANDARD;
 use omgui_contracts_harness::{McpApp, McpAppPermission};
 use omgui_core::NodeId;
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -71,7 +72,7 @@ pub(super) fn tool_output(value: &Value) -> Value {
 
 async fn request(writer: &Writer<ClaudeControl>, subtype: &str, request: Value, message: &str) -> Result<Value> {
     let id = Value::from(format!("{PRIVATE_REQUEST}app_{}", uuid::Uuid::new_v4()));
-    writer.request_as(id, subtype, request).await.map_err(|err| Error::new(Error::from(err).code, message))
+    writer.request_as(id, subtype, request).await.map_err(|err| omgui_util::error::err(Error::from(err).code, message))
 }
 
 async fn servers(writer: &Writer<ClaudeControl>) -> Result<Vec<Value>> {
@@ -222,7 +223,7 @@ pub(super) async fn call<F: Future<Output = Result<Value>>>(
         }
         Ok(result)
     };
-    tokio::time::timeout(CALL_TIMEOUT, work).await.map_err(|_| Error::new(Errc::Timeout, "The MCP app tool did not reply in time. If a dispatched call stays unconfirmed, Claude will close so you can resume the session."))?
+    tokio::time::timeout(CALL_TIMEOUT, work).await.map_err(|_| omgui_util::error::err(Errc::Timeout, "The MCP app tool did not reply in time. If a dispatched call stays unconfirmed, Claude will close so you can resume the session."))?
 }
 
 pub(super) fn is_direct_tool_use(value: &Value) -> bool {
@@ -290,9 +291,9 @@ impl Permissions {
     pub fn answer(&self, writer: &Writer<ClaudeControl>, view: u64, result: NodeId, id: &str, allow: bool) -> Result<()> {
         let mut active = self.active.locked();
         let call = active.as_mut().filter(|call| call.result == result && call.view == view)
-            .ok_or_else(|| Error::new(Errc::NotFound, "The MCP app permission request ended"))?;
+            .ok_or_else(|| omgui_util::error::err(Errc::NotFound, "The MCP app permission request ended"))?;
         let pending = call.pending.as_ref().filter(|pending| pending.request_id == id)
-            .ok_or_else(|| Error::new(Errc::NotFound, "The MCP app permission request ended"))?;
+            .ok_or_else(|| omgui_util::error::err(Errc::NotFound, "The MCP app permission request ended"))?;
         reply(writer, id, allow.then_some(&pending.arguments))?;
         call.pending = None;
         self.pending.send_replace(None);
@@ -315,7 +316,7 @@ fn reply(writer: &Writer<ClaudeControl>, id: &str, allowed: Option<&Value>) -> R
         Some(input) => json!({"behavior": "allow", "updatedInput": input}),
         None => json!({"behavior": "deny", "message": "MCP app tool permission was declined"}),
     };
-    writer.send_private(&control_response(id, Ok(response))).map_err(|error| Error::new(Error::from(error).code, "Claude did not receive the MCP app permission answer"))
+    writer.send_private(&control_response(id, Ok(response))).map_err(|error| omgui_util::error::err(Error::from(error).code, "Claude did not receive the MCP app permission answer"))
 }
 
 #[cfg(test)]

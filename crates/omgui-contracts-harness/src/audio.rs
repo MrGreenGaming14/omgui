@@ -1,5 +1,5 @@
 use futures::future::BoxFuture;
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 use serde::Deserialize;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 omgui-util.workspace = true
+omgui-util-api.workspace = true
 omgui-core.workspace = true
 omgui-bus = { path = "../omgui-bus" }
 rusqlite.workspace = true

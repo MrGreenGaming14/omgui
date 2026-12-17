@@ -7,7 +7,8 @@ use omgui_core::{Dom, Draft, ElementKind as K, NodeId, PatchSink, SessionMode, V
 use omgui_session::hooks::{self, Advisor, TurnHooks};
 use omgui_session::library::Library;
 use omgui_session::plan::{self, Outcome, Verdict};
-use omgui_util::error::{Errc, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 

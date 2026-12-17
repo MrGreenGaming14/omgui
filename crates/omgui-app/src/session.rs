@@ -9,10 +9,12 @@ use futures::future::{BoxFuture, Shared};
 use omgui_bus::{Changes, SessionWriter};
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{BtwRecord, DeliveryError, Feature, HarnessSession, Prompt, SessionConfig, SessionEvent, SessionState};
-use omgui_core::{Dom, DomWriter, Draft, ElementKind, NodeId, Op, Patch, PatchSink, SessionMode, TextUpdate, TurnStatus, answer, attr};
+use omgui_core::{Dom, DomWriter, Draft, ElementKind, NodeId, Op, Patch, PatchSink, SessionMode, TextUpdate, TurnStatus, attr};
+use omgui_core_api::answer;
 use omgui_session::{library::{Closing, Creating, Live}, plan, rewind};
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 use tokio::sync::{Mutex as AsyncMutex, Notify, RwLock};
 use tokio::task::AbortHandle;
 
@@ -270,7 +272,7 @@ impl Application {
     pub fn snapshot(&self, id: &str) -> Result<Arc<Dom>> { self.library().load(id) }
 
     pub(super) fn require_adapter(&self, harness: &str) -> Result<RegisteredAdapter> {
-        self.registered(harness).ok_or_else(|| Error::new(Errc::Unsupported, format!("Harness {harness} isn't available here")))
+        self.registered(harness).ok_or_else(|| omgui_util::error::err(Errc::Unsupported, format!("Harness {harness} isn't available here")))
     }
 
     pub fn open_session(&self, id: &str) -> Result<OpenSession> {
@@ -447,7 +449,7 @@ impl Application {
                 (live, dom)
             };
             let harness = dom.root().and_then(|root| root.str_attr(attr::HARNESS)).map(str::to_owned)
-                .ok_or_else(|| Error::new(Errc::NotFound, "session has no recorded harness"))?;
+                .ok_or_else(|| omgui_util::error::err(Errc::NotFound, "session has no recorded harness"))?;
             let reg = self.require_adapter(&harness)?;
             config.session_id = id.to_owned();
             let requested_ceiling = config.delegated_access;
@@ -565,7 +567,7 @@ impl Application {
 
     pub fn bind(&self, id: &str, running: Arc<dyn HarnessSession>) -> Result<()> {
         let slot = self.slot(id)?;
-        let _lane = slot.lane.try_write().map_err(|_| Error::new(Errc::Busy, "the session is changing bindings"))?;
+        let _lane = slot.lane.try_write().map_err(|_| omgui_util::error::err(Errc::Busy, "the session is changing bindings"))?;
         self.bind_slot(id, &slot, running, None, None)
     }
 
@@ -588,7 +590,7 @@ impl Application {
                 (self.library().publish(creation)?, order)
             }
             None => {
-                let live = self.library().live(id).ok_or_else(|| Error::new(Errc::Closed, "the local session journal isn't open"))?;
+                let live = self.library().live(id).ok_or_else(|| omgui_util::error::err(Errc::Closed, "the local session journal isn't open"))?;
                 (live.writer, live.reviews)
             }
         };
@@ -773,7 +775,7 @@ impl Application {
         let (running, live) = self.running_journal(id, &slot).map_err(Rejected)?;
         check_binding(&running, expected).map_err(Rejected)?;
         if writer.is_some_and(|expected| !Arc::ptr_eq(expected, &live.writer)) {
-            return Err(Rejected(Error::new(Errc::Conflict, "the selected journal was replaced")));
+            return Err(Rejected(omgui_util::error::err(Errc::Conflict, "the selected journal was replaced")));
         }
         self.dispatch_prompt(id, &running, &live, prompt, target).await
     }
@@ -805,7 +807,7 @@ impl Application {
         use std::ops::ControlFlow;
         let shell = matches!(target, PromptTarget::Prepared(Some(_)));
         let plan = self.check_send_plan(running.as_ref(), live, shell).map_err(Rejected)?;
-        let reserve = || self.reserve_delegated_turn(id).map_err(|reason| Rejected(Error::new(Errc::Busy, reason)));
+        let reserve = || self.reserve_delegated_turn(id).map_err(|reason| Rejected(omgui_util::error::err(Errc::Busy, reason)));
         let shell = match target {
             PromptTarget::Prepared(shell) => shell,
             PromptTarget::Steer(binding, turn) => {
@@ -900,7 +902,7 @@ impl Application {
         let busy = executes && binding_busy(slot, &running);
         let restricted = running.plan_only();
         let (app_plan, answer) = live.writer.with_dom(|dom| -> Result<_> {
-            let node = dom.get(decision).filter(|n| waiting(n)).ok_or_else(|| Error::new(Errc::Conflict, "the decision is no longer waiting"))?;
+            let node = dom.get(decision).filter(|n| waiting(n)).ok_or_else(|| omgui_util::error::err(Errc::Conflict, "the decision is no longer waiting"))?;
             let planning = self.registered(running.harness()).is_some_and(|reg| app_plan_active(&reg, dom));
             let review = plan::is_app_plan(dom, decision);
             if planning && review {
@@ -928,7 +930,7 @@ impl Application {
             return self.finish_plan(id, slot, (&running, &live), decision, &answer.by, verdict).await;
         }
         if let Some(result) = self.answer_delegation_card(id, decision, &answer) {
-            return result.map_err(|error| Error::new(Errc::Rejected, error));
+            return result.map_err(|error| omgui_util::error::err(Errc::Rejected, error));
         }
         running.answer(decision, answer).await
     }
@@ -1089,7 +1091,7 @@ impl Application {
 
     pub(super) fn running_journal(&self, id: &str, slot: &Slot) -> Result<(Arc<dyn HarnessSession>, Live)> {
         let running = slot.binding().ok_or_else(|| {
-            slot.disconnect_reason().map_or_else(|| missing_binding(id), |reason| Error::new(Errc::Closed, reason))
+            slot.disconnect_reason().map_or_else(|| missing_binding(id), |reason| omgui_util::error::err(Errc::Closed, reason))
         })?;
         let live = self.library().live(id).ok_or_else(|| missing_binding(id))?;
         if let Some(reason) = live.writer.with_dom(rewind::recovery_block)? { return fail(Errc::Busy, reason); }
@@ -1102,7 +1104,7 @@ pub(super) fn check_binding(running: &Arc<dyn HarnessSession>, expected: Option<
     Ok(())
 }
 
-fn missing_binding(id: &str) -> Error { Error::new(Errc::Closed, format!("Session {id} isn't running")) }
+fn missing_binding(id: &str) -> Error { omgui_util::error::err(Errc::Closed, format!("Session {id} isn't running")) }
 
 fn steering_turn(running: &dyn HarnessSession, writer: &SessionWriter, expected: Option<NodeId>) -> Result<NodeId> {
     let state = running.state();
@@ -1139,7 +1141,7 @@ fn binding_busy(slot: &Slot, running: &Arc<dyn HarnessSession>) -> bool {
 
 fn answer_lock(slot: &Slot, running: &Arc<dyn HarnessSession>) -> Result<Arc<AsyncMutex<()>>> {
     slot.state.locked().bound.as_ref().filter(|b| Arc::ptr_eq(&b.running, running)).map(|b| b.answer.clone())
-        .ok_or_else(|| Error::new(Errc::Closed, "the selected binding was retired"))
+        .ok_or_else(|| omgui_util::error::err(Errc::Closed, "the selected binding was retired"))
 }
 
 pub(super) fn recovery_block(recovery: Option<&rewind::Recovery>) -> Option<&'static str> {
@@ -1184,7 +1186,7 @@ fn verify_writer(app: &Application, id: &str, expected: Option<&Arc<SessionWrite
 fn persist_ceiling(app: &Application, id: &str, writer: &Arc<SessionWriter>, ceiling: Option<AccessLevel>, creation: Option<&Creating>) -> Result<()> {
     let Some(ceiling) = ceiling else { return Ok(()); };
     let change = writer.with_dom(|dom| dom.root().map(|root| (root.id, root.str_attr(attr::DELEGATED_ACCESS) != Some(ceiling.as_str()))))
-        .ok_or_else(|| Error::new(Errc::Corrupt, "delegated session has no journal root"))?;
+        .ok_or_else(|| omgui_util::error::err(Errc::Corrupt, "delegated session has no journal root"))?;
     if change.1 { writer.commit(Draft::set(change.0, attr::DELEGATED_ACCESS, ceiling.as_str()))?; }
     if let Some(creation) = creation { return creation.sync(); }
     let live = app.library().live(id).filter(|live| Arc::ptr_eq(&live.writer, writer)).ok_or_else(|| missing_binding(id))?;
@@ -1374,7 +1376,7 @@ impl BindingObserver {
             && let Err(error) = app.deny_for_plan(id, &self.decisions, event).await
             && !matches!(error.code, Errc::Busy | Errc::Conflict | Errc::Closed)
         {
-            app.publish(AppEvent::Problem { session: id.to_owned(), message: error.msg });
+            app.publish(AppEvent::Problem { session: id.to_owned(), message: error.message });
         }
     }
 
@@ -1400,7 +1402,7 @@ impl BindingObserver {
             });
             let Some((root, step, text)) = review else { continue; };
             if let Err(error) = plan::submit(writer.as_ref(), root, step, &text) {
-                app.publish(AppEvent::Problem { session: id.to_owned(), message: error.msg });
+                app.publish(AppEvent::Problem { session: id.to_owned(), message: error.message });
             }
             break;
         }

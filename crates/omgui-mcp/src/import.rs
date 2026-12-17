@@ -114,7 +114,7 @@ fn entry_spec(name: &str, entry: &Value) -> Result<ServerSpec, String> {
     };
     let flag = |key: &str| entry.get(key).and_then(Value::as_bool);
     let spec = ServerSpec { name: name.to_owned(), enabled: flag("enabled").unwrap_or(true) && !flag("disabled").unwrap_or(false), transport };
-    spec.validate().map_err(|e| e.msg)?;
+    spec.validate().map_err(|e| e.message)?;
     Ok(spec)
 }
 

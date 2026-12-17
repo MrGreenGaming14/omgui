@@ -3,7 +3,7 @@ use std::{collections::HashMap, sync::Arc};
 use omgui_bus::{SessionId, SessionWriter};
 use omgui_contracts_harness::{DeliveryError, HarnessSession, NoticeAdmission, NoticeSender, Prompt, SessionState};
 use omgui_core::{Dom, ElementKind, JobStatus, Node, NodeId, TurnStatus, attr};
-use omgui_util::error::{Errc, Error};
+use omgui_util_api::error::Errc;
 
 use crate::Application;
 use super::{DelegatedSend, Effects, Runtime, Spawn, Starting, finish, jam};
@@ -73,7 +73,7 @@ pub(super) fn spawn(app: &mut Runtime, mut spawn: Spawn, prompt: Prompt) -> Effe
         app.prepare_interop_config(&spawn.harness, &capabilities, &mut spawn.config, Some(spawn.parent.clone()));
         let running = match launch {
             Ok(()) => app.launch_with(&id, async {
-                super::start_child(&app, spawn).await.map_err(|error| Error::new(Errc::Internal, error))
+                super::start_child(&app, spawn).await.map_err(|error| omgui_util::error::err(Errc::Internal, error))
             }).await,
             Err(error) => Err(error),
         };

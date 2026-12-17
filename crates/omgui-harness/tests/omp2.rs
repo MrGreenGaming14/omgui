@@ -1,5 +1,6 @@
 use omgui_contracts_harness::{Adapter, Answer, AvailabilityStatus, Prompt, SessionConfig};
-use omgui_core::{ElementKind as K, answer, attr};
+use omgui_core::{ElementKind as K, attr};
+use omgui_core_api::answer;
 use omgui_harness::kit::EngineAdapter;
 use omgui_harness::omp2::DIALECT;
 use omgui_harness::testing::{FakeProcess, WatchSink};

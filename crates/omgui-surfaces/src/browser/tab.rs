@@ -16,7 +16,8 @@ use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverridePar
 use chromiumoxide::cdp::browser_protocol::page::{CaptureScreenshotFormat, CaptureScreenshotParams};
 use omgui_contracts_base::surface::{Document, Frame, Input, InputEvent, Surface, SurfaceInfo, SurfaceMode, SurfaceUri};
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, OrCode, Result};
+use omgui_util::error::OrCode;
+use omgui_util_api::error::{Errc, Result};
 use omgui_util::time::now_us;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;

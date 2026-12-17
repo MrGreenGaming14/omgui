@@ -3,7 +3,8 @@ use omgui_bus::{Authorize, Journal, JournalOptions, Listing, NodeKey, SessionId,
 use omgui_core::{Dom, Draft, ElementKind as K, Node, NodeId, Value, attr};
 use omgui_settings::app::JamOverrides;
 use omgui_util::LockExt;
-use omgui_util::error::{Context, Errc, Error, Result, fail};
+use omgui_util::error::{Context, fail};
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::time::now_ms;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -406,7 +407,7 @@ impl Boards {
     pub fn clear_legacy_run(&self, root: &str, run: &str, status: &str) -> Result<()> {
         self.change(root, |dom, board| {
             let node = find(dom, board, K::Run, attr::ID, run)
-                .ok_or_else(|| Error::new(Errc::NotFound, format!("Jam run {run} wasn't found.")))?;
+                .ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("Jam run {run} wasn't found.")))?;
             let mut drafts = Vec::new();
             for name in [attr::RECORD, attr::LAYOUT] {
                 if node.attr(name).is_some() { drafts.push(Draft::clear(node.id, name)); }
@@ -508,7 +509,7 @@ impl<T> Change<T> {
     }
 }
 
-fn no_board(root: &str) -> Error { Error::new(Errc::NotFound, format!("No jam board for {root}; send `jammin` to create one.")) }
+fn no_board(root: &str) -> Error { omgui_util::error::err(Errc::NotFound, format!("No jam board for {root}; send `jammin` to create one.")) }
 
 fn board_root<'a>(dom: &'a Dom, root: &str) -> Result<&'a Node> {
     let node = dom.root().ok_or_else(|| no_board(root))?;
@@ -521,11 +522,11 @@ fn find<'a>(dom: &'a Dom, parent: NodeId, kind: K, attr: &str, key: &str) -> Opt
 }
 
 fn require_member<'a>(dom: &'a Dom, board: NodeId, id: &str) -> Result<&'a Node> {
-    find(dom, board, K::Member, attr::SESSION, id).ok_or_else(|| Error::new(Errc::NotFound, format!("Use a jam member ID; {id} hasn't joined this board.")))
+    find(dom, board, K::Member, attr::SESSION, id).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("Use a jam member ID; {id} hasn't joined this board.")))
 }
 
 fn require_channel<'a>(dom: &'a Dom, board: NodeId, name: &str) -> Result<&'a Node> {
-    find(dom, board, K::Channel, attr::NAME, name).ok_or_else(|| Error::new(Errc::NotFound, format!("Choose an existing channel or create {name} first.")))
+    find(dom, board, K::Channel, attr::NAME, name).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("Choose an existing channel or create {name} first.")))
 }
 
 fn visible(channel: &Node, viewer: &str) -> bool {
@@ -546,7 +547,7 @@ fn item<'a>(dom: &'a Dom, id: &str) -> Option<(&'a Node, &'a Node)> {
 }
 
 fn require_item<'a>(dom: &'a Dom, id: &str) -> Result<(&'a Node, &'a Node)> {
-    item(dom, id).ok_or_else(|| Error::new(Errc::NotFound, format!("Use an existing post or reply ID; {id} wasn't found.")))
+    item(dom, id).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("Use an existing post or reply ID; {id} wasn't found.")))
 }
 
 fn post_channel<'a>(dom: &'a Dom, post: &Node) -> &'a Node { dom.get(post.parent).expect("a post belongs to a channel") }

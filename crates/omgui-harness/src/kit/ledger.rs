@@ -3,7 +3,7 @@ use omgui_core::{
     CallStatus, DecisionStatus, Dom, DomWriter, ElementKind as E, JobStatus, MessageStatus, NodeId, Role, SCHEMA_VERSION, TurnStatus,
     Value, attr,
 };
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 use std::collections::HashMap;
 use std::hash::Hash;
 

@@ -506,5 +506,5 @@ async fn sigkill_without_a_managed_group_stays_unknown_even_with_suggestive_stde
     let reason = rpc.disconnect_reason().unwrap();
     assert!(reason.contains("SIGKILL") && reason.contains("unknown source") && !reason.contains("oomd"), "{reason}");
     let startup = startup_error("omp", "ready", error);
-    assert!(startup.msg.contains("unknown source") && !startup.msg.contains("private detail"));
+    assert!(startup.message.contains("unknown source") && !startup.message.contains("private detail"));
 }

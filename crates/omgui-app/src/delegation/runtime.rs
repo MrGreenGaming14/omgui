@@ -12,7 +12,8 @@ use omgui_jam::board::Boards;
 use omgui_jam::run::RunStore;
 use omgui_mcp::{HttpHost, ToolServer};
 use omgui_settings::app::ConfigStore;
-use omgui_util::{LockExt, error::{Errc, Error}};
+use omgui_util::LockExt;
+use omgui_util_api::error::Errc;
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -336,12 +337,12 @@ impl Application {
     pub fn set_interop_host(&self, host: Arc<HttpHost>) { self.0.orchestration.state.locked().interop.host = Some(host); }
     pub fn has_interop_host(&self) -> bool { self.0.orchestration.state.locked().interop.host.is_some() }
 
-    pub async fn ensure_interop_host(&self) -> omgui_util::error::Result<()> {
+    pub async fn ensure_interop_host(&self) -> omgui_util_api::error::Result<()> {
         self.start_orchestration();
         let _start = self.0.orchestration.host_start.lock().await;
         if !self.has_interop_host() {
             let host = HttpHost::start(vec![("loa".into(), self.interop_server())]).await
-                .map_err(|error| Error::new(Errc::Internal, error.to_string()))?;
+                .map_err(|error| omgui_util::error::err(Errc::Internal, error.to_string()))?;
             self.set_interop_host(Arc::new(host));
         }
         Ok(())
@@ -693,7 +694,8 @@ impl Application {
 mod tests {
     use super::*;
     use omgui_bus::NodeKey;
-    use omgui_core::{DecisionKind, DecisionStatus, Draft, ElementKind, PatchSink, Role, Value};
+    use omgui_core::{DecisionStatus, Draft, ElementKind, PatchSink, Role, Value};
+    use omgui_core_api::DecisionKind;
     use omgui_harness::testing::ScriptedAdapter;
 
     #[tokio::test]

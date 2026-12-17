@@ -10,7 +10,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Command;
 
 use crate::LockExt;
-use crate::error::{Error, Errc, Result};
+use omgui_util_api::error::{Errc, Result};
 
 pub fn retry_busy<T>(mut spawn: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut delay = Duration::from_millis(2);
@@ -236,7 +236,7 @@ pub async fn probe_cli(exe: &Path, args: &[&str], timeout: Duration) -> io::Resu
 pub async fn run_checked(cmd: impl Into<crate::workload::Tracked>) -> Result<String> {
     let out = output(&mut cmd.into()).await?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    out.status.success().then_some(stdout).ok_or_else(|| Error::new(Errc::Io, format!("{}: {}", out.status, first_stderr(&out.stderr))))
+    out.status.success().then_some(stdout).ok_or_else(|| crate::error::err(Errc::Io, format!("{}: {}", out.status, first_stderr(&out.stderr))))
 }
 
 pub async fn output(cmd: &mut crate::workload::Tracked) -> io::Result<std::process::Output> {

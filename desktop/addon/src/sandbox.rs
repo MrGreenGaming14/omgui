@@ -12,7 +12,8 @@ use omgui_sandbox::isolation::apply_patch_verified;
 use omgui_sandbox::{Admission, Approvals, Availability, CallCtx, Cancel, CancelTrigger, Observer, OpenJournal, ProviderStatus, RunEntry, RunLog, RunState, SandboxEvent, SandboxKind, SandboxService, TOOL};
 use omgui_settings::app::{ConfigStore, SandboxSettings};
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error as AppError, Result as AppResult, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result as AppResult};
 use serde::{Deserialize, Serialize};
 
 use crate::operation_error;
@@ -91,7 +92,7 @@ fn apply(edit: Edit) -> std::result::Result<SandboxSettings, &'static str> {
 }
 
 async fn probe(config: SandboxSettings) -> Vec<omgui_sandbox::ProviderStatus> {
-    let journal: OpenJournal = Arc::new(|_: &str| Err(AppError::new(Errc::Unsupported, "sandbox runs aren't available here")));
+    let journal: OpenJournal = Arc::new(|_: &str| Err(omgui_util::error::err(Errc::Unsupported, "sandbox runs aren't available here")));
     SandboxService::new(config, journal).probe().await
 }
 
@@ -171,7 +172,7 @@ impl Board {
 
     fn detail(&self, run: u64) -> AppResult<RunDetail> {
         let runs = self.runs.locked();
-        let entry = runs.get(run).ok_or_else(|| AppError::new(Errc::NotFound, "That sandbox run is no longer here"))?;
+        let entry = runs.get(run).ok_or_else(|| omgui_util::error::err(Errc::NotFound, "That sandbox run is no longer here"))?;
         Ok(RunDetail::of(entry))
     }
 
@@ -362,7 +363,7 @@ fn blocked_root(root: &Node) -> bool {
         || root.str_attr(attr::MODE).is_some_and(|mode| mode != "normal")
 }
 
-fn deny<T>(message: impl Into<String>) -> AppResult<T> { Err(AppError::new(Errc::PermissionDenied, message)) }
+fn deny<T>(message: impl Into<String>) -> AppResult<T> { Err(omgui_util::error::err(Errc::PermissionDenied, message)) }
 
 struct Guard {
     app: Application,
@@ -396,7 +397,7 @@ impl Guard {
             }
         }
         let dom = self.app.snapshot(&self.session)?;
-        let root = dom.root().ok_or_else(|| AppError::new(Errc::NotFound, "the session has no journal"))?;
+        let root = dom.root().ok_or_else(|| omgui_util::error::err(Errc::NotFound, "the session has no journal"))?;
         if root.str_attr(attr::ID) != Some(self.session.as_str()) || root.str_attr(attr::NODE) != Some(self.app.node()) {
             return deny("only a session on this device can start a sandbox");
         }
@@ -407,7 +408,7 @@ impl Guard {
             return deny("delegated, child and plan sessions can't start a sandbox worker");
         }
         let recorded = root.str_attr(attr::CWD).map(PathBuf::from)
-            .ok_or_else(|| AppError::new(Errc::NotFound, "the session has no workspace"))?;
+            .ok_or_else(|| omgui_util::error::err(Errc::NotFound, "the session has no workspace"))?;
         if omgui_util::fs::canonicalize(&recorded).ok().as_deref() != Some(self.cwd.as_path()) {
             return deny("the session's workspace changed, so the sandbox admission is stale");
         }
@@ -496,19 +497,19 @@ fn apply_run(board: &Board, run: u64, parent_cwd: Option<&Path>) -> AppResult<()
     let _claim = board.claim(run)?;
     let (patch, workspace, identity) = {
         let runs = board.runs.locked();
-        let entry = runs.get(run).ok_or_else(|| AppError::new(Errc::NotFound, "that sandbox run is no longer here"))?;
+        let entry = runs.get(run).ok_or_else(|| omgui_util::error::err(Errc::NotFound, "that sandbox run is no longer here"))?;
         let patch = entry.pending_patch()
-            .ok_or_else(|| AppError::new(Errc::Conflict, "this run has no patch left to apply"))?.to_owned();
+            .ok_or_else(|| omgui_util::error::err(Errc::Conflict, "this run has no patch left to apply"))?.to_owned();
         (patch, entry.run.workspace.clone(), entry.run.identity.clone())
     };
     let current = omgui_util::fs::canonicalize(&workspace)
-        .map_err(|e| AppError::new(Errc::Io, format!("the sandbox workspace is gone: {e}")))?;
+        .map_err(|e| omgui_util::error::err(Errc::Io, format!("the sandbox workspace is gone: {e}")))?;
     if current != workspace { return deny("the sandbox workspace changed since the run") }
     if !current.is_dir() { return deny("the sandbox workspace is not a folder") }
     if parent_cwd.is_some_and(|cwd| omgui_util::fs::canonicalize(cwd).ok().as_deref() != Some(current.as_path())) {
         return deny("the session that produced this patch now uses another workspace");
     }
-    let identity = identity.ok_or_else(|| AppError::new(Errc::Conflict, "this run recorded no checkout identity, so its patch can't be applied"))?;
+    let identity = identity.ok_or_else(|| omgui_util::error::err(Errc::Conflict, "this run recorded no checkout identity, so its patch can't be applied"))?;
     apply_patch_verified(&identity, patch.as_bytes())?;
     board.runs.locked().mark_applied(run);
     Ok(())
@@ -903,9 +904,9 @@ mod tests {
         let cwd = tempfile::tempdir().unwrap();
         let guard = guard_for(&application(dir.path()), cwd.path(), None);
         let error = guard.check(&CallCtx { session_id: "parent".into(), ..Default::default() }).unwrap_err();
-        assert!(error.msg.contains("no longer running"), "{}", error.msg);
+        assert!(error.message.contains("no longer running"), "{}", error.message);
         let error = guard.check(&CallCtx { session_id: "another".into(), ..Default::default() }).unwrap_err();
-        assert!(error.msg.contains("belongs to the session"), "{}", error.msg);
+        assert!(error.message.contains("belongs to the session"), "{}", error.message);
     }
 
     #[tokio::test]
@@ -917,7 +918,7 @@ mod tests {
         guard.check(&ctx).unwrap();
         set_attr(&app, attr::PROJECT, Some("alpha"));
         let error = guard.check(&ctx).unwrap_err();
-        assert!(error.msg.contains("project changed"), "{}", error.msg);
+        assert!(error.message.contains("project changed"), "{}", error.message);
 
         let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (app, _) = bound(dir.path(), cwd.path(), Some("alpha"));
@@ -925,7 +926,7 @@ mod tests {
         guard.check(&ctx).unwrap();
         set_attr(&app, attr::PROJECT, None);
         let error = guard.check(&ctx).unwrap_err();
-        assert!(error.msg.contains("project changed"), "{}", error.msg);
+        assert!(error.message.contains("project changed"), "{}", error.message);
     }
 
     #[tokio::test]
@@ -942,7 +943,7 @@ mod tests {
         app.config().save(&saved).unwrap();
         let error = guard.check(&ctx).unwrap_err();
         assert_eq!(error.code, Errc::PermissionDenied);
-        assert!(error.msg.contains("reconnect"), "{error}");
+        assert!(error.message.contains("reconnect"), "{error}");
     }
 
     struct SettlingRun {
@@ -1054,8 +1055,8 @@ mod tests {
         git(&repo, &["-c", "user.name=Test", "-c", "user.email=t@example.org", "commit", "-qm", "replacement"]);
 
         let error = apply_run(&board, 11, None).unwrap_err();
-        assert_eq!(error.code, Errc::Conflict, "{}", error.msg);
-        assert!(error.msg.contains("replaced"), "{}", error.msg);
+        assert_eq!(error.code, Errc::Conflict, "{}", error.message);
+        assert!(error.message.contains("replaced"), "{}", error.message);
         assert_eq!(std::fs::read_to_string(repo.join("tracked.txt")).unwrap().replace("\r\n", "\n"), "replacement\n");
         assert!(board.detail(11).unwrap().pending, "a refused apply leaves the patch pending");
     }

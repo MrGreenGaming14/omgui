@@ -6,7 +6,7 @@ use omgui_session::library::Library;
 use omgui_contracts_base::tools::{CallCtx, call};
 use omgui_core::{Dom, Draft, ElementKind as K, NodeId, PatchSink, Value, attr};
 use crate::model::{DigestContent, DigestState, PinnedFile, ProjectSettings};
-use omgui_util::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result};
 use serde_json::{Value as Json, json};
 use std::pin::Pin;
 use std::sync::Arc;

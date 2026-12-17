@@ -3,7 +3,7 @@ use crate::transport::TransportKind;
 use crate::wire::{self, Hello};
 use crate::{NodeId, protocol};
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::time::now_ms;
 use rusqlite::{Connection, OptionalExtension, ToSql, params};
 use std::collections::HashMap;
@@ -66,7 +66,7 @@ impl PeerDirectory {
     }
 
     pub fn save_nearby(&self, key: &NodeId) -> Result<()> {
-        let nearby = self.seen.locked().nearby.get(key).cloned().ok_or_else(|| Error::new(Errc::NotFound, format!("unknown peer {key}")))?;
+        let nearby = self.seen.locked().nearby.get(key).cloned().ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("unknown peer {key}")))?;
         let source = match nearby.source {
             NearbySource::Mdns => DiscoverySource::Mdns,
             NearbySource::Tailscale => DiscoverySource::Tailscale,
@@ -167,7 +167,7 @@ impl PeerDirectory {
     }
 }
 
-fn db_error(e: rusqlite::Error) -> Error { Error::new(Errc::Io, format!("peers database: {e}")) }
+fn db_error(e: rusqlite::Error) -> Error { omgui_util::error::err(Errc::Io, format!("peers database: {e}")) }
 
 fn json(addresses: &[SocketAddr]) -> String { serde_json::to_string(addresses).unwrap_or_else(|_| "[]".into()) }
 

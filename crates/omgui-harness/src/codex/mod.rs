@@ -11,9 +11,11 @@ use omgui_contracts_harness::{Adapter, Answer, Capabilities, ContextDelivery, De
 use omgui_contracts_account::McpTransport;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::{self, CallCtx, ToolSpec};
-use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, MessageStatus, NodeId, PatchSink, Role, SCHEMA_VERSION, SessionMode, attr};
+use omgui_core::{Dom, DomWriter, ElementKind, MessageStatus, NodeId, PatchSink, Role, SCHEMA_VERSION, SessionMode, attr};
+use omgui_core_api::DecisionKind;
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use omgui_util::workload::{Owner, track_tokio};
 use mapper::{Mapper, Reply};
 use serde_json::{Value as Json, json};
@@ -59,7 +61,7 @@ impl CodexAdapter {
 
 fn native_thread(dom: &Dom) -> Result<&str> {
     let thread = dom.root().and_then(|root| root.str_attr(attr::NATIVE_ID));
-    thread.ok_or_else(|| Error::new(Errc::Parse, "the session has no Codex thread id (`native_id`)"))
+    thread.ok_or_else(|| omgui_util::error::err(Errc::Parse, "the session has no Codex thread id (`native_id`)"))
 }
 
 #[async_trait]
@@ -152,7 +154,7 @@ impl Shared {
                 tokio::spawn(async move {
                     let (text, success) = match tools::call(&tools, ctx, &tool, arguments).await {
                         Ok(output) => (output.joined_text(), !output.is_error),
-                        Err(error) => (error.msg, false),
+                        Err(error) => (error.message, false),
                     };
                     let result = json!({ "contentItems": [{ "type": "inputText", "text": text }], "success": success });
                     if let Err(error) = writer.send(&FRAMES.response(id, "", Ok(result))) {
@@ -189,7 +191,7 @@ impl Inbound for Shared {
         let reply = match self.mapped(|m, w| m.handle(Some(id.clone()), method, &params, w)) {
             Ok(reply) => reply,
             Err(error) if error.code == Errc::Closed => Some(Reply::Error { id, code: crate::kit::jsonrpc::METHOD_NOT_FOUND, message: "not ready".to_owned() }),
-            Err(error) => Some(Reply::Error { id, code: crate::kit::jsonrpc::INVALID_PARAMS, message: error.msg }),
+            Err(error) => Some(Reply::Error { id, code: crate::kit::jsonrpc::INVALID_PARAMS, message: error.message }),
         };
         if let Some(Err(error)) = reply.map(|r| self.reply(r)) {
             tracing::warn!(%error, "codex: couldn't answer a request");
@@ -436,7 +438,7 @@ impl CodexSession {
 
     async fn request(&self, method: &str, params: Json) -> Result<Json> {
         self.request_raw(method, params).await.map_err(|error| match error {
-            RpcError::Command { message, .. } => Error::new(Errc::Protocol, format!("{method}: {message}")),
+            RpcError::Command { message, .. } => omgui_util::error::err(Errc::Protocol, format!("{method}: {message}")),
             other => other.into(),
         })
     }
@@ -469,13 +471,13 @@ impl HarnessSession for CodexSession {
 
     async fn send_with_delivery(&self, prompt: Prompt) -> Result<(), DeliveryError> {
         if self.state() == SessionState::Closed {
-            return Err(DeliveryError::Rejected(Error::new(Errc::Closed, "the session is closed")));
+            return Err(DeliveryError::Rejected(omgui_util::error::err(Errc::Closed, "the session is closed")));
         }
         self.shared.mapped(|m, w| m.begin_turn(&prompt, w)).map_err(DeliveryError::Rejected)?;
         let outcome = self.request("turn/start", self.turn_params(&prompt)).await;
         self.shared.mapped(|m, w| match &outcome {
             Ok(result) => result.pointer("/turn/id").and_then(Json::as_str).map_or(Ok(()), |id| m.turn_accepted(id, w)),
-            Err(error) => m.turn_rejected(&error.msg, w),
+            Err(error) => m.turn_rejected(&error.message, w),
         }).map_err(DeliveryError::Uncertain)?;
         outcome.map(drop).map_err(DeliveryError::Uncertain)
     }
@@ -483,7 +485,7 @@ impl HarnessSession for CodexSession {
     async fn steer_with_delivery(&self, turn: NodeId, prompt: Prompt) -> Result<(), DeliveryError> {
         use DeliveryError::{Rejected, Uncertain};
         if self.shared.approval.locked().lock_broken {
-            return Err(Rejected(Error::new(Errc::Closed, "the delegated Codex policy is no longer confirmed")));
+            return Err(Rejected(omgui_util::error::err(Errc::Closed, "the delegated Codex policy is no longer confirmed")));
         }
         let input = turn_input(&prompt);
         let (node, expected, reply) = self.shared.mapped(|m, w| {
@@ -503,12 +505,12 @@ impl HarnessSession for CodexSession {
         }).map_err(Rejected)?;
         let delivery = match reply.await {
             Ok(value) if str_at(&value, "turnId") == Some(expected.as_str()) => Ok(()),
-            Ok(_) => Err(Uncertain(Error::new(Errc::Protocol, "Codex did not confirm the expected steering turn"))),
+            Ok(_) => Err(Uncertain(omgui_util::error::err(Errc::Protocol, "Codex did not confirm the expected steering turn"))),
             Err(RpcError::Command { code, message, .. }) => {
                 if code.as_deref() == Some("-32601") {
-                    Err(Rejected(Error::new(Errc::Unsupported, "This Codex version does not support steering. Use Queue to send after the turn ends.")))
+                    Err(Rejected(omgui_util::error::err(Errc::Unsupported, "This Codex version does not support steering. Use Queue to send after the turn ends.")))
                 } else {
-                    Err(Rejected(Error::new(Errc::Rejected, format!("Codex did not accept the steer: {message}"))))
+                    Err(Rejected(omgui_util::error::err(Errc::Rejected, format!("Codex did not accept the steer: {message}"))))
                 }
             }
             Err(error) => Err(Uncertain(error.into())),
@@ -600,7 +602,7 @@ impl HarnessSession for CodexSession {
     async fn wait_idle(&self) -> Result<()> {
         let mut state = self.shared.state.subscribe();
         let idle = state.wait_for(|s| matches!(s, SessionState::Idle | SessionState::Closed)).await;
-        idle.map(drop).map_err(|_| Error::new(Errc::Closed, "the session is closed"))
+        idle.map(drop).map_err(|_| omgui_util::error::err(Errc::Closed, "the session is closed"))
     }
 
     async fn shutdown(&self) -> Result<()> {

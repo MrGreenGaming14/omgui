@@ -8,9 +8,11 @@ use crate::kit::NativeCodec;
 use async_trait::async_trait;
 use omgui_contracts_harness::{Adapter, Answer, Availability, AvailabilityStatus, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, refuse_sandbox_launch, unsupported};
 use omgui_contracts_account::McpTransport;
-use omgui_core::{DecisionKind, Dom, DomWriter, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
+use omgui_core::{Dom, DomWriter, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
+use omgui_core_api::DecisionKind;
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 use mapper::{Event, Mapper};
 use reqwest::{Method, Response, StatusCode};
 use serde::de::DeserializeOwned;
@@ -25,7 +27,7 @@ pub const DEFAULT_URL: &str = "http://127.0.0.1:4096";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn protocol(what: &str, error: impl std::fmt::Display) -> Error {
-    Error::new(Errc::Protocol, format!("{what}: {error}"))
+    omgui_util::error::err(Errc::Protocol, format!("{what}: {error}"))
 }
 
 struct Client {
@@ -308,7 +310,7 @@ impl HarnessSession for OpenCodeSession {
         let mut parts = vec![json!({ "type": "text", "text": prompt.model_text() })];
         for attachment in &prompt.attachments {
             let Ok(url) = reqwest::Url::from_file_path(&attachment.path) else {
-                return Err(Rejected(Error::new(Errc::InvalidArgument, "an attachment needs an absolute file path")));
+                return Err(Rejected(omgui_util::error::err(Errc::InvalidArgument, "an attachment needs an absolute file path")));
             };
             let filename = attachment.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             parts.push(json!({ "type": "file", "url": url.as_str(), "filename": filename, "mime": attachment.mime.as_deref().unwrap_or("application/octet-stream") }));
@@ -328,7 +330,7 @@ impl HarnessSession for OpenCodeSession {
             mapper.begin_turn(w, &id, &prompt)
         }).map_err(Rejected)?;
         if let Err(error) = inner.client.endpoint(Method::POST, &inner.path("prompt_async"), Some(body)).await {
-            inner.write(|mapper, w| mapper.fail_turn(w, turn, &error.msg)).map_err(Uncertain)?;
+            inner.write(|mapper, w| mapper.fail_turn(w, turn, &error.message)).map_err(Uncertain)?;
             return Err(Uncertain(error));
         }
         Ok(())

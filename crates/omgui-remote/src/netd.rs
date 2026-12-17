@@ -9,7 +9,7 @@ use omgui_mcp::CancellationToken;
 use omgui_net::{BoxReader, BoxWriter, NetdClient, NetdSlot, TlsVerifySigner};
 use omgui_trust::NodeIdentity;
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -193,7 +193,7 @@ impl Connector {
             )
             .await
         })
-        .await??;
+        .await.map_err(omgui_util::error::join_error)??;
         Ok(Session {
             id,
             netd,
@@ -233,7 +233,7 @@ impl Session {
             .call("ssh.sftp_read", &json!({"session": self.id, "path": path}))
             .await?;
         STANDARD.decode(data).map_err(|e| {
-            Error::new(
+            omgui_util::error::err(
                 Errc::Protocol,
                 format!("sftp on {}: invalid file data: {e}", self.host),
             )
@@ -314,7 +314,7 @@ async fn cancellable_call<T: DeserializeOwned>(
     cancel: &CancellationToken,
 ) -> Result<T> {
     if cancel.is_cancelled() {
-        return Err(Error::new(Errc::Cancelled, "SSH operation was cancelled"));
+        return Err(omgui_util::error::err(Errc::Cancelled, "SSH operation was cancelled"));
     }
     let run = client.call(method, params);
     tokio::pin!(run);
@@ -354,7 +354,7 @@ pub(crate) enum WriteMode {
 }
 
 pub(crate) fn too_large(path: &str, size: u64) -> Error {
-    Error::new(
+    omgui_util::error::err(
         Errc::InvalidArgument,
         format!("file {path} is {size} bytes, over the {MAX_FILE} byte limit"),
     )
@@ -471,7 +471,7 @@ impl ShellWriter {
     }
 
     fn closed(&self) -> Error {
-        Error::new(
+        omgui_util::error::err(
             Errc::Closed,
             format!("the shell on {} is closed", self.host),
         )

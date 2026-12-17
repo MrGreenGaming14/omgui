@@ -8,10 +8,9 @@ use omgui_harness::{
     registry::OMP_APPROVAL_MODES,
 };
 use omgui_session::library::Library;
-use omgui_util::{
-    error::{Errc, Result, fail},
-    workload::{self, PressureState, Protection},
-};
+use omgui_util::workload::{self, PressureState, Protection};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use serde_json::json;
 use std::{
     fs,

@@ -114,7 +114,7 @@ pub fn approve(app: &mut Runtime, root: &str, id: &str, path: &str, yes: bool, r
         return Effects::none();
     }
     let result = app.services.boards.approve_command(root, invocation.approval_key());
-    if app.report("Can't approve jam program", result).is_none() { return Effects::none(); }
+    if app.report("Can't approve jam program", result.map_err(|error| error.message)).is_none() { return Effects::none(); }
     let mut released = None;
     let task = runner::advance(app, &key, |run| {
         run.program_approved(path, USER);
@@ -133,8 +133,8 @@ pub(super) fn start(app: &mut Runtime, key: &Key, exec: Exec) -> Effects {
     let id = program_id(&key.1, &exec.path);
     let enrolled = (|| {
         let boards = &app.services.boards;
-        boards.join(&key.0, &id, &exec.label).map_err(|e| e.to_string())?;
-        boards.set_member_node(&key.0, &id, &key.1, &exec.path).map_err(|e| e.to_string())?;
+        boards.join(&key.0, &id, &exec.label).map_err(|e| e.message)?;
+        boards.set_member_node(&key.0, &id, &key.1, &exec.path).map_err(|e| e.message)?;
         runner::enroll_channels(app, key, &exec.path, &exec.main, exec.channel.as_deref(), &[id])
     })();
     app.report("Can't enroll jam program", enrolled);
@@ -286,7 +286,7 @@ fn post(app: &mut Runtime, key: &Key, path: &str, main: &str, outcome: &str, sum
     let mut title = format!("{path}: {outcome}").replace(['\r', '\n', '\u{0085}', '\u{2028}', '\u{2029}'], " ");
     if let Some((end, _)) = title.char_indices().nth(TITLE_MAX) { title.truncate(end); }
     let result = boards.post(root, &id, Some(main), &title, &summary[..summary.floor_char_boundary(CONTENT_MAX.min(summary.len()))]);
-    app.report("Can't post jam program result", result);
+    app.report("Can't post jam program result", result.map_err(|error| error.message));
 }
 
 struct Job(Box<dyn process_wrap::tokio::ChildWrapper>);

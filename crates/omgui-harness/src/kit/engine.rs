@@ -5,7 +5,8 @@ use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Adapter, Answer, Availability, AvailabilityStatus, Capabilities, DeliveryError, HarnessModel, HarnessSession, LaunchReviewFile, ModelSelection, Prompt, SessionConfig, SessionState, refuse_sandbox_launch, unsupported};
 use omgui_core::{Dom, DomWriter, ElementKind, MemorySink, NodeId, PatchSink, SessionMode, attr};
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::workload::{Owner, track_tokio};
 use serde_json::Value as Json;
 use std::path::{Path, PathBuf};
@@ -140,7 +141,7 @@ impl<M: Send + 'static> Shared<M> {
         let result = match result {
             Err(error) if matches!(error.code, Errc::Parse | Errc::Protocol) => {
                 let answered = request.map_or(Ok(()), |(id, method)| {
-                    let refusal = self.dialect.framing.response(id.clone(), method, Err(RpcError::Protocol(error.msg.clone())));
+                    let refusal = self.dialect.framing.response(id.clone(), method, Err(RpcError::Protocol(error.message.clone())));
                     self.writer.send(&refusal).map_err(Error::from)
                 });
                 answered.and(self.keep(raw, &error))
@@ -170,7 +171,7 @@ impl<M: Send + 'static> Shared<M> {
 
     fn keep(&self, frame: &Json, error: &Error) -> Result<()> {
         let kind = if error.code == Errc::Parse { "unparsed" } else { "untranslated" };
-        let attrs = [(attr::HARNESS, self.dialect.harness), (attr::TYPE, kind), ("x-error", error.msg.as_str())];
+        let attrs = [(attr::HARNESS, self.dialect.harness), (attr::TYPE, kind), ("x-error", error.message.as_str())];
         let ledger = self.dialect.ledger;
         self.with(|m, w| w.insert(ledger(m).session, ElementKind::Ext, attrs, frame.to_string()).map(drop))
     }
@@ -272,9 +273,9 @@ impl<M: Send + 'static> HarnessSession for Engine<M> {
 
     async fn send_with_delivery(&self, prompt: Prompt) -> Result<(), DeliveryError> {
         match self.state() {
-            SessionState::Closed => return Err(DeliveryError::Rejected(Error::new(Errc::Closed, "the session is closed"))),
+            SessionState::Closed => return Err(DeliveryError::Rejected(omgui_util::error::err(Errc::Closed, "the session is closed"))),
             SessionState::Idle => {}
-            _ => return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "a turn is already running"))),
+            _ => return Err(DeliveryError::Rejected(omgui_util::error::err(Errc::Busy, "a turn is already running"))),
         }
         (self.shared.dialect.prompt)(self.clone(), prompt).await
     }
@@ -339,7 +340,7 @@ impl<M: Send + 'static> HarnessSession for Engine<M> {
 
     async fn wait_idle(&self) -> Result<()> {
         let mut state = self.shared.state.subscribe();
-        state.wait_for(|s| matches!(s, SessionState::Idle | SessionState::Closed)).await.map_err(|_| Error::new(Errc::Closed, "the session is closed"))?;
+        state.wait_for(|s| matches!(s, SessionState::Idle | SessionState::Closed)).await.map_err(|_| omgui_util::error::err(Errc::Closed, "the session is closed"))?;
         Ok(())
     }
 
@@ -465,7 +466,7 @@ impl<M: Send + 'static> Adapter for EngineAdapter<M> {
                     _ => AvailabilityStatus::Failed,
                 };
                 let missing = self.missing.clone().filter(|_| matches!(status, AvailabilityStatus::NotInstalled | AvailabilityStatus::Unreachable));
-                (status, missing.unwrap_or_else(|| format!("{shown}: {}", error.msg)))
+                (status, missing.unwrap_or_else(|| format!("{shown}: {}", error.message)))
             }
             Err(_) => (AvailabilityStatus::Failed, format!("{shown} didn't answer")),
         };

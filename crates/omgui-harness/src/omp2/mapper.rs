@@ -3,9 +3,10 @@ use super::wire::{BODY, DomEvent, Frame, Handle, Input, NodeSpec, Op, ROOT, Repl
 use crate::kit::TurnLedger;
 use crate::kit::rpc::id_key;
 use omgui_contracts_harness::{Answer, Prompt};
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_core::schema::{self, TEXT};
-use omgui_core::{Attrs, DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind as K, NodeId, TurnStatus, Value, ValueType, answer, attr, is_harness_root_todo};
+use omgui_core::{Attrs, DecisionStatus, Dom, DomWriter, Draft, ElementKind as K, NodeId, TurnStatus, Value, ValueType, attr, is_harness_root_todo};
+use omgui_core_api::{DecisionKind, answer};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -126,8 +127,8 @@ fn element_write(e: Element, prop: &str, v: &Json) -> (String, Option<Value>) {
 }
 
 fn x(prop: &str) -> String { format!("{}{prop}", schema::EXTENSION_PREFIX) }
-fn bad(what: &str) -> Error { Error::new(Errc::Protocol, format!("malformed omp2 event: {what}")) }
-fn unknown(h: Handle) -> Error { Error::new(Errc::Protocol, format!("omp2 named node {}, which it never inserted", h.0)) }
+fn bad(what: &str) -> Error { omgui_util::error::err(Errc::Protocol, format!("malformed omp2 event: {what}")) }
+fn unknown(h: Handle) -> Error { omgui_util::error::err(Errc::Protocol, format!("omp2 named node {}, which it never inserted", h.0)) }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 enum Target { Unset, Root, Flat, Assistant, Node(NodeId, Option<Element>) }
@@ -606,7 +607,7 @@ impl Omp2Mapper {
     }
 
     fn stream(&mut self, w: &DomWriter, sid: u32, op: StreamOp, bound: Option<(Handle, String)>, text: Option<String>) -> Result<()> {
-        let missing = || Error::new(Errc::Protocol, format!("omp2 used stream {sid}, which isn't open"));
+        let missing = || omgui_util::error::err(Errc::Protocol, format!("omp2 used stream {sid}, which isn't open"));
         match op {
             StreamOp::Open => {
                 let (h, prop) = bound.ok_or_else(|| bad("stream open without node and prop"))?;
@@ -705,7 +706,7 @@ impl Omp2Mapper {
     }
 
     pub fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Reply> {
-        let pending = self.decisions.remove(&decision).ok_or_else(|| Error::new(Errc::NotFound, format!("unknown decision {decision}")))?;
+        let pending = self.decisions.remove(&decision).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("unknown decision {decision}")))?;
         let (reply, recorded) = match pending {
             Pending::Approval { prompt_id, allow_session } => {
                 let (approved, scope, recorded) = match answer.values.first().map(String::as_str) {

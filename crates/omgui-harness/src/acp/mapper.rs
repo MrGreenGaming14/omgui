@@ -7,10 +7,11 @@ use omgui_contracts_base::delegation::mode_access;
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
 use omgui_core::schema::TEXT;
 use omgui_core::{
-    CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, MessageKind, MessageStatus, NodeId, Role,
-    SessionMode, TodoState, TurnStatus, Value, answer, attr, is_harness_root_todo,
+    CallStatus, DecisionStatus, Dom, DomWriter, ElementKind as E, MessageKind, MessageStatus, NodeId, Role,
+    SessionMode, TodoState, TurnStatus, Value, attr, is_harness_root_todo,
 };
-use omgui_util::error::{Errc, Error, Result};
+use omgui_core_api::{DecisionKind, answer};
+use omgui_util_api::error::{Errc, Result};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
@@ -356,9 +357,9 @@ impl AcpMapper {
     }
 
     pub fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Json> {
-        let (rpc_id, options) = self.decisions.get(&decision).ok_or_else(|| Error::new(Errc::NotFound, format!("unknown decision {decision}")))?;
-        let value = answer.values.first().ok_or_else(|| Error::new(Errc::Protocol, "the answer is empty"))?;
-        let option = pick_option(options, value).ok_or_else(|| Error::new(Errc::Protocol, format!("`{value}` matches none of the offered options")))?;
+        let (rpc_id, options) = self.decisions.get(&decision).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("unknown decision {decision}")))?;
+        let value = answer.values.first().ok_or_else(|| omgui_util::error::err(Errc::Protocol, "the answer is empty"))?;
+        let option = pick_option(options, value).ok_or_else(|| omgui_util::error::err(Errc::Protocol, format!("`{value}` matches none of the offered options")))?;
         let (rpc_id, option_id, canonical) = (rpc_id.clone(), option.option_id.clone(), canonical(option.kind));
         self.decisions.remove(&decision);
         w.answer(decision, vec![canonical.to_owned()], &answer.by, answer.reason.as_deref())?;

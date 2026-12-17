@@ -4,7 +4,7 @@ use crate::transport::{Connection, SendHalf, Stream};
 use crate::wire::{self, Envelope, FolderReply, FolderRequest, WireEntry};
 use crate::{NodeId, protocol};
 use omgui_trust::{Action, Request, VerifiedGrant};
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -196,7 +196,7 @@ impl FolderAuth {
 
 fn too_big(verb: &str) -> String { format!("files over {} MiB can't be {verb} over the peer link", MAX_FILE >> 20) }
 
-fn cancelled_err() -> Error { Error::new(Errc::Cancelled, "folder request cancelled") }
+fn cancelled_err() -> Error { omgui_util::error::err(Errc::Cancelled, "folder request cancelled") }
 
 fn reply(error: String) -> FolderReply { FolderReply::ack(Some(error)) }
 
@@ -219,7 +219,7 @@ async fn run_blocking<T: Send + 'static>(
     cancel: &GuardedCancel,
     work: impl FnOnce() -> OpOutcome<T> + Send + 'static,
 ) -> Result<OpOutcome<T>> {
-    let fut = async { tokio::task::spawn_blocking(work).await.map_err(Error::from) };
+    let fut = async { tokio::task::spawn_blocking(work).await.map_err(omgui_util::error::join_error) };
     run_cancellable(cancel, fut).await
 }
 
@@ -232,7 +232,7 @@ async fn send_data(cancel: &GuardedCancel, tx: &mut SendHalf, msg: &FolderReply,
         send_reply(cancel, tx, &reply(error)).await?;
         return Ok(false);
     }
-    let send = wire::send_checked(tx, msg, || auth.check_effective(root).map_err(|e| Error::new(Errc::Rejected, e)));
+    let send = wire::send_checked(tx, msg, || auth.check_effective(root).map_err(|e| omgui_util::error::err(Errc::Rejected, e)));
     run_cancellable(cancel, send).await?;
     Ok(true)
 }
@@ -561,7 +561,7 @@ pub(crate) async fn read_remote(node: &Node, peer: NodeId, folder: &str, path: &
 
 pub(crate) async fn write_remote(node: &Node, peer: NodeId, folder: &str, path: &str, bytes: &[u8]) -> Result<()> {
     if bytes.len() as u64 > MAX_FILE {
-        return Err(Error::new(Errc::InvalidArgument, too_big("written")));
+        return Err(omgui_util::error::err(Errc::InvalidArgument, too_big("written")));
     }
     request(node, peer, Op::Write, folder, path, bytes, |_| Ok(true)).await
 }

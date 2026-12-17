@@ -1,6 +1,7 @@
 use super::*;
 use crate::claude::activity::Failure;
-use omgui_core::{MemorySink, answer};
+use omgui_core::MemorySink;
+use omgui_core_api::answer;
 
 #[test]
 fn historical_transcript_requires_one_matching_metadata_file() {

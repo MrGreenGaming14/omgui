@@ -4,7 +4,8 @@ use omgui_settings::app::{Appearance, ThemeRef};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
-use omgui_util::error::{Context, Errc, Error, Result};
+use omgui_util::error::Context;
+use omgui_util_api::error::{Errc, Result};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::SystemTime;
@@ -382,17 +383,17 @@ fn icon_files(dir: Option<&Path>) -> Result<Vec<PathBuf>> {
 
 fn write_theme(dir: &Path, id: &str, name: &str, variant: Variant, mut table: toml::Table, [fonts, images, icons]: [&[PathBuf]; 3]) -> Result<()> {
     if !valid_id(id) || THEMES.iter().any(|(builtin, ..)| *builtin == id) {
-        return Err(Error::new(Errc::InvalidArgument, format!("bad user theme id `{id}`")));
+        return Err(omgui_util::error::err(Errc::InvalidArgument, format!("bad user theme id `{id}`")));
     }
-    if taken(dir, id) { return Err(Error::new(Errc::InvalidArgument, format!("theme `{id}` already exists"))); }
+    if taken(dir, id) { return Err(omgui_util::error::err(Errc::InvalidArgument, format!("theme `{id}` already exists"))); }
     table.insert("name".into(), toml::Value::String(name.to_owned()));
     if !table.contains_key("extends") {
         table.insert("base".into(), toml::Value::String(variant.as_str().to_owned()));
     }
-    let text = toml::to_string(&table).map_err(|e| Error::new(Errc::Parse, e.to_string()))?;
-    if text.len() as u64 > MAX_THEME_BYTES { return Err(Error::new(Errc::InvalidArgument, "saved theme is too large")); }
+    let text = toml::to_string(&table).map_err(|e| omgui_util::error::err(Errc::Parse, e.to_string()))?;
+    if text.len() as u64 > MAX_THEME_BYTES { return Err(omgui_util::error::err(Errc::InvalidArgument, "saved theme is too large")); }
     fs::create_dir_all(dir)?;
-    if !local_is_dir(dir) { return Err(Error::new(Errc::InvalidArgument, "unsafe themes directory")); }
+    if !local_is_dir(dir) { return Err(omgui_util::error::err(Errc::InvalidArgument, "unsafe themes directory")); }
     let custom = override_value(&table, "icon.set").and_then(toml::Value::as_str) == Some("custom");
     if fonts.is_empty() && images.is_empty() && icons.is_empty() && !custom {
         let path = dir.join(format!("{id}.toml"));
@@ -419,7 +420,7 @@ fn write_theme(dir: &Path, id: &str, name: &str, variant: Variant, mut table: to
                     }
                     let bytes = read_local(src, MAX_ASSET_BYTES).context(src.display())?;
                     total += bytes.len() as u64;
-                    if total > 32 * 1024 * 1024 { return Err(Error::new(Errc::InvalidArgument, format!("theme {sub} exceed 32 MiB"))); }
+                    if total > 32 * 1024 * 1024 { return Err(omgui_util::error::err(Errc::InvalidArgument, format!("theme {sub} exceed 32 MiB"))); }
                     let mut out = fs::OpenOptions::new().create_new(true).write(true).open(dest)?;
                     out.write_all(&bytes)?;
                 }
@@ -450,7 +451,7 @@ impl ThemeCatalog {
         let (final_set, _) = self.resolve(current, variant);
         let chain = self.theme_chain(current.theme.as_str());
         let extend = extend && self.user_theme(current.theme.as_str()).is_some();
-        if extend && chain.len() >= 8 { return Err(Error::new(Errc::InvalidArgument, "extends chain would be deeper than 8")); }
+        if extend && chain.len() >= 8 { return Err(omgui_util::error::err(Errc::InvalidArgument, "extends chain would be deeper than 8")); }
         let theme_only = (!chain.is_empty()).then(|| {
             self.resolve(&Appearance { theme: current.theme.clone(), ..Appearance::default() }, variant).0
         });
@@ -525,7 +526,7 @@ fn copy_key(table: &mut toml::Table, set: &TokenSet, key: String, value: &toml::
 
 pub fn delete_theme(dir: &Path, id: &str) -> Result<()> {
     if !valid_id(id) || THEMES.iter().any(|(builtin, ..)| *builtin == id) {
-        return Err(Error::new(Errc::InvalidArgument, format!("bad theme id `{id}`")));
+        return Err(omgui_util::error::err(Errc::InvalidArgument, format!("bad theme id `{id}`")));
     }
     let file = dir.join(format!("{id}.toml"));
     let folder = dir.join(id);

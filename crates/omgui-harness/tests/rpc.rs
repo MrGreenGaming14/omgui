@@ -114,7 +114,7 @@ async fn events_ui_requests_and_host_tools_flow_in_order_until_exit() {
         handshake_v2(),
     );
     let (_dir, omp, mut opts) = fake(&script);
-    let search = |ctx: CallCtx, args: Value| async move { Ok::<_, omgui_util::error::Error>(ToolOutput::text(format!("{}:{}", ctx.session_id, args["q"].as_str().unwrap_or_default()))) };
+    let search = |ctx: CallCtx, args: Value| async move { Ok::<_, omgui_util_api::error::Error>(ToolOutput::text(format!("{}:{}", ctx.session_id, args["q"].as_str().unwrap_or_default()))) };
     opts.host_tools = vec![ToolSpec::typed("project_search", "Search the project", search)];
     opts.ctx = CallCtx { session_id: "s1".into(), ..Default::default() };
     let (client, mut events) = RpcClient::spawn(opts).await.unwrap();

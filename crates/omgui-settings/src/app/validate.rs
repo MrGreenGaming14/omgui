@@ -1,9 +1,9 @@
 use super::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, CHAT_TEXT_SIZE_STEP, Config, DecisionDefault, JAM_MAX_DEPTH, JamOverrides, JamSettings, Relay, invalid, valid_chat_text_size};
 use crate::models::selector::{Selector, THINKING_LEVELS};
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 use omgui_util::text::is_http_url;
 use omgui_contracts_account::McpTransport;
-use omgui_core::answer;
+use omgui_core_api::answer;
 use std::path::{Component, Path, PathBuf};
 
 type Check = std::result::Result<(), (String, String)>;
@@ -177,7 +177,7 @@ impl JamCheck<'_> {
             }
         }
         if let Some(model) = self.model {
-            Selector::parse(model).map_err(|error| invalid("jam.model", error.msg))?;
+            Selector::parse(model).map_err(|error| invalid("jam.model", error.message))?;
         }
         if let Some(effort) = self.effort
             && !THINKING_LEVELS.contains(&effort)

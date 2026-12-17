@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use omgui_util::error::{Errc, Result, fail};
+use omgui_util_api::error::{Errc, Error, Result};
 use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
 
@@ -37,10 +37,6 @@ pub struct CommandSpec {
 }
 
 impl CommandSpec {
-    pub fn command(&self) -> tokio::process::Command {
-        omgui_util::exec::command(&self.program, &self.args, &self.env, self.current_dir.as_deref())
-    }
-
     pub fn new(program: impl Into<PathBuf>, args: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self { program: program.into(), args: args.into_iter().map(Into::into).collect(), ..Self::default() }
     }
@@ -79,7 +75,7 @@ pub trait UrlOpener: Send + Sync {
     fn open_url(&self, url: &str) -> Result<()>;
     fn open_path(&self, path: &Path) -> Result<()> {
         let _ = path;
-        fail(Errc::Unsupported, "this opener does not open local paths")
+        Err(Error { code: Errc::Unsupported, message: "this opener does not open local paths".into() })
     }
 }
 

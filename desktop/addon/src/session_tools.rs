@@ -6,7 +6,7 @@ use omgui_contracts_base::tools::{CallCtx, ToolSpec};
 use omgui_contracts_harness::{SessionConfig, SessionState};
 use omgui_core::attr;
 use omgui_settings::app::{ConfigStore, ProjectTools};
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Result};
 
 use crate::runtime::{Lease, blocking};
 use crate::tools::SessionToolsLaunch;
@@ -41,7 +41,7 @@ struct ToolScope {
 impl ToolScope {
     async fn check(self: Arc<Self>, ctx: &CallCtx) -> Result<()> {
         if ctx.session_id != self.session {
-            return Err(Error::new(Errc::PermissionDenied, "These tools belong to a different session."));
+            return Err(omgui_util::error::err(Errc::PermissionDenied, "These tools belong to a different session."));
         }
         tokio::task::spawn_blocking(move || {
             let current = self.app.config().load()?.project_tools(self.project.as_deref().unwrap_or(""));
@@ -56,11 +56,11 @@ impl ToolScope {
             if !session_matches || current != self.policy || !binding.is_some_and(|binding| {
                 binding.harness() == self.harness && binding.state() != SessionState::Closed
             }) {
-                return Err(Error::new(Errc::PermissionDenied,
+                return Err(omgui_util::error::err(Errc::PermissionDenied,
                     "Workspace tools no longer match the session or project settings. Reconnect this session to refresh them."));
             }
             Ok(())
-        }).await?
+        }).await.map_err(omgui_util::error::join_error)?
     }
 }
 
@@ -186,7 +186,7 @@ mod tests {
     use std::sync::Arc;
 
     use omgui_contracts_base::tools::{CallCtx, ToolOutput};
-    use omgui_util::error::{Errc, Error};
+    use omgui_util_api::error::{Errc, Error};
 
     fn spec(name: &str) -> omgui_contracts_base::tools::ToolSpec {
         omgui_contracts_base::tools::ToolSpec {
@@ -196,7 +196,7 @@ mod tests {
             read_only: false,
             destructive: false,
             run: Arc::new(|_: CallCtx, _: serde_json::Value| Box::pin(async {
-                Err::<ToolOutput, Error>(Error::new(Errc::Unsupported, "test tool"))
+                Err::<ToolOutput, Error>(omgui_util::error::err(Errc::Unsupported, "test tool"))
             })),
         }
     }
@@ -223,7 +223,7 @@ mod tests {
         struct OnlyLocal;
         impl Authorize for OnlyLocal {
             fn authorize(&self, _: &SessionId, _: &NodeKey, _: &omgui_core::Draft, _: &omgui_core::Dom) -> Result<()> {
-                Err(Error::new(Errc::PermissionDenied, "local only"))
+                Err(omgui_util::error::err(Errc::PermissionDenied, "local only"))
             }
         }
 

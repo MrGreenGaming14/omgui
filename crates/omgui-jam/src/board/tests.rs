@@ -1,5 +1,5 @@
 use super::*;
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use std::sync::{Arc, Barrier};
 use tokio::sync::broadcast::error::TryRecvError;
 

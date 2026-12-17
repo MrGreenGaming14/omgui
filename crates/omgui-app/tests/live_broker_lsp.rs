@@ -14,10 +14,9 @@ use omgui_mcp::bridge::{OmpBridgeConfig, OmpExecutor};
 use omgui_session::library::Library;
 use omgui_settings::app::ApprovalPreference;
 use sha2::{Digest, Sha256};
-use omgui_util::{
-    error::{Errc, Result, fail},
-    exec::{shell_quote, which, write_executable},
-};
+use omgui_util::exec::{shell_quote, which, write_executable};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use serde_json::{Value, json};
 use std::{
     env, fs,

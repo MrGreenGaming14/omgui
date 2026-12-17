@@ -1,11 +1,11 @@
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result};
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 const MAX_HEADER: u64 = 4096;
 const MAX_MESSAGE: usize = 8 * 1024 * 1024;
 
-fn protocol(message: &str) -> Error { Error::new(Errc::Protocol, format!("LSP: {message}")) }
+fn protocol(message: &str) -> Error { omgui_util::error::err(Errc::Protocol, format!("LSP: {message}")) }
 
 pub async fn write_frame(writer: &mut (impl AsyncWrite + Unpin), message: &Value) -> Result<()> {
     let bytes = serde_json::to_vec(message)?;

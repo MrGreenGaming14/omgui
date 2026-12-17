@@ -665,7 +665,7 @@ impl Inbound for OmpInbound {
         let args = params.as_object_mut().and_then(|obj| obj.remove("arguments")).unwrap_or_else(|| json!({}));
         let name = params["toolName"].as_str().unwrap_or_default();
         let output = omgui_contracts_base::tools::call(&self.tools, self.ctx.clone(), name, args).await
-            .unwrap_or_else(|e| ToolOutput::error(e.msg));
+            .unwrap_or_else(|e| ToolOutput::error(e.message));
         Ok(host_tool_result(&params["id"], output))
     }
 
@@ -830,7 +830,7 @@ impl RpcClient {
         &[]
     }
 
-    pub(super) async fn start_native_worker(&self, config: NativeWorkerConfig, tools: Vec<ToolSpec>) -> omgui_util::error::Result<NativeWorkerStatus> {
+    pub(super) async fn start_native_worker(&self, config: NativeWorkerConfig, tools: Vec<ToolSpec>) -> omgui_util_api::error::Result<NativeWorkerStatus> {
         if self.native_worker_access().contains(&config.access) {
             #[cfg(unix)]
             return self.launcher()?.start(config, tools).await;
@@ -839,14 +839,14 @@ impl RpcClient {
         Err(unsupported(super::HARNESS, "native jam workers at this access level"))
     }
 
-    pub(super) async fn native_worker_status(&self, _attempt_id: &str) -> omgui_util::error::Result<NativeWorkerStatus> {
+    pub(super) async fn native_worker_status(&self, _attempt_id: &str) -> omgui_util_api::error::Result<NativeWorkerStatus> {
         #[cfg(unix)]
         return self.launcher()?.status(_attempt_id).await;
         #[cfg(not(unix))]
         Err(unsupported(super::HARNESS, "native jam workers"))
     }
 
-    pub(super) async fn cancel_native_worker(&self, _attempt_id: &str) -> omgui_util::error::Result<NativeWorkerStatus> {
+    pub(super) async fn cancel_native_worker(&self, _attempt_id: &str) -> omgui_util_api::error::Result<NativeWorkerStatus> {
         #[cfg(unix)]
         return self.launcher()?.cancel(_attempt_id).await;
         #[cfg(not(unix))]
@@ -854,7 +854,7 @@ impl RpcClient {
     }
 
     #[cfg(unix)]
-    fn launcher(&self) -> omgui_util::error::Result<&super::jam::Launcher> {
+    fn launcher(&self) -> omgui_util_api::error::Result<&super::jam::Launcher> {
         self.inner.launcher.as_ref().filter(|launcher| launcher.is_open())
             .ok_or_else(|| unsupported(super::HARNESS, "native jam workers"))
     }

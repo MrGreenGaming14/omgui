@@ -803,7 +803,7 @@ pub(crate) fn omp_launch(lease: &Lease) -> Result<OmpLaunch> {
 }
 
 async fn omp_config<T: Send + 'static>(
-    launch: &OmpLaunch, read: impl FnOnce(Snapshot) -> omgui_util::error::Result<T> + Send + 'static,
+    launch: &OmpLaunch, read: impl FnOnce(Snapshot) -> omgui_util_api::error::Result<T> + Send + 'static,
 ) -> Result<T> {
     let files = launch.resolve().await.map_err(|e| operation_error("Locate omp configs", e))?;
     let path = files.config();

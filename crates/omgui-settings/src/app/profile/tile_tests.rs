@@ -65,5 +65,5 @@ title = "N"
     let encoded = ProfileStore::encode(&profile).unwrap();
     assert_eq!(ProfileStore::decode(encoded.as_bytes()).unwrap(), (profile, vec![]));
     let err = ProfileStore::decode(b"name = \"X\"\ntiles = 3\n").unwrap_err();
-    assert!(err.to_string().contains("tiles"), "{err}");
+    assert!(err.message.contains("tiles"), "{err}", err = err.message);
 }

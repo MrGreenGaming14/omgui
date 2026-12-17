@@ -57,7 +57,7 @@ async fn desktop_trust_is_local_persistent_and_bound_to_the_exact_executable() {
     assert!(app.trust_rust_analyzer(&root, &exe, &"0".repeat(64)).is_err());
     let rustup = data.join("rustup");
     fs::hard_link(&exe, &rustup).unwrap();
-    assert!(app.trust_rust_analyzer(&root, &exe, &digest).unwrap_err().msg.contains("proxy"));
+    assert!(app.trust_rust_analyzer(&root, &exe, &digest).unwrap_err().message.contains("proxy"));
     fs::remove_file(rustup).unwrap();
     let link_dir = data.join("linked");
     fs::create_dir(&link_dir).unwrap();

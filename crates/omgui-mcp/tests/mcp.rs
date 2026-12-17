@@ -10,7 +10,7 @@ use omgui_mcp::import::{self, App, Outcome, Source};
 use omgui_mcp::model::{CallToolRequestParams, ResourceContents};
 use omgui_mcp::{Backoff, Event, Manager, Options, Registry, ServerSpec, Status, allow_all};
 use omgui_settings::app::{ConfigStore, ProjectTools};
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use serde_json::json;
 
 const ROLE_ENV: &str = "OMGUI_MCP_FAKE_SERVER";

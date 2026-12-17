@@ -3,7 +3,7 @@ use crate::transport::{Connection, Stream};
 use crate::wire::{self, Control, ControlFrame, Envelope, GrantRenewal, GrantRenewalResult, Presence};
 use crate::{protocol, refused};
 use omgui_trust::{GrantId, PublicKey};
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Result};
 use omgui_util::time::now_ms;
 
 async fn hello(node: &Node, conn: &Connection, stream: &mut Stream) -> Result<()> {
@@ -39,7 +39,7 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream) -> R
         Control::GrantRenewal(renewal) => {
             let (token, refusal) = match grants.store.renew(&grants.identity, &id(renewal.grant_id), &peer, grants.access.now_ms()) {
                 Ok(issued) => (Some(issued.token), String::new()),
-                Err(error) if matches!(error.code, Errc::NotFound | Errc::PermissionDenied) => (None, error.msg),
+                Err(error) if matches!(error.code, Errc::NotFound | Errc::PermissionDenied) => (None, error.message),
                 Err(error) => return Err(error),
             };
             return wire::send(&mut stream.send, &ControlFrame::from(Control::GrantRenewalResult(GrantRenewalResult { token, refusal }))).await;
@@ -59,6 +59,6 @@ pub(crate) async fn renew(node: Node, issuer: PublicKey, grant: GrantId) -> Resu
         Ok(Control::GrantRenewalResult(GrantRenewalResult { token: Some(token), .. })) => Ok(token),
         Ok(Control::GrantRenewalResult(result)) => Err(refused(result.refusal)),
         Ok(other) => Err(protocol(format!("unexpected answer {other:?}"))),
-        Err(error) => Err(Error::new(Errc::Io, error.msg)),
+        Err(error) => Err(omgui_util::error::err(Errc::Io, error.message)),
     }
 }

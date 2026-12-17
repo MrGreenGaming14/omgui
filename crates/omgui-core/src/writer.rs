@@ -1,9 +1,9 @@
 use crate::schema::{DecisionStatus, ElementKind, attr};
 use crate::sink::{PatchSink, TextUpdate};
-use omgui_util::time::now_ms;
+use crate::now_ms;
 use crate::value::{IntoAttrs, Value};
 use crate::{Draft, NodeId};
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 
 #[derive(Clone, Copy)]
 pub struct DomWriter<'a> {

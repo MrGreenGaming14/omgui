@@ -202,7 +202,7 @@ async fn snapshot(updater: Updater, channel: UpdateChannel, interval: u64, warni
         let overview = updater.overview();
         let mut warnings = warnings;
         let (previous_app_version, restored_app_version) = if ELECTRON_RELEASE_SUPPORTED {
-            let mut read = |version: omgui_util::error::Result<Option<Version>>| version.unwrap_or_else(|error| {
+            let mut read = |version: omgui_util_api::error::Result<Option<Version>>| version.unwrap_or_else(|error| {
                 warnings.push(format!("Cannot read the previous desktop version: {error}"));
                 None
             });
@@ -380,11 +380,11 @@ async fn installation(lease: &Lease, harness: &str) -> Result<Option<(Updater, S
     Ok(Some((updater, product.to_owned())))
 }
 
-async fn launch<T, F: Future<Output = omgui_util::error::Result<T>>>(
+async fn launch<T, F: Future<Output = omgui_util_api::error::Result<T>>>(
     managed: Option<(Updater, String)>,
     mut config: SessionConfig,
     run: impl FnOnce(SessionConfig) -> F,
-) -> omgui_util::error::Result<T> {
+) -> omgui_util_api::error::Result<T> {
     let require_managed = managed.is_some();
     if require_managed {
         config.executable = None;
@@ -393,8 +393,8 @@ async fn launch<T, F: Future<Output = omgui_util::error::Result<T>>>(
         if require_managed && config.executable.as_ref().is_none_or(|path| {
             !path.is_absolute() || !omgui_util::exec::is_executable(path) || omgui_util::exec::resolve(path) != *path
         }) {
-            return Err(omgui_util::error::Error::new(
-                omgui_util::error::Errc::Rejected, "The active update does not resolve to its exact managed executable",
+            return Err(omgui_util::error::err(
+                omgui_util_api::error::Errc::Rejected, "The active update does not resolve to its exact managed executable",
             ));
         }
         run(config).await

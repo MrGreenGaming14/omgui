@@ -8,9 +8,11 @@ use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, Conte
 use omgui_contracts_account::McpTransport;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::{self, CallCtx, ToolSpec};
-use omgui_core::{DecisionKind, Dom, DomWriter, Draft, ElementKind, JobStatus, MemorySink, MessageStatus, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, Value as V, attr};
+use omgui_core::{Dom, DomWriter, Draft, ElementKind, JobStatus, MemorySink, MessageStatus, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, Value as V, attr};
+use omgui_core_api::DecisionKind;
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::workload::{Owner, track_tokio};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -166,7 +168,7 @@ impl ClaudeAdapter {
             }
             Err(_) => {
                 session.abort_startup().await;
-                let error = Error::new(Errc::Timeout, "Claude did not start within five minutes. Check the executable and run claude doctor.");
+                let error = omgui_util::error::err(Errc::Timeout, "Claude did not start within five minutes. Check the executable and run claude doctor.");
                 return Err((error, None));
             }
         };
@@ -177,7 +179,7 @@ impl ClaudeAdapter {
                 || session.state() == SessionState::Closed
             {
                 session.abort_startup().await;
-                return Err((Error::new(Errc::Unsupported, "Claude did not confirm the delegated permission policy"), None));
+                return Err((omgui_util::error::err(Errc::Unsupported, "Claude did not confirm the delegated permission policy"), None));
             }
             Some(settings)
         } else { None };
@@ -191,25 +193,25 @@ impl ClaudeAdapter {
                 Ok(Err(RpcError::Command { message, .. })) if message.trim().eq_ignore_ascii_case("unsupported control request subtype: mcp_set_servers") => {
                     let retry = StartupRetry::LegacyMcp.prepare(&session.shared.mapper.locked());
                     session.abort_startup().await;
-                    let error = Error::new(Errc::Unsupported, "Claude Code requires MCP configuration at launch.");
+                    let error = omgui_util::error::err(Errc::Unsupported, "Claude Code requires MCP configuration at launch.");
                     return Err((error, Some(Box::new(retry))));
                 }
                 Ok(Err(error)) => {
                     let error = session.startup_error(error, !resume.is_empty());
                     session.abort_startup().await;
-                    return Err((Error::new(error.code, format!("Could not register Claude MCP servers. {error}")), None));
+                    return Err((omgui_util::error::err(error.code, format!("Could not register Claude MCP servers. {error}")), None));
                 }
                 Err(_) => {
                     let retry = StartupRetry::FreshSession.prepare(&session.shared.mapper.locked());
                     session.abort_startup().await;
-                    let error = Error::new(Errc::Timeout, "Claude did not finish MCP registration within 90 seconds. Check the configured MCP server commands and endpoints.");
+                    let error = omgui_util::error::err(Errc::Timeout, "Claude did not finish MCP registration within 90 seconds. Check the configured MCP server commands and endpoints.");
                     return Err((error, Some(Box::new(retry))));
                 }
             }
         }
         if session.state() == SessionState::Closed && resume.iter().any(|arg| arg.starts_with("--session-id=")) {
             session.abort_startup().await;
-            return Err((Error::new(Errc::Protocol, "Claude did not confirm the recovery fork's destination session"), None));
+            return Err((omgui_util::error::err(Errc::Protocol, "Claude did not confirm the recovery fork's destination session"), None));
         }
         session.shared.mapper.locked().caller.observe(init["current_permission_mode"].as_str());
         let settings = match delegated_settings {
@@ -248,31 +250,31 @@ fn startup_error(error: RpcError, resumed: bool, endpoint: Option<&str>) -> Erro
         _ => "",
     };
     if let Some(guidance) = super::version::guidance(endpoint, diagnostic) {
-        return Error::new(Errc::Protocol, guidance);
+        return omgui_util::error::err(Errc::Protocol, guidance);
     }
     let diagnostic = diagnostic.to_ascii_lowercase();
     if diagnostic.contains("root") && (diagnostic.contains("bypass") || diagnostic.contains("dangerously-skip-permissions")) {
-        return Error::new(Errc::PermissionDenied, "Claude Code refuses bypass permissions as root. Run the app as a regular user or select default Claude permissions.");
+        return omgui_util::error::err(Errc::PermissionDenied, "Claude Code refuses bypass permissions as root. Run the app as a regular user or select default Claude permissions.");
     }
     if resumed && (diagnostic.contains("no conversation found") || diagnostic.contains("session not found")) {
-        return Error::new(Errc::NotFound, "The Claude conversation was not found. Check the project and Claude configuration directories, or start a new session.");
+        return omgui_util::error::err(Errc::NotFound, "The Claude conversation was not found. Check the project and Claude configuration directories, or start a new session.");
     }
     if resumed && diagnostic.contains("session id") && diagnostic.contains("already in use") {
-        return Error::new(Errc::AlreadyExists, "Claude already has a transcript for this fork's destination session.");
+        return omgui_util::error::err(Errc::AlreadyExists, "Claude already has a transcript for this fork's destination session.");
     }
     if diagnostic.contains("not logged in") || diagnostic.contains("run /login") {
-        return Error::new(Errc::Auth, "Claude Code requires sign-in. Sign in under Settings → Harnesses or run claude auth login.");
+        return omgui_util::error::err(Errc::Auth, "Claude Code requires sign-in. Sign in under Settings → Harnesses or run claude auth login.");
     }
     let hint = "Run claude doctor in the project directory and verify the account and executable settings.";
     match error {
-        RpcError::NotFound(_) => Error::new(Errc::NotFound, "Claude Code's executable was not found. Install Claude Code or check its executable override in config.toml."),
+        RpcError::NotFound(_) => omgui_util::error::err(Errc::NotFound, "Claude Code's executable was not found. Install Claude Code or check its executable override in config.toml."),
         RpcError::Exited { status, .. } => {
             let exit = status.map_or_else(|| "unknown exit status".to_owned(), |status| status.to_string());
-            Error::new(Errc::Closed, format!("Claude Code exited during startup ({exit}). {hint}"))
+            omgui_util::error::err(Errc::Closed, format!("Claude Code exited during startup ({exit}). {hint}"))
         }
         RpcError::Io(error) if error.kind() == std::io::ErrorKind::PermissionDenied =>
-            Error::new(Errc::PermissionDenied, "Claude Code could not start because access was denied. Verify the executable and project directory permissions."),
-        other => Error::new(Error::from(other).code, format!("Claude Code did not complete startup. {hint}")),
+            omgui_util::error::err(Errc::PermissionDenied, "Claude Code could not start because access was denied. Verify the executable and project directory permissions."),
+        other => omgui_util::error::err(Error::from(other).code, format!("Claude Code did not complete startup. {hint}")),
     }
 }
 
@@ -402,7 +404,7 @@ impl<'a> OrdinaryFork<'a> {
     fn from_prefix(dom: &'a Dom) -> Result<Self> {
         if let Some(fork) = Self::read(dom)? && fork.pending(dom)? { return Ok(fork) }
         let source = dom.root().and_then(|root| root.str_attr(attr::NATIVE_ID))
-            .ok_or_else(|| Error::new(Errc::Parse, "the session has no Claude Code session id"))?;
+            .ok_or_else(|| omgui_util::error::err(Errc::Parse, "the session has no Claude Code session id"))?;
         let cursor = dom.iter().filter(|node| confirmed_message(node)).filter_map(|node| {
             let id = match node.kind {
                 ElementKind::Message => node.str_attr(attr::ID),
@@ -506,7 +508,7 @@ impl Adapter for ClaudeAdapter {
             let mapper = Mapper::attach(sink, dom)?.expect_fork(fork.destination);
             return self.launch_with_retry(config, mapper, &fork.launch_args(), LaunchRecovery::PreserveLineage).await;
         }
-        let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "the session DOM has no root"))?;
+        let root = dom.root().ok_or_else(|| omgui_util::error::err(Errc::Parse, "the session DOM has no root"))?;
         if fork.is_none() && root.str_attr(attr::NATIVE_ID).is_none()
             && root.attr(RESUME_AT_ATTR).is_none() && root.attr(REWIND_RESET_ATTR).is_none()
             && dom.children_of_kind(root.id, ElementKind::Turn).next().is_none()
@@ -546,7 +548,7 @@ impl Adapter for ClaudeAdapter {
 
     fn restore_fork_lineage(&self, dom: &Dom, prefix: &dyn Fn() -> Result<Option<Dom>>) -> Result<Vec<Draft>> {
         let Some(root) = dom.root().filter(|root| root.attr(attr::PARENT_SESSION).is_some()) else { return Ok(Vec::new()) };
-        let owner = root.str_attr(attr::ID).ok_or_else(|| Error::new(Errc::Parse, "Missing Claude journal identity"))?;
+        let owner = root.str_attr(attr::ID).ok_or_else(|| omgui_util::error::err(Errc::Parse, "Missing Claude journal identity"))?;
         if root.str_attr(FORK_OWNER_ATTR) == Some(owner) { return Ok(Vec::new()) }
         let mut drafts = vec![Draft::set(root.id, FORK_OWNER_ATTR, owner)];
         let Some(prefix) = prefix()? else {
@@ -555,7 +557,7 @@ impl Adapter for ClaudeAdapter {
             }
             return Ok(drafts);
         };
-        let parent = prefix.root().ok_or_else(|| Error::new(Errc::Parse, "Missing Claude fork prefix"))?;
+        let parent = prefix.root().ok_or_else(|| omgui_util::error::err(Errc::Parse, "Missing Claude fork prefix"))?;
         let recovery = root.attr(RECOVERY_FORK_ATTR);
         if recovery.is_some() && recovery != parent.attr(RECOVERY_FORK_ATTR) {
             if let Some(fork) = RecoveryFork::read(dom)? { fork.confirmed(dom)?; }
@@ -577,9 +579,9 @@ impl Adapter for ClaudeAdapter {
     }
 
     fn prepare_fork(&self, dom: &Dom) -> Result<Vec<Draft>> {
-        let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "Missing Claude fork root"))?;
+        let root = dom.root().ok_or_else(|| omgui_util::error::err(Errc::Parse, "Missing Claude fork root"))?;
         let fork = OrdinaryFork::from_prefix(dom)?;
-        let owner = root.str_attr(attr::ID).ok_or_else(|| Error::new(Errc::Parse, "Missing Claude fork identity"))?;
+        let owner = root.str_attr(attr::ID).ok_or_else(|| omgui_util::error::err(Errc::Parse, "Missing Claude fork identity"))?;
         let mut drafts = vec![fork.record(root.id), Draft::set(root.id, FORK_OWNER_ATTR, owner)];
         drafts.extend([attr::NATIVE_ID, RECOVERY_FORK_ATTR, REWIND_RESET_ATTR, RESUME_AT_ATTR].into_iter()
             .filter(|key| root.attr(key).is_some()).map(|key| Draft::clear(root.id, key)));
@@ -621,12 +623,12 @@ impl Adapter for ClaudeAdapter {
         let (source, checkpoint) = rewind_checkpoint(prefix)?;
         let adapter = self.clone();
         Some(VerifiedRewindCheckpoint::new(move |_config, dom| {
-            let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "The Claude recovery fork has no session root"))?;
+            let root = dom.root().ok_or_else(|| omgui_util::error::err(Errc::Parse, "The Claude recovery fork has no session root"))?;
             if rewind_checkpoint(dom) != Some((source, checkpoint)) {
                 return fail(Errc::Parse, "The Claude recovery checkpoint does not match the retained session history");
             }
             let fork = RecoveryFork { source, checkpoint, destination: Uuid::new_v4() };
-            let owner = root.str_attr(attr::ID).ok_or_else(|| Error::new(Errc::Parse, "Missing Claude fork identity"))?;
+            let owner = root.str_attr(attr::ID).ok_or_else(|| omgui_util::error::err(Errc::Parse, "Missing Claude fork identity"))?;
             let mut initial = vec![fork.record(root.id), Draft::set(root.id, FORK_OWNER_ATTR, owner), Draft::clear(root.id, attr::NATIVE_ID),
                 Draft::clear(root.id, RESUME_AT_ATTR), Draft::clear(root.id, REWIND_RESET_ATTR)];
             if root.attr(ORDINARY_FORK_ATTR).is_some() { initial.push(Draft::clear(root.id, ORDINARY_FORK_ATTR)); }
@@ -738,7 +740,7 @@ async fn serve_mcp(tools: &[ToolSpec], session_id: &str, message: &Value) -> Val
             let args = message["params"].get("arguments").cloned().unwrap_or_else(|| json!({}));
             let (text, is_error) = match tools::call(tools, ctx, name, args).await {
                 Ok(out) => (out.joined_text(), out.is_error),
-                Err(err) => (err.msg, true),
+                Err(err) => (err.message, true),
             };
             json!({"content": [{"type": "text", "text": text}], "isError": is_error})
         }
@@ -904,7 +906,7 @@ impl Inbound for Shared {
                 let result = msg["session_id"].as_str()
                     .filter(|id| *id != reset.previous.as_str() && uuid::Uuid::parse_str(id).is_ok()
                         && msg["local_command"] == "clear" && msg["subtype"] == "success" && msg["is_error"] == false)
-                    .ok_or_else(|| Error::new(Errc::Protocol, "Claude did not confirm the conversation reset"))
+                    .ok_or_else(|| omgui_util::error::err(Errc::Protocol, "Claude did not confirm the conversation reset"))
                     .map(str::to_owned);
                 let _ = completion.send(result);
             }
@@ -1109,9 +1111,9 @@ impl ClaudeSession {
             return fail(Errc::Unsupported, "Delegated Claude launch settings cannot be changed in place");
         }
         let result = tokio::time::timeout(Duration::from_secs(10), self.control("apply_flag_settings", json!({"settings": settings})))
-            .await.map_err(|_| Error::new(Errc::Timeout, "Claude Code did not apply the session settings within 10 seconds"))?;
+            .await.map_err(|_| omgui_util::error::err(Errc::Timeout, "Claude Code did not apply the session settings within 10 seconds"))?;
         match result {
-            Err(error) if error.msg == "Unsupported control request subtype: apply_flag_settings" => {
+            Err(error) if error.message == "Unsupported control request subtype: apply_flag_settings" => {
                 fail(Errc::Unsupported, "This Claude Code version cannot change session settings live")
             }
             other => other.map(drop),
@@ -1155,8 +1157,8 @@ impl ClaudeSession {
     async fn control(&self, subtype: &str, request: Value) -> Result<Value> {
         self.request_control(subtype, request).await.map_err(|error| {
             let mut error = control_error(error);
-            if let Some(detail) = self.shared.mapper.locked().version_guidance(&error.msg) {
-                error.msg = detail;
+            if let Some(detail) = self.shared.mapper.locked().version_guidance(&error.message) {
+                error.message = detail;
             }
             error
         })
@@ -1186,7 +1188,7 @@ impl ClaudeSession {
                 fail(Errc::PermissionDenied, "Delegated Claude permissions are locked; reopen the session to lower access")
             };
         }
-        let _gate = self.shared.app_gate.try_lock().map_err(|_| Error::new(Errc::Busy, "An MCP app tool is running"))?;
+        let _gate = self.shared.app_gate.try_lock().map_err(|_| omgui_util::error::err(Errc::Busy, "An MCP app tool is running"))?;
         let _switch = self.shared.mode_switch.lock().await;
         self.shared.mapper.locked().caller.begin_switch(requested);
         let (response, revision) = self.request_permission("set_permission_mode", json!({ "mode": requested })).await;
@@ -1232,22 +1234,22 @@ impl ClaudeSession {
     async fn rename_title(&self, title: &str, source: Rename<'_>) -> Result<(), DeliveryError> {
         use DeliveryError::{Rejected, Uncertain};
         if title.is_empty() {
-            return Err(Rejected(Error::new(Errc::Parse, "Enter a Claude session title")));
+            return Err(Rejected(omgui_util::error::err(Errc::Parse, "Enter a Claude session title")));
         }
         let until = Instant::now() + EXIT_GRACE;
         let _rename = tokio::time::timeout_at(until, self.rename.lock()).await
-            .map_err(|_| Rejected(Error::new(Errc::Busy, "A previous Claude rename is still pending")))?;
+            .map_err(|_| Rejected(omgui_util::error::err(Errc::Busy, "A previous Claude rename is still pending")))?;
         let (revision, destination, request) = {
             let mut mapper = self.shared.mapper.locked();
             if mapper.state() == SessionState::Closed {
-                return Err(Rejected(Error::new(Errc::Closed, "the session is closed")));
+                return Err(Rejected(omgui_util::error::err(Errc::Closed, "the session is closed")));
             }
             let destination = match source {
                 Rename::Live => None,
                 Rename::Recovered => Some(mapper.bind_recovered_control().map_err(Rejected)?),
                 Rename::Offline(expected) => {
                     if mapper.confirmed_destination() != Some(expected) {
-                        return Err(Rejected(Error::new(Errc::Conflict, "Claude has not confirmed the destination for the offline rename")));
+                        return Err(Rejected(omgui_util::error::err(Errc::Conflict, "Claude has not confirmed the destination for the offline rename")));
                     }
                     if mapper.title_revision() != 0 { return Ok(()) }
                     Some(expected.to_owned())
@@ -1262,16 +1264,16 @@ impl ClaudeSession {
             Ok(Ok(_)) => {}
             Ok(Err(RpcError::Command { message, .. })) if message.trim().eq_ignore_ascii_case("unsupported control request subtype: rename_session") => {
                 if matches!(source, Rename::Recovered) {
-                    return Err(Rejected(Error::new(Errc::Unsupported, "This Claude Code version cannot rename sessions")));
+                    return Err(Rejected(omgui_util::error::err(Errc::Unsupported, "This Claude Code version cannot rename sessions")));
                 }
             }
             Ok(Err(error @ RpcError::Command { .. })) => return Err(Rejected(control_error(error))),
             Ok(Err(error)) => return Err(Uncertain(control_error(error))),
-            Err(_) => return Err(Uncertain(Error::new(Errc::Timeout, "Claude did not acknowledge the session rename"))),
+            Err(_) => return Err(Uncertain(omgui_util::error::err(Errc::Timeout, "Claude did not acknowledge the session rename"))),
         }
         self.shared.mapped(|mapper| {
             if destination.as_deref().is_some_and(|id| mapper.confirmed_destination() != Some(id)) {
-                return Err(Uncertain(Error::new(Errc::Protocol, "Claude did not confirm the rename in this session")));
+                return Err(Uncertain(omgui_util::error::err(Errc::Protocol, "Claude did not confirm the rename in this session")));
             }
             mapper.acknowledge_title(revision, title).map_err(Uncertain)
         })
@@ -1280,7 +1282,7 @@ impl ClaudeSession {
     async fn enqueue_prompt(&self, prompt: Prompt, uuid: &str, intent: PromptIntent) -> Result<(), DeliveryError> {
         let _change = self.changes.lock().await;
         if self.state() == SessionState::Closed {
-            return Err(DeliveryError::Rejected(Error::new(Errc::Closed, "the session is closed")));
+            return Err(DeliveryError::Rejected(omgui_util::error::err(Errc::Closed, "the session is closed")));
         }
         let mut pdf_bytes = *self.shared.pdf_bytes.locked();
         let previous_bytes = pdf_bytes;
@@ -1294,16 +1296,16 @@ impl ClaudeSession {
         };
         let message = json!({"role": "user", "content": content});
         if matches!(&intent, PromptIntent::Recovered(_)) && self.shared.mapper.locked().turn_open() {
-            return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "Wait for the current turn to finish before sending the recovered draft")));
+            return Err(DeliveryError::Rejected(omgui_util::error::err(Errc::Busy, "Wait for the current turn to finish before sending the recovered draft")));
         }
         if self.shared.mapper.locked().stopping() {
-            return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "the current turn is stopping")));
+            return Err(DeliveryError::Rejected(omgui_util::error::err(Errc::Busy, "the current turn is stopping")));
         }
         if !matches!(&intent, PromptIntent::Steer(_)) { self.background_agents().await; }
         let mut sent = self.shared.pdf_bytes.locked();
         let added = pdf_bytes - previous_bytes;
         if *sent + added > attachments::PDF_SESSION_LIMIT {
-            return Err(DeliveryError::Rejected(Error::new(Errc::Parse, "Claude PDF attachments are limited to 28 MB per session")));
+            return Err(DeliveryError::Rejected(omgui_util::error::err(Errc::Parse, "Claude PDF attachments are limited to 28 MB per session")));
         }
         let mut submitted = false;
         let mut write = |line: &Value| -> Result<()> {
@@ -1356,7 +1358,7 @@ impl ClaudeSession {
         *self.shared.reset.locked() = Some(Reset { command, previous: native_id, completion: Some(completion) });
         self.shared.write(&line)?;
         tokio::select! {
-            ack = response => ack.map_err(|_| Error::new(Errc::Closed, "The Claude session closed during reset"))?,
+            ack = response => ack.map_err(|_| omgui_util::error::err(Errc::Closed, "The Claude session closed during reset"))?,
             error = self.rpc.closed() => Err(error.into()),
             _ = tokio::time::sleep(EXIT_GRACE) => fail(Errc::Timeout, "Claude did not acknowledge the conversation reset"),
         }
@@ -1373,7 +1375,7 @@ impl ClaudeSession {
         &self, params: Value, gate: Arc<tokio::sync::OwnedMutexGuard<()>>,
     ) -> Result<impl Future<Output = Result<Value>> + use<>> {
         let id = Value::from(format!("{}{}", apps::CALL_ID_PREFIX, Uuid::new_v4()));
-        let error = |err| Error::new(Error::from(err).code, "Claude could not run the MCP app tool");
+        let error = |err| omgui_util::error::err(Error::from(err).code, "Claude could not run the MCP app tool");
         let response = self.rpc.begin_request_as(id, "mcp_call", params).map_err(error)?;
         let (attached, detached) = oneshot::channel::<()>();
         let mut state = self.shared.state.subscribe();
@@ -1403,14 +1405,14 @@ impl ClaudeSession {
         });
         Ok(async move {
             let _attached = attached;
-            pending.await.map_err(|_| Error::new(Errc::Closed, "The MCP app call ended"))?
+            pending.await.map_err(|_| omgui_util::error::err(Errc::Closed, "The MCP app call ended"))?
         })
     }
 
     async fn mcp_control(&self, subtype: &str, request: Value, error: &str) -> Result<Value> {
         tokio::time::timeout(MCP_CONTROL_TIMEOUT, self.request_control(subtype, request)).await
-            .map_err(|_| Error::new(Errc::Timeout, format!("{error}: the request timed out")))?
-            .map_err(|err| Error::new(Error::from(err).code, error))
+            .map_err(|_| omgui_util::error::err(Errc::Timeout, format!("{error}: the request timed out")))?
+            .map_err(|err| omgui_util::error::err(Error::from(err).code, error))
     }
 
     async fn mcp_status(&self) -> Result<Value> {
@@ -1427,7 +1429,7 @@ impl ClaudeSession {
 
 fn control_error(err: RpcError) -> Error {
     match err {
-        RpcError::Command { message, .. } => Error::new(Errc::Protocol, message),
+        RpcError::Command { message, .. } => omgui_util::error::err(Errc::Protocol, message),
         other => other.into(),
     }
 }
@@ -1483,15 +1485,15 @@ impl HarnessSession for ClaudeSession {
             let _change = self.changes.lock().await;
             return self.rename(title.to_owned()).await.map_err(DeliveryError::Uncertain);
         }
-        let _gate = self.shared.app_gate.try_lock().map_err(|_| DeliveryError::Rejected(Error::new(Errc::Busy, "An MCP app tool is running")))?;
+        let _gate = self.shared.app_gate.try_lock().map_err(|_| DeliveryError::Rejected(omgui_util::error::err(Errc::Busy, "An MCP app tool is running")))?;
         self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), PromptIntent::Auto).await
     }
 
     async fn steer_with_delivery(&self, turn: NodeId, prompt: Prompt) -> Result<(), DeliveryError> {
         if Self::prompt_title(&prompt).is_some() {
-            return Err(DeliveryError::Rejected(Error::new(Errc::Unsupported, "Use Send or Queue for the /rename command.")));
+            return Err(DeliveryError::Rejected(omgui_util::error::err(Errc::Unsupported, "Use Send or Queue for the /rename command.")));
         }
-        let _gate = self.shared.app_gate.try_lock().map_err(|_| DeliveryError::Rejected(Error::new(Errc::Busy, "An MCP app tool is running")))?;
+        let _gate = self.shared.app_gate.try_lock().map_err(|_| DeliveryError::Rejected(omgui_util::error::err(Errc::Busy, "An MCP app tool is running")))?;
         self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), PromptIntent::Steer(turn)).await
     }
 
@@ -1526,7 +1528,7 @@ impl HarnessSession for ClaudeSession {
         let uuid = Uuid::new_v4().to_string();
         let (completion, response) = oneshot::channel();
         {
-            let _gate = self.shared.app_gate.try_lock().map_err(|_| DeliveryError::Rejected(Error::new(Errc::Busy, "An MCP app tool is running")))?;
+            let _gate = self.shared.app_gate.try_lock().map_err(|_| DeliveryError::Rejected(omgui_util::error::err(Errc::Busy, "An MCP app tool is running")))?;
             self.enqueue_prompt(prompt, &uuid, PromptIntent::Recovered(completion)).await?;
         }
         let result = tokio::time::timeout(EXIT_GRACE, response).await;
@@ -1537,7 +1539,7 @@ impl HarnessSession for ClaudeSession {
                 Ok(())
             } else {
                 mapper.abandon_receipt(&uuid);
-                Err(DeliveryError::Uncertain(Error::new(Errc::Protocol, "Claude did not confirm receiving the recovered prompt in this session")))
+                Err(DeliveryError::Uncertain(omgui_util::error::err(Errc::Protocol, "Claude did not confirm receiving the recovered prompt in this session")))
             }
         })
     }
@@ -1583,7 +1585,7 @@ impl HarnessSession for ClaudeSession {
             }
             rpc.kill();
             fail(Errc::Timeout, reason)
-        }).await.map_err(|error| Error::new(Errc::Internal, error.to_string()))?
+        }).await.map_err(|error| omgui_util::error::err(Errc::Internal, error.to_string()))?
     }
 
     async fn answer(&self, decision: NodeId, answer: Answer) -> Result<()> {
@@ -1648,9 +1650,9 @@ impl HarnessSession for ClaudeSession {
     fn mcp_apps(&self) -> Option<watch::Receiver<Vec<Arc<McpApp>>>> { Some(self.shared.apps.subscribe()) }
 
     async fn call_mcp_app_tool(&self, view: u64, result: NodeId, tool: &str, arguments: Value) -> Result<Value> {
-        let gate = self.shared.app_gate.clone().try_lock_owned().map_err(|_| Error::new(Errc::Busy, "An MCP app tool is running"))?;
+        let gate = self.shared.app_gate.clone().try_lock_owned().map_err(|_| omgui_util::error::err(Errc::Busy, "An MCP app tool is running"))?;
         let app = self.shared.apps.borrow().iter().find(|app| app.result == result).cloned()
-            .ok_or_else(|| Error::new(Errc::NotFound, "This MCP app is no longer available"))?;
+            .ok_or_else(|| omgui_util::error::err(Errc::NotFound, "This MCP app is no longer available"))?;
         if self.state() != SessionState::Idle {
             return fail(Errc::Busy, "Wait for Claude to finish before calling an MCP app tool");
         }
@@ -1696,39 +1698,39 @@ impl HarnessSession for ClaudeSession {
     }
 
     async fn models(&self) -> Result<Vec<HarnessModel>> {
-        self.models.clone().ok_or_else(|| Error::new(Errc::Unsupported, "claude-code doesn't support listing models with this claude version"))
+        self.models.clone().ok_or_else(|| omgui_util::error::err(Errc::Unsupported, "claude-code doesn't support listing models with this claude version"))
     }
 
     async fn rewind_in_place(&self, binding: &RewindBinding, source: &Dom, user_index: usize, text: &str, record: &RewindRecorder) -> RewindOutcome {
         let Ok(_gate) = self.shared.app_gate.try_lock() else {
-            return RewindOutcome::Unchanged(Error::new(Errc::Busy, "An MCP app tool is running"));
+            return RewindOutcome::Unchanged(omgui_util::error::err(Errc::Busy, "An MCP app tool is running"));
         };
         let _change = self.changes.lock().await;
         if !binding.matches_session(source, &self.shared.config.session_id) {
-            return RewindOutcome::Unchanged(Error::new(Errc::InvalidArgument, "The rewind belongs to a different session or operation"));
+            return RewindOutcome::Unchanged(omgui_util::error::err(Errc::InvalidArgument, "The rewind belongs to a different session or operation"));
         }
         {
             let mapper = self.shared.mapper.locked();
             match mapper.state() {
                 SessionState::Idle if !mapper.has_pending_steers() => {}
-                SessionState::Closed => return RewindOutcome::Unchanged(Error::new(Errc::Closed, "The Claude session is closed")),
-                _ => return RewindOutcome::Unchanged(Error::new(Errc::Busy, "Wait for the Claude turn to finish before rewinding")),
+                SessionState::Closed => return RewindOutcome::Unchanged(omgui_util::error::err(Errc::Closed, "The Claude session is closed")),
+                _ => return RewindOutcome::Unchanged(omgui_util::error::err(Errc::Busy, "Wait for the Claude turn to finish before rewinding")),
             }
         }
         if self.shared.mapper.locked().fork_pending() {
-            return RewindOutcome::Unchanged(Error::new(Errc::Busy, "The Claude recovery fork has no distinct destination session yet"));
+            return RewindOutcome::Unchanged(omgui_util::error::err(Errc::Busy, "The Claude recovery fork has no distinct destination session yet"));
         }
         let Some(selected) = source.get(binding.target).filter(|node| node.is_user_message()) else {
-            return RewindOutcome::Unchanged(Error::new(Errc::NotFound, "The selected prompt is absent from the source session"));
+            return RewindOutcome::Unchanged(omgui_util::error::err(Errc::NotFound, "The selected prompt is absent from the source session"));
         };
         if selected.text != text {
-            return RewindOutcome::Unchanged(Error::new(Errc::InvalidArgument, "The selected prompt no longer matches the rewind draft"));
+            return RewindOutcome::Unchanged(omgui_util::error::err(Errc::InvalidArgument, "The selected prompt no longer matches the rewind draft"));
         }
         let Some(entry) = selected.str_attr(attr::ID).filter(|id| uuid::Uuid::parse_str(id).is_ok()) else {
-            return RewindOutcome::Unchanged(Error::new(Errc::NotFound, "The rewind point lacks a native Claude message id"));
+            return RewindOutcome::Unchanged(omgui_util::error::err(Errc::NotFound, "The rewind point lacks a native Claude message id"));
         };
         let Some(turn) = self.shared.mapper.locked().rewind_target(entry, binding.target, user_index) else {
-            return RewindOutcome::Unchanged(Error::new(Errc::NotFound, "The native Claude rewind point is unavailable"));
+            return RewindOutcome::Unchanged(omgui_util::error::err(Errc::NotFound, "The native Claude rewind point is unavailable"));
         };
         if user_index == 0 {
             let fork = match RecoveryFork::read(source) {
@@ -1742,7 +1744,7 @@ impl HarnessSession for ClaudeSession {
             if fork.is_some_and(|fork| Uuid::parse_str(&id).ok() == Some(fork.source))
                 || source.root().and_then(|r| r.attr(ORDINARY_FORK_ATTR)).and_then(V::as_list)
                     .and_then(|record| record.first()).and_then(V::as_str) == Some(id.as_str()) {
-                let error = Error::new(Errc::Protocol, "Claude returned the source session ID when resetting the recovery fork");
+                let error = omgui_util::error::err(Errc::Protocol, "Claude returned the source session ID when resetting the recovery fork");
                 return self.unknown_rewind(error).await;
             }
             let receipt = RewindReceipt {
@@ -1763,19 +1765,19 @@ impl HarnessSession for ClaudeSession {
             return RewindOutcome::Confirmed(receipt);
         }
         let Some(earlier_user) = self.shared.mapper.locked().before_rewind(entry) else {
-            return RewindOutcome::Unchanged(Error::new(Errc::NotFound, "No native Claude cursor was recorded before this turn"));
+            return RewindOutcome::Unchanged(omgui_util::error::err(Errc::NotFound, "No native Claude cursor was recorded before this turn"));
         };
         let request = self.control("rewind_conversation", json!({"target_message_uuid": entry}));
         let response = match tokio::time::timeout(EXIT_GRACE, request).await {
             Ok(Ok(response)) => response,
             Ok(Err(error)) => return self.unknown_rewind(error).await,
-            Err(_) => return self.unknown_rewind(Error::new(Errc::Timeout, "Claude did not acknowledge the requested rewind")).await,
+            Err(_) => return self.unknown_rewind(omgui_util::error::err(Errc::Timeout, "Claude did not acknowledge the requested rewind")).await,
         };
         if response["targetMessageUuid"] != entry || !response["rewound"].is_boolean() {
-            return self.unknown_rewind(Error::new(Errc::Protocol, "Claude did not confirm the requested rewind")).await;
+            return self.unknown_rewind(omgui_util::error::err(Errc::Protocol, "Claude did not confirm the requested rewind")).await;
         }
         if response["rewound"] == false {
-            return RewindOutcome::Unchanged(Error::new(Errc::Rejected, "Claude declined the requested rewind"));
+            return RewindOutcome::Unchanged(omgui_util::error::err(Errc::Rejected, "Claude declined the requested rewind"));
         }
         let cursor = self.shared.mapper.locked().rewind_cursor(turn, &earlier_user, response["precedingAssistantUuid"].as_str());
         let receipt = RewindReceipt {
@@ -1810,14 +1812,14 @@ impl HarnessSession for ClaudeSession {
                     None => return member.preview(id),
                 },
                 None => {
-                    let dir = dir.ok_or_else(|| Error::new(Errc::NotFound, "Claude did not identify the native transcript folder"))?;
+                    let dir = dir.ok_or_else(|| omgui_util::error::err(Errc::NotFound, "Claude did not identify the native transcript folder"))?;
                     subagent_path(&dir, &id, tool.as_deref())?
                 }
             };
             let sink = MemorySink::new();
             ClaudeNative::import(&path, &sink)?;
             Ok(SubagentTranscript { dom: sink.dom(), addressable: false })
-        }).await.map_err(|err| Error::new(Errc::Io, err.to_string()))?
+        }).await.map_err(|err| omgui_util::error::err(Errc::Io, err.to_string()))?
     }
 
     async fn cancel_subagent(&self, id: &str) -> Result<bool> {
@@ -1849,7 +1851,7 @@ impl HarnessSession for ClaudeSession {
             }
         };
         tokio::time::timeout(Duration::from_secs(2), stop).await
-            .map_err(|_| Error::new(Errc::Timeout, "Claude did not confirm the task stop within two seconds"))?
+            .map_err(|_| omgui_util::error::err(Errc::Timeout, "Claude did not confirm the task stop within two seconds"))?
     }
 
     async fn set_effort(&self, effort: String) -> Result<()> {

@@ -8,7 +8,9 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+omgui-util-api = { path = "crates/omgui-util-api" }
 omgui-util = { path = "crates/omgui-util" }
+omgui-core-api = { path = "crates/omgui-core-api" }
 omgui-core = { path = "crates/omgui-core" }
 omgui-contracts-base = { path = "crates/omgui-contracts-base" }
 omgui-contracts-account = { path = "crates/omgui-contracts-account" }

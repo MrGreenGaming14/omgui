@@ -4,7 +4,7 @@ use omgui_mcp::{Manager, ServerSpec, Status, allow_all};
 use omgui_surfaces::docs::Fonts;
 use omgui_surfaces::pixels::RgbaImage;
 use omgui_surfaces::{HubConfig, HubEvent, McpEndpoint, Origin, SurfaceHub};
-use omgui_util::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

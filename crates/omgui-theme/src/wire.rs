@@ -4,7 +4,7 @@ mod recipes;
 
 pub use recipes::Recipes;
 use omgui_settings::app::Appearance;
-use omgui_util::error::Error;
+use omgui_util_api::error::Error;
 
 use crate::model::font::{Stretch, Style, Weight};
 use crate::tokens::flatten;
@@ -215,8 +215,8 @@ mod tests {
 
         for input in [r#""false""#, "0", "[false]", "{}"] {
             let errors = set.apply_table(&layer(input));
-            assert!(matches!(errors.as_slice(), [error] if error.code == omgui_util::error::Errc::InvalidArgument
-                && error.msg.contains("window.glass")), "{input}: {errors:?}");
+            assert!(matches!(errors.as_slice(), [error] if error.code == omgui_util_api::error::Errc::InvalidArgument
+                && error.message.contains("window.glass")), "{input}: {errors:?}");
             assert!(set.window.glass, "{input} replaced the theme's glass value");
         }
 

@@ -18,7 +18,7 @@ pub(crate) async fn process_manager_rust_trust(data_dir: String, workspace: Stri
     let lease = Lease::acquire(data_dir).await?;
     let app = lease.load().await?.clone();
     blocking(move || app.trust_rust_analyzer(Path::new(&workspace), Path::new(&executable), &sha256)
-        .map_err(|error| operation_error("Trust Rust workspace", error))).await
+        .map_err(|error| operation_error("Trust Rust workspace", error.message))).await
 }
 
 #[napi]
@@ -26,7 +26,7 @@ pub(crate) async fn process_manager_rust_revoke(data_dir: String, workspace: Str
     let lease = Lease::acquire(data_dir).await?;
     let app = lease.load().await?.clone();
     blocking(move || app.revoke_rust_analyzer(Path::new(&workspace))
-        .map_err(|error| operation_error("Revoke Rust workspace", error))).await
+        .map_err(|error| operation_error("Revoke Rust workspace", error.message))).await
 }
 
 #[cfg(test)]

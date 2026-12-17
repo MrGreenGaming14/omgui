@@ -9,7 +9,8 @@ use omgui_core::{Dom, Draft};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_session::library::Library;
 use omgui_settings::app::SessionHook;
-use omgui_util::error::{Errc, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 
 struct LocalOnly;
 impl Authorize for LocalOnly {

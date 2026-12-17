@@ -2,7 +2,7 @@ use crate::digest::{Digest, digest_of};
 use crate::sessions::{LiveSessions, is_excluded};
 use crate::settings::FileSettingsStore;
 use crate::model::ProjectSettings;
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 

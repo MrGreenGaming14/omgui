@@ -7,7 +7,9 @@ publish.workspace = true
 
 [dependencies]
 omgui-util.workspace = true
+omgui-util-api.workspace = true
 omgui-core.workspace = true
+omgui-core-api.workspace = true
 omgui-contracts-base.workspace = true
 omgui-contracts-harness.workspace = true
 omgui-settings = { path = "../omgui-settings" }

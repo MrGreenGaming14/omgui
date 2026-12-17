@@ -3050,6 +3050,7 @@ dependencies = [
  "omgui-contracts-base",
  "omgui-contracts-harness",
  "omgui-core",
+ "omgui-core-api",
  "omgui-harness",
  "omgui-jam",
  "omgui-mcp",
@@ -3061,6 +3062,7 @@ dependencies = [
  "omgui-trust",
  "omgui-updater",
  "omgui-util",
+ "omgui-util-api",
  "process-wrap",
  "schemars",
  "serde",
@@ -3091,6 +3093,7 @@ dependencies = [
  "omgui-contracts-base",
  "omgui-contracts-harness",
  "omgui-core",
+ "omgui-core-api",
  "omgui-harness",
  "omgui-mcp",
  "omgui-models",
@@ -3107,6 +3110,7 @@ dependencies = [
  "omgui-trust",
  "omgui-updater",
  "omgui-util",
+ "omgui-util-api",
  "roxmltree",
  "rustix",
  "semver",
@@ -3126,6 +3130,7 @@ dependencies = [
  "crc32fast",
  "omgui-core",
  "omgui-util",
+ "omgui-util-api",
  "prost 0.14.6",
  "tempfile",
  "tokio",
@@ -3246,7 +3251,7 @@ name = "omgui-contracts-account"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "omgui-util",
+ "omgui-util-api",
  "tokio",
 ]
 
@@ -3259,6 +3264,7 @@ dependencies = [
  "futures",
  "omgui-core",
  "omgui-util",
+ "omgui-util-api",
  "schemars",
  "serde",
  "serde_json",
@@ -3274,7 +3280,9 @@ dependencies = [
  "omgui-contracts-account",
  "omgui-contracts-base",
  "omgui-core",
+ "omgui-core-api",
  "omgui-util",
+ "omgui-util-api",
  "serde",
  "serde_json",
  "tempfile",
@@ -3286,7 +3294,15 @@ name = "omgui-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "omgui-util",
+ "omgui-core-api",
+ "omgui-util-api",
+ "serde",
+]
+
+[[package]]
+name = "omgui-core-api"
+version = "0.1.0"
+dependencies = [
  "serde",
 ]
 
@@ -3305,11 +3321,13 @@ dependencies = [
  "omgui-contracts-base",
  "omgui-contracts-harness",
  "omgui-core",
+ "omgui-core-api",
  "omgui-harness",
  "omgui-models",
  "omgui-session",
  "omgui-settings",
  "omgui-util",
+ "omgui-util-api",
  "process-wrap",
  "proptest",
  "quick-xml 0.42.0",
@@ -3338,6 +3356,7 @@ dependencies = [
  "omgui-core",
  "omgui-settings",
  "omgui-util",
+ "omgui-util-api",
  "serde",
  "serde_json",
  "tempfile",
@@ -3365,6 +3384,7 @@ dependencies = [
  "omgui-harness",
  "omgui-settings",
  "omgui-util",
+ "omgui-util-api",
  "process-wrap",
  "reqwest",
  "rmcp",
@@ -3390,6 +3410,7 @@ dependencies = [
  "omgui-contracts-account",
  "omgui-settings",
  "omgui-util",
+ "omgui-util-api",
  "serde_json",
  "tempfile",
  "tokio",
@@ -3405,6 +3426,7 @@ dependencies = [
  "libc",
  "omgui-trust",
  "omgui-util",
+ "omgui-util-api",
  "process-wrap",
  "serde",
  "serde_json",
@@ -3428,6 +3450,7 @@ dependencies = [
  "omgui-settings",
  "omgui-trust",
  "omgui-util",
+ "omgui-util-api",
  "prost 0.14.6",
  "rusqlite",
  "serde",
@@ -3458,6 +3481,7 @@ dependencies = [
  "omgui-session",
  "omgui-settings",
  "omgui-util",
+ "omgui-util-api",
  "schemars",
  "serde",
  "serde_json",
@@ -3474,12 +3498,13 @@ dependencies = [
  "bytes",
  "omgui-contracts-account",
  "omgui-contracts-base",
- "omgui-core",
+ "omgui-core-api",
  "omgui-mcp",
  "omgui-net",
  "omgui-settings",
  "omgui-trust",
  "omgui-util",
+ "omgui-util-api",
  "rusqlite",
  "schemars",
  "serde",
@@ -3497,8 +3522,10 @@ dependencies = [
  "omgui-contracts-base",
  "omgui-contracts-harness",
  "omgui-core",
+ "omgui-core-api",
  "omgui-settings",
  "omgui-util",
+ "omgui-util-api",
  "postcard",
  "schemars",
  "serde",
@@ -3530,8 +3557,10 @@ dependencies = [
  "omgui-contracts-base",
  "omgui-contracts-harness",
  "omgui-core",
+ "omgui-core-api",
  "omgui-settings",
  "omgui-util",
+ "omgui-util-api",
  "serde",
  "serde_json",
  "tempfile",
@@ -3545,8 +3574,9 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "omgui-contracts-account",
- "omgui-core",
+ "omgui-core-api",
  "omgui-util",
+ "omgui-util-api",
  "serde",
  "serde_ignored",
  "serde_json",
@@ -3581,6 +3611,7 @@ dependencies = [
  "omgui-core",
  "omgui-mcp",
  "omgui-util",
+ "omgui-util-api",
  "proptest",
  "quick-xml 0.42.0",
  "resvg",
@@ -3606,6 +3637,7 @@ dependencies = [
  "image",
  "omgui-settings",
  "omgui-util",
+ "omgui-util-api",
  "resvg",
  "roxmltree",
  "rustix",
@@ -3639,6 +3671,7 @@ dependencies = [
  "omgui-bus",
  "omgui-core",
  "omgui-util",
+ "omgui-util-api",
  "proptest",
  "rusqlite",
  "serde",
@@ -3664,6 +3697,7 @@ dependencies = [
  "omgui-core",
  "omgui-harness",
  "omgui-util",
+ "omgui-util-api",
  "reqwest",
  "semver",
  "serde",
@@ -3685,6 +3719,7 @@ version = "0.1.0"
 dependencies = [
  "dunce",
  "getrandom 0.3.4",
+ "omgui-util-api",
  "process-wrap",
  "rustls",
  "serde",
@@ -3694,6 +3729,14 @@ dependencies = [
  "tokio",
  "webpki-roots",
  "windows",
+]
+
+[[package]]
+name = "omgui-util-api"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

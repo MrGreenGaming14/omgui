@@ -5,7 +5,7 @@ use omgui_contracts_account::McpServerSpec;
 use omgui_contracts_base::surface::{SurfaceInfo, SurfaceMode, SurfaceUri};
 use omgui_contracts_base::tools::CallCtx;
 use omgui_mcp::{HttpHost, ToolServer};
-use omgui_util::error::{Error, Result};
+use omgui_util_api::error::{Error, Result};
 use rmcp::RoleServer;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
@@ -71,7 +71,7 @@ impl ServerHandler for Scoped {
         if !super::visible_to(opened.owner.as_deref(), owner) {
             return Err(not_found());
         }
-        let failed = |e: Error| ErrorData::internal_error(e.msg, None);
+        let failed = |e: Error| ErrorData::internal_error(e.message, None);
         let (mime, data) = match opened.info.mode {
             SurfaceMode::Document => {
                 let document = opened.surface.document().await.map_err(failed)?;

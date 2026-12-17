@@ -91,7 +91,7 @@ pub(crate) async fn session_usage(data_dir: String, id: String) -> Result<String
     validate_session_id(&id)?;
     Lease::acquire(data_dir).await?.history(move |app| {
         let app = app.ok_or_else(|| Error::from_reason(format!("Session {id} doesn't exist")))?;
-        let dom = app.snapshot(&id).map_err(|error| operation_error("Read session usage", error))?;
+        let dom = app.snapshot(&id).map_err(|error| operation_error("Read session usage", error.message))?;
         serde_json::to_string(&totals(&dom)).map_err(|_| Error::from_reason("Could not encode session usage."))
     }).await
 }

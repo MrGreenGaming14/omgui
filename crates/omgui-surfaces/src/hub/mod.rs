@@ -21,7 +21,7 @@ use omgui_contracts_base::surface::{Surface, SurfaceInfo, SurfaceUri};
 use omgui_contracts_base::tools::ToolSpec;
 use omgui_mcp::Manager;
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
@@ -228,12 +228,12 @@ impl SurfaceHub {
     fn admit(&self, owner: Option<&str>) -> Result<Admit<'_>> {
         let mut admission = self.admission.locked();
         if admission.closed {
-            return Err(Error::new(Errc::Closed, "the surface hub is closed"));
+            return Err(omgui_util::error::err(Errc::Closed, "the surface hub is closed"));
         }
         if let Some(owner) = owner
             && admission.retired.contains(owner)
         {
-            return Err(Error::new(Errc::Rejected, format!("session {owner} has no surfaces to open")));
+            return Err(omgui_util::error::err(Errc::Rejected, format!("session {owner} has no surfaces to open")));
         }
         *admission.pending.entry(owner.map(str::to_owned)).or_default() += 1;
         admission.total += 1;
@@ -315,7 +315,7 @@ impl SurfaceHub {
         let _admitted = self.admit(owner.as_deref())?;
         if let Some(existing) = self.opened(&uri) {
             if !visible_to(existing.owner.as_deref(), owner.as_deref()) {
-                return Err(Error::new(Errc::Rejected, format!("{uri} belongs to another session")));
+                return Err(omgui_util::error::err(Errc::Rejected, format!("{uri} belongs to another session")));
             }
             return Ok(existing);
         }
@@ -362,7 +362,7 @@ impl SurfaceHub {
     pub async fn page_source(&self, uri: &SurfaceUri) -> Result<String> {
         let opened = self.opened(uri).ok_or_else(|| not_found(uri))?;
         if opened.origin != Origin::Browser {
-            return Err(Error::new(Errc::Unsupported, format!("{uri} is not a browser surface, it has no page source")));
+            return Err(omgui_util::error::err(Errc::Unsupported, format!("{uri} is not a browser surface, it has no page source")));
         }
         self.tab(uri).await?.page_source().await
     }
