@@ -615,6 +615,10 @@ fn update_logs(shared: &Shared, update: impl FnOnce(&mut LogView)) -> bool {
     true
 }
 
+const INTERRUPT: &[u8] = b"\x03";
+const END_OF_INPUT: &[u8] = b"\x04";
+const INTERRUPT_SETTLE: Duration = Duration::from_millis(200);
+
 fn terminal() -> vt100::Parser { vt100::Parser::new(ROWS, COLS, HISTORY) }
 
 async fn run_shell(shared: Arc<Shared>, id: ContainerId, generation: u64, ready: oneshot::Sender<Result<()>>) {
@@ -676,9 +680,19 @@ async fn run_shell(shared: Arc<Shared>, id: ContainerId, generation: u64, ready:
         "The Docker shell disconnected."
     };
     let status = tokio::select! {
-        _ = shared.cancel.cancelled() => return,
-        status = read => status,
-        status = write => status,
+        _ = shared.cancel.cancelled() => None,
+        status = read => Some(status),
+        status = write => Some(status),
+    };
+    let Some(status) = status else {
+        let _ = tokio::time::timeout(WRITE_TIMEOUT, async {
+            writer.write_all(INTERRUPT).await?;
+            writer.flush().await?;
+            tokio::time::sleep(INTERRUPT_SETTLE).await;
+            writer.write_all(END_OF_INPUT).await?;
+            writer.flush().await
+        }).await;
+        return;
     };
     detach(&shared, generation, status);
 }

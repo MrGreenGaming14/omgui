@@ -276,6 +276,7 @@ async function exerciseDocker(window, dialog, engine, renderer, ui) {
     measured('exec_submit_to_paint_ms', submittedAt);
     await screenshot(contents, 'exec');
     await closeSurface(shell, `surface://docker/exec/${engine.apiId}`, () => engine.activeExecs === 0);
+    assert.equal(engine.hangups, 1, 'Closing the shell surface must ask the shell to exit');
 
     assert.equal(restart().length, 1, 'Only the allowed restart may reach the Engine');
     assert.equal(exec().length, 1, 'Only the allowed shell may reach the Engine');

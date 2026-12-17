@@ -26,6 +26,7 @@ export async function startDockerEngine(root) {
   let activeExecs = 0;
   const connections = new Set();
   const commands = [];
+  let hangups = 0;
   let restarted = false;
   const inspect = (id, running) => ({
     Id: id,
@@ -110,6 +111,7 @@ export async function startDockerEngine(root) {
     socket.once('end', () => socket.end());
     let line = '';
     socket.on('data', bytes => {
+      if (bytes.includes(4)) hangups++;
       line += bytes.toString('utf8');
       const end = line.search(/[\r\n]/);
       if (end === -1) return;
@@ -127,6 +129,7 @@ export async function startDockerEngine(root) {
     apiId, command, requests, commands, unexpected,
     get activeLogs() { return logStreams.size; },
     get activeExecs() { return activeExecs; },
+    get hangups() { return hangups; },
     releaseLog() {
       for (const stream of logStreams) stream.write(multiplex(2, liveLog));
       return logStreams.size;
