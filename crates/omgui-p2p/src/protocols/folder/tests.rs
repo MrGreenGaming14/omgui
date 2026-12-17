@@ -684,7 +684,7 @@ async fn write_rejects_symlink_introduced_before_commit_without_mutating_target(
 async fn write_stays_anchored_to_retained_root_when_folder_is_renamed_before_commit() {
     let h = FolderHarness::new(1_000);
     h.issue(&[Action::Write], Some(10_000), false);
-    let barrier = stage_barrier(Stage::BeforeWriteCommit);
+    let barrier = stage_barrier(Stage::WriteCommit);
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
     let folder = h.folder();
@@ -857,7 +857,7 @@ async fn per_peer_memory_limit_isolates_unrelated_peers_and_reclaims_on_completi
     limits.max_transfer_bytes_global = 1536;
     let budget = PeerQuota::new(limits.max_transfer_bytes_per_peer, limits.max_transfer_bytes_global, "transfer memory");
 
-    let barrier = stage_barrier(Stage::BeforeReadRelease(0));
+    let barrier = stage_barrier(Stage::ReadRelease(0));
     let mut hooks_a = Hooks::with_budget(limits.clone(), Arc::clone(&budget));
     hooks_a.on_stage = Some(barrier.hook);
     let (mut client_a1, server_a1) = duplex_pair(64 * 1024);
