@@ -960,14 +960,15 @@ func TestServiceAndBridge(t *testing.T) {
   assert.equal(prewarm.status, 0, prewarm.stderr + prewarm.stdout);
   const copy = join(root, 'copy');
   cpSync(join(root, 'netd'), join(copy, 'netd'), {recursive: true});
-  const listed = spawnSync('go', ['list', '-race', '-trimpath', '-buildvcs=false', '-tags', 'omgui_netd_test', '-export', '-json=ImportPath,Stale,StaleReason', './internal/p2p'], {
+  const listed = spawnSync('go', ['list', '-race', '-trimpath', '-buildvcs=false', '-tags', 'omgui_netd_test', '-json=ImportPath,Stale,StaleReason', './internal/p2p'], {
     cwd: join(copy, 'netd'),
     env: {...process.env, GOCACHE: gocache},
     encoding: 'utf8',
   });
   assert.equal(listed.status, 0, listed.stderr);
-  const info = JSON.parse(listed.stdout) as {ImportPath: string; Stale: boolean; StaleReason?: string};
-  assert.equal(info.Stale, false, info.StaleReason);
+  const info = JSON.parse(listed.stdout) as {ImportPath: string; Stale?: boolean; StaleReason?: string};
+  assert.equal(info.ImportPath, 'example.test/netd/internal/p2p');
+  assert.notEqual(info.Stale, true, info.StaleReason);
   const report = await mutate(root, base, {prCount: 12, fileCount: 12, prMs: 60000, fileMs: 45000});
   assert.equal(report.ok, true, report.violations.join('\n'));
   assert.equal(report.evidence, 'exercised');
