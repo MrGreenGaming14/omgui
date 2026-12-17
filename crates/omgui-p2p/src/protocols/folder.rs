@@ -251,6 +251,11 @@ struct ReservedBytes {
     _reservation: QuotaReservation,
 }
 
+struct WriteReservation {
+    size: usize,
+    reservation: QuotaReservation,
+}
+
 #[derive(Clone)]
 struct FolderAuth {
     access: Arc<GrantAccess>,
@@ -441,8 +446,9 @@ async fn serve_inner(grants: &GrantService, peer: NodeId, stream: &mut Stream, e
     };
 
     let write_reservation = if op == Op::Write {
-        match hooks.transfer_memory.try_reserve(peer, request.size as usize) {
-            Ok(reservation) => Some(reservation),
+        let size = request.size as usize;
+        match hooks.transfer_memory.try_reserve(peer, size) {
+            Ok(reservation) => Some(WriteReservation { size, reservation }),
             Err(error) => {
                 let result = send_reply(&cancel, &mut stream.send, &reply(error.msg), io_limit).await;
                 if result.is_ok() {
@@ -459,7 +465,7 @@ async fn serve_inner(grants: &GrantService, peer: NodeId, stream: &mut Stream, e
     let result = match op {
         Op::List => serve_list(&cancel, &mut stream.send, peer, &auth, resolved, &hooks).await,
         Op::Read => serve_read(&cancel, &mut stream.send, peer, &auth, resolved, &hooks).await,
-        Op::Write => serve_write(&cancel, stream, peer, &auth, resolved, request.size as usize, write_reservation.expect("write reservation"), &hooks).await,
+        Op::Write => serve_write(&cancel, stream, peer, &auth, resolved, write_reservation.expect("write reservation"), &hooks).await,
     };
     if result.is_ok() {
         drop_guard.disarm();
@@ -556,10 +562,10 @@ async fn serve_write(
     peer: NodeId,
     auth: &FolderAuth,
     resolved: ResolvedTarget,
-    size: usize,
-    reservation: QuotaReservation,
+    write: WriteReservation,
     hooks: &Hooks,
 ) -> Result<()> {
+    let WriteReservation { size, reservation } = write;
     let io_limit = hooks.limits.io_idle_timeout;
     let mut bytes = Vec::with_capacity(size);
     while bytes.len() < size {

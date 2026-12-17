@@ -454,12 +454,18 @@ fn enumerate(
             let attrs = field(ATTRS);
             let end_of_file = i64::from_ne_bytes(entry[END_OF_FILE..END_OF_FILE + 8].try_into().unwrap());
             let limit = if next == 0 { entry.len() } else { next.min(entry.len()) };
-            if length % 2 != 0 || NAME.checked_add(length).is_none_or(|end| end > limit) {
+            let Some(name_bytes) = NAME
+                .checked_add(length)
+                .filter(|&end| end <= limit)
+                .and_then(|end| entry.get(NAME..end))
+            else {
+                return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
+            };
+            let (pairs, remainder) = name_bytes.as_chunks::<2>();
+            if !remainder.is_empty() {
                 return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
             }
-            let units = entry[NAME..NAME + length]
-                .chunks_exact(2)
-                .map(|pair| u16::from_ne_bytes([pair[0], pair[1]]));
+            let units = pairs.iter().copied().map(u16::from_ne_bytes);
             let name = char::decode_utf16(units).collect::<Result<String, _>>().ok();
             if !visit(name, attrs & FILE_ATTRIBUTE_DIRECTORY != 0, attrs & NOT_ORDINARY != 0, end_of_file)? {
                 return Ok(());

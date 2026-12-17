@@ -107,7 +107,7 @@ fn inspect_write_target(parent: &OwnedFd, file_name: &str) -> Result<(bool, Opti
         Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
             FileType::Symlink => Err(FsError::Link),
             FileType::Directory => Err(FsError::IsDir),
-            FileType::RegularFile => Ok((true, Some(u32::from(stat.st_mode) & 0o777))),
+            FileType::RegularFile => Ok((true, Some(stat.st_mode & 0o777))),
             _ => Err(FsError::NotFile),
         },
         Err(Errno::NOENT) => Ok((false, None)),

@@ -255,6 +255,7 @@ pub(crate) struct GrantService {
 }
 
 impl GrantService {
+    #[cfg(test)]
     pub(crate) fn with_clock(store: Arc<GrantStore>, identity: NodeIdentity, renew_margin_ms: i64, clock: Clock) -> Self {
         Self::with_limits(store, identity, renew_margin_ms, clock, DEFAULT_MAX_INACTIVE_PEERS)
     }
@@ -458,6 +459,37 @@ mod tests {
         assert!(!owner.covers(guests[0].0.public_key(), &Resource::Sandbox, Action::Exec));
         assert!(!owner.covers(guests[3].0.public_key(), &Resource::Sandbox, Action::Exec));
         assert_eq!(owner.access.cache_counts(), (0, 0));
+    }
+
+    #[test]
+    fn holds_from_requires_matching_root_and_nonrevoked_nonrefused_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = NodeIdentity::generate().unwrap();
+        let guest = NodeIdentity::generate().unwrap();
+        let other = NodeIdentity::generate().unwrap().public_key();
+        let owner_key = owner.public_key();
+        let owner_store = GrantStore::open(&dir.path().join("owner.db")).unwrap();
+        let guest_store = Arc::new(GrantStore::open(&dir.path().join("guest.db")).unwrap());
+        let grants = GrantService::with_clock(Arc::clone(&guest_store), guest.clone(), 60_000, Clock::custom(|| 1_000));
+        let spec = GrantSpec {
+            scopes: vec![Scope::new(Resource::Sandbox, [Action::Exec]).unwrap()],
+            ttl_ms: 10_000,
+            reshare: false,
+            until_ms: None,
+        };
+
+        let refused = owner_store.issue(&owner, guest.public_key(), spec.clone(), 1_000).unwrap();
+        grants.receive(owner_key, &refused.token, &[]).unwrap();
+        assert!(grants.holds_from(&owner_key));
+        assert!(!grants.holds_from(&other));
+        guest_store.mark_refused(&refused.id, 1_000).unwrap();
+        assert!(!grants.holds_from(&owner_key));
+
+        let revoked = owner_store.issue(&owner, guest.public_key(), spec, 1_000).unwrap();
+        grants.receive(owner_key, &revoked.token, &[]).unwrap();
+        assert!(grants.holds_from(&owner_key));
+        guest_store.record_revocation(&revoked.id, &owner_key, 1_000).unwrap();
+        assert!(!grants.holds_from(&owner_key));
     }
 
     #[tokio::test]

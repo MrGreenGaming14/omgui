@@ -6,7 +6,7 @@ use crate::protocols::folder::{FolderEntry, SharedFolder};
 use crate::protocols::session::{RemoteSession, RemoteView};
 use crate::protocols::{OverloadReply, PROTOCOLS, ProtocolState, ResourceLimits, control, extra, folder, handler, session};
 use crate::sessions::Sessions;
-use crate::transport::{Connection, Discovery, Net, OnDiscovery, Router, Stream, TransportKind};
+use crate::transport::{BindOptions, Connection, Discovery, Net, OnDiscovery, Router, Stream, TransportKind};
 use crate::wire::{self, Control, GrantDelivery, GrantRevocation, Hello, ProtocolVersion};
 use crate::{DEFAULT_PORT, NetdSlot, NodeId};
 use futures::FutureExt;
@@ -264,7 +264,13 @@ impl Node {
                 }
             }
         });
-        let (net, bound) = match Net::bind(netd, &identity, config.bind, config.mdns, &config.name, router, on_discovery, &config.limits).await {
+        let options = BindOptions {
+            bind: config.bind,
+            mdns: config.mdns,
+            name: &config.name,
+            limits: &config.limits,
+        };
+        let (net, bound) = match Net::bind(netd, &identity, options, router, on_discovery).await {
             Ok(bound) => bound,
             Err(error) => return self.fail_start(error),
         };

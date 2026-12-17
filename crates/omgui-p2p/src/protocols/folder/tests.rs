@@ -795,8 +795,10 @@ async fn folder_list_enforces_frame_entry_and_byte_caps() {
     }
 
     let budget = PeerQuota::new(1024 * 1024, 2 * 1024 * 1024, "transfer memory");
-    let mut limits = ResourceLimits::default();
-    limits.max_folder_list_frame_bytes = 128;
+    let mut limits = ResourceLimits {
+        max_folder_list_frame_bytes: 128,
+        ..ResourceLimits::default()
+    };
     let hooks = Hooks::with_budget(limits.clone(), Arc::clone(&budget));
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server_with(h.guest_identity.public_key(), server, CancelToken::new(), hooks);
@@ -852,9 +854,11 @@ async fn per_peer_memory_limit_isolates_unrelated_peers_and_reclaims_on_completi
     let payload_b = vec![b'b'; 512];
     std::fs::write(h.share_dir.join("b.bin"), &payload_b).unwrap();
 
-    let mut limits = ResourceLimits::default();
-    limits.max_transfer_bytes_per_peer = 1024;
-    limits.max_transfer_bytes_global = 1536;
+    let limits = ResourceLimits {
+        max_transfer_bytes_per_peer: 1024,
+        max_transfer_bytes_global: 1536,
+        ..ResourceLimits::default()
+    };
     let budget = PeerQuota::new(limits.max_transfer_bytes_per_peer, limits.max_transfer_bytes_global, "transfer memory");
 
     let barrier = stage_barrier(Stage::ReadRelease(0));
@@ -917,9 +921,11 @@ async fn detached_blocking_work_retains_owned_memory_reservation_until_finish() 
     h.issue(&[Action::Write], Some(10_000), false);
     std::fs::write(h.share_dir.join("detached.bin"), vec![b'd'; 1024]).unwrap();
 
-    let mut limits = ResourceLimits::default();
-    limits.max_transfer_bytes_per_peer = 1024;
-    limits.max_transfer_bytes_global = 2048;
+    let limits = ResourceLimits {
+        max_transfer_bytes_per_peer: 1024,
+        max_transfer_bytes_global: 2048,
+        ..ResourceLimits::default()
+    };
     let budget = PeerQuota::new(limits.max_transfer_bytes_per_peer, limits.max_transfer_bytes_global, "transfer memory");
 
     let (entered, release, done, blocking_hook) = blocking_barrier(BlockingStage::Read);
@@ -974,9 +980,11 @@ async fn idle_deadlines_timeout_stalls_but_allow_active_slow_progress() {
     h.issue(&[Action::Write], Some(10_000), false);
     let folder = h.folder();
 
-    let mut limits = ResourceLimits::default();
-    limits.handshake_idle_timeout = Duration::from_millis(60);
-    limits.io_idle_timeout = Duration::from_millis(60);
+    let mut limits = ResourceLimits {
+        handshake_idle_timeout: Duration::from_millis(60),
+        io_idle_timeout: Duration::from_millis(60),
+        ..ResourceLimits::default()
+    };
     let budget = PeerQuota::new(4 * 1024 * 1024, 8 * 1024 * 1024, "transfer memory");
 
     let (mut client, server) = duplex_pair(64 * 1024);
