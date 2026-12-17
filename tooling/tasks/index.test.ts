@@ -6,6 +6,8 @@ import {delimiter, join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 import {task} from './index.ts';
 
+const request = 'auto' + 'MergeRequest';
+
 const fakeGh = `
 const fs = require('node:fs');
 const [action, ...args] = process.argv.slice(2);
@@ -13,6 +15,8 @@ const value = flag => args[args.indexOf(flag) + 1];
 const file = process.env.TASK_PR;
 const pr = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
 const save = value => fs.writeFileSync(file, JSON.stringify(value));
+const request = '${request}';
+if (args.includes('--json') && !value('--json').split(',').includes(request)) throw Error('missing merge state');
 if (action === 'list') console.log(JSON.stringify(pr && pr.branch === value('--head') ? [{...pr, headRefName: pr.branch, baseRefName: pr.base}] : []));
 else if (action === 'view') {
   if (![pr.branch, String(pr.number), pr.url].includes(value('--'))) throw Error('not found');
@@ -21,22 +25,29 @@ else if (action === 'view') {
   const stale = pr.lag && headRefOid !== pr.headRefOid;
   if (stale) save({...pr, lag: pr.lag - 1});
   console.log(JSON.stringify({...pr, headRefOid: stale ? pr.headRefOid : headRefOid, headRefName: pr.branch, baseRefName: pr.base}));
-} else if (action === 'edit' && args.includes('--add-label')) {
-  if (pr.base === 'main' || pr.isDraft) throw Error('invalid automerge target');
-  save({...pr, labels: [...pr.labels, {name: value('--add-label')}]});
-} else if (action === 'edit' && args.includes('--remove-label')) {
-  const head = require('node:child_process').execFileSync('git', ['rev-parse', 'origin/' + pr.branch], {encoding:'utf8'}).trim();
-  if (value('--remove-label') === 'conflict' && head === pr.headRefOid) throw Error('not pushed');
-  save({...pr, headRefOid: head, labels: pr.labels.filter(label => label.name !== value('--remove-label'))});
+} else if (action === 'merge') {
+  if (args[0] !== pr.url || pr.state !== 'OPEN') throw Error('invalid merge target');
+  if (args.includes('--disable-auto')) {
+    if (!pr[request]) throw Error('not armed');
+    save({...pr, [request]: null});
+  } else {
+    const head = require('node:child_process').execFileSync('git', ['rev-parse', 'origin/' + pr.branch], {encoding:'utf8'}).trim();
+    if (pr.isDraft || pr[request] || !args.includes('--auto') || !args.includes('--merge') ||
+        value('--match-head-commit') !== head) throw Error('invalid merge request');
+    save({...pr, headRefOid: head, [request]: {mergeMethod: 'MERGE'}});
+  }
 } else if (action === 'create' || action === 'edit') {
   if ((action === 'create') === Boolean(pr)) throw Error('incorrect PR lifecycle');
   const headRefOid = require('node:child_process').execFileSync('git', ['rev-parse', 'HEAD'], {encoding:'utf8'}).trim();
-  save({number: 17, url: 'https://example.test/org/repo/pull/17', state: 'OPEN', headRefOid, labels: pr?.labels ?? [{name:'conflict'}], statusCheckRollup: [{conclusion:'SUCCESS'}, {state:'PENDING'}],
+  if (pr?.[request] || args.some(arg => arg.endsWith('-label'))) throw Error('unexpected PR edit');
+  save({number: 17, url: 'https://example.test/org/repo/pull/17', state: 'OPEN', headRefOid, [request]: null, statusCheckRollup: [{conclusion:'SUCCESS'}, {state:'PENDING'}],
     branch: pr?.branch ?? value('--head'), isDraft: pr?.isDraft ?? args.includes('--draft'),
     base: args.includes('--base') ? value('--base') : pr.base, title: value('--title'), body: value('--body')});
   console.log('https://example.test/org/repo/pull/17');
-} else if (action === 'ready') save({...pr, isDraft: args.includes('--undo')});
-else throw Error(action);
+} else if (action === 'ready') {
+  if (pr[request]) throw Error('still armed');
+  save({...pr, isDraft: args.includes('--undo')});
+} else throw Error(action);
 `;
 
 function fixture(t: TestContext, base = 'origin/main') {
@@ -65,6 +76,10 @@ function fixture(t: TestContext, base = 'origin/main') {
   mkdirSync(join(root, 'tooling'));
   writeFileSync(join(root, '.gitignore'), 'ignored\ndesktop/dist/\ndesktop/native/*.node\n');
   writeFileSync(join(root, 'pr'), fakeGh);
+  writeFileSync(join(root, 'repo'), `
+    require('node:assert/strict').deepEqual(process.argv.slice(2), ['view', '--json', 'defaultBranchRef', '--jq', '.defaultBranchRef.name']);
+    console.log(process.env.TASK_DEFAULT);`);
+  process.env.TASK_DEFAULT = 'main';
   writeFileSync(join(root, 'tracked'), 'initial');
   writeFileSync(join(root, 'desktop/package.json'), JSON.stringify({scripts: {lint: 'node lint.cjs'}}));
   writeFileSync(join(root, 'tooling/omgui-dev.mjs'), `
@@ -115,6 +130,7 @@ test('ship includes new and tracked files only from the task, updates its draft 
   writeFileSync(join(path, 'tracked'), 'updated');
   const draft = ship({draft: true});
   assert.equal('draft' in draft && draft.draft, true);
+  assert.equal(pr()[request], null);
   assert.equal(git(remote, 'show', 'task/add-file:new file'), 'new');
   assert.equal(git(remote, 'show', 'task/add-file:tracked'), 'updated');
   assert.equal(git(remote, 'ls-tree', '--name-only', 'task/add-file', '--', 'outside', 'ignored'), '');
@@ -127,6 +143,7 @@ test('ship includes new and tracked files only from the task, updates its draft 
   git(path, 'commit', '-m', 'Remove tracked file');
   const ready = ship();
   assert.equal('merge' in ready && ready.merge, 'manual');
+  assert.equal(pr()[request], null);
   assert.match(pr().body, /Remove tracked file/);
   assert.equal(pr().isDraft, false);
   const result = task(root, ['list'], {}, doctor);
@@ -191,29 +208,39 @@ test('ship refuses staged squash-conflict markers even with no unmerged entries'
   assert.equal(git(remote, 'branch', '--list', 'task/add-file'), '');
 });
 
-test('ready stacked PRs opt into automerge until retargeted to main', t => {
+test('stacked PRs enable native auto-merge until retargeted to the default branch', t => {
   const {path, ship, file, pr} = fixture(t, 'origin/task/parent');
   writeFileSync(join(path, 'feature'), 'change');
   const ready = ship();
   assert.equal('merge' in ready && ready.merge, 'auto');
   assert.equal(pr().base, 'task/parent');
-  assert.deepEqual(pr().labels, [{name: 'conflict'}, {name: 'automerge'}]);
+  assert.equal(pr()[request].mergeMethod, 'MERGE');
   writeFileSync(file, JSON.stringify({...pr(), base: 'main'}));
   process.env.TASK_BASE = 'origin/main';
   const updated = ship();
   assert.equal('merge' in updated && updated.merge, 'manual');
   assert.equal(pr().base, 'main');
-  assert.deepEqual(pr().labels, [{name: 'conflict'}]);
+  assert.equal(pr()[request], null);
 });
 
-test('converting a stacked PR into a draft removes its automerge opt-in', t => {
+test('the default branch stays manual even when not named main', t => {
+  const {path, ship, pr} = fixture(t, 'origin/trunk');
+  process.env.TASK_DEFAULT = 'trunk';
+  writeFileSync(join(path, 'feature'), 'change');
+  const result = ship();
+  assert.equal('merge' in result && result.merge, 'manual');
+  assert.equal(pr()[request], null);
+});
+
+test('draft conversion disables native auto-merge on a stacked PR', t => {
   const {path, ship, pr} = fixture(t, 'origin/task/parent');
   writeFileSync(join(path, 'feature'), 'change');
   ship();
+  assert.equal(pr()[request].mergeMethod, 'MERGE');
   const result = ship({draft: true});
   assert.equal('merge' in result && result.merge, 'draft');
   assert.equal(pr().isDraft, true);
-  assert.deepEqual(pr().labels, [{name: 'conflict'}]);
+  assert.equal(pr()[request], null);
 });
 
 test('behind-base refusal precedes verification; explicit rebase preserves changes', t => {
@@ -292,12 +319,12 @@ test('sync never writes to main when it is the PR head rather than its base', t 
   writeFileSync(join(root, 'tracked'), 'maintenance');
   git(root, 'commit', '-am', 'Maintenance change');
   git(root, 'push', 'origin', 'maintenance');
-  writeFileSync(file, JSON.stringify({number: 17, headRefOid, branch: 'main', base: 'maintenance', state: 'OPEN', labels: []}));
+  writeFileSync(file, JSON.stringify({number: 17, headRefOid, branch: 'main', base: 'maintenance', state: 'OPEN'}));
   assert.throws(() => task(root, ['sync', '17'], {}, doctor), /Refusing to push directly to main/);
   assert.equal(git(remote, 'rev-parse', 'main'), headRefOid);
 });
 
-test('sync by PR recreates a missing worktree, merges the base and pushes before clearing the conflict label', t => {
+test('sync by PR recreates a missing worktree and pushes the merged base without arming the default branch', t => {
   const {root, path, remote, git, ship, pr, doctor} = fixture(t);
   writeFileSync(join(path, 'feature'), 'local');
   ship();
@@ -313,7 +340,7 @@ test('sync by PR recreates a missing worktree, merges the base and pushes before
   assert.equal(git(remote, 'rev-parse', 'task/add-file^1'), previous);
   assert.equal(git(remote, 'rev-parse', 'task/add-file^2'), git(remote, 'rev-parse', 'main'));
   assert.equal(git(remote, 'show', 'task/add-file:tracked'), 'upstream');
-  assert.deepEqual(pr().labels, []);
+  assert.equal(pr()[request], null);
 });
 
 test('sync accepts a local PR URL and waits for GitHub to report the pushed merge', t => {
@@ -328,12 +355,13 @@ test('sync accepts a local PR URL and waits for GitHub to report the pushed merg
   assert.throws(() => task(root, ['sync', url.replace('/org/', '/another/')], {}, doctor), /from this repository/);
   task(root, ['sync', url], {}, doctor);
   assert.equal(pr().lag, 0);
-  assert.deepEqual(pr().labels, []);
+  assert.equal(pr()[request], null);
   assert.equal(git(remote, 'show', 'task/add-file:tracked'), 'upstream');
 });
 
 test('sync retries only the unchanged local merge after a push failure', t => {
   const {root, path, git, ship, pr, doctor, remote} = fixture(t);
+  process.env.TASK_DEFAULT = 'trunk';
   const sync = () => task(root, ['sync', '17'], {}, doctor);
   writeFileSync(join(path, 'feature'), 'change');
   ship();
@@ -354,7 +382,7 @@ test('sync retries only the unchanged local merge after a push failure', t => {
   git(path, 'reset', '--keep', merge);
   sync();
   assert.equal(git(remote, 'rev-parse', 'task/add-file'), merge);
-  assert.deepEqual(pr().labels, []);
+  assert.equal(pr()[request].mergeMethod, 'MERGE');
 });
 
 test('sync rechecks the pending merge against a retargeted and advanced base', t => {
@@ -376,7 +404,7 @@ test('sync rechecks the pending merge against a retargeted and advanced base', t
   task(root, ['sync', '17'], {}, doctor);
   assert.equal(git(remote, 'rev-parse', 'task/add-file^1'), pending);
   assert.equal(git(remote, 'rev-parse', 'task/add-file^2'), git(remote, 'rev-parse', 'main'));
-  assert.deepEqual(pr().labels, []);
+  assert.equal(pr()[request], null);
 });
 
 test('sync by name reports all three blob ids, rejects staged markers and publishes the staged resolution', t => {
@@ -401,13 +429,12 @@ test('sync by name reports all three blob ids, rejects staged markers and publis
   git(path, 'add', 'tracked');
   assert.throws(sync, /Conflict markers remain in: tracked/);
   assert.equal(git(remote, 'rev-parse', 'task/add-file'), pr().headRefOid);
-  assert.deepEqual(pr().labels, [{name: 'conflict'}]);
   writeFileSync(join(path, 'tracked'), 'resolved');
   git(path, 'add', 'tracked');
   sync();
   assert.equal(readFileSync(join(path, 'desktop/dist/renderer'), 'utf8'), 'resolved');
   assert.equal(git(remote, 'show', 'task/add-file:tracked'), 'resolved');
-  assert.deepEqual(pr().labels, []);
+  assert.equal(pr()[request], null);
 });
 
 test('a descendant remote ref is not treated as a published task branch', t => {
@@ -455,7 +482,7 @@ test('ship refuses concurrent edits, index changes, new files and commit-hook re
   assert.equal(git(remote, 'branch', '--list', 'task/add-file'), '');
 });
 
-test('ship refuses a retargeted or closed PR and disarms automerge before pushing', t => {
+test('ship disarms auto-merge and refuses a retargeted or closed PR before pushing', t => {
   const {path, remote, git, doctor, ship, file, pr} = fixture(t, 'task/parent');
   writeFileSync(join(path, 'feature'), 'first');
   ship();
@@ -464,10 +491,11 @@ test('ship refuses a retargeted or closed PR and disarms automerge before pushin
     writeFileSync(file, JSON.stringify(before));
     writeFileSync(join(path, 'feature'), JSON.stringify(update));
     assert.throws(() => task(path, ['ship'], {}, (cwd, options) => {
-      writeFileSync(file, JSON.stringify({...before, ...update}));
+      assert.equal(pr()[request], null);
+      writeFileSync(file, JSON.stringify({...pr(), ...update}));
       return doctor(cwd, options);
     }), /base changed|closed or merged/);
-    assert.deepEqual(pr().labels, [{name: 'conflict'}]);
+    assert.equal(pr()[request], null);
     assert.equal(git(remote, 'rev-parse', 'task/add-file'), before.headRefOid);
   }
   assert.throws(() => ship(), /closed or merged/);
@@ -517,7 +545,7 @@ test('sync guards the checked commit from concurrent commits and PR retargeting'
     writeFileSync(file, JSON.stringify({...before, base: 'main'}));
     return doctor(cwd, options);
   }), /base changed/);
-  assert.deepEqual(pr().labels, [{name: 'conflict'}]);
+  assert.equal(pr()[request], null);
   writeFileSync(file, JSON.stringify(before));
   assert.throws(() => task(root, ['sync', '17'], {}, (cwd, options) => {
     git(cwd, 'commit', '--allow-empty', '-m', 'WIP');

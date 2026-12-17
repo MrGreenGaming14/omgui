@@ -26,7 +26,7 @@ const help = {
   mutate: `mutate [--base <ref>] [--json] — sample changed Rust, Go and desktop JS/TS lines against origin/main.
     Runs affected desktop units, planned Cargo packages and daemon suites. Viable survivors fail.
     For genuine equivalents, add {key, reason} to .github/ci/mutation-equivalents.json.`,
-  queue: 'queue settings --print — print the stack queue setup commands without applying them',
+  queue: 'queue settings --print — print the GitHub auto-merge and stacked branch check setup commands without applying them',
   history: `history [--branch <name>] [--check <id>] [--limit <N>] [--suggest-budgets] [--json]
     Compare all attempts of the last N completed runs (default 10, max 100). Requires gh.
     Defaults to release pushes on main. Other branches select CI runs by head branch across all events.

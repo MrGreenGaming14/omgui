@@ -14,8 +14,6 @@ const gate = "github.repository == 'MrGreenGaming14/omgui' && github.ref == 'ref
 const publication = { contents: 'write', 'id-token': 'write', attestations: 'write' };
 const release = '.github/workflows/release.yml';
 const nightly = '.github/workflows/nightly.yml';
-const stacked = '.github/workflows/stacked.yml';
-const queue = '.github/workflows/queue.yml';
 const rust = '.github/actions/rust/action.yml';
 
 function checkUses(uses, documents, reusable = false) {
@@ -39,28 +37,6 @@ function checkWorkflow(path, workflow) {
   const events = typeof triggers === 'string' ? [triggers] : Array.isArray(triggers) ? triggers : Object.keys(triggers);
   assert.ok(!events.includes('pull_request_target'), `${path} must not use pull_request_target`);
   if (path === nightly) assert.deepEqual(events, ['workflow_call']);
-  if (path !== queue) assert.doesNotMatch(JSON.stringify(workflow), /QUEUE_TOKEN/);
-  if (path === stacked) {
-    assert.deepEqual(workflow.permissions, {});
-    assert.deepEqual(triggers.push.branches, ['**']);
-    for (const event of ['ready_for_review', 'labeled', 'edited', 'closed', 'synchronize']) {
-      assert.ok(triggers.pull_request.types.includes(event));
-    }
-  }
-  if (path === queue) {
-    assert.deepEqual(events.sort(), ['schedule', 'workflow_dispatch', 'workflow_run']);
-    assert.deepEqual(triggers.workflow_run, { workflows: ['ci', 'Queue wake'], types: ['completed'] });
-    const job = workflow.jobs.reconcile;
-    assert.equal(job.if, `${gate} && !startsWith(github.event.workflow_run.display_title, 'Metadata only #')`);
-    assert.ok(job['timeout-minutes'] > 0 && job['timeout-minutes'] < 15);
-    assert.equal(job.environment, 'queue');
-    assert.equal(job.concurrency['cancel-in-progress'], false);
-    assert.doesNotMatch(job.concurrency.group, /\$\{\{/);
-    assert.deepEqual(job.permissions, { actions: 'read', contents: 'read' });
-    assert.equal(job.steps[1].env.QUEUE_TOKEN, '${{ secrets.QUEUE_TOKEN }}');
-    assert.equal(job.steps[0].uses.split('@')[0], 'actions/checkout');
-    assert.equal(job.steps[0].with.ref, 'refs/heads/main');
-  }
   if (path === release) {
     assert.deepEqual(events.sort(), ['push', 'workflow_dispatch']);
     assert.deepEqual(triggers.push, { branches: ['main'] });
@@ -138,7 +114,6 @@ function checkDocuments(documents, goMod) {
       if (action === 'taiki-e/install-action') checkToolPins(path, step.with?.tool);
     }
   }
-  assert.ok(documents.has(stacked) && documents.has(queue));
   const ci = documents.get('.github/workflows/ci.yml');
   assert.deepEqual(ci.on.merge_group, { types: ['checks_requested'] });
   assert.ok(ci.on.pull_request.types.includes('edited'));
@@ -153,10 +128,7 @@ function checkDocuments(documents, goMod) {
   assert.equal(ci.jobs.required.name, "${{ " + metadata + " && 'Metadata only' || 'setup' }}");
   assert.equal(ci.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' && (" + verify + ') }}');
   assert.ok(ci.concurrency.group.endsWith("${{ " + metadata + " && '-metadata' || '' }}"));
-  for (const workflow of [ci, documents.get(stacked)]) {
-    assert.ok(workflow['run-name'].startsWith("${{ " + metadata + " && format('Metadata only #{0}', github.event.pull_request.number) || "));
-  }
-  assert.equal(documents.get(stacked).jobs.wake.if, verify);
+  assert.ok(ci['run-name'].startsWith("${{ " + metadata + " && format('Metadata only #{0}', github.event.pull_request.number) || "));
   const { env, steps } = documents.get(release).jobs.package;
   const setup = (list, action) => list.find(step => step.uses?.startsWith(`${action}@`))?.with ?? {};
   assert.equal(env.GOTOOLCHAIN, 'local');
@@ -216,12 +188,6 @@ test('rejects floating and unrecognized local Actions', () => {
 });
 
 test('rejects write grants on PRs and changed publication gates', () => {
-  assert.throws(() => checkWorkflow(queue, {
-    on: { push: {} }, permissions: {}, jobs: {},
-  }), /deep-equal/);
-  assert.throws(() => checkWorkflow(stacked, {
-    on: { push: {} }, permissions: {}, jobs: { wake: { env: { QUEUE_TOKEN: '${{ secrets.QUEUE_TOKEN }}' } } },
-  }), /not match/);
   assert.throws(() => checkWorkflow('.github/workflows/ci.yml', {
     on: 'pull_request', permissions: {}, jobs: { build: { permissions: { contents: 'write' } } },
   }), /Unexpected permission/);

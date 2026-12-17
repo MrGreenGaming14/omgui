@@ -3,10 +3,10 @@ import {existsSync, readFileSync, realpathSync, writeFileSync} from 'node:fs';
 import {dirname, join, relative, resolve} from 'node:path';
 import {childEnvironment, npmPath} from '../doctor/index.ts';
 import {checkMarkers, ensureReady, git, mergeBase} from './git.ts';
-import {gh, pause, publish, pullRequest, resume, type Status, validate, view} from './pull-request.ts';
+import {pause, publish, pullRequest, resume, type Status, validate, view} from './pull-request.ts';
 
 export const taskHelp = `task start <name> [--issue N] [--base <ref>] — provision ../omgui-tasks/<name> from origin/main or the given branch
-    task ship [--rebase] [--draft] — verify, lint, commit all changes, push and open or update its PR; main merges are manual
+    task ship [--rebase] [--draft] — verify, lint, commit all changes, push and open or update its PR; auto-merge ready PRs only into non-default branches
     task sync <pr|url|name> — merge the PR base; on exit 2 resolve and stage conflicts, then rerun to verify and push
     task list — show local tasks, PRs and checks
     task done [name] — remove a merged task; on Windows run from the primary checkout with the task name`;
@@ -150,7 +150,7 @@ function push(path: string, branch: string, base: string, baseCommit: string, up
   if (current) {
     validate(path, current, branch, base, upstream);
     pause(path, current);
-    if (current.autoMerge || existing?.number !== current.number || existing.draft !== current.draft) {
+    if (current.armed || existing?.number !== current.number || existing.draft !== current.draft) {
       throw new Error('The PR changed during verification.');
     }
   }
@@ -207,7 +207,7 @@ function sync(root: string, target: string, local: Task[], directory: string, do
   const branch = pr.headRefName;
   checkBranch(root, branch);
   if (branch === 'main') throw new Error('Refusing to push directly to main.');
-  if (pr.state !== 'OPEN' || pr.base === 'main' || pr.draft) pause(root, pr);
+  if (pr.state !== 'OPEN' || pr.draft) pause(root, pr);
   const base = `origin/${pr.base}`;
   git(root, 'fetch', '--prune', 'origin');
   if (git(root, 'rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`) !== pr.headRefOid) {
@@ -238,15 +238,14 @@ function sync(root: string, target: string, local: Task[], directory: string, do
     process.exitCode = 2;
     return {ok: false, ...result};
   }
-  if (pr.base !== 'main' && !pr.draft) pause(path, pr);
-  const autoMerge = pr.autoMerge || (retry && pending.base === base && pending.autoMerge);
+  if (!pr.draft) pause(path, pr);
+  const armed = pr.armed || (retry && pending.base === base && pending.armed);
   const head = verifiedHead(path, branch, baseCommit, parent, merged => {
-    writeFileSync(file, JSON.stringify({...state, sync: {pr: pr.number, base, head: merged, autoMerge}}));
+    writeFileSync(file, JSON.stringify({...state, sync: {pr: pr.number, base, head: merged, armed}}));
   }, doctor);
   push(path, branch, base, baseCommit, pr.headRefOid, head, pr);
-  resume(path, pr.url, branch, base, head, autoMerge);
+  resume(path, pr.url, branch, base, head, armed);
   if (pending || head !== parent) writeFileSync(file, JSON.stringify({name, branch, base, issue: state.issue}));
-  if (pr.conflict) gh(path, 'edit', pr.url, '--remove-label', 'conflict');
   return {ok: true, ...result, head};
 }
 

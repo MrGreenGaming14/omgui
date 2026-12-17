@@ -31,4 +31,4 @@ For parallel work, start each agent with `task start <name>`. It creates `../omg
 
 - The proof is the command output at the current head. Quote the check ids and their `status`.
 - Never add `skip` or `todo` to tests, widen a timing budget or add a mutation equivalent to make a check pass. Fix the cause or report it.
-- Merges into `main` are manual. `task ship` opens or updates the PR and stops there.
+- `task ship` enables GitHub auto-merge for ready PRs targeting non-default branches. Merges into `main` stay manual; `--draft` disables auto-merge.
