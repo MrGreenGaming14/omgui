@@ -20,7 +20,7 @@
     "theme:generate": "node ../crates/omgui-theme/tools/astryx-tokens.mjs",
     "theme:check": "node ../crates/omgui-theme/tools/astryx-tokens.mjs --check",
     "test:tooling": "tsc -p ../tooling && node --experimental-strip-types ../tooling/verification/result-tests.ts tooling quiet",
-    "lint": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts && knip",
+    "lint": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts && cargo run --quiet --locked --profile ci -p omgui-api-lint && knip",
     "lint:comments": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts --comments",
     "lint:imports": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts --imports"
   },

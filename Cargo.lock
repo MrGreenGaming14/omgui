@@ -3041,6 +3041,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-api-lint"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+ "tempfile",
+]
+
+[[package]]
 name = "omgui-app"
 version = "0.1.0"
 dependencies = [
@@ -3103,7 +3114,7 @@ dependencies = [
  "omgui-settings",
  "omgui-surfaces",
  "omgui-theme",
- "omgui-tile-api",
+ "omgui-tile-runtime",
  "omgui-trust",
  "omgui-updater",
  "omgui-util",
@@ -3618,7 +3629,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "omgui-tile-api"
+name = "omgui-tile-runtime"
 version = "0.1.0"
 dependencies = [
  "rhai",

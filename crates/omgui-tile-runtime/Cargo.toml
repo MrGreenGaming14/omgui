@@ -1,5 +1,5 @@
 [package]
-name = "omgui-tile-api"
+name = "omgui-tile-runtime"
 description = "Frozen, versioned contract and Rhai runtime for scripted tiles"
 version.workspace = true
 edition.workspace = true

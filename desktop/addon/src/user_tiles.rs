@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use napi::{Error, Result, Status};
 use omgui_contracts_harness::SessionState;
 use omgui_core::{Dom, ElementKind, Role, attr};
-use omgui_tile_api::{Capability, Ctx, Effect, Event, Node, Sub, Tile};
+use omgui_tile_runtime::{Capability, Ctx, Effect, Event, Node, Sub, Tile};
 use omgui_util::{error::Errc, text::clip};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
