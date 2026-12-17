@@ -4,5 +4,8 @@
   {"key": ["obligation", "desktop", "images.local-image.native", "native", "win32"], "reason": "Already Linux-only on main through .github/ci/linux-native.json; the declaration moved into the test file."},
   {"key": ["obligation", "desktop", "projects.project-root", "native", "win32"], "reason": "Already Linux-only on main through .github/ci/linux-native.json; the declaration moved into the test file."},
   {"key": ["obligation", "desktop", "usage.usage.native", "native", "win32"], "reason": "Already Linux-only on main through .github/ci/linux-native.json; the declaration moved into the test file."},
-  {"key": ["obligation", "desktop", "voice.voice.native", "native", "win32"], "reason": "Already Linux-only on main through .github/ci/linux-native.json; the declaration moved into the test file."}
+  {"key": ["obligation", "desktop", "voice.voice.native", "native", "win32"], "reason": "Already Linux-only on main through .github/ci/linux-native.json; the declaration moved into the test file."},
+  {"key": ["obligation", "rust", "omgui-tile-api:conformance", "integration", null], "reason": "Renamed to omgui-tile-runtime:conformance when the crate was renamed."},
+  {"key": ["obligation", "rust", "omgui-tile-api:omgui_tile_api", "unit-lib", null], "reason": "Renamed to omgui-tile-runtime:omgui_tile_runtime when the crate was renamed."},
+  {"key": ["obligation", "rust", "omgui-tile-api:schema", "integration", null], "reason": "Renamed to omgui-tile-runtime:schema when the crate was renamed."}
 ]
