@@ -43,11 +43,16 @@ function desktop() {
   };
 }
 
-test('formal receipts depend on both models and the grant implementation', t => {
-  const {root, base, commit} = repository(t, {'Cargo.toml': workspace(), ...pkg('omgui-trust'), ...pkg('omgui-p2p')});
+test('formal receipts depend on models and their grant and journal implementations', t => {
+  const {root, base, commit} = repository(t, {
+    'Cargo.toml': workspace(), ...pkg('omgui-trust'), ...pkg('omgui-p2p'), ...pkg('omgui-bus'), ...pkg('omgui-app'),
+  });
   let previous = base;
   const keys = new Set<string>();
-  for (const path of ['formal/Grants.cfg', 'crates/omgui-trust/src/store.rs', 'crates/omgui-p2p/src/node.rs']) {
+  for (const path of [
+    'formal/Grants.cfg', 'crates/omgui-trust/src/store.rs', 'crates/omgui-p2p/src/node.rs',
+    'formal/Journal.tla', 'crates/omgui-bus/src/journal.rs', 'crates/omgui-app/src/session.rs',
+  ]) {
     const head = commit({[path]: ''});
     const result = plan(root, previous, head, pr);
     assert.ok(result.formal && result.jobs.formal.key);

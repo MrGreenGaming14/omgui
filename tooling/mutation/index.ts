@@ -101,8 +101,9 @@ export async function mutate(root: string, base: string, budget: Budget = limits
       if (status !== 'truncated') file.sampled++;
       if (status === 'killed') file.viable++;
       delete state.active;
+      const exhausted = new Set(results.filter(row => row.status === 'timeout' || row.status === 'truncated').map(row => row.file));
       if (Date.now() >= deadline || files.reduce((sum, row) => sum + row.viable, 0) >= budget.prCount) break;
-      if (!files.some(row => row !== file && row.sampled < row.total && row.viable < budget.fileCount && row.elapsedMs < budget.fileMs)) break;
+      if (!files.some(row => row !== file && !exhausted.has(row.file) && row.sampled < row.total && row.viable < budget.fileCount && row.elapsedMs < budget.fileMs)) break;
       copyFileSync(join(root, attempt.file), join(scratch, 'repo', attempt.file));
       writeFileSync(join(scratch, 'resume.json'), JSON.stringify(state));
     }
@@ -126,11 +127,13 @@ export async function mutate(root: string, base: string, budget: Budget = limits
     for (const file of files) {
       if (file.sampled && !file.viable) violations.push(`No exercised mutations for ${file.file}`);
     }
+    const sampled = files.reduce((sum, file) => sum + file.sampled, 0);
+    const truncated = results.filter(row => row.status === 'truncated').length;
     const viable = files.reduce((sum, file) => sum + file.viable, 0);
     if (total && !viable) violations.push('No mutation evidence');
     const status = violations.length ? 'failed' : total ? 'passed' : 'no mutable changed lines';
-    return {ok: !violations.length, status, base, mergeBase, total, sampled: results.length, viable, survivors, justified,
-      evidence: viable ? 'exercised' : 'none', timeout, unsampled: total - results.length, pendingEquivalents: [...reasons.keys()],
+    return {ok: !violations.length, status, base, mergeBase, total, sampled, truncated, viable, survivors, justified,
+      evidence: viable ? 'exercised' : 'none', timeout, unsampled: total - sampled, pendingEquivalents: [...reasons.keys()],
       files, results, violations, budget, durationMs: Date.now() - started};
   } finally {
     rmSync(scratch, {recursive: true, force: true});

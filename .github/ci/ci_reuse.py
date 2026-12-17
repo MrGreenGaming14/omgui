@@ -83,8 +83,8 @@ def schedule(plan, receipts):
                 if stage is None or verified.get(key + stage) == keys[key]
                 for step in jobs.get(job, ()) if step == 'Inputs ' + keys[key])
 
-    def needed(key, job, stage=''):
-        run, receipt = next(matching(key, job, stage), (None, None))
+    def needed(key, job, stage='', verify=True):
+        run, receipt = next(matching(key, job, stage if verify else None), (None, None))
         decisions.append((job, run, key + stage, receipt))
         return run is None
 
@@ -117,9 +117,12 @@ def schedule(plan, receipts):
             continue
         prefix = f'backend / Rust backend ({runner}) / '
         complete = [name for name, stage in stages.items() if not needed(key, prefix + stage, ':' + name)]
-        if len(complete) < len(stages):
+        clippy = not needed(key, prefix + 'Clippy', ':clippy', verify=False)
+        if len(complete) < len(stages) or not clippy:
             pending.append(runner)
             done.extend(f'{name}:{runner}' for name in complete)
+            if clippy:
+                done.append(f'clippy:{runner}')
             sources[runner] = [run for run, _ in matching(key, prefix + 'Compile', None)]
     outputs['rust_os'] = pending
     outputs['rust_done'] = done

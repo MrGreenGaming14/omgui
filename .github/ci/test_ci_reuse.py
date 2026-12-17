@@ -60,9 +60,11 @@ class JobReuse(unittest.TestCase):
         receipt = {
             'formal': ['Inputs formal-key'],
             linux + 'Compile': ['Inputs rust-linux'],
+            linux + 'Clippy': ['Inputs rust-linux'],
             linux + 'Unit and binary tests': ['Inputs rust-linux'],
             linux + 'Integration tests': ['Inputs rust-windows'],
             windows + 'Compile': ['Inputs rust-windows'],
+            windows + 'Clippy': ['Inputs rust-windows'],
             windows + 'Unit and binary tests': ['Inputs rust-windows'],
             windows + 'Integration tests': ['Inputs rust-windows'],
             f'Desktop ({LINUX})': ['Inputs stale'],
@@ -78,7 +80,7 @@ class JobReuse(unittest.TestCase):
                     'desktop:macos': 'desktop-macos', f'go:{MACOS}': 'go-macos', f'go:{LINUX}': 'go-linux'}
         outputs, _ = reuse.schedule(plan, [(7, receipt, verified), (6, older, {})])
         self.assertEqual(outputs['rust_os'], [LINUX])
-        self.assertEqual(outputs['rust_done'], [f'units:{LINUX}'])
+        self.assertEqual(outputs['rust_done'], [f'units:{LINUX}', f'clippy:{LINUX}'])
         self.assertEqual(outputs['rust_sources'], {LINUX: [7]})
         self.assertEqual(outputs['go_os'], [WINDOWS])
         self.assertEqual(outputs['desktop'], [linux_desktop | {'key': 'desktop-linux'}])
@@ -104,7 +106,9 @@ class JobReuse(unittest.TestCase):
             'rust': True, 'rust_key': 'rust-macos', 'rust_plan': linux_rust, 'rust_done': [],
             'desktop': macos_desktop | {'key': 'desktop-macos'},
         })
-        self.assertEqual(cold['rust_done'], [])
+        self.assertEqual(cold['rust_done'], [f'clippy:{LINUX}', f'clippy:{WINDOWS}'])
+        no_clippy = {job: steps for job, steps in receipt.items() if not job.endswith('Clippy')}
+        self.assertEqual(reuse.schedule(plan, [(7, no_clippy, {})])[0]['rust_done'], [])
 
     def test_a_platform_absent_from_the_plan_does_not_get_a_fallback_rust_job(self):
         entry = dict(packages=['omgui-net'], netd=True, stub=False, omp=False)
@@ -116,3 +120,40 @@ class JobReuse(unittest.TestCase):
         self.assertEqual(outputs['go_os'], [])
         self.assertEqual(outputs['desktop'], [])
         self.assertIsNone(outputs['macos'])
+
+    def test_failed_clippy_prevents_rust_reuse_even_when_tests_pass(self):
+        entry = dict(packages=['omgui-net'], netd=True, stub=False, omp=False)
+        plan = dict(lint=False, theme=False, formal=False, go=[], rust={LINUX: entry, WINDOWS: entry}, desktop=[],
+                    jobs={f'rust:{LINUX}': {'key': 'rust-linux'}, f'rust:{WINDOWS}': {'key': 'rust-windows'}})
+        linux = f'backend / Rust backend ({LINUX}) / '
+        windows = f'backend / Rust backend ({WINDOWS}) / '
+        receipt = {
+            linux + 'Compile': ['Inputs rust-linux'],
+            linux + 'Unit and binary tests': ['Inputs rust-linux'],
+            linux + 'Integration tests': ['Inputs rust-linux'],
+            windows + 'Compile': ['Inputs rust-windows'],
+            windows + 'Clippy': ['Inputs rust-windows'],
+            windows + 'Unit and binary tests': ['Inputs rust-windows'],
+        }
+        verified = {
+            f'rust:{LINUX}:units': 'rust-linux',
+            f'rust:{LINUX}:integrations': 'rust-linux',
+            f'rust:{WINDOWS}:units': 'rust-windows',
+        }
+        outputs, decisions = reuse.schedule(plan, [(11, receipt, verified)])
+        self.assertEqual(outputs['rust_os'], [LINUX, WINDOWS])
+        self.assertEqual(outputs['rust_done'], [
+            f'units:{LINUX}', f'integrations:{LINUX}',
+            f'units:{WINDOWS}', f'clippy:{WINDOWS}',
+        ])
+        self.assertEqual(outputs['rust_sources'], {LINUX: [11], WINDOWS: [11]})
+        reused = {job: run for job, run, _, _ in decisions if run is not None}
+        self.assertNotIn(linux + 'Clippy', reused)
+        self.assertEqual(reused[windows + 'Clippy'], 11)
+        stale_clippy = receipt | {linux + 'Clippy': ['Inputs stale']}
+        stale_out, _ = reuse.schedule(plan, [(11, stale_clippy, verified)])
+        self.assertEqual(stale_out['rust_os'], [LINUX, WINDOWS])
+        self.assertNotIn(f'clippy:{LINUX}', stale_out['rust_done'])
+        all_done = receipt | {linux + 'Clippy': ['Inputs rust-linux']}
+        all_out, _ = reuse.schedule(plan, [(11, all_done, verified)])
+        self.assertEqual(all_out['rust_os'], [WINDOWS])
