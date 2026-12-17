@@ -60,7 +60,7 @@ const cargoManifest = /(?:^|\/)Cargo\.(?:toml|lock)$/;
 const rustBuildInput = /(?:^|\/)build\.rs$/;
 const goInput = /^(?:netd\/)|(?:\.go|(?:^|\/)go\.(?:mod|sum))$/;
 const themeInput = /^(?:crates\/omgui-theme\/|desktop\/package[^/]*\.json$)/;
-const formalInput = /^(?:formal\/|crates\/omgui-trust\/src\/|crates\/omgui-p2p\/src\/node\.rs$)/;
+const formalInput = /^(?:formal\/|crates\/omgui-(?:trust\/src\/|p2p\/src\/node\.rs$|bus\/src\/journal\.rs$|app\/src\/session\.rs$))/;
 const tsFile = /\.(?:[cm]?ts|tsx)$/;
 const desktopConfig = /^desktop\/tsconfig[^/]*\.json$/;
 const rustInput = (path: string) => path.endsWith('.rs') || path.startsWith('crates/');
