@@ -7,12 +7,11 @@ use super::config::{OmpConfig, ScopedEntry, ScopedList};
 use super::models_yml::{APIS, ApiKeySetting, ModelsYml};
 pub use super::models_yml::{AuthMode, is_env_var_name, is_provider_id};
 use super::rpc;
-use super::selector::{ModelRef, Selector};
+use super::selector::ModelRef;
 use super::yaml::{Yaml, ymap, ystr};
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct ModelSettings {
-    pub roles: Vec<RoleChain>,
     pub models: Vec<ModelToggle>,
     pub providers: Vec<ProviderToggle>,
     pub overrides: Vec<ModelOverride>,
@@ -30,8 +29,8 @@ pub struct HarnessModel {
     pub efforts: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RoleChain { pub role: String, pub chain: Vec<String> }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Section { All, Models, Providers, Overrides, CustomProviders, Harnesses }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelToggle { pub selector: String, pub enabled: bool }
@@ -63,7 +62,14 @@ pub const OVERRIDE_FIELDS: [(&str, FieldKind); 8] = [
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct CustomProvider { pub id: String, pub base_url: String, pub api: String, pub auth: AuthMode, pub api_key_env: String, pub models: Vec<String> }
+pub struct CustomProvider {
+    pub id: String,
+    pub base_url: String,
+    pub api: String,
+    pub auth: AuthMode,
+    pub api_key: Option<ApiKeySetting>,
+    pub models: Vec<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidationError { pub location: String, pub message: String }
@@ -88,20 +94,21 @@ fn pattern_matches(pattern: &str, provider: &str, id: &str) -> bool {
     pattern == selector || pattern == id || glob(&selector) || (!pattern.contains('/') && glob(id))
 }
 
-pub fn settings(config: &OmpConfig, models: &ModelsYml, available: &[rpc::ModelInfo], provider_names: &HashMap<String, String>) -> Result<ModelSettings> {
-    let roles = config.model_roles()?.into_iter().map(|a| -> Result<RoleChain> {
-        let mut chain = vec![a.candidates.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")];
-        chain.extend(config.fallback_chain(&a.role)?.unwrap_or_default().iter().map(ToString::to_string));
-        Ok(RoleChain { role: a.role, chain })
-    });
-    Ok(ModelSettings {
-        roles: roles.collect::<Result<_>>()?,
-        models: model_toggles(config, available),
-        providers: provider_toggles(config, available, provider_names),
-        overrides: overrides(models),
-        custom_providers: custom_providers(models),
-        harnesses: Vec::new(),
-    })
+pub fn settings(config: &OmpConfig, models: &ModelsYml, available: &[rpc::ModelInfo], provider_names: &HashMap<String, String>, section: Section) -> ModelSettings {
+    let mut settings = ModelSettings::default();
+    if matches!(section, Section::All | Section::Models) {
+        settings.models = model_toggles(config, available);
+    }
+    if matches!(section, Section::All | Section::Providers) {
+        settings.providers = provider_toggles(config, available, provider_names);
+    }
+    if matches!(section, Section::All | Section::Overrides) {
+        settings.overrides = overrides(models);
+    }
+    if matches!(section, Section::All | Section::CustomProviders) {
+        settings.custom_providers = custom_providers(models);
+    }
+    settings
 }
 
 fn everywhere(entries: &[ScopedEntry]) -> Vec<&str> {
@@ -157,9 +164,10 @@ fn overrides(models: &ModelsYml) -> Vec<ModelOverride> {
 }
 
 fn custom_providers(models: &ModelsYml) -> Vec<CustomProvider> {
-    let custom = |e: &super::models_yml::ProviderEntry| e.base_url.is_some() || e.api.is_some() || e.discovery.is_some() || !e.models.is_empty();
+    let custom = |e: &super::models_yml::ProviderEntry| e.base_url.is_some() || e.api.is_some() || e.discovery.is_some()
+        || e.auth.is_some() || e.api_key.is_some() || !e.models.is_empty();
     let provider = |e: super::models_yml::ProviderEntry| CustomProvider {
-        api_key_env: if let Some(ApiKeySetting::EnvVar(name)) = &e.api_key { name.clone() } else { String::new() },
+        api_key: e.api_key,
         base_url: e.base_url.unwrap_or_default(),
         api: e.api.unwrap_or_default(),
         auth: e.auth.unwrap_or_default(),
@@ -172,49 +180,11 @@ fn custom_providers(models: &ModelsYml) -> Vec<CustomProvider> {
 pub fn apply_settings(config: &mut OmpConfig, models: &mut ModelsYml, before: &ModelSettings, after: &ModelSettings) -> Result<Edited, Vec<ValidationError>> {
     let mut errors = Vec::new();
     let e = &mut errors;
-    let config_edited = apply_roles(config, &before.roles, &after.roles, e)
-        | (before.models != after.models && tried(e, "Enabled models", apply_enabled_models(config, &after.models)))
+    let config_edited = (before.models != after.models && tried(e, "Enabled models", apply_enabled_models(config, &after.models)))
         | (before.providers != after.providers && tried(e, "Providers", apply_providers(config, &before.providers, &after.providers)));
     let models_edited = apply_custom_providers(models, &before.custom_providers, &after.custom_providers, e)
         | apply_overrides(models, &before.overrides, &after.overrides, e);
     if errors.is_empty() { Ok(Edited { config: config_edited, models: models_edited }) } else { Err(errors) }
-}
-
-fn parse_selectors(entries: &[String]) -> Result<Vec<Selector>> {
-    entries.iter().flat_map(|entry| entry.split(',')).filter(|s| !s.trim().is_empty()).map(Selector::parse).collect()
-}
-
-fn apply_roles(config: &mut OmpConfig, before: &[RoleChain], after: &[RoleChain], errors: &mut Vec<ValidationError>) -> bool {
-    let mut changed = false;
-    for old in before.iter().filter(|old| !after.iter().any(|new| new.role == old.role)) {
-        let at = format!("Model roles › {}", old.role);
-        changed |= tried(errors, &at, config.clear_model_role(&old.role));
-        changed |= tried(errors, &at, config.clear_fallback_chain(&old.role));
-    }
-    for new in after {
-        let old = before.iter().find(|old| old.role == new.role);
-        if old == Some(new) {
-            continue;
-        }
-        let at = format!("Model roles › {}", new.role);
-        let Some((primary, fallbacks)) = new.chain.split_first() else {
-            changed |= tried(errors, &at, config.clear_model_role(&new.role));
-            changed |= tried(errors, &at, config.clear_fallback_chain(&new.role));
-            continue;
-        };
-        if old.and_then(|old| old.chain.first()) != Some(primary) {
-            let set = parse_selectors(std::slice::from_ref(primary)).and_then(|c| config.set_model_role(&new.role, &c));
-            changed |= tried(errors, &at, set.map(|()| true));
-        }
-        if fallbacks != old.map_or(&[][..], |old| old.chain.get(1..).unwrap_or_default()) {
-            let edit = match fallbacks {
-                [] => config.clear_fallback_chain(&new.role),
-                _ => parse_selectors(fallbacks).and_then(|c| config.set_fallback_chain(&new.role, &c)).map(|()| true),
-            };
-            changed |= tried(errors, &at, edit);
-        }
-    }
-    changed
 }
 
 fn apply_enabled_models(config: &mut OmpConfig, toggles: &[ModelToggle]) -> Result<bool> {
@@ -338,16 +308,19 @@ fn write_custom_provider(models: &mut ModelsYml, old: Option<&CustomProvider>, n
         }
         edits.push(("api", text(&new.api)));
     }
-    // A newly configured endpoint may share an existing credential-only provider.
-    // Neither an absent key nor the default auth mode is an instruction to erase its credentials.
-    if old.is_some_and(|old| old.api_key_env != new.api_key_env) || old.is_none() && !new.api_key_env.is_empty() {
-        if !new.api_key_env.is_empty() && !is_env_var_name(&new.api_key_env) {
-            return refuse("an environment variable name is upper case letters, digits and `_`");
-        }
-        edits.push(("apiKey", text(&new.api_key_env)));
+    if new.auth == AuthMode::ApiKey && new.api_key.is_none() && !new.models.is_empty() {
+        return refuse("API key: enter an environment variable name such as LOCAL_API_KEY, or choose None or OAuth");
     }
-    if old.is_some_and(|old| old.auth != new.auth) || old.is_none() && new.auth != AuthMode::ApiKey {
-        edits.push(("auth", (old.is_some() || new.auth != AuthMode::ApiKey).then(|| ystr(new.auth.as_str()))));
+    if old.and_then(|p| p.api_key.as_ref()) != new.api_key.as_ref() {
+        let key = match &new.api_key {
+            Some(ApiKeySetting::EnvVar(name)) if new.auth == AuthMode::ApiKey && is_env_var_name(name) => Some(ystr(name.as_str())),
+            None => None,
+            _ => return refuse("API key: enter only an environment variable name such as LOCAL_API_KEY, never a secret"),
+        };
+        edits.push(("apiKey", key));
+    }
+    if old.map_or(AuthMode::ApiKey, |p| p.auth) != new.auth {
+        edits.push(("auth", Some(ystr(new.auth.as_str()))));
     }
     if old.is_none_or(|old| old.models != new.models) {
         if new.models.iter().any(|m| m.trim().is_empty() || m.contains(char::is_control)) {

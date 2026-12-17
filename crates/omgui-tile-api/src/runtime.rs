@@ -1,5 +1,3 @@
-//! The Rhai binding: a compiled tile script and its four entry points.
-
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
@@ -9,7 +7,6 @@ use serde_json::{Map, Number, Value};
 use crate::catalog::{self, cap_name, check, short, CallSpec, Helper, EFFECTS, NODES, SUBS};
 use crate::contract::{Capability, Ctx, Effect, Event, Limits, Node, Sub, Update};
 
-/// A compiled tile script; cheap to clone.
 #[derive(Clone)]
 pub struct Tile {
     api: u32,
@@ -89,7 +86,6 @@ impl Tile {
         let out: Dynamic = engine
             .call_fn_with_options(options, &mut Scope::new(), ast, name, args)
             .map_err(|mut e| format!("{name}: {}", fmt_eval(&mut e)))?;
-        // Leave room for the host's enclosing JSON record.
         to_value(&out, self.limits.expr_depth - 1).map_err(|e| format!("{name}: returned {e}"))
     }
 
@@ -146,8 +142,6 @@ impl Tile {
             .collect()
     }
 
-    /// Finds the spec named by `item[tag]`, checks its fields exactly and the
-    /// tile's capabilities.
     fn call_spec(&self, specs: &'static [CallSpec], tag: &str, item: &Value) -> Result<&'static CallSpec, String> {
         let map = item.as_object().ok_or_else(|| format!("expected object, got {}", short(item)))?;
         let name = map.get(tag).and_then(Value::as_str).ok_or_else(|| format!("missing {tag:?}"))?;
@@ -167,8 +161,6 @@ impl Tile {
     }
 }
 
-/// Paths are relative to the project root, or to the profile dir with a
-/// `profile:` prefix; never absolute and never through `..`.
 fn check_path(path: &str) -> Result<(), String> {
     let rel = path.strip_prefix("profile:").unwrap_or(path);
     let bad = rel.is_empty()
@@ -195,8 +187,6 @@ fn engine(limits: &Limits) -> Engine {
         .on_print(|_| {})
         .on_debug(|_, _, _| {});
     engine.register_type_with_name::<Ui>("ui").register_type_with_name::<Fx>("fx").register_type_with_name::<SubH>("sub");
-    // Helper objects resolve everywhere, including inside fns, and cannot be shadowed.
-    // `on_var` is flagged volatile, not deprecated.
     #[allow(deprecated)]
     engine.on_var(|name, _, _| {
         Ok(match name {
@@ -206,7 +196,6 @@ fn engine(limits: &Limits) -> Engine {
             _ => None,
         })
     });
-    // Calls run on the UI thread; `sleep` would freeze the app and is not part of v1.
     let no_sleep = |_: Dynamic| -> Result<(), Box<EvalAltResult>> { Err("sleep is not available in tiles".into()) };
     engine.register_fn("sleep", move |s: i64| no_sleep(s.into())).register_fn("sleep", move |s: f64| no_sleep(s.into()));
     register_ui(&mut engine);
@@ -318,7 +307,6 @@ fn to_dynamic(value: &Value) -> Dynamic {
 }
 
 fn to_value(value: &Dynamic, remaining_depth: usize) -> Result<Value, String> {
-    // Runtime-built collections are not bounded by the parser's expression depth.
     if remaining_depth == 0 {
         return Err("value nesting exceeds the API limit".into());
     }
@@ -356,7 +344,6 @@ fn to_value(value: &Dynamic, remaining_depth: usize) -> Result<Value, String> {
     Err(format!("unsupported value of type {}", value.type_name()))
 }
 
-/// Reads a node map strictly: only `type`, `id`, `props`, `children`.
 fn to_node(value: &Value) -> Result<Node, String> {
     read_node(value, "node")
 }

@@ -1,6 +1,3 @@
-//! An HTTP/1 client for the selected local Docker Engine. It never runs the CLI
-//! or follows redirects; all requests use the same socket or local named pipe.
-
 use bytes::{Bytes, BytesMut};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
@@ -177,13 +174,10 @@ async fn config_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     if bytes.len() > CONFIG_LIMIT {
         return fail(Errc::InvalidArgument, "Docker configuration is too large");
     }
-    // Never echo JSON parse messages, which can quote credentials or host strings.
     serde_json::from_slice(&bytes).map(Some).map_err(|_| Error::new(Errc::Parse, "Invalid Docker configuration"))
 }
 
 async fn select_endpoint(config_dir: Option<&Path>, host: Option<&str>, context: Option<&str>) -> Result<Endpoint> {
-    // Match the CLI resolver: nonempty DOCKER_HOST selects the virtual default
-    // context, then DOCKER_CONTEXT takes precedence over saved currentContext.
     if let Some(host) = host {
         return Endpoint::parse(host);
     }
@@ -253,7 +247,6 @@ fn response_error(status: StatusCode) -> Error {
         StatusCode::SERVICE_UNAVAILABLE => Errc::Busy,
         _ => Errc::Protocol,
     };
-    // Daemon error bodies may include environment values, commands or host paths.
     Error::new(code, format!("Docker Engine rejected the request (HTTP {})", status.as_u16()))
 }
 
@@ -356,7 +349,6 @@ pub(super) struct Image {
 }
 
 fn container_count<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<u64>, D::Error> {
-    // The Engine uses -1 where usage has not been calculated.
     Ok(Option::<i64>::deserialize(d)?.and_then(|n| u64::try_from(n).ok()))
 }
 
@@ -433,7 +425,6 @@ impl Lifecycle {
 #[serde(deny_unknown_fields)]
 pub(super) struct Logs {
     pub tail: Option<u32>,
-    /// Only include logs since this Unix timestamp in seconds.
     pub since: Option<u64>,
 }
 
@@ -669,8 +660,6 @@ impl Engine {
     }
 
     async fn check_id(&self, id: &ContainerId) -> Result<()> {
-        // Docker falls back to name resolution even for a full-length ID. Don't
-        // authorize an existing name that happens to equal a nonexistent ID.
         let identity: Identity = self.json(&format!("/containers/{id}/json")).await?;
         ensure_identity(id, &identity.id)
     }
@@ -681,7 +670,6 @@ impl Engine {
         response.sanitize()
     }
 
-    /// Call only with local approval for this action and exact ID.
     pub(super) async fn lifecycle(&self, id: &ContainerId, action: Lifecycle) -> Result<()> {
         self.check_id(id).await?;
         let (method, route) = action.route(id);
@@ -727,7 +715,6 @@ impl Engine {
         }).await
     }
 
-    /// Call only with local approval for an interactive shell on the exact ID.
     pub(super) async fn shell(&self, id: &ContainerId, rows: u16, cols: u16) -> Result<ExecStream> {
         let cmd = match self.os {
             DaemonOs::Linux => "/bin/sh",
@@ -737,7 +724,6 @@ impl Engine {
         Ok(stream)
     }
 
-    /// Call only with local approval for this argv on the exact ID.
     pub(super) async fn run_command(&self, id: &ContainerId, argv: &[String]) -> Result<CommandOutput> {
         deadline(OUTPUT_TIMEOUT, async {
             let (id, stream) = self.exec(id, argv, None).await?;

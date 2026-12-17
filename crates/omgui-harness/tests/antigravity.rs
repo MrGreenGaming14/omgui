@@ -161,7 +161,7 @@ async fn caller_mode_requires_a_trusted_launch_choice_and_never_increases_on_upd
         (Some("auto"), "", Some("auto")),
         (Some("auto"), during_switch, Some("default")),
         (Some("default"), "", Some("default")),
-        (Some("accept-edits"), "", None), // Not offered by this agent.
+        (Some("accept-edits"), "", None),
     ] {
         let script = modes_script("1.5.25", modes);
         let (setup, switch) = script.split_once("< session/set_mode mode\n").unwrap();
@@ -203,11 +203,9 @@ async fn a_delegated_ask_session_gets_strict_settings_a_private_temp_and_the_ask
     assert_eq!(std::fs::read_to_string(gemini.join("omgui-delegated").join("settings.json")).unwrap(), r#"{"toolPermission":"strict"}"#);
     assert!(std::fs::read_dir(&tmp).unwrap().next().is_none(), "the stale scratch file must be cleared");
     let env = fake.env();
-    // git bash reports TEMP and friends in its own POSIX form of the same Windows folder.
-    let tail = format!("{}/private/tmp", dir.path().file_name().unwrap().to_string_lossy());
     for key in ["TEMP", "TMP", "TMPDIR"] {
         let value = env.get(key).unwrap_or_else(|| panic!("{key} is not set"));
-        assert!(value.replace('\\', "/").ends_with(&tail), "{key} is {value}, not inside the private folder");
+        assert_eq!(Path::new(value), tmp, "{key} must point to the private folder");
     }
     assert_eq!(env.get("OMGUI_DELEGATED").map(String::as_str), Some("kept"));
     assert!(!env.contains_key("GEMINI_API_KEY") && !env.contains_key("GOOGLE_API_KEY"), "provider keys must not reach a delegated child");
@@ -252,7 +250,6 @@ fn launch_review_walks_every_ancestor_with_its_level() {
     let outer = tempfile::tempdir().unwrap();
     let root = outer.path().join("repo");
     let cwd = root.join("src").join("deep");
-    // Placements: cwd (level 0), a .git repo above it (level 2), and a folder above the repo (level 3).
     for dir in [cwd.join(".agents"), root.join(".agents"), outer.path().join(".agents"), root.join("src").join(".agents")] {
         std::fs::create_dir_all(dir).unwrap();
     }
@@ -298,7 +295,7 @@ fn launch_review_refuses_a_linked_agents_folder() {
     let cwd = dir.path().join("work");
     std::fs::create_dir_all(&cwd).unwrap();
     if link_dir(&target, &cwd.join(".agents")).is_err() {
-        return; // this platform (or account) won't create the link
+        return;
     }
     let error = antigravity::launch_review(&cwd).unwrap_err();
     assert_eq!(error.code, Errc::InvalidArgument);
@@ -314,7 +311,7 @@ fn launch_review_refuses_a_linked_startup_file() {
     let agents = cwd.join(".agents");
     std::fs::create_dir_all(&agents).unwrap();
     if link_file(&target, &agents.join("hooks.json")).is_err() {
-        return; // this platform (or account) won't create the link
+        return;
     }
     let error = antigravity::launch_review(&cwd).unwrap_err();
     assert_eq!(error.code, Errc::InvalidArgument);
@@ -566,7 +563,6 @@ async fn a_stop_cleared_during_a_session_stays_cleared() {
     let fake = FakeProcess::install(dir.path(), &script).unwrap();
     let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
     let session = adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.unwrap();
-    // The wrapper (or another process) may write STOP while this session runs; the user clears it.
     std::fs::write(state.join("STOP"), "written by the wrapper").unwrap();
     std::fs::remove_file(state.join("STOP")).unwrap();
     session.shutdown().await.unwrap();
@@ -595,7 +591,6 @@ async fn a_later_startup_crash_still_writes_stop_on_the_same_adapter() {
     adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.unwrap().shutdown().await.unwrap();
     assert!(!state.join("STOP").exists(), "a successful session writes no STOP");
 
-    // The same adapter and guard prototype now launches a child whose startup fails.
     std::fs::write(dir.path().join("script"), "stderr ERROR: your account is suspended\nexit 1\n").unwrap();
     adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("the second startup fails");
     wait_until(&state.join("STOP"), "STOP after the second child's startup crash").await;
@@ -694,8 +689,6 @@ async fn two_launches_are_serialized_by_the_state_lock() {
     second.shutdown().await.unwrap();
 }
 
-/// Seed a start that happened now, so the next launch must wait out the gap without depending on how long
-/// a real session's setup takes under load.
 fn seed_recent_start(state: &Path) {
     std::fs::create_dir_all(state).unwrap();
     std::fs::write(state.join("runs.log"), format!("{} omgui\n", omgui_util::time::now_secs())).unwrap();

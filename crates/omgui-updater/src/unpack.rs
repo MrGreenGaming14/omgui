@@ -1,8 +1,100 @@
 use crate::model::ArchiveFormat;
 use omgui_util::error::{Context, Errc, Error, Result};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Entry {
+    Dir,
+    File { len: u64, sha256: [u8; 32], executable: bool },
+    Symlink(PathBuf),
+}
+
+pub(crate) fn expected_tree(format: ArchiveFormat, artifact: &Path) -> Result<BTreeMap<PathBuf, Entry>> {
+    let mut tree = BTreeMap::new();
+    let mut file = fs::File::open(artifact).context(artifact.display())?;
+    let add = |tree: &mut BTreeMap<PathBuf, Entry>, rel: PathBuf, entry: Entry| {
+        for parent in rel.ancestors().skip(1).filter(|p| !p.as_os_str().is_empty()) {
+            tree.insert(parent.to_owned(), Entry::Dir);
+        }
+        tree.insert(rel, entry);
+    };
+    let at = artifact.display();
+    match format {
+        ArchiveFormat::TarGz | ArchiveFormat::NpmTarball => {
+            let strip = usize::from(format == ArchiveFormat::NpmTarball);
+            let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(io::BufReader::new(file)));
+            for entry in archive.entries().context(&at)? {
+                let mut entry = entry.context(&at)?;
+                let raw = entry.path().context(&at)?.into_owned();
+                let shown = raw.display().to_string();
+                let Some(rel) = relative(&raw, strip, &shown)? else { continue };
+                let kind = entry.header().entry_type();
+                let link = entry.link_name().context(&at)?.map(|t| t.into_owned());
+                let link = || link.clone().ok_or_else(|| unsafe_entry(&shown, "link without target"));
+                let leaf = if kind.is_dir() {
+                    Entry::Dir
+                } else if kind.is_symlink() {
+                    Entry::Symlink(link()?)
+                } else if kind.is_hard_link() {
+                    let target = relative(&link()?, strip, &shown)?.ok_or_else(|| unsafe_entry(&shown, "hard link to the archive root"))?;
+                    match tree.get(&target) {
+                        Some(Entry::File { len, sha256, executable }) => Entry::File { len: *len, sha256: *sha256, executable: *executable },
+                        _ => return Err(unsafe_entry(&shown, "hard link target is not a regular file")),
+                    }
+                } else if kind.is_file() || kind.is_contiguous() {
+                    let mode = entry.header().mode().context(&at)?;
+                    file_entry(&mut entry, mode, &shown)?
+                } else if kind.is_pax_global_extensions() {
+                    continue;
+                } else {
+                    return Err(unsafe_entry(&shown, "unsupported entry type"));
+                };
+                add(&mut tree, rel, leaf);
+            }
+        }
+        ArchiveFormat::Zip => {
+            let zip_err = |e: zip::result::ZipError| Error::new(Errc::Corrupt, format!("archive: {e}"));
+            let mut archive = zip::ZipArchive::new(io::BufReader::new(file)).map_err(zip_err)?;
+            for index in 0..archive.len() {
+                let mut entry = archive.by_index(index).map_err(zip_err)?;
+                let shown = entry.name().map_err(zip_err)?.into_owned();
+                let Some(rel) = relative(Path::new(&shown), 0, &shown)? else { continue };
+                let leaf = if entry.is_dir() {
+                    Entry::Dir
+                } else if entry.is_symlink() {
+                    let mut target = String::new();
+                    entry.read_to_string(&mut target).context(&shown)?;
+                    Entry::Symlink(target.into())
+                } else {
+                    let mode = entry.unix_mode().unwrap_or(0o644);
+                    file_entry(&mut entry, mode, &shown)?
+                };
+                add(&mut tree, rel, leaf);
+            }
+        }
+        ArchiveFormat::Raw => {
+            let name = artifact.file_name().ok_or_else(|| Error::new(Errc::InvalidArgument, format!("{} has no file name", artifact.display())))?;
+            let leaf = file_entry(&mut file, 0o755, &name.to_string_lossy())?;
+            add(&mut tree, PathBuf::from(name), leaf);
+        }
+    }
+    Ok(tree)
+}
+
+fn file_entry(data: &mut dyn Read, mode: u32, shown: &str) -> Result<Entry> {
+    let (mut hasher, mut buf, mut len) = (Sha256::new(), [0u8; 64 * 1024], 0u64);
+    loop {
+        match data.read(&mut buf).context(shown)? {
+            0 => break,
+            n => { hasher.update(&buf[..n]); len += n as u64; }
+        }
+    }
+    Ok(Entry::File { len, sha256: hasher.finalize().into(), executable: cfg!(unix) && mode & 0o111 != 0 })
+}
 
 pub(crate) fn unpack(format: ArchiveFormat, artifact: &Path, payload: &Path) -> Result<()> {
     fs::create_dir(payload).context(payload.display())?;

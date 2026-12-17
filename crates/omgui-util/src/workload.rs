@@ -1,4 +1,17 @@
-use std::{io, process::Command};
+use std::io;
+#[cfg(not(any(windows, target_os = "linux")))]
+use std::process::Command;
+
+#[cfg(any(windows, target_os = "linux"))]
+fn configured_pids(name: &str, fallback: u64) -> u64 {
+    match std::env::var(name) {
+        Ok(value) => value.parse::<u32>().ok().filter(|n| *n > 0).map(u64::from).unwrap_or_else(|| {
+            eprintln!("Ignoring invalid {name}; using {fallback}");
+            fallback
+        }),
+        Err(_) => fallback,
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Owner {
@@ -35,6 +48,8 @@ pub struct Usage {
     pub cpu_usec: u64,
     pub task_limit_hits: u64,
     pub memory_throttles: u64,
+    #[cfg(windows)]
+    pub memory_limit_hits: u64,
     pub oom_kills: u64,
 }
 
@@ -58,7 +73,6 @@ impl Default for Snapshot {
 }
 
 impl Snapshot {
-    /// The active group with the largest cgroup memory charge, not an RSS sum.
     pub fn largest_workload(&self) -> Option<&Group> {
         self.groups.iter().filter(|group| group.usage.tasks > 0 && group.usage.memory > 0)
             .max_by_key(|group| (group.usage.memory, std::cmp::Reverse(group.id)))
@@ -80,6 +94,56 @@ pub fn snapshot() -> Snapshot { platform::snapshot() }
 
 pub fn task_budget() -> Option<TaskBudget> { platform::task_budget() }
 
+#[cfg(target_os = "linux")]
+pub fn launch_marker() -> Option<std::path::PathBuf> {
+    platform::budget::marker()
+}
+
+pub fn analyzer_admission() -> io::Result<()> {
+    #[cfg(any(windows, target_os = "linux"))]
+    platform::analyzer_admission()?;
+    Ok(())
+}
+
+pub struct AnalyzerReservation {
+    #[cfg(target_os = "linux")]
+    _reservation: platform::Reservation,
+}
+
+pub fn track_analyzer(mut command: tokio::process::Command) -> io::Result<(Tracked, AnalyzerReservation)> {
+    let owner = Owner::Job("OMP LSP mux".into());
+    #[cfg(target_os = "linux")]
+    {
+        let reservation = platform::reserve_analyzer(command.as_std_mut(), owner)?;
+        Ok((command.into(), AnalyzerReservation { _reservation: reservation }))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let launch = launch::prepare(command.as_std_mut(), owner, true)?;
+        Ok((Tracked { command, launch }, AnalyzerReservation {}))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemorySample {
+    pub group_id: String,
+    pub sampled_at_unix_ms: u64,
+    pub peak_bytes: u64,
+    pub analyzer_bytes: u64,
+    pub compiler_bytes: u64,
+    pub agent_bytes: u64,
+    pub other_bytes: u64,
+    pub exited: bool,
+}
+
+pub fn recent_memory() -> Vec<MemorySample> {
+    #[cfg(any(windows, target_os = "linux"))]
+    { platform::recent_memory() }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    { Vec::new() }
+}
+
 pub mod broker;
 
 #[path = "workload/pressure.rs"]
@@ -98,20 +162,18 @@ pub use platform::{join_terminal, tracked_child};
 
 pub fn enroll(owner: Owner) -> io::Result<Option<Enrollment>> { platform::enroll(owner) }
 
-pub fn track(command: &mut Command, owner: Owner) -> io::Result<()> {
-    if let Some(group) = enroll(owner)? { group.attach(command)?; }
-    Ok(())
-}
-
-pub fn track_tokio(command: &mut tokio::process::Command, owner: Owner) -> io::Result<()> {
-    track(command.as_std_mut(), owner)
-}
+#[path = "workload/launch.rs"]
+mod launch;
+pub use launch::{Tracked, track, track_tokio};
 
 #[cfg(target_os = "linux")]
 #[path = "workload/linux.rs"]
 mod platform;
+#[cfg(windows)]
+#[path = "workload/windows.rs"]
+mod platform;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(windows, target_os = "linux")))]
 mod platform {
     use super::*;
 

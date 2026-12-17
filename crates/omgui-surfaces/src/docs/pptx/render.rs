@@ -1,7 +1,3 @@
-//! Slide rendering with tiny-skia: backgrounds, shapes (preset/custom geometry, fills, lines with
-//! arrowheads, shadows), pictures (raster and SVG), tables, charts, groups and text, with the
-//! animation engine's per-shape and per-paragraph states applied.
-
 use super::draw_chart;
 use super::geometry::{self, Outline};
 use super::model::*;
@@ -19,7 +15,6 @@ use tiny_skia::{
 type StateFn<'a> = &'a dyn Fn(u32) -> ShapeState;
 type ParaFn<'a> = &'a dyn Fn(u32, usize) -> Option<ShapeState>;
 
-/// Largest picture dimension kept after decoding (bigger images are downscaled once).
 const MAX_IMAGE: u32 = 2048;
 const MAX_PIXELS: u64 = 64 << 20;
 
@@ -64,14 +59,12 @@ pub(crate) fn render_slide(
     Ok(into_rgba(pixmap))
 }
 
-/// Laid-out text lines of the slide in slide points (the same layout drawing uses).
 pub(crate) fn text_boxes(pres: &Presentation, slide: &SlideModel, fonts: &Fonts) -> Vec<TextBox> {
     let mut out = Vec::new();
     collect_boxes(pres, fonts, &slide.elements, Transform::identity(), &mut out);
     out
 }
 
-/// Notices for content drawn approximately: preset geometries this renderer does not know.
 pub(crate) fn notices(slide: &SlideModel) -> Vec<String> {
     let mut out = Vec::new();
     fn walk(elements: &[Element], out: &mut Vec<String>) {
@@ -113,10 +106,6 @@ fn into_rgba(pixmap: Pixmap) -> Rgba {
     Rgba { width, height, data }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Transforms
-
-/// The element's box in slide points; placeholders without a size get the usual title/body area.
 fn element_box(e: &Element, page: crate::docs::PageSize) -> Xfrm {
     let x = e.xfrm;
     if x.width > 0.0 || x.height > 0.0 || e.placeholder.is_none() {
@@ -129,7 +118,6 @@ fn element_box(e: &Element, page: crate::docs::PageSize) -> Xfrm {
     Xfrm { x: bx, y: by, width: bw, height: bh, ..x }
 }
 
-/// Local box (`0..w`, `0..h`) → slide space: position, rotation about the centre, flips.
 fn own_transform(x: &Xfrm) -> Transform {
     let (cx, cy) = (x.width / 2.0, x.height / 2.0);
     Transform::from_translate(x.x + cx, x.y + cy)
@@ -138,16 +126,11 @@ fn own_transform(x: &Xfrm) -> Transform {
         .pre_translate(-cx, -cy)
 }
 
-/// The space text is laid out in: the element's local box as drawn by `slide_ts`, with any
-/// mirroring (own or enclosing-group flips, i.e. a negative determinant) undone by flipping the
-/// box horizontally. Text is never mirrored; an odd vertical flip turns it upside down instead.
-/// Returns the transform and whether the box was mirrored.
 fn text_space(slide_ts: Transform, x: &Xfrm) -> (Transform, bool) {
     let ts = slide_ts.pre_concat(own_transform(x));
     if ts.sx * ts.sy - ts.kx * ts.ky < 0.0 { (ts.pre_concat(Transform::from_row(-1.0, 0.0, 0.0, 1.0, x.width, 0.0)), true) } else { (ts, false) }
 }
 
-/// A group's rotation/flip about its box centre, applied to children already in slide space.
 fn group_transform(x: &Xfrm) -> Transform {
     let (cx, cy) = (x.x + x.width / 2.0, x.y + x.height / 2.0);
     Transform::from_translate(cx, cy)
@@ -156,8 +139,6 @@ fn group_transform(x: &Xfrm) -> Transform {
         .pre_translate(-cx, -cy)
 }
 
-/// An animation state's movement in slide space: offset, then scale and extra rotation about the
-/// element centre.
 fn state_transform(s: &ShapeState, x: &Xfrm) -> Transform {
     let (cx, cy) = (x.x + x.width / 2.0, x.y + x.height / 2.0);
     Transform::from_translate(s.offset.0 + cx, s.offset.1 + cy).pre_rotate(s.rotation).pre_scale(s.scale.0, s.scale.1).pre_translate(-cx, -cy)
@@ -167,7 +148,6 @@ fn is_identity(s: &ShapeState) -> bool {
     s.offset == (0.0, 0.0) && s.scale == (1.0, 1.0) && s.rotation == 0.0
 }
 
-/// Area scale of a transform (device pixels per local unit).
 fn device_scale(ts: &Transform) -> f32 {
     (ts.sx * ts.sy - ts.kx * ts.ky).abs().sqrt().max(1e-6)
 }
@@ -178,10 +158,6 @@ fn map(ts: &Transform, x: f32, y: f32) -> (f32, f32) {
     (p[0].x, p[0].y)
 }
 
-// ---------------------------------------------------------------------------------------------
-// Masks (reveal wipes)
-
-/// The part of `rect` (x, y, w, h) a wipe starting from side `from` has revealed at `progress`.
 fn reveal_polygon(rect: (f32, f32, f32, f32), reveal: &Reveal) -> Vec<(f32, f32)> {
     let (x, y, w, h) = rect;
     let (fx, fy) = reveal.from;
@@ -207,7 +183,6 @@ fn reveal_polygon(rect: (f32, f32, f32, f32), reveal: &Reveal) -> Vec<(f32, f32)
     out
 }
 
-/// A mask (`width`×`height`) of the part of `rect` (drawn with `ts`) a reveal has uncovered.
 fn reveal_mask(width: u32, height: u32, rect: (f32, f32, f32, f32), reveal: &Reveal, ts: Transform) -> Option<Mask> {
     let mut mask = Mask::new(width, height)?;
     let poly = reveal_polygon(rect, reveal);
@@ -225,16 +200,12 @@ fn reveal_mask(width: u32, height: u32, rect: (f32, f32, f32, f32), reveal: &Rev
     Some(mask)
 }
 
-/// A reveal wipe over `rect` (in the space of the transform) applied to a layer.
 struct Clip<'r> {
     rect: (f32, f32, f32, f32),
     reveal: &'r Reveal,
     ts: Transform,
 }
 
-/// Draws through a transparent layer covering only `bounds` (device pixels) of `px`, then
-/// composites it at `alpha`, clipped by `clip`. `draw` receives the layer and the device shift
-/// to pre-concatenate to its transforms.
 fn draw_layered(px: &mut PixmapMut, bounds: Option<Rect>, alpha: f32, clip: Option<Clip>, draw: impl FnOnce(&mut PixmapMut, Transform)) {
     let Some(b) = bounds else { return };
     let (x0, y0) = (b.left().floor().max(0.0), b.top().floor().max(0.0));
@@ -247,7 +218,6 @@ fn draw_layered(px: &mut PixmapMut, bounds: Option<Rect>, alpha: f32, clip: Opti
     let shift = Transform::from_translate(-x0, -y0);
     draw(&mut layer.as_mut(), shift);
     if let Some(c) = clip {
-        // The mask is layer-sized, so it clips the layer itself (a draw mask must match the target).
         let Some(mask) = reveal_mask(w, h, c.rect, c.reveal, shift.pre_concat(c.ts)) else { return };
         layer.apply_mask(&mask);
     }
@@ -255,7 +225,6 @@ fn draw_layered(px: &mut PixmapMut, bounds: Option<Rect>, alpha: f32, clip: Opti
     px.draw_pixmap(x0 as i32, y0 as i32, layer.as_ref(), &paint, Transform::identity(), None);
 }
 
-/// Device-space bounds of `rect` (x, y, w, h) drawn with `ts`, grown by `pad` device pixels.
 fn device_rect(ts: &Transform, rect: (f32, f32, f32, f32), pad: f32) -> Option<Rect> {
     let (x, y, w, h) = rect;
     let pts = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].map(|(px, py)| map(ts, px, py));
@@ -271,15 +240,12 @@ fn union(a: Option<Rect>, b: Option<Rect>) -> Option<Rect> {
     }
 }
 
-/// Text lines' bounds in layout space, grown by half the largest glyph size for ink overhang.
 fn text_ink(lines: &[&TextLine]) -> Option<(f32, f32, f32, f32)> {
     let (l, t, w, h) = lines_bounds(lines)?;
     let pad = lines.iter().flat_map(|l| &l.segs).map(|s| s.size).fold(0.0f32, f32::max) / 2.0;
     Some((l - pad, t - pad, w + 2.0 * pad, h + 2.0 * pad))
 }
 
-/// Device-space bounds of everything `e` draws with `slide_ts` (outline, line and arrowheads,
-/// shadow, overflowing text, grown table rows; group children with their own states).
 fn element_bounds(ctx: &Ctx, e: &Element, xf: &Xfrm, slide_ts: Transform) -> Option<Rect> {
     let (w, h) = (xf.width, xf.height);
     let ts = slide_ts.pre_concat(own_transform(xf));
@@ -337,9 +303,6 @@ fn element_bounds(ctx: &Ctx, e: &Element, xf: &Xfrm, slide_ts: Transform) -> Opt
     bounds
 }
 
-// ---------------------------------------------------------------------------------------------
-// Elements
-
 fn draw_elements(ctx: &Ctx, px: &mut PixmapMut, elements: &[Element], parent: Transform) {
     for e in elements {
         if e.hidden {
@@ -352,8 +315,6 @@ fn draw_elements(ctx: &Ctx, px: &mut PixmapMut, elements: &[Element], parent: Tr
         let xf = element_box(e, ctx.pres.size);
         let slide_ts = if is_identity(&st) { parent } else { parent.pre_concat(state_transform(&st, &xf)) };
         let alpha = st.opacity.clamp(0.0, 1.0);
-        // Pictures fade through their paint; anything else made of overlapping parts (fill, line,
-        // text, group children) fades as a whole through a layer, as does a reveal wipe.
         let translucent = alpha < 0.999 && !matches!(e.kind, ElementKind::Picture(_));
         if translucent || st.reveal.is_some() {
             let clip = st.reveal.as_ref().map(|reveal| Clip { rect: (xf.x, xf.y, xf.width, xf.height), reveal, ts: slide_ts });
@@ -369,7 +330,6 @@ fn draw_elements(ctx: &Ctx, px: &mut PixmapMut, elements: &[Element], parent: Tr
     }
 }
 
-/// Draws `e` (a group's children, or a leaf with its own paragraphs) with `slide_ts`.
 fn draw_element(ctx: &Ctx, px: &mut PixmapMut, e: &Element, xf: &Xfrm, slide_ts: Transform, alpha: f32) {
     if let ElementKind::Group(children) = &e.kind {
         draw_elements(ctx, px, children, slide_ts.pre_concat(group_transform(xf)));
@@ -379,7 +339,6 @@ fn draw_element(ctx: &Ctx, px: &mut PixmapMut, e: &Element, xf: &Xfrm, slide_ts:
     draw_leaf(ctx, px, e, xf, slide_ts, alpha, &own_text);
 }
 
-/// Paragraphs whose animation state differs from the shape's (paragraph builds).
 fn draw_animated_paragraphs(ctx: &Ctx, px: &mut PixmapMut, e: &Element, xf: &Xfrm, parent: Transform) {
     let ElementKind::Shape(shape) = &e.kind else { return };
     let Some(text) = &shape.text else { return };
@@ -472,7 +431,6 @@ fn outline(geometry: &Geometry, w: f32, h: f32) -> Outline {
     }
 }
 
-/// The text rectangle in `text_space`, before insets (`mirrored`: the space flips the box).
 fn text_rect(shape: &ShapeElement, text: &TextBody, xf: &Xfrm, mirrored: bool) -> (f32, f32, f32, f32) {
     if let Some(r) = &text.rect {
         let (l, t) = (r.x - xf.x, r.y - xf.y);
@@ -482,8 +440,6 @@ fn text_rect(shape: &ShapeElement, text: &TextBody, xf: &Xfrm, mirrored: bool) -
     if mirrored { (xf.width - r, t, xf.width - l, b) } else { (l, t, r, b) }
 }
 
-/// A table cell's text rectangle (left, top, right, bottom) in `text_space`; `mirror` is the table
-/// width when that space flips the table horizontally.
 fn cell_text_rect((x, y, w, h): (f32, f32, f32, f32), mirror: Option<f32>) -> (f32, f32, f32, f32) {
     let x = mirror.map_or(x, |width| width - x - w);
     (x, y, x + w, y + h)
@@ -508,9 +464,6 @@ fn draw_outline(ctx: &Ctx, px: &mut PixmapMut, outline: &Outline, fill: &Fill, l
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Paint
-
 fn sk_color(c: Color, alpha: f32) -> tiny_skia::Color {
     let [r, g, b, a] = c.0;
     tiny_skia::Color::from_rgba8(r, g, b, (f32::from(a) * alpha.clamp(0.0, 1.0)).round() as u8)
@@ -521,7 +474,6 @@ fn fill_path(ctx: &Ctx, px: &mut PixmapMut, path: &Path, rule: FillRule, fill: &
     with_paint(ctx, fill, size, ts, alpha, |paint| px.fill_path(path, paint, rule, ts, None));
 }
 
-/// Calls `f` with the paint for `fill` over a `size` box (local units) drawn with `ts`.
 fn with_paint(ctx: &Ctx, fill: &Fill, size: (f32, f32), ts: Transform, alpha: f32, f: impl FnOnce(&Paint)) {
     let (w, h) = size;
     let mut paint = Paint { anti_alias: true, ..Paint::default() };
@@ -539,14 +491,12 @@ fn with_paint(ctx: &Ctx, fill: &Fill, size: (f32, f32), ts: Transform, alpha: f3
         }
         Fill::Pattern { preset, foreground, background } => {
             let tile = pattern_tile(preset, *foreground, *background);
-            // One pattern pixel is one 96-dpi pixel (0.75 pt).
             paint.shader = Pattern::new(tile.as_ref(), SpreadMode::Repeat, FilterQuality::Nearest, alpha, Transform::from_scale(0.75, 0.75));
             f(&paint);
         }
         Fill::Image(img) => {
             let dev = device_scale(&ts);
             let Some(pixmap) = image_pixmap(ctx.pres, img, (w * dev).ceil() as u32, (h * dev).ceil() as u32) else {
-                // A missing or undecodable picture: a light placeholder so the frame stays visible.
                 paint.set_color(sk_color(Color([217, 217, 217, 255]), alpha));
                 f(&paint);
                 return;
@@ -573,9 +523,6 @@ fn stops(g: &Gradient, alpha: f32) -> Vec<GradientStop> {
     g.stops.iter().map(|(pos, c)| GradientStop::new(pos.clamp(0.0, 1.0), sk_color(*c, alpha))).collect()
 }
 
-/// The local-space transform that keeps a `w`×`h` box's paint upright in device space when the box
-/// is drawn with `ts`: rotation and mirroring from the shape, its animation state and enclosing
-/// groups are undone about the box centre; per-axis scale is kept.
 fn upright(ts: &Transform, w: f32, h: f32) -> Transform {
     if ts.kx == 0.0 && ts.ky == 0.0 && ts.sx > 0.0 && ts.sy > 0.0 {
         return Transform::identity();
@@ -586,13 +533,11 @@ fn upright(ts: &Transform, w: f32, h: f32) -> Transform {
     inverse.pre_concat(Transform::from_translate(cx, cy).pre_scale(ax, ay).pre_translate(-w / 2.0, -h / 2.0))
 }
 
-/// The shader for a DrawingML gradient over a `w`×`h` box in local units drawn with `ts`.
 fn gradient_shader(g: &Gradient, w: f32, h: f32, ts: Transform, alpha: f32) -> Option<Shader<'static>> {
     let stops = stops(g, alpha);
     if stops.is_empty() {
         return None;
     }
-    // Without `rotWithShape` the gradient stays upright on the slide however the shape turns.
     let unrotate = if g.rotate_with_shape { Transform::identity() } else { upright(&ts, w, h) };
     match &g.kind {
         GradientKind::Linear { angle, scaled } => {
@@ -630,7 +575,6 @@ fn gradient_shader(g: &Gradient, w: f32, h: f32, ts: Transform, alpha: f32) -> O
     }
 }
 
-/// 8×8 tile of a `prstPattern`.
 fn pattern_tile(preset: &str, fg: Color, bg: Color) -> Pixmap {
     const BAYER: [[u8; 8]; 8] = [
         [0, 32, 8, 40, 2, 34, 10, 42],
@@ -702,12 +646,8 @@ fn pattern_tile(preset: &str, fg: Color, bg: Color) -> Pixmap {
     tile
 }
 
-// ---------------------------------------------------------------------------------------------
-// Pictures
-
 type ImageKey = (usize, usize, u64, u32, u32);
 static IMAGES: LazyLock<Mutex<HashMap<ImageKey, Option<Arc<Pixmap>>>>> = LazyLock::new(Mutex::default);
-/// Address, length and edge hash of a media buffer.
 type Fingerprint = (usize, usize, u64);
 static SVGS: LazyLock<Mutex<HashMap<Fingerprint, Option<Arc<usvg::Tree>>>>> = LazyLock::new(Mutex::default);
 const CACHE_ENTRIES: usize = 96;
@@ -744,8 +684,6 @@ fn decode_raster(data: &[u8]) -> Option<Pixmap> {
     premultiplied(w, h, rgba.into_raw())
 }
 
-/// The picture of `fill` as a pixmap: the SVG (rendered at `want_w`×`want_h` device pixels) when
-/// there is one, else the raster image. Cached across frames.
 fn image_pixmap(pres: &Presentation, fill: &ImageFill, want_w: u32, want_h: u32) -> Option<Arc<Pixmap>> {
     if let Some(svg) = fill.svg.as_ref().and_then(|k| pres.media.get(k))
         && let Some(tree) = svg_tree(svg)
@@ -797,7 +735,6 @@ fn svg_tree(data: &[u8]) -> Option<Arc<usvg::Tree>> {
     tree
 }
 
-/// The play badge on a video/audio poster.
 fn draw_play_badge(px: &mut PixmapMut, media: &Media, w: f32, h: f32, ts: Transform, alpha: f32) {
     let r = (w.min(h) * 0.12).clamp(8.0, 30.0);
     let (cx, cy) = (w / 2.0, h / 2.0);
@@ -816,7 +753,6 @@ fn draw_play_badge(px: &mut PixmapMut, media: &Media, w: f32, h: f32, ts: Transf
             pb.close();
         }
         MediaKind::Audio => {
-            // Speaker: box plus cone.
             pb.move_to(cx - r * 0.55, cy - r * 0.2);
             pb.line_to(cx - r * 0.25, cy - r * 0.2);
             pb.line_to(cx + r * 0.2, cy - r * 0.55);
@@ -830,9 +766,6 @@ fn draw_play_badge(px: &mut PixmapMut, media: &Media, w: f32, h: f32, ts: Transf
         px.fill_path(&path, &paint, FillRule::Winding, ts, None);
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Lines
 
 fn dash_pattern(dash: &Dash, cap: LineCap) -> Option<Vec<f32>> {
     let round = cap != LineCap::Flat;
@@ -853,7 +786,6 @@ fn dash_pattern(dash: &Dash, cap: LineCap) -> Option<Vec<f32>> {
             _ => return None,
         },
     };
-    // Round/square caps add half a width to both ends of every dash.
     Some(pattern.iter().enumerate().map(|(i, v)| if round { if i % 2 == 0 { (v - 1.0).max(0.01) } else { v + 1.0 } } else { v.max(0.01) }).collect())
 }
 
@@ -885,7 +817,6 @@ fn stroke_style(line: &Line) -> Stroke {
     stroke
 }
 
-/// Arrowhead size multipliers of `sm`/`med`/`lg`.
 fn end_size(v: &str) -> f32 {
     match v {
         "sm" => 2.0,
@@ -894,7 +825,6 @@ fn end_size(v: &str) -> f32 {
     }
 }
 
-/// Start and end points of an open path with the outward unit directions there.
 fn path_ends(path: &Path) -> Option<((Point, Point), (Point, Point))> {
     let mut points: Vec<Point> = Vec::new();
     let mut closed = false;
@@ -921,7 +851,6 @@ fn path_ends(path: &Path) -> Option<((Point, Point), (Point, Point))> {
     Some(((first, head), (last, tail)))
 }
 
-/// The path with its first/last point pulled back by `head`/`tail` along the end directions.
 fn shorten(path: &Path, head: f32, tail: f32, ends: ((Point, Point), (Point, Point))) -> Option<Path> {
     let segments: Vec<PathSegment> = path.segments().collect();
     let count = segments.len();
@@ -953,7 +882,6 @@ fn shorten(path: &Path, head: f32, tail: f32, ends: ((Point, Point), (Point, Poi
     pb.finish()
 }
 
-/// Arrowhead outline at `tip` pointing along `d`; returns (path, filled).
 fn arrowhead(end: &LineEnd, tip: Point, d: Point, line_width: f32) -> Option<(Path, bool)> {
     let lw = line_width.max(1.0);
     let (len, wid) = (end_size(&end.length) * lw, end_size(&end.width) * lw);
@@ -996,7 +924,6 @@ fn arrowhead(end: &LineEnd, tip: Point, d: Point, line_width: f32) -> Option<(Pa
     Some((pb.finish()?, filled))
 }
 
-/// How far the line is pulled back under an arrowhead so it doesn't poke through the tip.
 fn pullback(end: Option<&LineEnd>, line_width: f32) -> f32 {
     match end.map(|e| (e.kind.as_str(), end_size(&e.length))) {
         Some(("triangle" | "arrow", l)) => l * line_width.max(1.0) * 0.5,
@@ -1029,9 +956,6 @@ fn stroke_path(ctx: &Ctx, px: &mut PixmapMut, path: &Path, line: &Line, size: (f
         }
     });
 }
-
-// ---------------------------------------------------------------------------------------------
-// Shadows
 
 fn box_blur(pixmap: &mut Pixmap, radius: usize) {
     if radius == 0 {
@@ -1113,16 +1037,12 @@ fn draw_shadow(
         }
     }
     box_blur(&mut layer, (blur / 2.0 / 1.7).round() as usize);
-    // The shadow direction is in slide space unless it rotates with the shape.
     let dir = (shadow.direction + if shadow.rotate_with_shape { rotation } else { 0.0 }).to_radians();
     let (dx, dy) = (shadow.distance * dir.cos() * ctx.scale, shadow.distance * dir.sin() * ctx.scale);
     let opacity = alpha * f32::from(shadow.color.0[3]) / 255.0;
     let paint = PixmapPaint { opacity, ..PixmapPaint::default() };
     px.draw_pixmap((bx + dx).round() as i32, (by + dy).round() as i32, layer.as_ref(), &paint, Transform::identity(), None);
 }
-
-// ---------------------------------------------------------------------------------------------
-// Text
 
 fn draw_text_line(ctx: &Ctx, px: &mut PixmapMut, line: &TextLine, ts: Transform, alpha: f32) {
     text_layout::draw_line(px, line, ts, alpha);
@@ -1159,13 +1079,8 @@ fn draw_error(ctx: &Ctx, pixmap: &mut Pixmap, opts: &RenderOpts, error: &str) {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Tables
-
-/// Row, column and rectangle (x, y, w, h) of a table cell.
 type CellBox = (usize, usize, (f32, f32, f32, f32));
 
-/// Cell rectangles (x, y, w, h) of anchor cells, with row heights grown to fit their text.
 fn table_cells(table: &Table, fonts: &Fonts) -> Vec<CellBox> {
     let mut col_x = vec![0.0f32];
     for w in &table.columns {
@@ -1237,9 +1152,6 @@ fn draw_table(ctx: &Ctx, px: &mut PixmapMut, table: &Table, xf: &Xfrm, slide_ts:
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Text boxes
 
 fn line_box(line: &TextLine, ts: &Transform) -> Option<TextBox> {
     let text: String = line.segs.iter().filter(|s| !s.bullet).map(|s| s.text()).collect();

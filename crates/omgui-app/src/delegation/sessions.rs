@@ -1,32 +1,20 @@
-use std::{collections::HashMap, pin::Pin, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts_harness::{Capabilities, DeliveryError, HarnessSession, NoticeAdmission, NoticeSender, Prompt, SessionConfig, SessionState};
-use omgui_core::{Dom, ElementKind, JobKind, JobStatus, Node, NodeId, PatchSink, TurnStatus, attr};
+use omgui_contracts_harness::{DeliveryError, HarnessSession, NoticeAdmission, NoticeSender, Prompt, SessionState};
+use omgui_core::{Dom, ElementKind, JobStatus, Node, NodeId, TurnStatus, attr};
 use omgui_util::error::{Errc, Error};
 
 use crate::Application;
-use super::{DelegatedSend, Effects, Runtime, finish, jam};
+use super::{DelegatedSend, Effects, Runtime, Spawn, Starting, finish, jam};
 
-pub(crate) type SpawnStart = Arc<dyn Fn(SessionConfig) -> Pin<Box<dyn Future<Output = Result<Arc<dyn HarnessSession>, String>> + Send>> + Send + Sync>;
-
-pub(crate) struct Spawn {
-    pub id: SessionId,
-    pub harness: String,
-    pub capabilities: Capabilities,
-    pub start: SpawnStart,
-    pub prompt: Prompt,
-    pub config: SessionConfig,
-    pub parent: String,
-}
-
+#[derive(Clone, Copy)]
 pub(crate) enum Change {
-    Loaded(SessionId),
-    Closed(SessionId),
-    Journal(SessionId),
-    TurnStarted { session: SessionId },
-    TurnEnded { session: SessionId, turn: NodeId, status: TurnStatus },
-    DecisionWaiting { session: SessionId, decision: NodeId },
+    Loaded,
+    Closed,
+    TurnStarted,
+    TurnEnded { turn: NodeId, status: TurnStatus },
+    DecisionWaiting(NodeId),
     DecisionAnswered,
 }
 
@@ -36,15 +24,16 @@ pub(crate) struct Sessions<'a> {
 }
 
 pub(crate) struct Session {
-    pub writer: Option<Arc<SessionWriter>>,
+    pub writer: Arc<SessionWriter>,
     pub harness: Option<Arc<dyn HarnessSession>>,
     pub sent: bool,
 }
 
 impl Sessions<'_> {
+    pub fn writer(&self, id: &str) -> Option<Arc<SessionWriter>> { Some(self.handle.library().live(id)?.writer) }
+
     pub fn get(&self, id: &str) -> Option<Session> {
-        let writer = self.handle.library().live(id)?.writer;
-        Some(Session { writer: Some(writer), harness: self.handle.binding(id), sent: self.sent.contains_key(id) })
+        Some(Session { writer: self.writer(id)?, harness: self.handle.binding(id), sent: self.sent.contains_key(id) })
     }
 
     pub fn open(&self) -> impl Iterator<Item = (String, Session)> + '_ {
@@ -53,11 +42,9 @@ impl Sessions<'_> {
 }
 
 impl Session {
-    pub fn is_local(&self) -> bool { true }
     pub fn is_delegated(&self) -> bool { self.with_journal(|dom| dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some())) }
     pub fn live_harness(&self) -> Option<Arc<dyn HarnessSession>> { self.harness.clone().filter(|harness| harness.state() != SessionState::Closed) }
-    pub fn with_journal<T>(&self, read: impl FnOnce(&Dom) -> T) -> T { self.writer.as_ref().expect("open local session has a writer").with_dom(read) }
-    pub fn commit(&self, draft: omgui_core::Draft) -> omgui_util::error::Result<omgui_core::Patch> { self.writer.as_ref().expect("open local session has a writer").commit(draft) }
+    pub fn with_journal<T>(&self, read: impl FnOnce(&Dom) -> T) -> T { self.writer.with_dom(read) }
     pub fn busy(&self) -> bool { self.sent || self.live_harness().is_some_and(|harness| harness.state() == SessionState::Running) }
     pub fn binding_send_block(&self) -> Option<&'static str> {
         self.with_journal(omgui_session::rewind::recovery_block).unwrap_or(Some("the rewind recovery record is invalid"))
@@ -67,33 +54,31 @@ impl Session {
     }
 }
 
-pub fn turns(dom: &Dom) -> impl Iterator<Item = &Node> { dom.root().into_iter().flat_map(|root| dom.children_of_kind(root.id, ElementKind::Turn)) }
+pub fn turns(dom: &Dom) -> impl DoubleEndedIterator<Item = &Node> {
+    dom.root().into_iter().flat_map(|root| root.children.iter()).filter_map(|&id| dom.get(id)).filter(|node| node.kind == ElementKind::Turn)
+}
 
 pub fn dom_busy(dom: &Dom) -> bool {
-    turns(dom).any(Node::is_open_turn)
-        || dom.root().into_iter().flat_map(|root| dom.children_of_kind(root.id, ElementKind::Job)).any(|job| {
-            job.str_attr(attr::KIND) == Some(JobKind::Shell.as_str()) && job.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str())
-        })
+    dom.has_open_turn() || dom.has_running_shell()
 }
 
 pub fn new_session_id() -> String { omgui_util::text::unique("omgui") }
 
-pub fn spawn(app: &mut Runtime, spawn: Spawn) -> Effects {
-    let id = spawn.id.to_string();
-    app.state.interop.starting = Some(id.clone());
+pub(super) fn spawn(app: &mut Runtime, mut spawn: Spawn, prompt: Prompt) -> Effects {
+    let id = spawn.config.session_id.clone();
+    let capabilities = spawn.adapter.capabilities();
+    app.state.interop.starting = Some(Starting { id: id.clone(), cancelled: false });
     Effects::job(move |app| async move {
-        let launch = if spawn.capabilities.mcp_servers { app.ensure_interop_host().await } else { Ok(()) };
-        let mut config = spawn.config;
-        app.prepare_interop_config(&spawn.harness, &spawn.capabilities, &mut config, Some(spawn.parent));
+        let launch = if capabilities.mcp_servers { app.ensure_interop_host().await } else { Ok(()) };
+        app.prepare_interop_config(&spawn.harness, &capabilities, &mut spawn.config, Some(spawn.parent.clone()));
         let running = match launch {
-            Ok(()) => app.launch_with(&id, async move {
-                (spawn.start)(config).await.map_err(|error| Error::new(Errc::Internal, error))
+            Ok(()) => app.launch_with(&id, async {
+                super::start_child(&app, spawn).await.map_err(|error| Error::new(Errc::Internal, error))
             }).await,
             Err(error) => Err(error),
         };
         let cancelled = app.try_orchestration(|runtime| {
-            runtime.state.interop.starting = None;
-            let cancelled = runtime.state.interop.cancelled_start.remove(&id);
+            let cancelled = runtime.state.interop.starting.take().expect("admitted launch").cancelled;
             if cancelled || running.is_err() { runtime.state.interop.forget(&id); }
             if !cancelled && let Err(error) = &running {
                 let effects = finish(runtime, &id, JobStatus::Error, error.to_string());
@@ -108,7 +93,7 @@ pub fn spawn(app: &mut Runtime, spawn: Spawn) -> Effects {
             Ok(harness) => {
                 app.observe_orchestration(&id);
                 let delegated = app.begin_delegated_send(&id);
-                let _ = dispatch(&app, id, spawn.prompt, Dispatch::Bound(harness), delegated).await;
+                dispatch(&app, id, prompt, Dispatch::Bound(harness), delegated).await;
             }
             Err(_) => { let _ = app.library().close(&id); }
         }
@@ -129,13 +114,11 @@ pub fn interrupt(app: &mut Runtime, id: &SessionId, harness: Arc<dyn HarnessSess
 }
 
 pub fn interrupt_and_close(app: &mut Runtime, id: &str) -> Effects {
-    if app.state.interop.starting.as_deref() == Some(id) {
-        app.state.interop.cancelled_start.insert(id.to_owned());
+    if let Some(start) = app.state.interop.starting.as_mut().filter(|start| start.id == id) {
+        start.cancelled = true;
         return finish(app, id, JobStatus::Cancelled, String::new());
     }
-    if let Some(parent) = app.state.interop.live.get(id).map(|worker| worker.parent.clone())
-        && super::launch_review::cancel(app, &parent, id)
-    {
+    if app.state.interop.launches.contains_key(id) {
         return finish(app, id, JobStatus::Cancelled, String::new());
     }
     let id = id.to_owned();
@@ -156,7 +139,7 @@ pub fn steerable(app: &Runtime, key: Option<&SessionId>) -> bool {
 pub fn notice_blocked(app: &Runtime, id: &SessionId) -> bool {
     app.state.waiting_notice.contains(id.as_str()) || app.sessions().get(id.as_str()).is_none_or(|session|
         session.binding_send_block().is_some()
-            || session.with_journal(|dom| dom.iter().any(|node| node.is_waiting_decision() && omgui_session::plan::is_app_plan(dom, node.id))))
+            || session.with_journal(|dom| dom.waiting_decisions().any(|node| omgui_session::plan::is_app_plan(dom, node.id))))
 }
 
 pub fn reserve_notice(app: &mut Runtime, id: &SessionId) -> Result<NoticeSender, Effects> {
@@ -176,11 +159,8 @@ pub fn reserve_notice(app: &mut Runtime, id: &SessionId) -> Result<NoticeSender,
     }
 }
 
-/// Return custody only on a definite rejection; an uncertain send may already have landed.
 pub fn steer_notice(id: SessionId, prompt: Prompt, complete: impl FnOnce(&mut Runtime, &SessionId, bool) -> Effects + Send + 'static) -> Effects {
     Effects::job(move |app| async move {
-        // Urgent Jam notices use the admitted native path; ordinary desktop
-        // follow-ups must not get ahead of the turn that owns the notice.
         let rejected = match app.send_with_delivery(id.as_str(), prompt).await {
             Ok(()) => false,
             Err(error @ DeliveryError::Rejected(_)) => {
@@ -200,22 +180,25 @@ pub fn steer_notice(id: SessionId, prompt: Prompt, complete: impl FnOnce(&mut Ru
 }
 
 pub fn mark_sent(app: &mut Runtime, id: &str) {
-    let turn = app.sessions().get(id).and_then(|s| s.with_journal(|dom| turns(dom).last().map(|turn| turn.id)));
+    let turn = app.sessions().writer(id).and_then(|writer| writer.with_dom(|dom| turns(dom).next_back().map(|turn| turn.id)));
     app.state.sent.insert(id.to_owned(), turn);
 }
 
 pub fn send_notice(app: &mut Runtime, id: SessionId, mut prompt: Prompt, sender: NoticeSender) -> Effects {
     mark_sent(app, id.as_str());
-    if !app.sessions().get(id.as_str()).is_some_and(|session| session.is_delegated()) { jam::prepare_send(app, &id, &mut prompt); }
+    if app.sessions().get(id.as_str()).is_some_and(|session| session.is_delegated()) {
+        jam::pings::attach_context(app, id.as_str(), &mut prompt);
+    } else {
+        jam::prepare_send(app, &id, &mut prompt);
+    }
     let delegated = super::begin_send(app, id.as_str());
-    Effects::job(move |app| async move { let _ = dispatch(&app, id.to_string(), prompt, Dispatch::Notice(sender), delegated).await; })
+    Effects::job(move |app| async move { dispatch(&app, id.to_string(), prompt, Dispatch::Notice(sender), delegated).await })
 }
 
 pub fn send(app: &mut Runtime, id: SessionId, prompt: Prompt, harness: Arc<dyn HarnessSession>) -> Effects {
     mark_sent(app, id.as_str());
-    // Claim the opening send at admission, before another send can take its ownership token.
     let delegated = super::begin_send(app, id.as_str());
-    Effects::job(move |app| async move { let _ = dispatch(&app, id.to_string(), prompt, Dispatch::Bound(harness), delegated).await; })
+    Effects::job(move |app| async move { dispatch(&app, id.to_string(), prompt, Dispatch::Bound(harness), delegated).await })
 }
 
 enum Dispatch {
@@ -223,17 +206,16 @@ enum Dispatch {
     Notice(NoticeSender),
 }
 
-async fn dispatch(app: &Application, id: String, prompt: Prompt, send: Dispatch, delegated: Option<DelegatedSend>) -> omgui_util::error::Result<()> {
+async fn dispatch(app: &Application, id: String, prompt: Prompt, send: Dispatch, delegated: Option<DelegatedSend>) {
     let output = match send {
         Dispatch::Notice(send) => send(prompt).await,
         Dispatch::Bound(harness) => app.send_bound(&id, &harness, prompt, None).await,
     };
-    if let Err(error) = &output {
+    if let Err(error) = output {
         app.with_orchestration(|runtime| { runtime.state.sent.remove(&id); });
         if delegated.as_ref().is_some_and(|send| app.opens_delegated_turn(send, &id)) {
             app.finish_delegation(&id, JobStatus::Error, error.to_string());
         } else { app.orchestration_notice(error.to_string()); }
         app.release_orchestration(&id);
     }
-    output
 }

@@ -1,16 +1,11 @@
-//! Validates profile controls without compiling their scripts.
-
 use std::path::{Component, Path};
 
 use super::{Button, ParamType, Profile, TileDef};
 
-/// Whether `id` is a valid control id: nonempty lowercase `[a-z0-9-]+`.
 pub fn valid_control_id(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Whether `file` is a portable relative script path: nonempty, no absolute/traversal/
-/// drive/UNC components (mirrors the compiler's `resolve_script_file` constraints).
 fn portable_script_path(file: &Path) -> bool {
     if file.as_os_str().is_empty() {
         return false;
@@ -18,9 +13,6 @@ fn portable_script_path(file: &Path) -> bool {
     file.components().all(|component| match component {
         Component::Normal(name) => {
             let name = name.to_string_lossy();
-            // `Path::components` only splits on host-native separators, so a
-            // Windows drive/UNC string is a single `Normal` component on Unix;
-            // reject it lexically to keep paths portable on both OSes.
             !name.contains('\\')
                 && !(name.len() >= 2 && name.as_bytes()[0].is_ascii_alphabetic() && name.as_bytes()[1] == b':')
         }
@@ -29,7 +21,6 @@ fn portable_script_path(file: &Path) -> bool {
 }
 
 impl Button {
-    /// Checks the id, action shape and script path without compiling the script.
     pub fn validate(&self) -> std::result::Result<(), String> {
         if !valid_control_id(&self.id) {
             return Err(format!("invalid id `{}`: must match [a-z0-9-]+", self.id));
@@ -52,7 +43,6 @@ impl Button {
 }
 
 impl TileDef {
-    /// Checks id, api, script path and param defaults without compiling the script.
     pub fn validate(&self) -> std::result::Result<(), String> {
         if !valid_control_id(&self.id) {
             return Err(format!("invalid id `{}`: must match [a-z0-9-]+", self.id));
@@ -77,7 +67,6 @@ impl TileDef {
     }
 }
 
-/// Drops invalid tile defs with warnings, retaining the first duplicate id.
 pub(super) fn retain_valid_tiles(tiles: &mut Vec<TileDef>) -> Vec<String> {
     let mut reasons = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -94,7 +83,6 @@ pub(super) fn retain_valid_tiles(tiles: &mut Vec<TileDef>) -> Vec<String> {
 }
 
 impl Profile {
-    /// Drops invalid controls with warnings, retaining the first duplicate id.
     pub fn validate_controls(&mut self) -> Vec<String> {
         let mut reasons = Vec::new();
         let mut seen = std::collections::HashSet::new();

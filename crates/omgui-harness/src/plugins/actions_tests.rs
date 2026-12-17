@@ -258,7 +258,6 @@ mod omp_run {
 mod omp_scoped_run {
     use super::*;
 
-    /// A fake `omp plugin list --json` that prints one marketplace item per state line.
     const LIST: &str = r#"if [ "$2" = list ]; then
   printf '{"npm":[],"marketplace":['
   first=1
@@ -349,7 +348,6 @@ printf '%s\tproject\t1.0.1\t2026-01-02T00:00:00Z\t\n' 'code-review@team' >> '{pa
         assert_eq!(outcome.summary, "omp could not install code-review@team (exit 1). boom");
     }
 
-    /// A fake omp whose `plugin list --json` prints `list` verbatim.
     fn scripted(dir: &Path, name: &str, list: &str) -> std::path::PathBuf {
         crate::account_support::fake_program(dir, name, &format!("if [ \"$2\" = list ]; then\nprintf '%s\\n' '{list}'\nexit 0\nfi\nexit 0"))
     }
@@ -396,6 +394,19 @@ printf '%s\tproject\t1.0.1\t2026-01-02T00:00:00Z\t\n' 'code-review@team' >> '{pa
     }
 
     #[tokio::test]
+    async fn truncated_action_output_does_not_replace_native_list_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = format!(
+            "awk 'BEGIN{{for(i=0;i<1100000;i++)printf \" \"}}'\nprintf 'code-review@team\\tuser\\t1\\tnow\\t\\n' > '{}'",
+            state_path(dir.path())
+        );
+        let program = fake(dir.path(), "fake-omp-verbose", "", &body);
+        let outcome = run(plan(ActionKind::Install, "user", &program, dir.path())).await;
+        assert!(outcome.ok, "{}", outcome.summary);
+        assert_eq!(outcome.summary, "Installed code-review@team at user scope (1). omp's output exceeded 1 MiB and was truncated.");
+    }
+
+    #[tokio::test]
     async fn a_truncated_list_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let body = "if [ \"$2\" = list ]; then\n  awk 'BEGIN{for(i=0;i<1100000;i++)printf \" \"}'\n  exit 0\nfi\nexit 0";
@@ -410,7 +421,6 @@ printf '%s\tproject\t1.0.1\t2026-01-02T00:00:00Z\t\n' 'code-review@team' >> '{pa
 mod claude_run {
     use super::*;
 
-    /// A fake `claude plugin list --json` that prints one entry per state line.
     const LIST: &str = r#"if [ "$2" = list ]; then
   printf '['
   first=1
@@ -442,10 +452,8 @@ fi
         preview(Action { harness: "claude".into(), kind, target: "code-review@team".into(), scope: Some(scope.into()) }, program, cwd).unwrap()
     }
 
-    /// A shell line printing one Claude Code JSON result.
     fn result(json: &str) -> String { format!("printf '%s\\n' '{json}'") }
 
-    /// A fake claude whose `plugin list --json` prints `list` verbatim.
     fn scripted(dir: &Path, name: &str, list: &str) -> std::path::PathBuf {
         crate::account_support::fake_program(dir, name, &format!("if [ \"$2\" = list ]; then\nprintf '%s\\n' '{list}'\nexit 0\nfi\nexit 0"))
     }
@@ -478,6 +486,22 @@ fi
         let outcome = run_claude(plan(ActionKind::Install, "project", &program, dir.path()), None).await;
         assert!(!outcome.ok);
         assert_eq!(outcome.summary, "Claude Code could not install code-review@team: Plugin not found (not_found)");
+    }
+
+    #[tokio::test]
+    async fn structured_refusal_precedes_exit_but_missing_result_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, body, summary) in [
+            ("refusal", result(r#"{"outcome":"failed","message":"refused"}"#), "Claude Code could not install code-review@team: refused"),
+            ("missing", String::new(), "Claude Code could not install code-review@team (exit 7). detail"),
+        ] {
+            let program = fake(dir.path(), name, "", &format!("{body}\nprintf 'detail\\n' >&2\nexit 7"));
+            let outcome = run_claude(plan(ActionKind::Install, "project", &program, dir.path()), None).await;
+            assert!(!outcome.ok);
+            assert_eq!(outcome.code, Some(7));
+            assert_eq!(outcome.stderr.trim(), "detail");
+            assert_eq!(outcome.summary, summary);
+        }
     }
 
     #[tokio::test]
@@ -679,10 +703,31 @@ printf '%s\\tproject\\t1.0.1\\t2026-01-02T00:00:00Z\\ttrue\\t{b}\\n' 'code-revie
 }
 
 #[cfg(feature = "codex")]
+#[tokio::test]
+async fn failed_readback_keeps_the_successful_commands_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = r#"
+        if [ "$2" = list ]; then
+            if [ -f ran ]; then printf '{"installed":[{}]}\n'; else printf '{"installed":[]}\n'; fi
+        else
+            touch ran
+            printf 'added\n'
+        fi
+    "#;
+    let program = crate::account_support::fake_program(dir.path(), "fake-codex-readback", script);
+    let action = Action { harness: "codex".into(), kind: ActionKind::Install, target: "review@team".into(), scope: Some("user".into()) };
+    let outcome = run(preview(action, &program, dir.path()).unwrap()).await;
+    assert!(!outcome.ok);
+    assert_eq!(outcome.code, Some(0));
+    assert_eq!(outcome.stdout.trim(), "added");
+    assert_eq!(outcome.reload.as_deref(), Some(RELOAD_CODEX));
+    assert_eq!(outcome.summary, "Codex reported success but Unrecognized Codex plugin list output.");
+}
+
+#[cfg(feature = "codex")]
 mod codex_run {
     use super::*;
 
-    /// A fake `codex plugin list --json`: a WARNING line, then one row per state line.
     const LIST: &str = r#"if [ "$1" = plugin ] && [ "$2" = list ]; then
   printf 'WARNING: ignoring PATH aliases\n'
   printf '{"installed":['

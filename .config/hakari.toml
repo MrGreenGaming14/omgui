@@ -1,0 +1,4 @@
+hakari-package = "omgui-ci-features"
+dep-format-version = "4"
+resolver = "3"
+platforms = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]

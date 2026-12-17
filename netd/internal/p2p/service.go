@@ -19,8 +19,6 @@ import (
 	"github.com/MrGreenGaming14/omp-gui/netd/internal/tailscale"
 )
 
-// RPC error codes returned by the control plane. The Rust peer maps these
-// names onto its Errc enum, so the strings are part of the wire contract.
 const (
 	rpcBusy            = "Busy"
 	rpcClosed          = "Closed"
@@ -31,15 +29,12 @@ const (
 	rpcNotFound        = "NotFound"
 )
 
-// Service is the P2P control plane of the daemon. It owns the current bind
-// epoch (transport, mDNS, connections, bridges) and answers the p2p.* RPCs
-// over the control peer. Bind/stop/dial calls are serialized through a single
-// mutex so epoch teardown cannot race a dial or an inbound accept.
 type Service struct {
 	peer    *ipc.Peer
 	tokens  *ipc.Tokens
 	tailnet *tailscale.Manager
 	refresh chan struct{}
+	onStop  func()
 
 	mu     sync.Mutex
 	epoch  *epoch
@@ -47,26 +42,20 @@ type Service struct {
 	closed bool
 }
 
-// epoch is everything a single p2p.bind created. It lives until p2p.stop or
-// Service.Close tears it down.
 type epoch struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	pub    ed25519.PublicKey
 	tr     *Transport
 	dead   bool
-	dgram  *datagramBridge
 	conns  map[uint64]*svcConn
-	// acceptDone is closed when the accept loop ends. Conn watchers,
-	// datagram relays, and stream acceptors are tracked by wg; they never
-	// take the service mutex, so teardown can wait on them safely.
+
 	listener           net.Listener
 	listenerGeneration uint64
 	acceptDone         chan struct{}
 	wg                 sync.WaitGroup
 }
 
-// svcConn is one tracked connection, dialed or accepted.
 type svcConn struct {
 	id      uint64
 	conn    *Conn
@@ -75,11 +64,9 @@ type svcConn struct {
 	kind    string
 
 	mu     sync.Mutex
-	reason string // close_conn reason, reported by the conn_closed event
+	reason string
 }
 
-// NewService builds the P2P control plane for a control peer. tokens is the
-// daemon's shared data-token registry (also wired into ipc.Serve).
 func NewService(peer *ipc.Peer, tokens *ipc.Tokens) *Service {
 	s := &Service{peer: peer, tokens: tokens, refresh: make(chan struct{}, 1)}
 	s.tailnet = tailscale.NewManager(func(event string, status any) error {
@@ -93,7 +80,8 @@ func NewService(peer *ipc.Peer, tokens *ipc.Tokens) *Service {
 
 func (s *Service) Tailnet() *tailscale.Manager { return s.tailnet }
 
-// Register installs every p2p.* RPC handler.
+func (s *Service) OnStop(stop func()) { s.onStop = stop }
+
 func (s *Service) Register() {
 	s.peer.Handle("p2p.bind", s.handleBind)
 	s.peer.Handle("p2p.stop", s.handleStop)
@@ -115,8 +103,6 @@ func (s *Service) Register() {
 	}()
 }
 
-// Close tears down the current epoch, if any. The peer is already done by
-// the time the daemon calls this, so event notifications may fail.
 func (s *Service) Close() {
 	s.mu.Lock()
 	if s.closed {
@@ -137,13 +123,12 @@ func (s *Service) Close() {
 }
 
 type bindRequest struct {
-	BindAddr        string   `json:"bind_addr"`
-	PubkeyHex       string   `json:"pubkey_hex"`
-	CertDerB64      string   `json:"cert_der_b64"`
-	Alpns           []string `json:"alpns"`
-	Mdns            bool     `json:"mdns"`
-	Name            string   `json:"name"`
-	DatagramUDPAddr string   `json:"datagram_udp_addr,omitempty"`
+	BindAddr   string   `json:"bind_addr"`
+	PubkeyHex  string   `json:"pubkey_hex"`
+	CertDerB64 string   `json:"cert_der_b64"`
+	Alpns      []string `json:"alpns"`
+	Mdns       bool     `json:"mdns"`
+	Name       string   `json:"name"`
 }
 
 type mdnsStatus struct {
@@ -152,11 +137,9 @@ type mdnsStatus struct {
 }
 
 type bindResponse struct {
-	UDP           []string   `json:"udp"`
-	TCP           string     `json:"tcp"`
-	MdnsStatus    mdnsStatus `json:"mdns_status"`
-	DatagramUDP   string     `json:"datagram_udp,omitempty"`
-	DatagramToken string     `json:"datagram_token,omitempty"`
+	UDP        []string   `json:"udp"`
+	TCP        string     `json:"tcp"`
+	MdnsStatus mdnsStatus `json:"mdns_status"`
 }
 
 func (s *Service) handleBind(_ context.Context, raw json.RawMessage) (any, error) {
@@ -206,19 +189,6 @@ func (s *Service) handleBind(_ context.Context, raw json.RawMessage) (any, error
 	udpAddr, tcpAddr := tr.Addresses()
 	resp := bindResponse{UDP: []string{udpAddr}, TCP: tcpAddr, MdnsStatus: mdnsStatus{State: "off"}}
 
-	if req.DatagramUDPAddr != "" {
-		db, err := newDatagramBridge(req.DatagramUDPAddr, s)
-		if err != nil {
-			tr.Close()
-			cancel()
-			s.epoch = nil
-			return nil, rpcErr(rpcInvalidArgument, err.Error())
-		}
-		ep.dgram = db
-		resp.DatagramUDP = db.addr()
-		resp.DatagramToken = hex.EncodeToString(db.token[:])
-	}
-
 	if req.Mdns {
 		status := mdnsStatus{State: "active"}
 		if err := discovery.StartMDNS(epochCtx, hex.EncodeToString(pub), req.Name, addrPort(udpAddr), addrPort(tcpAddr), func(p discovery.Peer) {
@@ -258,6 +228,9 @@ func addrPort(addr string) uint16 {
 }
 
 func (s *Service) handleStop(_ context.Context, _ json.RawMessage) (any, error) {
+	if s.onStop != nil {
+		s.onStop()
+	}
 	s.mu.Lock()
 	ep := s.epoch
 	if ep == nil {
@@ -271,11 +244,6 @@ func (s *Service) handleStop(_ context.Context, _ json.RawMessage) (any, error) 
 	return nil, nil
 }
 
-// teardownEpoch stops a detached epoch: it cancels the epoch context, closes
-// the datagram bridge and every tracked connection — dialed ones included,
-// since Transport.Close only knows about accepted connections — and waits for
-// every epoch goroutine to finish. The caller must have detached the epoch
-// from the service (and marked it dead) and must not hold s.mu.
 func (s *Service) teardownEpoch(ep *epoch) {
 	ep.cancel()
 	s.mu.Lock()
@@ -283,11 +251,6 @@ func (s *Service) teardownEpoch(ep *epoch) {
 		_ = ep.listener.Close()
 		ep.listener = nil
 	}
-	s.mu.Unlock()
-	if ep.dgram != nil {
-		ep.dgram.close()
-	}
-	s.mu.Lock()
 	conns := make([]*svcConn, 0, len(ep.conns))
 	for _, sc := range ep.conns {
 		conns = append(conns, sc)
@@ -300,10 +263,7 @@ func (s *Service) teardownEpoch(ep *epoch) {
 		_ = sc.conn.Close(0, "stopped")
 	}
 	_ = ep.tr.Close()
-	// Wait for every conn_closed event of the epoch to be sent before
-	// returning. The accept loop is drained separately: it may need the
-	// service mutex to drop a late connection, so teardown must not hold it
-	// while waiting.
+
 	<-ep.acceptDone
 	ep.wg.Wait()
 }
@@ -455,7 +415,7 @@ func (s *Service) handleScanTailscale(ctx context.Context, raw json.RawMessage) 
 		}
 		defer c.Close(0, "scan probe")
 		if equalKey(c.Peer, ep.pub) {
-			return "", nil // exclude the own key
+			return "", nil
 		}
 		return hex.EncodeToString(c.Peer), nil
 	}
@@ -480,23 +440,15 @@ func (s *Service) handleScanTailscale(ctx context.Context, raw json.RawMessage) 
 	return peers, nil
 }
 
-// registerConnLocked registers c in the epoch, assigns it a daemon-lifetime
-// unique id, and starts its conn_closed watcher. Callers hold s.mu.
 func (s *Service) registerConnLocked(ep *epoch, c *Conn) *svcConn {
 	s.nextID++
 	sc := &svcConn{id: s.nextID, conn: c, peerHex: hex.EncodeToString(c.Peer), alpn: c.ALPN, kind: c.Kind}
 	ep.conns[sc.id] = sc
 	ep.wg.Add(1)
 	go s.watchConn(ep, sc)
-	if ep.dgram != nil && c.Kind == KindQUIC {
-		ep.wg.Add(1)
-		go s.watchDatagrams(ep, sc)
-	}
 	return sc
 }
 
-// addAccepted registers an inbound connection, announces it, and starts its
-// stream-accept loop. It returns false when the epoch is already torn down.
 func (s *Service) addAccepted(ep *epoch, c *Conn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -517,8 +469,6 @@ func (s *Service) addAccepted(ep *epoch, c *Conn) bool {
 	return true
 }
 
-// watchConn emits p2p.conn_closed exactly once per connection, when the
-// transport connection ends for any reason.
 func (s *Service) watchConn(ep *epoch, sc *svcConn) {
 	defer ep.wg.Done()
 	<-sc.conn.Done()
@@ -531,9 +481,6 @@ func (s *Service) watchConn(ep *epoch, sc *svcConn) {
 	})
 }
 
-// acceptStreams runs on accepted connections only: every stream the remote
-// opens gets a data token and an inbound_stream event, then bridges once the
-// Rust side connects its data pipe. Dialed connections never accept streams.
 func (s *Service) acceptStreams(ep *epoch, sc *svcConn) {
 	defer ep.wg.Done()
 	for {
@@ -554,9 +501,6 @@ func (s *Service) acceptStreams(ep *epoch, sc *svcConn) {
 	}
 }
 
-// waitForDataConn waits for the data connection carrying the stream token.
-// If the token expires (or the epoch ends) before Rust connects, the P2P
-// stream is closed.
 func waitForDataConn(st Stream, ch <-chan net.Conn) {
 	conn, ok := <-ch
 	if !ok {
@@ -564,34 +508,6 @@ func waitForDataConn(st Stream, ch <-chan net.Conn) {
 		return
 	}
 	bridge(st, conn)
-}
-
-// watchDatagrams relays datagrams received on a QUIC connection to the
-// datagram bridge (Go -> Rust direction).
-func (s *Service) watchDatagrams(ep *epoch, sc *svcConn) {
-	defer ep.wg.Done()
-	for {
-		dg, err := sc.conn.ReceiveDatagram(ep.ctx)
-		if err != nil {
-			return
-		}
-		ep.dgram.forward(sc, dg)
-	}
-}
-
-// forwardDatagram sends a datagram received from the UDP bridge onto a QUIC
-// connection (Rust -> Go direction).
-func (s *Service) forwardDatagram(connID uint64, payload []byte) {
-	s.mu.Lock()
-	ep := s.epoch
-	var sc *svcConn
-	if ep != nil {
-		sc = ep.conns[connID]
-	}
-	s.mu.Unlock()
-	if sc != nil {
-		_ = sc.conn.SendDatagram(payload)
-	}
 }
 
 func dialErr(err error) error {

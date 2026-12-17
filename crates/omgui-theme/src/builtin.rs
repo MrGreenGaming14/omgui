@@ -1,4 +1,4 @@
-use super::tokens::{IconSpec, MotionSpec, Paint, StyleKey, StyleSpec, StyleStates, TokenSet, WindowSpec};
+use super::tokens::{ChatSpec, IconSpec, MotionSpec, Paint, StyleKey, StyleSpec, StyleStates, TokenSet, WindowSpec};
 use super::{AlphaRole, ColorRole as C, RadiusRole, StyleState, TextRole, Variant, astryx};
 use super::DEFAULT_FONT as DEFAULT;
 use crate::model::{Font, font::Weight};
@@ -39,6 +39,7 @@ fn set(variant: Variant) -> TokenSet {
         window: WindowSpec::default(),
         icon: IconSpec::default(),
         motion: MotionSpec::default(),
+        chat: ChatSpec::default(),
     }
 }
 
@@ -46,7 +47,6 @@ fn spec(bg: Option<Paint>, fg: Option<C>, border: Option<Paint>, radius: Option<
     Some(StyleSpec { bg, fg: fg.map(Paint::Role), border, radius, ..StyleSpec::default() })
 }
 
-/// A state array with `entries` set and every other state empty.
 fn states(entries: &[(StyleState, Option<StyleSpec>)]) -> [Option<StyleSpec>; StyleState::COUNT] {
     let mut s = [None; StyleState::COUNT];
     for (state, spec) in entries {

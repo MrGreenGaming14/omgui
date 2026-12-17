@@ -44,7 +44,6 @@ pub(super) enum ViewKind {
     Shell(ContainerId),
 }
 
-/// Only an originating view can consume this intent, after the caller obtains approval.
 pub struct PendingInput {
     origin: Weak<Shared>,
     seq: u64,
@@ -214,7 +213,6 @@ impl State {
             *held = hit;
             return None;
         }
-        // A scroll, refresh, or other viewer may have changed the row under the pointer.
         if held.take() == hit { hit } else { None }
     }
 }
@@ -488,7 +486,6 @@ impl Surface for View {
 
     async fn input(&self, event: InputEvent) -> Result<()> {
         self.shared.ensure_open()?;
-        // Peer/video forwarding sees only the Surface interface, not the approval path.
         if is_scroll(&event.input) { self.shared.scroll(&event.input, event.seq); }
         Ok(())
     }
@@ -539,7 +536,6 @@ async fn paint_frames(shared: Arc<Shared>) {
 
 fn same_rows(a: &[ContainerSummary], b: &[ContainerSummary]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| {
-        // Port bindings can change independently of the displayed runtime status.
         a.id == b.id && a.names == b.names && a.image == b.image && a.state == b.state && a.status == b.status
             && a.ports.len() == b.ports.len() && a.ports.iter().zip(&b.ports).all(|(a, b)| {
                 a.ip == b.ip && a.private_port == b.private_port && a.public_port == b.public_port && a.protocol == b.protocol
@@ -989,7 +985,6 @@ fn button(canvas: &mut Canvas, fonts: &Fonts, bounds: (f32, f32, f32), label: &s
 }
 
 fn text(canvas: &mut Canvas, fonts: &Fonts, style: TextStyle, x: f32, y: f32, width: f32, text: &str) {
-    // Bound work on daemon-provided labels before measuring and truncating by pixels.
     let end = text.char_indices().nth(160).map_or(text.len(), |(i, _)| i);
     let prefix = &text[..end];
     if end == text.len() && fonts.text_width(prefix, style.size, style.bold) <= width {
@@ -1022,7 +1017,6 @@ fn draw_terminal(canvas: &mut Canvas, fonts: &Fonts, shell: &Shell, top: f32, ac
     let start = if screen.scrollback() == 0 { cr.saturating_add(1).saturating_sub(visible) } else { 0 };
     for row in start..start + visible {
         let y = BODY_Y + top + f32::from(row - start) * LINE_HEIGHT;
-        // Paint backgrounds before glyphs (wide glyphs overdraw a continuation cell).
         for col in 0..COLS {
             let Some(cell) = screen.cell(row, col) else { continue; };
             let bg = if cell.inverse() { terminal_color(cell.fgcolor(), FG) } else { terminal_color(cell.bgcolor(), BG) };

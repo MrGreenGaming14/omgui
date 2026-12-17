@@ -46,7 +46,7 @@ fn failed_writes_release_output_before_reporting_exit() {
     let status = ExitStatus::from_raw(1 << 8);
     #[cfg(windows)]
     let status = ExitStatus::from_raw(1);
-    let exit = Exit { status: Some(status), stderr: "test process failed".to_owned(), stream_failure: None, cause: ExitCause::Other };
+    let exit = Arc::new(Exit { status: Some(status), stderr: "test process failed".to_owned(), stream_failure: None, cause: ExitCause::Other });
     let assert_exit = |error| match error {
         RpcError::Exited { status, stderr, .. } => {
             assert_eq!(status, exit.status);
@@ -71,8 +71,6 @@ fn failed_writes_release_output_before_reporting_exit() {
         assert!(matches!(core.send(&Json::Null), Err(RpcError::Closed)));
 
         let failed_write = core.enqueue(b"null\n".to_vec(), || {
-            // Stop exactly at error resolution. Detect the retained guard without
-            // deadlocking, then let exit run on another thread before resolving it.
             assert!(core.out.try_lock().is_ok(), "output guard retained with sender_present={sender_present}");
             std::thread::scope(|scope| scope.spawn(|| core.exited(&exit)).join().unwrap());
             Err(core.gone())
@@ -92,7 +90,7 @@ async fn timed_out_and_aborted_requests_release_their_slots() {
     let (out, mut frames) = mpsc::unbounded_channel();
     let rpc = Arc::new(StdioRpc {
         core: Arc::new(Core { framing: TestFraming, out: Mutex::new(Some(out)), state: Mutex::default() }),
-        next: AtomicU64::new(0), exit: watch::channel(None).1, kill: Mutex::new(None),
+        next: AtomicU64::new(0), kill: watch::channel(()).0,
     });
     let inbound: Arc<dyn Inbound> = Arc::new(TestInbound);
     let request = {
@@ -145,7 +143,9 @@ async fn forced_shutdown_reaps_child_while_notification_delivery_is_blocked() {
             let _ = self.events.send(params).await;
         }
 
-        async fn on_closed(&self, _: Option<ExitStatus>, _: &str) {}
+        async fn on_closed(&self, _: Option<ExitStatus>, _: &str) {
+            let _ = self.events.send(json!("closed")).await;
+        }
     }
 
     let (events, mut received) = mpsc::channel(1);
@@ -155,18 +155,17 @@ async fn forced_shutdown_reaps_child_while_notification_delivery_is_blocked() {
     let rpc = StdioRpc::spawn(cmd, TestFraming, Arc::new(Notifications { events, dispatching })).unwrap();
 
     tokio::time::timeout(Duration::from_secs(3), async {
-        // Resuming consumption after backpressure delivers both notifications in order.
         drop(observed.wait_for(|&last| last == 2).await.unwrap());
         assert_eq!(received.recv().await, Some(json!(1)));
         assert_eq!(received.recv().await, Some(json!(2)));
 
-        // The fourth dispatch now waits behind the third. Do not drain the receiver.
         drop(observed.wait_for(|&last| last == 4).await.unwrap());
         let status = rpc.shutdown(Duration::from_millis(20)).await.unwrap();
         assert_eq!(status.signal(), Some(libc::SIGKILL));
         assert!(matches!(rpc.closed().await, RpcError::Exited { cause: ExitCause::AppShutdown, .. }));
         assert!(rpc.disconnect_reason().unwrap().contains("OMGUI requested"));
         assert_eq!(received.try_recv().unwrap(), json!(3));
+        assert_eq!(received.recv().await, Some(json!("closed")));
     }).await.expect("forced shutdown should reap the child without draining notifications");
 }
 
@@ -192,7 +191,6 @@ async fn natural_child_exit_resolves_pending_requests_even_when_stdout_dispatch_
     let error = tokio::time::timeout(Duration::from_secs(3), async {
         let pending = rpc.begin_request_as(json!(1), "test", Json::Null).unwrap();
         dispatching.notified().await;
-        // Exit only after stdout dispatch reaches the full event queue.
         rpc.send(&json!(2)).unwrap();
         pending.await
     }).await.expect("a full event queue must not hide the child's exit").unwrap_err();
@@ -233,7 +231,7 @@ async fn duplicate_live_host_calls_keep_the_original_owner() {
     let response: Json = serde_json::from_slice(&frames.recv().await.unwrap()).unwrap();
     assert_eq!(response, json!({"id":"unique","result":"control"}));
 
-    core.exited(&Exit { status: None, stderr: String::new(), stream_failure: None, cause: ExitCause::Other });
+    core.exited(&Arc::new(Exit { status: None, stderr: String::new(), stream_failure: None, cause: ExitCause::Other }));
     tokio::task::yield_now().await;
     let duplicates: Vec<_> = std::iter::from_fn(|| active.try_recv().ok()).map(|(name, _)| name).collect();
     let original_stopped = matches!(original.try_recv(), Err(oneshot::error::TryRecvError::Closed));
@@ -244,7 +242,6 @@ type CallGate = (oneshot::Sender<()>, oneshot::Receiver<()>);
 
 struct WireCall {
     gate: Mutex<Option<CallGate>>,
-    // The task holds this Arc through its reply attempt, including enqueue.
     _settled: oneshot::Sender<()>,
 }
 
@@ -333,7 +330,6 @@ async fn host_call_cancellation_matches_the_wire_id_type() {
 async fn transport_exit_releases_a_pending_stdin_write() {
     use tokio::io::AsyncReadExt;
 
-    // A single two-byte write pauses midway on the in-process stream.
     let (mut input, mut peer) = tokio::io::duplex(1);
     let writer = async move { let _ = input.write_all(b"ok").await; };
     wait_with_writer(writer, async {
@@ -383,8 +379,6 @@ async fn cancelled_host_call_cannot_reply_after_id_reuse() {
 
 async fn check_paused_reply(cancel: Option<&[u8]>) {
     struct EchoCall {
-        // The task's Arc outlives its reply attempt, so dropping the sender
-        // signals completion without inspecting the ownership table.
         _done: oneshot::Sender<()>,
     }
 
@@ -470,8 +464,6 @@ async fn requests_during_stderr_drain_receive_final_exit_diagnostics() {
             }
         });
         core.send(&json!(0)).unwrap();
-        // A full one-byte pipe proves the write has begun without making room
-        // for the second byte before status is ready.
         let mut first = [0u8];
         peer.read_exact(&mut first).await.unwrap();
         assert_eq!(first, *b"0");

@@ -1,8 +1,6 @@
 use super::StyleState;
 use crate::model::Color;
 
-/// Independent parts of a control's current state. `focused` means the control
-/// should render its focus indicator; a widget that doesn't expose focus leaves it unset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Interaction {
     pub selected: bool,
@@ -24,7 +22,6 @@ impl From<StyleState> for Interaction {
     }
 }
 
-/// The four corners of a recipe's face, in widget coordinates.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Corners<T> {
     pub top_left: T,
@@ -55,12 +52,9 @@ impl<T> Corners<Option<T>> {
     }
 }
 
-/// Decoration at the leading edge of the sidebar list viewport, not its contents.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rail {
     pub color: Color,
-    /// Stroke width in logical pixels.
     pub width: f32,
-    /// Space between the stroke and the list, in logical pixels.
     pub gap: f32,
 }

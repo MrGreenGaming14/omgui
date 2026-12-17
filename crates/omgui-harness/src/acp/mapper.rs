@@ -24,8 +24,6 @@ const X_OPTION_KINDS: &str = "x-acp-option-kinds";
 const X_OPTION: &str = "x-acp-option";
 const X_STOP_REASON: &str = "x-acp-stop-reason";
 const X_PRIORITY: &str = "x-acp-priority";
-/// The notification an ACP agent uses to advertise its slash commands; the node
-/// carries the `availableCommands` list of the newest advertisement.
 pub const COMMANDS: &str = "available_commands_update";
 
 omgui_util::str_enum! { StopReason { EndTurn => "end_turn", MaxTokens => "max_tokens", MaxTurnRequests => "max_turn_requests", Refusal => "refusal", Cancelled => "cancelled" } }
@@ -37,11 +35,6 @@ fn commands_key(raw: &Json) -> &'static str {
     if raw.get("commands").is_some() { "commands" } else { "availableCommands" }
 }
 
-/// Read the newest advertised command list, in the shape the renderer consumes:
-/// `name`, an optional `description`, and an optional `input.hint` placeholder.
-/// An empty list is a real advertisement that clears every earlier command; a
-/// malformed or foreign update invalidates the inventory rather than falling
-/// back to an older list.
 pub fn latest_commands(dom: &Dom) -> Option<Vec<Json>> {
     let listed = dom.iter().filter(|node| node.kind == E::Ext && node.str_attr(attr::TYPE) == Some(COMMANDS)).max_by_key(|node| node.id)?;
     if listed.str_attr(attr::HARNESS) != Some(HARNESS) { return None; }
@@ -163,23 +156,14 @@ struct Todo {
 }
 
 fn respond(id: Json, result: Json) -> Json {
-    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+    super::DIALECT.framing.response(id, "", Ok(result))
 }
 
 fn cancelled(id: Json) -> Json {
     respond(id, json!({ "outcome": { "outcome": "cancelled" } }))
 }
 
-/// A delegated child's scratch folder, removed when the session closes (or the mapper is dropped).
-pub(crate) struct Scratch(PathBuf);
-
-impl Scratch {
-    /// A mapper's scratch folder for a delegated child with a private folder.
-    fn for_config(config: &SessionConfig) -> Option<Self> {
-        let private = config.private_dir.as_ref().filter(|_| config.delegated_access.is_some())?;
-        Some(Self(private.join("tmp")))
-    }
-}
+struct Scratch(PathBuf);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -203,12 +187,9 @@ pub struct AcpMapper {
     decisions: HashMap<NodeId, (Json, Vec<PermissionOption>)>,
     replay: bool,
     pub(super) host: Arc<Host>,
-    pub(super) scratch: Option<Scratch>,
-    /// Reports the model usage of this session's harness, when it can be read; only Antigravity has one.
+    scratch: Option<Scratch>,
     pub(super) usage: Option<Recorder>,
-    /// A delegated child may read the client's files but never write them or run client terminals.
     pub(super) delegated: bool,
-    /// Answers some permission requests itself; only a delegated Antigravity child ever gets one (#842).
     pub(super) policy: Policy,
 }
 
@@ -218,31 +199,10 @@ impl AcpMapper {
         Self { ledger, turn, model, native: None, mode_id: None, mode_updates: 0, caller_mode: None, modes: Vec::new(), initial_mode: None, models: None, config_options: Json::Null, todos: Vec::new(), decisions, replay: false, host, scratch: None, usage: None, delegated: false, policy: Policy::default() }
     }
 
-    /// Keeps a delegated child's scratch folder private to the session; see `Scratch`.
-    pub(crate) fn attach_scratch(&mut self, config: &SessionConfig) {
-        self.scratch = Scratch::for_config(config);
-    }
-
-    /// Reports this session's model usage after each turn, when the harness can say what it used.
-    pub(crate) fn attach_usage(&mut self, usage: Option<Recorder>) {
-        self.usage = usage;
-    }
-
-    /// Tells the usage recorder which harness version writes its database, once `initialize` reports it.
-    pub(crate) fn usage_version(&mut self, version: Option<&str>) {
-        if let Some(usage) = self.usage.as_mut() {
-            usage.set_version(version);
-        }
-    }
-
-    /// Applies the delegated policy after setup verifies the version, mode and session id.
-    pub(crate) fn arm_policy(&mut self, config: &SessionConfig) {
-        self.policy = Policy::for_config(config);
-    }
-
-    /// Records why a session runs at Ask policy; the policy itself stays disarmed.
-    pub(crate) fn unverified_notice(&self, w: &DomWriter, notice: &str) -> Result<()> {
-        w.ext(self.root(), HARNESS, "notice", notice).map(drop)
+    pub(crate) fn with_antigravity(mut self, config: &SessionConfig) -> Self {
+        self.scratch = config.private_dir.as_ref().filter(|_| self.delegated).map(|dir| Scratch(dir.join("tmp")));
+        self.usage = Recorder::for_config(config);
+        self
     }
 
     pub(crate) fn adopt(&mut self, dom: &Dom) {
@@ -374,9 +334,9 @@ impl AcpMapper {
     }
 
     pub(crate) fn closed(&mut self, w: &DomWriter, shutdown: bool) -> Result<Vec<Json>> {
-        let frames = self.end_turn(w, TurnEnd::Closed { shutdown })?;
-        self.ledger.close();
-        Ok(frames)
+        self.scratch = None;
+        self.host.release_all();
+        self.end_turn(w, TurnEnd::Closed { shutdown })
     }
 
     pub(crate) fn session_update(&mut self, w: &DomWriter, params: &Json) -> Result<()> {
@@ -392,10 +352,7 @@ impl AcpMapper {
                 return self.mode_changed(w, update["currentModeId"].as_str().unwrap_or_default());
             }
         }
-        // Replayed history is already in the DOM, except the command inventory:
-        // it describes the session's current state, so a resumed session keeps
-        // the commands the agent re-advertises during `session/load`.
-        if self.replay && update["sessionUpdate"] != COMMANDS { Ok(()) } else { self.update(w, update.clone()) }
+        if self.replay && update["sessionUpdate"] != COMMANDS { Ok(()) } else { self.update(w, update) }
     }
 
     pub fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Json> {
@@ -441,7 +398,6 @@ impl AcpMapper {
             TurnEnd::Closed { shutdown: false } => w.ext(node, HARNESS, "error", "the agent exited").map(drop)?,
         }
         self.ledger.end_turn(w, turn_status, |_| {})?;
-        // The turn's tokens are already spent, whatever ended it; a usage problem must never fail it.
         if let Some(usage) = self.usage.as_mut() {
             usage.turn_end(self.native.as_deref(), self.model.as_deref());
         }
@@ -461,25 +417,26 @@ impl AcpMapper {
         Ok(frames)
     }
 
-    fn update(&mut self, w: &DomWriter, mut update: Json) -> Result<()> {
-        let kind = update["sessionUpdate"].as_str().unwrap_or("malformed").to_owned();
-        let parsed = match Update::deserialize(&update) {
+    fn update(&mut self, w: &DomWriter, update: &Json) -> Result<()> {
+        let kind = update["sessionUpdate"].as_str().unwrap_or("malformed");
+        let parsed = match Update::deserialize(update) {
             Ok(parsed) => parsed,
-            Err(e) => return self.ext_here(w, &kind, &format!("{e}: {update}")),
+            Err(e) => return self.ext_here(w, kind, &format!("{e}: {update}")),
         };
         match parsed {
-            Update::AgentMessageChunk { content, message_id } => self.chunk(w, MessageKind::Text, &content, message_id, &update),
-            Update::AgentThoughtChunk { content, message_id } => self.chunk(w, MessageKind::Thinking, &content, message_id, &update),
+            Update::AgentMessageChunk { content, message_id } => self.chunk(w, MessageKind::Text, &content, message_id, update),
+            Update::AgentThoughtChunk { content, message_id } => self.chunk(w, MessageKind::Thinking, &content, message_id, update),
             Update::ToolCall(call) | Update::ToolCallUpdate(call) if self.turn_node().is_some() => self.tool_call(w, call).map(drop),
             Update::Plan { entries } => self.plan(w, entries),
             Update::CurrentModeUpdate { current_mode_id } => self.mode_changed(w, &current_mode_id),
             Update::ConfigOptionUpdate { config_options } => self.config_changed(w, config_options),
             Update::SessionInfoUpdate { title: Some(title) } => w.set(self.root(), attr::TITLE, title),
             Update::Other => {
+                let mut update = update.clone();
                 update.as_object_mut().map(|o| o.remove("sessionUpdate"));
-                self.ext_here(w, &kind, &update)
+                self.ext_here(w, kind, &update)
             }
-            _ => self.ext_here(w, &kind, &update),
+            _ => self.ext_here(w, kind, update),
         }
     }
 
@@ -604,7 +561,6 @@ impl AcpMapper {
         };
         let read_only = self.policy.is_read_only();
         if read_only { request.options.retain(|option| option.kind != OptionKind::AllowAlways); }
-        // Auto-approval only applies to this session's own requests, and only once the native id exists.
         let ours = self.native.as_deref().is_some_and(|native| request.session_id.as_deref() == Some(native));
         let decision = if ours && (!read_only || self.mode_id() == Some(super::ASK_MODE)) {
             self.policy.classify(self.host.root(), &PolicyRequest {

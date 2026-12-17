@@ -5,9 +5,6 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-[features]
-remote-video = ["dep:crc32fast", "dep:prost", "dep:rusty_h264"]
-
 [dependencies]
 omgui-util.workspace = true
 omgui-contracts-base.workspace = true
@@ -45,9 +42,6 @@ tiny-skia = "0.11"
 resvg = "0.45"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 des = "0.9"
-crc32fast = { version = "1.5", optional = true }
-prost = { workspace = true, optional = true }
-rusty_h264 = { version = "0.17.3", default-features = false, features = ["std", "asm"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13", features = ["randr"] }
@@ -56,6 +50,5 @@ x11rb = { version = "0.13", features = ["randr"] }
 image = { version = "0.25.10", default-features = false, features = ["ico"] }
 
 [dev-dependencies]
-omgui-harness = { workspace = true, features = ["omp", "testing"] }
 rust_xlsxwriter = "0.103"
 tokio = { workspace = true, features = ["full"] }

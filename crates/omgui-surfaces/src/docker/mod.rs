@@ -1,5 +1,3 @@
-//! The local Docker Engine MCP server and its pixel surfaces. The desktop and
-//! MCP endpoint use the same Engine selection and the same open surface.
 mod engine;
 mod tools;
 mod view;

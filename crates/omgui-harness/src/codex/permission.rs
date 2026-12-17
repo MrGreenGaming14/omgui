@@ -4,22 +4,19 @@ use serde_json::Value as Json;
 use std::path::Path;
 use std::sync::Arc;
 
-// Codex app-server v2 (0.177.3) accepts SandboxMode strings, but reports
-// SandboxPolicy objects on all three thread opens and on settings changes.
 pub(super) struct Preset {
     name: &'static str,
     pub policy: &'static str,
     pub sandbox: &'static str,
-    sandbox_type: &'static str,
+    pub sandbox_type: &'static str,
 }
 
 pub(super) const AUTO: Preset = Preset { name: "auto", policy: "on-request", sandbox: "workspace-write", sandbox_type: "workspaceWrite" };
-const READ_ONLY: Preset = Preset { name: "read-only", policy: "on-request", sandbox: "read-only", sandbox_type: "readOnly" };
-const ASK: Preset = Preset { name: "ask", policy: "untrusted", sandbox: "workspace-write", sandbox_type: "workspaceWrite" };
-const FULL: Preset = Preset { name: "full", policy: "never", sandbox: "danger-full-access", sandbox_type: "dangerFullAccess" };
+pub(super) const READ_ONLY: Preset = Preset { name: "read-only", policy: "on-request", sandbox: "read-only", sandbox_type: "readOnly" };
+pub(super) const ASK: Preset = Preset { name: "ask", policy: "untrusted", sandbox: "workspace-write", sandbox_type: "workspaceWrite" };
+pub(super) const FULL: Preset = Preset { name: "full", policy: "never", sandbox: "danger-full-access", sandbox_type: "dangerFullAccess" };
 const PRESETS: &[Preset] = &[AUTO, READ_ONLY, ASK, FULL];
 
-/// The first entry is the default for a new session, not an implicit delegation grant.
 pub const APPROVAL_MODES: &[&str] = &[AUTO.name, READ_ONLY.name, ASK.name, FULL.name];
 
 pub(super) fn requested(mode: Option<&str>) -> Option<&'static Preset> {
@@ -44,14 +41,13 @@ fn reported(settings: &Json, sandbox: &Json) -> Option<&'static str> {
     Some(preset.name)
 }
 
-/// Only a fresh app selection can grant authority. Native settings can reduce
-/// it, but even a later exact match cannot undo a downgrade on this binding.
 #[derive(Default)]
 pub(super) struct Approval {
     pub open_id: Option<String>,
     pub thread_id: Option<Arc<str>>,
     pub effective: Option<&'static str>,
     pub caller: Option<&'static str>,
+    pub lock_broken: bool,
 }
 
 impl Approval {
@@ -64,7 +60,6 @@ impl Approval {
         self.open_id = None;
         self.thread_id = result.pointer("/thread/id").and_then(Json::as_str).filter(|id| !id.trim().is_empty()).map(Arc::from);
         self.effective = reported(result, &result["sandbox"]);
-        // A stronger response is not confirmation of the user's choice.
         self.caller = self.effective.filter(|_| self.caller.is_some() && mode_access(HARNESS, self.effective) <= mode_access(HARNESS, self.caller));
     }
 

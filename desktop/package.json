@@ -9,15 +9,21 @@
   },
   "scripts": {
     "postinstall": "install-electron",
-    "build:native": "node native/build.mjs",
+    "build:native": "node addon/build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "npm run test:unit && npm run test:native",
-    "test:unit": "node --import tsx --test \"{host,shared,renderer}/**/*.test.{ts,tsx}\"",
-    "test:native": "node --test native/test.mjs \"native/*.test.mjs\"",
-    "build": "node build.mjs && npx --no -- astryx doctor --built dist/renderer",
-    "dev": "node build.mjs && electron . --omgui-fast-refresh",
+    "test:unit": "node --import tsx --test \"{app,features,ui}/**/*.test.{ts,tsx}\" \"build/**/*.test.mjs\"",
+    "test:native": "node --import ./addon/native-env.mjs --test addon/test.mjs \"features/*/native/*.test.mjs\"",
+    "build": "node build/build.mjs && npx --no -- astryx doctor --built dist/renderer",
+    "dev": "node build/build.mjs && electron . --omgui-fast-refresh",
     "start": "electron .",
-    "smoke": "node smoke.mjs"
+    "omgui-dev": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/cli/index.ts",
+    "theme:generate": "node ../crates/omgui-theme/tools/astryx-tokens.mjs",
+    "theme:check": "node ../crates/omgui-theme/tools/astryx-tokens.mjs --check",
+    "test:tooling": "tsc -p ../tooling && tsx --tsconfig ../tooling/tsconfig.json --test \"../tooling/**/*.test.ts\"",
+    "lint": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts",
+    "lint:comments": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts --comments",
+    "lint:imports": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts --imports"
   },
   "dependencies": {
     "@astryxdesign/core": "0.7.19",
@@ -31,14 +37,18 @@
   },
   "devDependencies": {
     "@astryxdesign/cli": "0.7.19",
+    "@lezer/python": "1.1.22",
     "@types/node": "22.15.30",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "5.2.0",
     "electron": "45.7.0",
     "esbuild": "0.28.2",
+    "htmlparser2": "10.1.0",
+    "resedit": "3.1.1",
     "tsx": "4.23.15",
     "typescript": "5.9.3",
-    "vite": "8.4.2"
+    "vite": "8.4.2",
+    "yaml": "2.9.1"
   }
 }

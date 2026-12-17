@@ -1,5 +1,5 @@
 use super::HARNESS;
-use super::mapper::{X_API, message_model, usage};
+use super::mapper::{X_API, X_NARRATION, X_THINKING_SIGNATURE, message_model, usage};
 use super::todo::{self, CurrentTodos};
 use crate::kit::{NativeCodec, NativeSession, native};
 use omgui_contracts_harness::OmpRewindTodo;
@@ -15,7 +15,6 @@ const X_LINE: &str = "x-omp-line";
 pub use omgui_core::schema::native_attr::OMP_SESSION_FILE as X_SESSION_FILE;
 const VERSION: u64 = 3;
 
-/// Imported transcripts keep the original JSON entry. Older journals may store just its ID.
 pub(super) fn message_entry_id(node: &omgui_core::Node) -> Result<Option<String>> {
     let Some(raw) = node.str_attr(X_ENTRY).filter(|value| !value.is_empty()) else { return Ok(None) };
     if !raw.trim_start().starts_with('{') { return Ok(Some(raw.to_owned())) }
@@ -213,9 +212,6 @@ fn model_change<'a>(kind: Option<&str>, role: Option<&'a str>, model: Option<&'a
     Some((role, model.filter(|model| qualified_selector(model))?))
 }
 
-// omp tries the last selected role's model first, except for ephemeral retry
-// fallbacks, which restore the default. Import has no model registry to resolve
-// availability, so project the recorded first choice.
 fn resume_selector<'a>(mut changes: impl Iterator<Item = (Option<&'a str>, &'a str)>) -> Option<&'a str> {
     match changes.next()? {
         (Some("fallback"), _) => changes.find_map(|(role, model)| matches!(role, None | Some("default")).then_some(model)),
@@ -235,7 +231,6 @@ struct Importer<'a> {
     session: NodeId,
     turn: Option<OpenTurn>,
     turns: Vec<NodeId>,
-    /// `tool_execution_start` times seen before their call's assistant entry, keyed by tool call id.
     starts: HashMap<String, i64>,
 }
 
@@ -318,7 +313,7 @@ impl Importer<'_> {
             match block["type"].as_str() {
                 Some(kind @ ("text" | "thinking")) => {
                     let mut attrs: Vec<(&str, Value)> = vec![(attr::ROLE, Role::Assistant.into()), (attr::STATUS, MessageStatus::Done.into())];
-                    if kind == "thinking" {
+                    if kind == "thinking" && block["narration"] != true {
                         attrs.push((attr::KIND, MessageKind::Thinking.into()));
                     }
                     attrs.extend(model.as_deref().map(|model| (attr::MODEL, model.into())));
@@ -378,7 +373,6 @@ impl Importer<'_> {
         Ok(())
     }
 
-    /// omp records when a tool really started in a `tool_execution_start` custom entry, before or after the assistant entry holding the call.
     fn tool_start(&mut self, entry: &Line) -> Result<()> {
         let data = entry.json.get("data");
         let Some(id) = data.and_then(|data| data["toolCallId"].as_str()) else { return Ok(()) };
@@ -439,7 +433,6 @@ pub(crate) fn content_text(content: Option<&Json>) -> String {
     }
 }
 
-// Export needs the native links and selectors, not a second copy of the messages.
 #[derive(Default, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct ArchivedEntry {
@@ -503,8 +496,6 @@ pub(crate) fn export_string(dom: &Dom) -> Result<String> {
         K::Compaction => !child.attrs.contains_key(X_LINE) && child.str_attr(attr::STATUS).is_none_or(|s| s == JobStatus::Done.as_str()) && !child.text.is_empty(),
         _ => false,
     }).peekable();
-    // Record a selection even if no turn followed the switch, but don't rewrite
-    // an unchanged native archive or infer a selector from a response model.
     if let Some(model) = session.str_attr(attr::MODEL).filter(|model| qualified_selector(model)) {
         let changes = leaf_to_root(&archive, |entry| (entry.id.as_str(), entry.parent_id.as_str())).filter_map(|i| archive[i].model_change());
         let native = resume_selector(changes);
@@ -577,8 +568,6 @@ impl Writer {
                     self.emit(item.id, ts, json!({"type": "message", "message": message}));
                 }
                 (K::Message, Some(Role::Assistant)) => group.push(item),
-                // A streamed draft can be discarded without ever running. It
-                // is transcript UI state, not a replayable native invocation.
                 (K::Call, _) if item.int_attr(attr::STARTED).is_some()
                     || !matches!(item.str_attr(attr::STATUS), Some("pending" | "cancelled" | "error"))
                     || dom.children_of_kind(item.id, K::Result).next().is_some() => group.push(item),
@@ -605,13 +594,19 @@ impl Writer {
                     return block;
                 }
                 model = model.or(item.str_attr(attr::MODEL));
+                if item.bool_attr(X_NARRATION) == Some(true) {
+                    let mut block = json!({"type": "thinking", "thinking": item.text, "narration": true});
+                    if let Some(signature) = item.str_attr(X_THINKING_SIGNATURE) {
+                        block["thinkingSignature"] = signature.into();
+                    }
+                    return block;
+                }
                 match item.str_attr(attr::KIND).and_then(MessageKind::parse) {
                     Some(MessageKind::Thinking) => json!({"type": "thinking", "thinking": item.text}),
                     _ => json!({"type": "text", "text": item.text}),
                 }
             })
             .collect();
-        // Live OMP text blocks omit the assistant metadata; message_end projects it into Usage.
         let usage = group.iter().filter(|item| item.kind == K::Message).find_map(|item| dom.children_of_kind(item.id, K::Usage).next());
         let usage = usage.or_else(|| dom.children_of_kind(turn, K::Usage).next());
         let model = model.or_else(|| usage.and_then(|usage| usage.str_attr(attr::MODEL)));

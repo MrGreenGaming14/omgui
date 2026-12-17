@@ -40,6 +40,18 @@ impl OmpConfig {
         Ok(Self { doc, snapshot, touched: Vec::new() })
     }
 
+    pub fn from_snapshot(snapshot: Snapshot) -> Result<Self> {
+        let doc = YamlDocument::parse(snapshot.text()?, &snapshot.path().display().to_string())?;
+        Ok(Self { doc, snapshot, touched: Vec::new() })
+    }
+
+    pub(super) fn roles_from_snapshot(snapshot: Snapshot) -> Result<(Vec<RoleAssignment>, Snapshot)> {
+        let config = Self::from_snapshot(snapshot)?;
+        config.snapshot.ensure_current()?;
+        Ok((config.model_roles()?, config.snapshot))
+    }
+
+    pub fn snapshot(&self) -> &Snapshot { &self.snapshot }
     pub fn text(&self) -> &str { self.doc.text() }
 
     pub fn save(&mut self) -> Result<()> {
@@ -103,6 +115,30 @@ impl OmpConfig {
 
     pub fn clear_model_role(&mut self, role: &str) -> Result<bool> {
         self.put(&["modelRoles", role], None)
+    }
+
+    pub fn role_names(&self) -> impl Iterator<Item = &str> {
+        [self.doc.get(&["modelRoles"]), self.doc.get(&["retry", "fallbackChains"])]
+            .into_iter().flatten().filter_map(Yaml::as_hash).flat_map(|map| map.keys().filter_map(Yaml::as_str))
+    }
+
+    pub fn editable_candidates(&self, role: &str) -> Result<Vec<Selector>> {
+        match self.doc.get(&["modelRoles", role]) {
+            None => Ok(Vec::new()),
+            Some(Yaml::String(value)) => value.split(',').map(Selector::parse).collect(),
+            Some(_) => Err(invalid("modelRoles", "expected a string of model selectors")),
+        }
+    }
+
+    pub fn editable_fallbacks(&self, role: &str) -> Result<Vec<Selector>> {
+        let items = match self.doc.get(&["retry", "fallbackChains", role]) {
+            None => return Ok(Vec::new()),
+            Some(Yaml::Array(items)) => items.as_slice(),
+            Some(single) => std::slice::from_ref(single),
+        };
+        items.iter().map(|item| {
+            Selector::parse(item.as_str().ok_or_else(|| invalid("retry.fallbackChains", "expected a model selector string"))?)
+        }).collect()
     }
 
     pub fn fallback_chain(&self, role: &str) -> Result<Option<Vec<Selector>>> {

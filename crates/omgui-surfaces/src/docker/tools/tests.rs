@@ -11,8 +11,6 @@ fn owner() -> CallCtx {
 
 #[tokio::test]
 async fn disconnected_or_unscoped_calls_cannot_use_structured_tools() {
-    // Even if a gate regresses, the isolated nonexistent socket can never talk
-    // to the host's daemon.
     let dir = tempfile::tempdir().unwrap();
     let tools = specs(test_engine(dir.path().join("not-a-daemon.sock")), None);
     let err = call(&tools, CallCtx::default(), "docker_list_containers", json!({})).await.unwrap_err();

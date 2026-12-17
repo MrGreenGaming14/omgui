@@ -144,8 +144,6 @@ pub struct RemoteService {
     connector: Connector,
     audit: Arc<Audit>,
     prompts: Arc<PromptQueue>,
-    /// Session approvals are bound to the exact host entry generation, so a replaced host or a
-    /// changed limit asks again instead of reusing the old grant.
     grants: Mutex<HashMap<(String, String, bool), (Host, u64)>>,
 }
 
@@ -194,8 +192,6 @@ impl RemoteService {
     }
 
     async fn approve(&self, session_id: &str, host: &Host, generation: u64, action: Action, target: &str, detail: String) -> Result<()> {
-        // Never decide from a snapshot the registry no longer holds. The generation also changes
-        // when a removed host is re-added identically, so continuity is required, not equality.
         let (current, current_generation) = self.snapshot(&host.name)?;
         if current_generation != generation || current != *host {
             return fail(Errc::Rejected, format!("host `{}` changed before approval; ask again", host.name));
@@ -210,7 +206,6 @@ impl RemoteService {
                 if *granted_generation == generation && granted == host {
                     return Ok(());
                 }
-                // The host was replaced or its limits changed after this session approval.
                 grants.remove(&key);
             }
         }
@@ -225,9 +220,6 @@ impl RemoteService {
         }
     }
 
-    /// Re-read the authoritative host after an awaited approval and before the connector or
-    /// write. A host removed, replaced, or tightened while the prompt was open invalidates the
-    /// pending answer, so the call is refused rather than acting on the old policy snapshot.
     fn approved_host(&self, approved: &Host, generation: u64, action: Action, path: Option<&str>) -> Result<Host> {
         let (current, current_generation) = self.snapshot(&approved.name)?;
         if current_generation != generation || current != *approved {
@@ -500,11 +492,9 @@ mod tests {
         assert!(prompts.answer(id, Approval::AllowSession));
         first.await.unwrap().unwrap();
 
-        // An unchanged host still reuses the session approval.
         service.approve("s", &host, generation, Action::Command, "true", String::new()).await.unwrap();
         assert!(prompts.pending().is_empty());
 
-        // Tightening a limit replaces the snapshot the grant was bound to.
         let mut tightened = host;
         tightened.entry.commands = false;
         service.hosts().replace_all([tightened]);
@@ -554,7 +544,6 @@ mod tests {
         assert!(prompts.answer(id, Approval::AllowSession));
         first.await.unwrap().unwrap();
 
-        // The entry leaves the registry and returns identical; continuity is broken.
         service.hosts().replace_all(Vec::<Host>::new());
         service.hosts().replace_all([host.clone()]);
         let (readded, readded_generation) = service.hosts().snapshot("build").unwrap();

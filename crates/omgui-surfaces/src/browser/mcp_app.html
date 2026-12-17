@@ -59,7 +59,6 @@
         error(id, -32602, 'Invalid tool arguments');
         return;
       }
-      // JSON transport also rejects cyclic values, ports and other structured-clone-only types.
       try {
         const text = JSON.stringify(args);
         if (new TextEncoder().encode(text).length > maxArguments) throw new Error();

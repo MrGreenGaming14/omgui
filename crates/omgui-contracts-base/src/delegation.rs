@@ -30,7 +30,6 @@ impl AccessLevel {
         }
     }
 
-    /// Choose an enforcement level the adapter actually supports. Empty support fails closed.
     pub fn for_child(self, requested: Option<Self>, supported: &[Self]) -> Result<Self> {
         let limit = requested.unwrap_or(self);
         if limit > self {
@@ -45,7 +44,6 @@ impl AccessLevel {
     }
 }
 
-/// Only exact, known native approval modes may confer delegation authority.
 pub fn mode_access(harness: &str, mode: Option<&str>) -> AccessLevel {
     use AccessLevel::*;
     match (harness, mode) {
@@ -62,9 +60,6 @@ pub fn mode_access(harness: &str, mode: Option<&str>) -> AccessLevel {
 #[cfg(test)]
 include!("delegation/mode_access_tests.rs");
 
-/// Validate a prospective child using the full ancestor chain, nearest first.
-/// The caller is responsible for reading the counts and recording the child
-/// within the same critical section.
 pub fn check_delegation_limits(
     ancestors: &[&str], child: &str, live_siblings: usize, live_total: usize,
     max_depth: usize, max_children: usize, max_live: usize,

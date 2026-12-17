@@ -1,4 +1,3 @@
-//! Opt-in kernel checks. Run each test in a separate invocation on a Linux systemd user session.
 #![cfg(target_os = "linux")]
 use omgui_util::workload::{self, Owner, PressureState, Protection};
 use std::{
@@ -31,8 +30,7 @@ fn worker(script: &str) -> Child {
     cmd.args(["-u", "-c", script])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
-    workload::track(&mut cmd, Owner::Job("pressure test".into())).unwrap();
-    cmd.spawn().unwrap()
+    workload::track(&mut cmd, Owner::Job("pressure test".into())).unwrap().spawn().unwrap()
 }
 fn ready(child: &mut Child) -> String {
     let mut line = String::new();
@@ -135,7 +133,6 @@ fn cap_private_scope() -> PathBuf {
     let leaf = PathBuf::from("/sys/fs/cgroup").join(line.strip_prefix("0::/").unwrap());
     let root = leaf.parent().unwrap();
     assert_eq!(root.file_name(), Some(Path::new("work").as_os_str()));
-    // Never change the host or caller's limits: only the fresh, private workload manager's cgroup.
     assert!(
         root.parent()
             .unwrap()
@@ -151,20 +148,55 @@ fn cap_private_scope() -> PathBuf {
 }
 
 #[test]
+#[ignore = "live cgroup: lower only this fixture's headroom, run separately"]
+fn hold_refuses_new_work_and_preserves_running_process_and_sample() {
+    let _scope = Managed::start();
+    let mut active = worker("print(open('/proc/self/cgroup').read().strip()); input()");
+    let line = ready(&mut active);
+    let leaf = PathBuf::from("/sys/fs/cgroup").join(line.strip_prefix("0::/").unwrap());
+    let root = leaf.parent().unwrap();
+    let id = leaf.file_name().unwrap().to_str().unwrap();
+    assert_eq!(root.file_name().unwrap(), "work");
+    assert!(root.parent().unwrap().file_name().unwrap().to_string_lossy()
+        .starts_with(&format!("omgui-work-{}-", std::process::id())));
+    fs::write(root.join("memory.high"), (128 * 1024 * 1024).to_string()).unwrap();
+    wait_for(PressureState::Hold, Duration::from_secs(5));
+    let refusal = workload::enroll(Owner::Session("new".into())).err().unwrap();
+    assert_eq!(refusal.kind(), std::io::ErrorKind::WouldBlock);
+    assert!(workload::analyzer_admission().is_err());
+    assert_eq!(fs::read(workload::launch_marker().unwrap()).unwrap(), b"H");
+    assert_eq!(workload::snapshot().total.oom_kills, 0);
+    for exited in [false, true] {
+        if exited { release(&mut active); }
+        let start = Instant::now();
+        loop {
+            if let Some(sample) = workload::recent_memory().iter().find(|row| row.group_id == id && row.exited == exited) {
+                assert!(sample.other_bytes > 0);
+                println!("{sample:?}");
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(4));
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+#[test]
 #[ignore = "live cgroup: bounded 128 MiB OOM and recovery, run separately"]
 fn bounded_memory_contention_and_recovery() {
     let _scope = Managed::start();
-    cap_private_scope();
-    assert_eq!(workload::pressure_status().state, PressureState::Normal);
+    let Protection::Active(limits) = workload::snapshot().protection else { unreachable!() };
+    let root = cap_private_scope();
     let mut fill = worker(
         "from pathlib import Path\nr=Path('/sys/fs/cgroup'+open('/proc/self/cgroup').read().strip()[3:]).parent\nb=[]\nwhile int((r/'memory.current').read_text()) < 120*1024**2:b.append(bytearray(256*1024))\nprint('ready');input()\nb.append(bytearray(64*1024**2))",
     );
     assert_eq!(ready(&mut fill), "ready");
-    wait_for(PressureState::Watch, Duration::from_secs(20));
+    wait_for(PressureState::Hold, Duration::from_secs(5));
     fill.stdin.take().unwrap().write_all(b"go\n").unwrap();
     assert!(!fill.wait().unwrap().success());
     assert!(workload::snapshot().total.oom_kills > 0);
     wait_for(PressureState::Hold, Duration::from_secs(6));
+    fs::write(root.join("memory.max"), limits.memory_max.to_string()).unwrap();
     wait_for(PressureState::Watch, Duration::from_secs(65));
     wait_for(PressureState::Normal, Duration::from_secs(45));
 }
@@ -174,8 +206,6 @@ fn bounded_memory_contention_and_recovery() {
 fn full_stalls_and_low_headroom_hold_before_oom() {
     let _scope = Managed::start();
     let root = cap_private_scope();
-    // Pin just under the hard cap, then churn a small file-backed working set.
-    // Throttled faults create real reclaim stalls, not synthetic PSI input.
     fs::write(root.join("memory.high"), (120 * 1024 * 1024).to_string()).unwrap();
     let mut load = worker(r#"
 import mmap, os, tempfile

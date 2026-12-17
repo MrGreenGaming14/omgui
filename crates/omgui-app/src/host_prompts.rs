@@ -1,5 +1,3 @@
-//! The live host prompt queue and its decision cards. A journal marker identifies
-//! the owner for dispatch; only the live card registration can authorize a reply.
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -68,10 +66,6 @@ impl Card {
 }
 
 impl Application {
-    /// Opt in to SSH tools. Populate the returned service's host registry with
-    /// configured host limits, then contribute `omgui_remote::tools` to the
-    /// desired sessions. This does not expose a new endpoint or enable tools
-    /// for sessions automatically; all contributed tools share one prompt queue.
     pub fn configure_ssh(&self, audit: Audit, config: RemoteServiceConfig, netd: Option<(omgui_p2p::NetdSlot, omgui_trust::NodeIdentity)>) -> Arc<RemoteService> {
         let prompts = &self.0.host_prompts;
         prompts.service.get_or_init(|| Arc::new(match netd {
@@ -80,7 +74,6 @@ impl Application {
         })).clone()
     }
 
-    /// Use a native decision card for a single operation only the local operator can authorize.
     pub async fn confirm_local_operation(&self, session_id: String, title: String, detail: String) -> bool {
         self.start_host_prompts();
         self.0.host_prompts.queue.confirm_local(LocalApproval { session_id, title, detail }).await
@@ -90,7 +83,6 @@ impl Application {
 
     pub fn subscribe_host_prompts(&self) -> watch::Receiver<u64> { self.0.host_prompts.queue.subscribe() }
 
-    /// Start routing host approvals. Binding a native session also starts the observer.
     pub fn start_host_prompts(&self) {
         self.0.host_prompts.task.get_or_init(|| {
             let weak = Arc::downgrade(&self.0);
@@ -105,8 +97,16 @@ impl Application {
         });
     }
 
-    /// Operator action for a live queue entry. A host-key prompt is connection-
-    /// scoped, not session-scoped, so only an explicit operator reply can trust it.
+    pub fn local_operator_only(&self, session: &str, decision: NodeId) -> bool {
+        self.0.host_prompts.cards.locked().values().any(|card| card.local_only && card.session == session && card.decision == decision)
+    }
+
+    pub(crate) fn refuses_host_answer(&self, session: &str, decision: NodeId, reply: &Answer) -> bool {
+        if !self.local_operator_only(session, decision) { return false; }
+        let by = if reply.by.is_empty() { self.node() } else { reply.by.as_str() };
+        !local_approval_answer(self.node(), &Answer { by: by.to_owned(), ..reply.clone() })
+    }
+
     pub async fn answer_host_prompt(&self, prompt: u64, value: &str) -> Result<()> {
         let prompts = &self.0.host_prompts;
         match value {
@@ -114,7 +114,6 @@ impl Application {
             _ => {}
         }
         let (session, binding, writer, decision) = prompts.target(prompt).or_else(|| {
-            // The operator may have observed the queue before its journal card.
             self.sync_host_prompts();
             prompts.target(prompt)
         }).ok_or_else(unavailable)?;
@@ -168,7 +167,6 @@ impl Application {
         if card.local_only && !local_approval_answer(self.node(), reply) {
             return Some(Err(Error::new(Errc::PermissionDenied, "Only the local operator can answer this question, once")));
         }
-        // Never grant remote execution or mutation merely because nobody replied.
         let approval = match (reply.by.as_str(), reply.values.as_slice()) {
             (by, [value]) if by != TIMEOUT_BY => Approval::from_answer(value, reply.reason.clone()),
             _ => None,
@@ -200,7 +198,7 @@ impl Application {
 
     pub(crate) fn cancel_stale_host_prompts(&self, session: &str, writer: &Arc<SessionWriter>) -> Result<()> {
         let cards = self.0.host_prompts.cards.locked();
-        let stale = writer.with_dom(|dom| dom.iter().filter(|node| is_host_card(node) && node.is_waiting_decision())
+        let stale = writer.with_dom(|dom| dom.waiting_decisions().filter(|node| is_host_card(node))
             .filter_map(|node| (!cards.values().any(|card| card.matches(session, writer, node.id))).then_some(node.id)).collect::<Vec<_>>());
         for decision in stale { cancel(writer, decision)?; }
         Ok(())
@@ -214,7 +212,6 @@ pub(crate) fn is_host_card(node: &Node) -> bool {
 fn unavailable() -> Error { Error::new(Errc::Rejected, UNAVAILABLE) }
 
 fn local_approval_answer(node: &str, reply: &Answer) -> bool {
-    // Let the existing timeout route deny, but never let it grant.
     reply.by == TIMEOUT_BY || (reply.by == node
         && matches!(reply.values.as_slice(), [value] if LOCAL_APPROVAL_OPTIONS.contains(&value.as_str())))
 }

@@ -87,7 +87,6 @@ impl ToolServer {
         self
     }
 
-    /// Applies the same tool policy to discovery and direct calls, using the authenticated request context.
     pub fn with_tool_filter(mut self, filter: impl Fn(&str, Option<&CallCtx>) -> bool + Send + Sync + 'static) -> Self {
         self.filter = Some(Arc::new(filter));
         self

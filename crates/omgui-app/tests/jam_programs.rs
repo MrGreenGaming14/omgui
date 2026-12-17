@@ -38,7 +38,6 @@ impl Jam {
 
     async fn reopen(self) -> Self {
         let Self { app, directory } = self;
-        // Shut down before yielding to the queued program, leaving its running record on disk.
         app.shutdown().await.unwrap();
         drop(app);
         let app = Self::open(directory.path());
@@ -366,7 +365,6 @@ async fn cancel_kills_a_running_program() {
     let (parent, child) = pids.trim().split_once(' ').unwrap();
     let alive = |pid| {
         let state = Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
-        // An orphaned zombie has already stopped executing; init removes its PID.
         state.status.success() && !String::from_utf8_lossy(&state.stdout).trim_start().starts_with('Z')
     };
     assert!(alive(parent) && alive(child));
@@ -498,7 +496,6 @@ async fn folder_jam_programs_run_their_scripts_and_sibling_graphs() {
     std::fs::write(folder.join("ci.jam"), "[[node]]\nid = 'check'\nrun = ['check.sh', 'first arg']\noutcomes = ['pass', 'fail']\n\
         [[node]]\nid = 'step'\ngraph = 'step'\n[[edge]]\nfrom = 'check'\non = 'pass'\nto = 'step'\n").unwrap();
     std::fs::write(folder.join("step.jam"), "[interface]\noutcomes = ['done']\n[[node]]\nid = 'inner'\nrun = ['inner.sh']\noutcomes = ['done']\n").unwrap();
-    // Not executable: runs through `sh` for its extension. Executable: runs directly by its shebang.
     std::fs::write(folder.join("check.sh"), "printf '{\"outcome\":\"pass\",\"summary\":\"%s|%s|%s\"}\\n' \"$JAM_DIR\" \"$1\" \"$PWD\"\n").unwrap();
     std::fs::write(folder.join("inner.sh"), "#!/bin/sh\necho '{\"outcome\":\"done\",\"summary\":\"inner ran\"}'\n").unwrap();
     std::fs::set_permissions(folder.join("inner.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -545,7 +542,6 @@ async fn status_lines_reach_the_running_node_and_clear_when_it_exits() {
     jam.apply(&single(script));
     let run = jam.record().id;
     let status = || jam.app.jam_program_status(ROOT, &run, "gate");
-    // Lines printed together coalesce into the latest one.
     assert_eq!(until(status).await, Status { text: "tests".into(), progress: Some((2, 3)) });
     std::fs::write(jam.cwd().join("go"), "").unwrap();
     jam.settle_programs().await;

@@ -32,7 +32,10 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       draft: ${{ steps.release.outputs.draft }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout (v4)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
       - id: release
         name: Pick the release
         shell: bash
@@ -48,13 +51,10 @@ jobs:
           fi
           channel='' version='' draft=false
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
-            # Nightlies are for merged pull requests only: the pushed SHA must be
-            # a PR's merge commit (merge, squash or rebase), not a direct push.
             merged="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
               --jq "[.[] | select(.merged_at != null and .merge_commit_sha == \"$GITHUB_SHA\") | .number] | first // empty")"
             if [ -n "$merged" ]; then
               channel=nightly
-              # A new workflow's run_number resets; keep versions newer than old CI nightlies.
               version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))-nightly.${GITHUB_RUN_ID}"
               echo "Nightly for pull request #$merged"
             else
@@ -82,6 +82,8 @@ jobs:
     name: Package release (${{ matrix.os }}-x64)
     needs: setup
     if: needs.setup.outputs.channel != ''
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -91,8 +93,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       RELEASE_VERSION: ${{ needs.setup.outputs.version }}
+      GOTOOLCHAIN: local
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout (v4)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
@@ -100,25 +104,23 @@ jobs:
         with:
           cache-key: release
           save-cache: 'true'
-          # Nightlies stamp every workspace crate with a unique run ID.
-          # Keep the dependency cache, not one-use workspace compilations.
           trusted: 'false'
           sccache: 'false'
-      # Stable and nightly publish the same staged Windows payload, including its Linux guest stub.
       - name: Install the Windows package's Linux guest target
         if: matrix.os == 'windows'
         shell: bash
         run: rustup target add x86_64-unknown-linux-musl
-      - uses: actions/setup-go@v5
+      - name: Set up Go (v5)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
           go-version-file: netd/go.mod
           cache-dependency-path: netd/go.sum
-      - uses: actions/setup-node@v4
+      - name: Set up Node (v4)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '24'
+          node-version: '24.24.0'
       - run: npm ci
         working-directory: desktop
-      # After the rust action, so the version is not part of the cache key.
       - name: Set release workspace version
         shell: bash
         run: |
@@ -131,14 +133,12 @@ jobs:
           ' Cargo.toml > Cargo.toml.new
           mv Cargo.toml.new Cargo.toml
           grep -q "^version = \"$RELEASE_VERSION\"" Cargo.toml
-          # Record the new workspace version in Cargo.lock so the --locked build accepts it.
           cargo update --workspace
       - name: Stage and validate app release archive
         shell: bash
         env:
           OMGUI_RELEASE_PROFILE: release
-        run: bash scripts/stage-release.sh
-      # The updater's completeness check must accept the exact archive users download.
+        run: bash .github/ci/stage-release.sh
       - name: Verify the updater accepts the staged archive
         shell: bash
         env:
@@ -146,8 +146,8 @@ jobs:
         run: >-
           cargo test --locked --release -p omgui-updater --lib
           electron::tests::real_archive_is_accepted_by_the_updater -- --ignored --exact
-      - name: Upload staged app release archive
-        uses: actions/upload-artifact@v4
+      - name: Upload staged app release archive (v4)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: omgui-release-${{ matrix.os }}-x64-${{ github.run_attempt }}
           path: |
@@ -156,12 +156,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # nightly.yml must stay the file that attests: installed apps trust only
-  # attestations naming .github/workflows/nightly.yml@refs/heads/main, and a
-  # called workflow's certificate names the called file, not this one.
   publish:
     needs: [checks, setup, package]
-    if: needs.setup.outputs.channel != ''
+    if: github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main' && needs.setup.outputs.channel != ''
     permissions:
       contents: write
       id-token: write

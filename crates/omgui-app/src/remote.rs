@@ -1,6 +1,3 @@
-//! Follow sessions shared by another P2P node. This is independent of remote shells
-//! and of the local harness binding registry. The peer protocol owns authorization.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -51,7 +48,6 @@ impl Drop for PeerEvents {
 struct OpenRemote {
     binding: RemoteBinding,
     view: Arc<RemoteView>,
-    // Dropping the registration wakes outstanding operations, even if they have the view.
     _close: watch::Sender<()>,
 }
 
@@ -69,8 +65,6 @@ impl Drop for OpenRemote {
     fn drop(&mut self) { self.view.writer().close(); }
 }
 
-/// An application-owned subscription to one peer's session. Cloning this handle does
-/// not keep the connection open, and reopening never redirects an old handle.
 #[derive(Clone, Debug)]
 pub struct RemoteBinding {
     id: SessionId,
@@ -101,13 +95,10 @@ impl RemoteBinding {
         self.view.upgrade().ok_or_else(closed)
     }
 
-    /// Whether this handle still has a registration, even if the peer ended the stream.
     pub fn is_bound(&self) -> bool { self.closed.has_changed().is_ok() }
 
-    /// Last replicated state, including after the owner ends the stream but before local close.
     pub fn snapshot(&self) -> Result<Dom> { Ok(self.view()?.writer().with_dom(Dom::clone)) }
 
-    /// Read and subscribe to the local replica. Its subscription ends on local or peer close.
     pub fn journal(&self) -> Result<Arc<SessionWriter>> { Ok(Arc::clone(self.view()?.writer())) }
 
     pub fn ended(&self) -> Option<String> {
@@ -117,7 +108,6 @@ impl RemoteBinding {
         }
     }
 
-    /// Capabilities reported in the subscription seed. The owner still authorizes each action.
     pub fn with_actions<T>(&self, read: impl FnOnce(&[Action]) -> T) -> T {
         match self.view() {
             Ok(view) => read(view.actions()),
@@ -129,13 +119,11 @@ impl RemoteBinding {
         self.view().is_ok_and(|view| view.can(action) && view.ended().is_none())
     }
 
-    /// The P2P prompt protocol carries text only; the owner identifies the sender by its key.
     pub async fn send(&self, prompt: Prompt) -> Result<()> {
         let view = self.view()?;
         until_closed(self.closed.clone(), view.prompt(&prompt.text)).await
     }
 
-    /// Use the decision ID from this binding's projected snapshot, not the owner's journal ID.
     pub async fn answer(&self, decision: NodeId, answer: Answer) -> Result<()> {
         let view = self.view()?;
         until_closed(self.closed.clone(), view.answer(decision, answer.values, answer.reason)).await
@@ -143,12 +131,8 @@ impl RemoteBinding {
 }
 
 impl Application {
-    /// Shared with peer protocol registration and the local library's authorizer.
-    /// Use `start_peer_node` and `detach_peer_node` to manage its endpoint.
     pub fn peer_slot(&self) -> &NodeSlot { &self.0.remote.peer }
 
-    /// Open a P2P node with this application's library and install its owner-side
-    /// consumer before accepting requests. Authenticated peer inputs need no frontend.
     pub async fn start_peer_node(&self, config: NodeConfig, identity: &NodeIdentity, key_source: KeySource, grants: Arc<GrantStore>) -> Result<()> {
         let node = Node::open(config, identity, key_source, Arc::clone(self.library()), grants)?;
         let generation = {
@@ -171,8 +155,6 @@ impl Application {
         started
     }
 
-    /// Invalidate outstanding opens, close all bindings, and take the old endpoint.
-    /// The caller must stop the returned node; `stop_peer_node` does both.
     pub fn detach_peer_node(&self) -> Option<Node> {
         let (node, events, retired) = {
             let mut bindings = self.0.remote.bindings.locked();
@@ -190,7 +172,6 @@ impl Application {
         if let Some(node) = self.detach_peer_node() { node.stop().await; }
     }
 
-    /// Ask one peer for the sessions it allows this node to see, refreshing that peer's cache.
     pub async fn list_remote_sessions(&self, peer: &str) -> Result<Vec<RemoteSession>> {
         self.peer_slot().get().ok_or_else(no_peer)?.list_remote(peer).await
     }
@@ -199,7 +180,6 @@ impl Application {
         self.peer_slot().get().map_or_else(Vec::new, |node| node.remote_sessions())
     }
 
-    /// Open an authorized subscription, or reuse the active binding for this peer and session.
     pub async fn open_remote_session(&self, peer: &str, session: &str) -> Result<RemoteBinding> {
         let peer = Node::parse_key(peer)?.to_string();
         let id = key(&peer, session);
@@ -224,8 +204,6 @@ impl Application {
         Ok(binding)
     }
 
-    /// Close precisely this registration. Pending calls stop waiting; a request already received
-    /// by the owner is not undone. Closing a retired handle cannot close its replacement.
     pub fn close_remote_session(&self, binding: &RemoteBinding) -> bool {
         let retired = {
             let mut bindings = self.0.remote.bindings.locked();
@@ -238,7 +216,6 @@ impl Application {
         true
     }
 
-    /// Fork into the local library using a fresh grant-checked projection. No open binding is required.
     pub async fn fork_remote_session(&self, peer: &str, session: &str) -> Result<String> {
         self.peer_slot().get().ok_or_else(no_peer)?.fork_remote(peer, session).await
     }
@@ -280,8 +257,6 @@ impl Application {
 fn expired_origin() -> Error { Error::new(Errc::Conflict, "the peer's target journal was replaced or closed") }
 
 async fn accept_peer_requests(app: Weak<Inner>, events: broadcast::Receiver<NodeEvent>) {
-    // Peer acks acknowledge admission at the protocol boundary, not harness completion.
-    // Backpressure is bounded by the node's existing event channel.
     let app = &app;
     futures::stream::unfold(events, |mut events| async {
         loop {
@@ -362,7 +337,6 @@ mod tests {
         let prompt = || Prompt { text: "Choose a color".to_owned(), ..Default::default() };
         start(&app, session).await;
         app.send(session, prompt()).await.unwrap();
-        // Keep the old writer alive just as an existing subscription can.
         let old_writer = app.library().live(session).unwrap().writer;
         let decision = old_writer.with_dom(|dom| dom.iter().find(|node| node.is_waiting_decision()).unwrap().id);
         app.close(session, true).await.unwrap();

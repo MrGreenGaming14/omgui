@@ -131,7 +131,6 @@ impl McpEndpoint {
         Ok(Self { host, token, tokens: Mutex::default(), docker_only: false })
     }
 
-    /// A separate loopback service and bearer namespace for the local Docker MCP server.
     pub async fn start_docker(hub: Arc<SurfaceHub>, approval: Approve, authorize: Authorize) -> Result<Option<Self>> {
         hub.refresh_docker().await;
         let weak = Arc::downgrade(&hub);

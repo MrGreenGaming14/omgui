@@ -71,7 +71,6 @@ func dialHints(n *testNode) []string {
 	return []string{udp, tcp}
 }
 
-// mustConn dials n expecting a connection of the given kind.
 func mustConn(t *testing.T, dialer *testNode, peer *testNode, expected ed25519.PublicKey, alpn, kind string) *Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -162,7 +161,6 @@ func TestQuicStreamAndDatagram(t *testing.T) {
 
 	conn := mustConn(t, b, a, a.pub, "app/v1", KindQUIC)
 
-	// Stream round trip with half close.
 	stream, err := conn.OpenStream(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -209,7 +207,6 @@ func TestQuicStreamAndDatagram(t *testing.T) {
 		t.Fatalf("dialer read %q, want %q", reply, "reply")
 	}
 
-	// Datagram round trip.
 	if err := conn.SendDatagram([]byte("dgram")); err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +220,6 @@ func TestQuicStreamAndDatagram(t *testing.T) {
 		t.Fatalf("datagram = %q, want %q", dg, "dgram")
 	}
 
-	// Datagrams are not supported over the TCP kind.
 	if err := conn.Close(0, "done"); err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +229,6 @@ func TestTCPFallback(t *testing.T) {
 	a := bindNode(t, []string{"app/v1"})
 	b := bindNode(t, []string{"app/v1"})
 
-	// Reserve a UDP port that answers nothing, then release it.
 	probe, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -241,9 +236,6 @@ func TestTCPFallback(t *testing.T) {
 	deadUDP := probe.LocalAddr().String()
 	_ = probe.Close()
 
-	// The first hint is a dead UDP socket: the QUIC phase burns its shared
-	// 400ms budget there, then the TCP phase falls through to the peer's
-	// TCP listener.
 	hints := []string{deadUDP, dialHints(a)[1]}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -336,7 +328,7 @@ func TestFramingViolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// First byte must be 0x00; send a violation.
+
 	if _, err := s.Write([]byte{0x55, 'x'}); err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +355,6 @@ func TestDialAny(t *testing.T) {
 	a := bindNode(t, []string{"app/v1"})
 	b := bindNode(t, []string{"app/v1"})
 
-	// A nil expected key accepts whatever single-leaf identity the peer proves.
 	conn := mustConn(t, b, a, nil, "app/v1", KindQUIC)
 	if err := conn.Close(0, "done"); err != nil {
 		t.Fatal(err)

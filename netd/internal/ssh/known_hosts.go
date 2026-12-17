@@ -65,8 +65,7 @@ func (s *Service) verify(ctx context.Context, r request, hop endpoint, addr stri
 
 	presented := key.Type()
 	if cert, ok := key.(*ssh.Certificate); ok {
-		// knownhosts checks the certificate's own revocation. Check the
-		// underlying key and CA as well, including on fallback to a pin.
+
 		for _, candidate := range []ssh.PublicKey{cert.Key, cert.SignatureKey} {
 			var revoked *knownhosts.RevokedError
 			if errors.As(check(addr, remote, candidate), &revoked) {
@@ -129,8 +128,6 @@ func explainRevoked(e *knownhosts.RevokedError) error {
 	return fmt.Errorf("key %s is marked @revoked in %s:%d", ssh.FingerprintSHA256(e.Revoked.Key), e.Revoked.Filename, e.Revoked.Line)
 }
 
-// The Go knownhosts fallback includes CA records among raw host pins.
-// Preserve their line positions when building a pin-only view.
 func hostCallbacks(paths []string) (full, pins ssh.HostKeyCallback, origins map[string]string, clean func(), err error) {
 	var original, filtered []string
 	origins = make(map[string]string)
@@ -187,7 +184,7 @@ func addKnownKey(file, addr string, key ssh.PublicKey) error {
 	if file == "" {
 		return errors.New("no writable known_hosts configured")
 	}
-	// Resolve existing symlinks so an atomic replacement preserves the link.
+
 	if target, err := filepath.EvalSymlinks(file); err == nil {
 		file = target
 	} else if !errors.Is(err, os.ErrNotExist) {

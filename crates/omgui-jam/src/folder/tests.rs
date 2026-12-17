@@ -29,7 +29,6 @@ fn zipped_folder_or_folder_contents_unpack_into_a_named_jam() {
     zip(&contents, &[("lint.jam", JAM, 0o644), ("child.jam", JAM, 0o644)]);
     assert_eq!(import_zip(&contents, &jams).unwrap(), "lint");
     assert!(jams.join("lint/child.jam").is_file());
-    // The same name again is refused, and the first import is untouched.
     let error = import_zip(&contents, &jams).unwrap_err();
     assert!(error.contains("already exists"), "{error}");
     assert!(jams.join("lint/lint.jam").is_file());

@@ -28,7 +28,6 @@ pub fn adapters() -> Adapters {
         config_keys: ask(config_keys),
         protocol_versions: ask(protocol_versions),
         contract: ask(contract),
-        // Low thinking: `@smol` roles often run at max effort, which takes minutes per chunk of notes.
         reviewer: Arc::new(|exe: &Path| OneShot::new(exe, std::env::temp_dir()).with_timeout(Duration::from_secs(180)).with_model("@smol").with_thinking("low").summarize()),
     }
 }
@@ -144,7 +143,7 @@ async fn config_keys(executable: PathBuf) -> Result<ConfigSchema> {
     let dir = workdir()?;
     let mut cmd = tokio::process::Command::new(omgui_util::exec::resolve(&executable));
     cmd.args(["config", "list", "--json"]).current_dir(dir.path());
-    track_tokio(&mut cmd, Owner::Job("OMP configuration check".into())).context("config list")?;
+    let cmd = track_tokio(cmd, Owner::Job("OMP configuration check".into())).context("config list")?;
     let stdout = timed(omgui_util::exec::run_checked(cmd)).await.context("config list")?;
     parse_config_list(stdout.as_bytes())
 }
@@ -209,14 +208,10 @@ fn is_entry(line: &Value) -> bool {
     line.get("id").is_some() && !matches!(line["type"].as_str(), Some("session" | "title"))
 }
 
-/// omp appends `session_activation` (19.x) and `session_exit` (18.22+) custom entries to a session
-/// whenever a process opens or closes it (packages/coding-agent/src/session/exit-diagnostics.ts).
-/// They carry no conversation content, so contract diffs skip them.
 fn is_bookkeeping(entry: &Value) -> bool {
     entry["type"] == "custom" && matches!(entry["customType"].as_str(), Some("session_activation" | "session_exit"))
 }
 
-/// The reported leaf, moved back past any bookkeeping entries omp parented onto it.
 fn content_leaf<'v>(entries: &'v [Value], leaf: Option<&'v str>) -> Option<&'v str> {
     let path = branch(entries, leaf);
     path.iter().rev().find(|e| !is_bookkeeping(e)).and_then(|e| entry_id(e)).or(if path.is_empty() { leaf } else { None })

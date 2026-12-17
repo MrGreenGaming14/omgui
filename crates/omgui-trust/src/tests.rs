@@ -1,5 +1,5 @@
 use super::*;
-use crate::key::{Slot, load_identity};
+use crate::key::{Slot, load_file_identity, load_identity};
 use crate::scope::KINDS;
 use crate::token::token_scopes;
 use Action::*;
@@ -154,6 +154,18 @@ fn key_file_migrates_into_the_primary_store_and_bad_values_never_switch() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_file_only_identity_is_created_once_and_reloaded() {
+    let dir = std::env::temp_dir().join(format!("omgui-trust-file-key-{}", std::process::id()));
+    let file = dir.join("node.key");
+    let (created, source) = load_file_identity(&file, "off".into()).unwrap();
+    assert_eq!(source, KeySource::File { path: file.clone(), keychain_error: "off".into() });
+    assert_eq!(load_file_identity(&file, "off".into()).unwrap().0.public_key(), created.public_key());
+    std::fs::write(&file, [1, 2, 3]).unwrap();
+    assert!(fails(load_file_identity(&file, "off".into()), Errc::Corrupt, "3 bytes"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(windows)]
 #[test]
 fn persisted_key_does_not_inherit_access() {
@@ -246,8 +258,6 @@ fn sign_tls13_verify_accepts_only_tls13_transcripts() {
     reject(&no_spaces);
 }
 
-// --- minimal DER walker + self-signed X.509 v3 certificate test ---
-
 fn next_tlv<'a>(bytes: &'a [u8], pos: &mut usize) -> (u8, &'a [u8], &'a [u8]) {
     let start = *pos;
     let tag = bytes[start];
@@ -265,7 +275,6 @@ fn next_tlv<'a>(bytes: &'a [u8], pos: &mut usize) -> (u8, &'a [u8], &'a [u8]) {
     out
 }
 
-/// Splits a DER TLV sequence into (tag, content) pairs.
 fn items(bytes: &[u8]) -> Vec<(u8, &[u8])> {
     let mut out = Vec::new();
     let mut pos = 0;

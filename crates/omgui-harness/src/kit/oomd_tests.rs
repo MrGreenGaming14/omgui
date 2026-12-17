@@ -52,8 +52,6 @@ async fn uncorroborated_kills_never_inherit_a_nearby_oomd_victim() {
         let cause = killed().resolve(Some(GROUP), Some(1_000_000), None, async { Some(log.as_bytes().to_vec()) }).await;
         assert_eq!(cause, ExitCause::UnknownKill, "{log}");
     }
-    // A very short-lived launch must not consume another record inside the
-    // exit-time tolerance, even for the exact same leaf.
     let before_launch = async { Some(matched.into_bytes()) };
     assert_eq!(killed().resolve(Some(GROUP), Some(10_000_000), None, before_launch).await, ExitCause::UnknownKill);
     assert_eq!(killed().resolve(Some(GROUP), Some(1), None, async { None }).await, ExitCause::UnknownKill);

@@ -24,18 +24,11 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 mod subagents;
 pub(super) use subagents::{AgentRunUpdate, task_run_results};
 
-pub(super) struct TaskRunResult {
-    pub id: String,
-    pub index: Option<i64>,
-    pub update: AgentRunUpdate,
-}
-
 const MIN_PROTOCOL: u32 = 1;
 const MAX_PROTOCOL: u32 = 2;
 const EVENT_CAPACITY: usize = 1024;
 const AUDIO_CAPACITY: usize = 256;
 const DEFAULT_REASSEMBLY_LIMIT: u64 = 64 * 1024 * 1024;
-// Session prompts are acknowledged on the event stream, in stdout order.
 const PROMPT_ID_PREFIX: &str = "prompt-";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -332,7 +325,7 @@ pub enum AssistantEvent {
     TextEnd { content_index: u32, content: String },
     ThinkingStart { content_index: u32 },
     ThinkingDelta { content_index: u32, delta: String },
-    ThinkingEnd { content_index: u32, content: String },
+    ThinkingEnd { content_index: u32, content: String, block: Option<Value>, partial: Option<Value> },
     ToolcallStart { content_index: u32, block: Option<Value>, partial: Option<Value> },
     ToolcallDelta { content_index: u32, delta: String },
     ToolcallEnd { content_index: u32, tool_call: Value },
@@ -559,7 +552,6 @@ impl Incoming {
             return UiRequest::deserialize(&frame).map_or_else(|_| Incoming::Event(Event::Unknown(frame)), Incoming::Ui);
         }
         if frame["type"].as_str().is_some_and(|kind| kind.starts_with("live_")) {
-            // Keep malformed and newer audio frames out of the journal too.
             return Incoming::Audio(AudioEvent::deserialize(&frame).ok());
         }
         Incoming::Event(Event::deserialize(&frame).unwrap_or(Event::Unknown(frame)))
@@ -608,6 +600,13 @@ impl SpawnOptions {
         }
         command.args(&self.args).envs(self.env.iter().map(|(k, v)| (k, v)));
         command.env_remove("OMGUI_JAM_FD");
+        command.env_remove("OMGUI_LAUNCH_ADMISSION");
+        #[cfg(target_os = "linux")]
+        if (self.jam_extension.is_some() || self.args.iter().any(|arg| arg == "--omgui-shared-lsp"))
+            && let Some(marker) = omgui_util::workload::launch_marker()
+        {
+            command.env("OMGUI_LAUNCH_ADMISSION", marker);
+        }
         if let Some(cwd) = &self.cwd {
             command.current_dir(cwd);
         }
@@ -615,9 +614,6 @@ impl SpawnOptions {
     }
 }
 
-// OMP 19.4.4 prints describePendingToolCalls() to stderr before ready. Its
-// unescaped command lines and paths can span lines and imitate the footer.
-// Once recognized, no later stderr from this process can be safely retained.
 fn resume_stderr(events: &mpsc::Sender<Incoming>) -> impl FnMut(&[u8]) -> bool + Send + 'static {
     let mut notify = Some(events.downgrade());
     move |line| {
@@ -633,8 +629,6 @@ fn resume_stderr(events: &mpsc::Sender<Incoming>) -> impl FnMut(&[u8]) -> bool +
                 level: "warning".into(), source: Some("recovery".into()),
                 message: "OMP reported pending tool calls from the previous session. They may have run without recording results. OMGUI did not resubmit them. Check the transcript and any changes before retrying.".into(),
             });
-            // Never block stderr behind the startup queue. At most one
-            // recovery notice per process can wait for a reader.
             if let Err(mpsc::error::TrySendError::Full(notice)) = events.try_send(notice) {
                 tokio::spawn(async move { let _ = events.send(notice).await; });
             }
@@ -687,7 +681,6 @@ impl Inbound for OmpInbound {
             _ => Incoming::from_json(params),
         };
         if let Incoming::Audio(event) = incoming {
-            // Publish before a following command response can wake its caller.
             if let Some(event) = event { let _ = self.audio.send(event); }
             return;
         }
@@ -739,7 +732,6 @@ pub struct RpcClient {
     inner: Arc<Inner>,
 }
 
-/// The launch stage that failed, kept so the adapter can name it.
 pub struct StartFailure {
     pub stage: &'static str,
     pub error: RpcError,
@@ -755,7 +747,9 @@ impl RpcClient {
         let (events, rx) = mpsc::channel(EVENT_CAPACITY);
         let (ready_tx, ready_rx) = oneshot::channel();
         let audio = broadcast::Sender::new(AUDIO_CAPACITY);
-        let mut command = opts.command();
+        let command = opts.command();
+        #[cfg(unix)]
+        let mut command = command;
         #[cfg(unix)]
         let private = opts.jam_extension.as_deref()
             .and_then(|path| super::jam::inherit(&mut command, path).ok());
@@ -767,8 +761,6 @@ impl RpcClient {
             }
             None => (None, None),
         };
-        // --resume opens history. It is not the RPC `resume` command and
-        // does not authorize starting new work or replaying a host call.
         let resume_hold = (!opts.host_tools.is_empty() && opts.args.iter().any(|arg| arg == "--resume"))
             .then(|| Arc::new(AtomicBool::new(true)));
         let keep_stderr = resume_stderr(&events);
@@ -779,7 +771,7 @@ impl RpcClient {
             launcher_exited: Mutex::new(launcher_exited),
         };
         let owner = if opts.ctx.session_id.is_empty() { Owner::Job("OMP RPC".into()) } else { Owner::Session(opts.ctx.session_id.clone()) };
-        track_tokio(&mut command, owner).map_err(|error| fail("spawn", RpcError::Io(error)))?;
+        let command = track_tokio(command, owner).map_err(|error| fail("spawn", RpcError::Io(error)))?;
         let rpc = StdioRpc::spawn_with_classifier(command, OmpFrames::default(), Arc::new(inbound), OmpFrames::classify_with_pending, keep_stderr)
             .map_err(|error| fail("spawn", error))?;
         let ready = match tokio::time::timeout(opts.ready_timeout, async {
@@ -1055,7 +1047,6 @@ impl OmpFrames {
                 rpc::Incoming::Notification { method: kind, params: msg }
             }
             "response" => match msg["id"].as_str() {
-                // A registered RPC owns its response even when the ID resembles a detached prompt's.
                 Some(id) if !id.starts_with(PROMPT_ID_PREFIX) || is_pending(id) => {
                     rpc::Incoming::Response { id: id.to_owned(), result: rpc::v1_result(&msg) }
                 }

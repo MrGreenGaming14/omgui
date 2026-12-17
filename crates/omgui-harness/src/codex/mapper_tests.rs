@@ -64,3 +64,35 @@ fn retry_notice_updates_until_codex_resumes_output_or_finishes() {
     assert!(retries().is_empty());
     assert!(sink.dom().iter().any(|n| n.str_attr(attr::TYPE) == Some("error") && n.text == "Retries exhausted"));
 }
+
+#[test]
+fn completed_messages_and_commands_reconcile_content_not_byte_counts() {
+    for (delta, final_text, expected) in [
+        ("cat", Some("dog"), "dog"), ("é", Some("ø"), "ø"), ("old", Some("longer"), "longer"),
+        ("keep", Some("keep"), "keep"), ("keep", None, "keep"), ("clear", Some(""), ""),
+    ] {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink);
+        let config = SessionConfig { session_id: "s".into(), ..SessionConfig::default() };
+        let mut mapper = Mapper::start(&config, "thread", None, &w).unwrap();
+        for (kind, method, field) in [
+            ("agentMessage", "item/agentMessage/delta", "text"),
+            ("commandExecution", "item/commandExecution/outputDelta", "aggregatedOutput"),
+        ] {
+            let mut item = json!({"id":kind, "type":kind});
+            mapper.handle(None, "item/started", &json!({"turnId":"t","item":item}), &w).unwrap();
+            mapper.handle(None, method, &json!({"turnId":"t","itemId":kind,"delta":delta}), &w).unwrap();
+            if let Some(text) = final_text { item[field] = json!(text); }
+            mapper.handle(None, "item/completed", &json!({"turnId":"t","item":item}), &w).unwrap();
+        }
+        let patches = sink.patches();
+        let corrections = patches.iter().filter(|p| matches!(&p.op, omgui_core::Op::Set { name, .. } if name == TEXT)).count();
+        assert_eq!(corrections, if delta == expected { 0 } else { 2 });
+        let mut replay = Dom::new();
+        for patch in &patches { replay.apply(patch).unwrap(); }
+        assert_eq!(sink.dom(), replay);
+        for kind in [E::Message, E::Result] {
+            assert_eq!(replay.iter().find(|n| n.kind == kind).unwrap().text, expected);
+        }
+    }
+}

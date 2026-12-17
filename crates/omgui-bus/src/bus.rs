@@ -1,14 +1,13 @@
 use crate::{NodeKey, SessionId};
-use omgui_core::{Dom, Draft, NodeId, Op, Patch, PatchSink};
+use omgui_core::{Dom, Draft, NodeId, Op, Patch, PatchSink, TextUpdate};
 use omgui_util::LockExt;
 use omgui_util::error::{Context, Errc, Result, fail};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 pub trait Persist: Send {
     fn append(&mut self, patch: &Patch) -> Result<()>;
-    /// Publish the entire batch or leave the log unchanged.
     fn append_batch(&mut self, _patches: &[Patch]) -> Result<()> {
         fail(Errc::Unsupported, "this session log does not support atomic batches")
     }
@@ -36,12 +35,38 @@ pub struct SessionWriter {
     inner: Mutex<Inner>,
 }
 
+enum Observation<'a> {
+    Prune,
+    Single(&'a Dom, &'a Patch),
+    Stage(&'a Dom, &'a Patch),
+    Finish(&'a Dom, &'a [Patch]),
+}
+
+type Observer = Box<dyn FnMut(Observation<'_>) -> bool + Send>;
+
+pub struct Changes<T>(watch::Receiver<Mutex<Option<T>>>);
+
+impl<T> Drop for Changes<T> {
+    fn drop(&mut self) {
+        let pending = self.0.borrow().locked().take();
+        drop(pending);
+    }
+}
+
+impl<T: Default> Changes<T> {
+    pub async fn recv(&mut self) -> Option<T> {
+        self.0.changed().await.ok()?;
+        self.0.borrow_and_update().locked().as_mut().map(std::mem::take)
+    }
+}
+
 struct Inner {
     dom: Dom,
     projection_revision: u64,
     projection_neutral: Option<fn(&Patch) -> bool>,
     persist: Box<dyn Persist>,
     subs: Vec<Arc<Queue>>,
+    observers: Vec<Observer>,
     closed: bool,
 }
 
@@ -49,12 +74,10 @@ impl SessionWriter {
     pub fn new(config: WriterConfig) -> Self {
         let WriterConfig { session, owner, local, dom, persist, authorize } = config;
         let projection_revision = dom.seq();
-        let inner = Inner { dom, projection_revision, projection_neutral: None, persist, subs: Vec::new(), closed: false };
+        let inner = Inner { dom, projection_revision, projection_neutral: None, persist, subs: Vec::new(), observers: Vec::new(), closed: false };
         Self { session, owner, local, authorize, inner: Mutex::new(inner) }
     }
 
-    /// Track the last commit that could affect a consumer's projection.
-    /// The filter must return true only for patches that cannot change it.
     pub fn with_projection_filter(mut self, is_neutral: fn(&Patch) -> bool) -> Self {
         self.inner.get_mut().unwrap_or_else(PoisonError::into_inner).projection_neutral = Some(is_neutral);
         self
@@ -65,7 +88,6 @@ impl SessionWriter {
     pub fn seq(&self) -> u64 { self.inner.locked().dom.seq() }
     pub fn with_dom<R>(&self, read: impl FnOnce(&Dom) -> R) -> R { read(&self.inner.locked().dom) }
 
-    /// Read the snapshot and its projection's revision under the same lock.
     pub fn with_dom_and_projection_revision<R>(&self, read: impl FnOnce(&Dom, u64) -> R) -> R {
         let inner = self.inner.locked();
         read(&inner.dom, inner.projection_revision)
@@ -82,6 +104,29 @@ impl SessionWriter {
         (inner.dom.clone(), Subscription { queue })
     }
 
+    pub fn watch<S, C: Send + 'static, T: Default + Send + 'static, E: Send + 'static>(&self, seed: impl FnOnce(&Dom) -> (S, C),
+        project: fn(&Dom, &Patch) -> Option<E>, apply: fn(&mut T, &mut C, &Dom, &[Patch], &mut [(u64, E)])) -> (S, Changes<T>)
+    {
+        let mut inner = self.inner.locked();
+        let (initial, mut cursor) = seed(&inner.dom);
+        let (tx, rx) = watch::channel(Mutex::new(Some(T::default())));
+        let sender = tx.clone();
+        inner.observe(project, move || !tx.is_closed(), move |dom, patches, events| {
+            sender.send_modify(|batch| {
+                if let Some(batch) = batch.get_mut().unwrap_or_else(PoisonError::into_inner) {
+                    apply(batch, &mut cursor, dom, patches, events);
+                }
+            });
+        });
+        (initial, Changes(rx))
+    }
+
+    pub fn track<E: Send + 'static>(&self, project: fn(&Dom, &Patch) -> Option<E>,
+        apply: impl FnMut(&Dom, &[Patch], &mut [(u64, E)]) + Send + 'static)
+    {
+        self.inner.locked().observe(project, || true, apply);
+    }
+
     pub fn request(&self, requester: &NodeKey, expected_seq: Option<u64>, draft: Draft, ts: i64) -> Result<Patch> {
         let mut inner = self.writable()?;
         inner.check_revision(expected_seq)?;
@@ -90,7 +135,6 @@ impl SessionWriter {
         inner.write(patch)
     }
 
-    /// Commit a local edit only if the snapshot used to prepare it is still current.
     pub fn commit_if_revision(&self, revision: u64, draft: Draft) -> Result<Patch> {
         let mut inner = self.writable()?;
         inner.check_revision(Some(revision))?;
@@ -98,19 +142,26 @@ impl SessionWriter {
         inner.write(patch)
     }
 
-    /// Project a sequence of local edits under a single revision check.
     pub fn commit_batch_if_revision(&self, revision: u64, drafts: impl IntoIterator<Item = Draft>) -> Result<()> {
         let mut inner = self.writable()?;
         inner.check_revision(Some(revision))?;
         let mut dom = inner.dom.clone();
-        let patches = drafts.into_iter()
-            .map(|draft| dom.commit(draft, omgui_util::time::now_ms()))
-            .collect::<Result<Vec<_>>>()?;
-        if patches.is_empty() { return Ok(()); }
-        inner.persist.append_batch(&patches).context("journal batch write")?;
-        inner.dom = dom;
-        let Inner { persist, dom, .. } = &mut *inner;
-        persist.applied(dom);
+        let result = drafts.into_iter().map(|draft| {
+            let patch = dom.commit(draft, omgui_util::time::now_ms())?;
+            inner.observers.retain_mut(|observe| observe(Observation::Stage(&dom, &patch)));
+            Ok(patch)
+        }).collect::<Result<Vec<_>>>().and_then(|patches| {
+            if !patches.is_empty() {
+                inner.persist.append_batch(&patches).context("journal batch write")?;
+                inner.persist.applied(&dom);
+                inner.dom = dom;
+            }
+            Ok(patches)
+        });
+        let committed = result.as_deref().unwrap_or_default();
+        let Inner { observers, dom, .. } = &mut *inner;
+        observers.retain_mut(|observe| observe(Observation::Finish(dom, committed)));
+        let patches = result?;
         for patch in patches { inner.publish(patch); }
         Ok(())
     }
@@ -135,6 +186,30 @@ impl SessionWriter {
 }
 
 impl Inner {
+    fn observe<E: Send + 'static>(&mut self, project: fn(&Dom, &Patch) -> Option<E>,
+        active: impl Fn() -> bool + Send + 'static, mut apply: impl FnMut(&Dom, &[Patch], &mut [(u64, E)]) + Send + 'static)
+    {
+        if self.closed { return; }
+        self.observers.retain_mut(|observe| observe(Observation::Prune));
+        let mut staged = Vec::new();
+        self.observers.push(Box::new(move |observation| {
+            if !active() { return false; }
+            match observation {
+                Observation::Prune => {}
+                Observation::Single(dom, patch) => {
+                    let mut event = project(dom, patch).map(|event| (patch.seq, event));
+                    apply(dom, std::slice::from_ref(patch), event.as_mut_slice());
+                }
+                Observation::Stage(dom, patch) => {
+                    if let Some(event) = project(dom, patch) { staged.push((patch.seq, event)); }
+                }
+                Observation::Finish(_, []) => staged = Vec::new(),
+                Observation::Finish(dom, patches) => apply(dom, patches, &mut std::mem::take(&mut staged)),
+            }
+            true
+        }));
+    }
+
     fn check_revision(&self, expected: Option<u64>) -> Result<()> {
         let actual = self.dom.seq();
         if let Some(expected) = expected.filter(|e| *e != actual) {
@@ -146,6 +221,7 @@ impl Inner {
     fn shut(&mut self) {
         self.closed = true;
         self.subs.drain(..).for_each(|queue| queue.close());
+        self.observers.clear();
     }
 
     fn write(&mut self, patch: Patch) -> Result<Patch> {
@@ -153,6 +229,7 @@ impl Inner {
         self.persist.append(&patch).context("journal write")?;
         self.dom.apply(&patch)?;
         self.persist.applied(&self.dom);
+        self.observers.retain_mut(|observe| observe(Observation::Single(&self.dom, &patch)));
         Ok(self.publish(patch))
     }
 
@@ -172,6 +249,13 @@ impl PatchSink for SessionWriter {
         let mut inner = self.writable()?;
         let patch = inner.dom.prepare(draft, ts);
         inner.write(patch)
+    }
+
+    fn reconcile_text_at(&self, node: NodeId, update: TextUpdate<'_>, ts: i64) -> Result<Option<u64>> {
+        let mut inner = self.writable()?;
+        let Some(draft) = update.draft(&inner.dom, node)? else { return Ok(None) };
+        let patch = inner.dom.prepare(draft, ts);
+        Ok(Some(inner.write(patch)?.seq))
     }
 }
 

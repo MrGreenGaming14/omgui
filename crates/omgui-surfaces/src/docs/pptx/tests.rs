@@ -14,7 +14,6 @@ fn zip_parts(parts: &[(&str, Vec<u8>)]) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
-/// `(id, kind, target)`; a target starting with `http` is external.
 fn rels(entries: &[(&str, &str, &str)]) -> Vec<u8> {
     let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     let body: String = entries
@@ -252,14 +251,12 @@ fn masters_layouts_and_theme_resolve_into_slides() {
     let shadow = stripe.shadow.unwrap();
     assert_eq!((shadow.blur, shadow.distance, shadow.direction, shadow.color), (4.0, 3.0, 90.0, Color([0, 0, 0, 102])));
 
-    // Title: geometry from the master (the layout's title has none), style from master txStyles.
     let title = &slide.elements[2];
     assert_eq!((title.xfrm.x, title.xfrm.y.round(), title.xfrm.width), (36.0, 22.0, 648.0));
     let title_text = shape(2).text.as_ref().unwrap();
     let props = &title_text.paragraphs[0].runs[0].props;
     assert_eq!((title_text.paragraphs[0].props.align, props.size, props.font.as_str(), props.color), (Align::Center, 44.0, "Head Font", rgb(0x101010)));
 
-    // Body: layout xfrm and lstStyle over the master's body placeholder and bodyStyle.
     assert_eq!((slide.elements[3].xfrm.x, slide.elements[3].xfrm.width), (100.0, 500.0));
     let body = shape(3).text.as_ref().unwrap();
     assert_eq!((body.body.anchor, body.body.insets.0, body.body.autofit), (Anchor::Middle, 0.0, Autofit::Normal { font_scale: 0.925, line_reduction: 0.1 }));
@@ -279,7 +276,6 @@ fn masters_layouts_and_theme_resolve_into_slides() {
     let fields: Vec<_> = body.paragraphs[4].runs.iter().map(|r| (r.text.as_str(), &r.kind)).collect();
     assert_eq!(fields, [("third", &RunKind::Text), ("1", &RunKind::Field(Field::SlideNumber))]);
 
-    // Non-placeholder shape: theme style matrix and fontRef, preset geometry and adjusts.
     let button = shape(4);
     assert_eq!(button.geometry, Geometry::Preset { name: "roundRect".into(), adjust: vec![("adj".into(), 25000.0)] });
     assert_eq!((button.fill.clone(), button.shadow), (Fill::Solid(rgb(0x00FF00)), None));
@@ -296,7 +292,6 @@ fn masters_layouts_and_theme_resolve_into_slides() {
         .collect::<Vec<_>>()
     );
 
-    // Second slide: hidden, own gradient background, master shapes hidden, colour map swapped.
     let hidden = &doc.model.slides[1];
     assert!(doc.hidden(1) && !doc.hidden(0));
     let Some(Fill::Gradient(g)) = &hidden.background else { panic!("gradient background") };
@@ -371,7 +366,6 @@ fn groups_tables_charts_smartart_and_media_resolve() {
     let rgb = |c: u32| Color([(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]);
     let elements = &doc.model.slides[0].elements;
 
-    // Group: the group keeps its rotation/flip; children are mapped through chOff/chExt.
     let outer = &elements[0];
     assert_eq!(outer.xfrm, Xfrm { x: 100.0, y: 100.0, width: 200.0, height: 100.0, rotation: 90.0, flip_h: true, flip_v: false });
     let ElementKind::Group(children) = &outer.kind else { panic!("group") };
@@ -397,7 +391,6 @@ fn groups_tables_charts_smartart_and_media_resolve() {
     assert!(connector.connector);
     assert_eq!((line.width, line.tail.as_ref().map(|t| (t.kind.as_str(), t.width.as_str()))), (2.0, Some(("triangle", "lg"))));
 
-    // Table: merges, Medium Style 2 - Accent 1 header/banding, explicit overrides.
     let ElementKind::Table(table) = &elements[1].kind else { panic!("table") };
     assert_eq!((table.columns.as_slice(), table.rows[0].height), (&[100.0, 100.0, 100.0][..], 30.0));
     let spans: Vec<Vec<_>> =
@@ -417,7 +410,6 @@ fn groups_tables_charts_smartart_and_media_resolve() {
     let tall = &table.rows[1].cells[0];
     assert_eq!((tall.margins.0, tall.text.body.anchor, tall.text.body.insets.0), (0.0, Anchor::Middle, 0.0));
 
-    // Chart cache.
     let ElementKind::Chart(chart) = &elements[2].kind else { panic!("chart") };
     assert_eq!((chart.title.as_deref(), chart.legend), (Some("Sales"), Some(LegendPosition::Bottom)));
     let plot = &chart.plots[0];
@@ -430,13 +422,11 @@ fn groups_tables_charts_smartart_and_media_resolve() {
     assert_eq!(chart.axes.iter().map(|a| (a.kind.as_str(), a.deleted)).collect::<Vec<_>>(), [("catAx", false), ("valAx", true)]);
     assert_eq!(doc.slides[0].shapes.iter().find(|s| s.kind == ShapeKind::Chart).map(|s| s.paragraphs.clone()), Some(vec!["Sales".to_owned()]));
 
-    // SmartArt: the drawing part's shapes, offset into the frame.
     let ElementKind::Group(nodes) = &elements[3].kind else { panic!("smartart") };
     assert_eq!((nodes[0].xfrm.x, nodes[0].xfrm.y, nodes[0].xfrm.width), (410.0, 120.0, 100.0));
     let ElementKind::Shape(node) = &nodes[0].kind else { panic!() };
     assert_eq!((node.fill.clone(), node.text.as_ref().unwrap().rect.map(|r| r.height)), (Fill::Solid(rgb(0x4472C4)), Some(25.0)));
 
-    // Media: poster picture with crop/alpha and the video it starts.
     let ElementKind::Picture(clip) = &elements[4].kind else { panic!("picture") };
     assert_eq!((clip.fill.image.as_deref(), clip.fill.crop, clip.fill.alpha), (Some("ppt/media/poster.png"), (0.1, 0.0, 0.2, 0.0), 0.5));
     assert_eq!(clip.media, Some(Media { kind: MediaKind::Video, target: Some("ppt/media/clip.mp4".into()) }));

@@ -31,11 +31,8 @@ const MENTION_GUARD: &str = "@\u{200B}";
 
 pub const MEMORY_OFF: &str = "memory:\n  backend: \"off\"\n";
 
-/// omp auto-continues active goals only in `goal.continuationModes`, which defaults to its TUI alone;
-/// sessions run over RPC, so without this `/goal` records an objective that never runs.
 pub const GOAL_CONTINUATION: &str = "goal:\n  continuationModes: [\"interactive\", \"rpc\"]\n";
 
-/// The configured omp executable, overridden while an updater-managed version is active.
 #[derive(Clone, Debug)]
 pub struct OmpProgram {
     fallback: Arc<Path>,
@@ -86,7 +83,6 @@ impl OneShot {
         self
     }
 
-    /// Overrides the thinking level the model's role sets (`omp --thinking`).
     pub fn with_thinking(mut self, level: impl Into<String>) -> Self {
         self.thinking = Some(level.into());
         self
@@ -101,9 +97,6 @@ impl OneShot {
         model.map(str::trim).filter(|m| !m.is_empty()).unwrap_or(&self.model)
     }
 
-    /// The input is untrusted text, but omp expands `@path` mentions in the prompt
-    /// (reading local files, and aborting on `@local://…` in 18.x). A zero-width
-    /// space after each `@` keeps the input literal; it is taken out of the reply.
     pub fn summarize(&self) -> omgui_contracts_base::Summarize {
         let this = self.clone();
         Arc::new(move |instructions: String, input: String| -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
@@ -128,7 +121,7 @@ impl OneShot {
         }
         cmd.current_dir(&self.cwd);
         let shown = executable.display();
-        track_tokio(&mut cmd, Owner::Job("OMP one-shot".into())).with_context(|| format!("can't run {shown}"))?;
+        let mut cmd = track_tokio(cmd, Owner::Job("OMP one-shot".into())).with_context(|| format!("can't run {shown}"))?;
         let mut child = crate::kit::proc::spawn(&mut cmd).with_context(|| format!("can't run {shown}"))?;
         let mut stdin = child.stdin.take().ok_or_else(|| Error::new(Errc::Io, "no stdin pipe"))?;
         let feed = async move {

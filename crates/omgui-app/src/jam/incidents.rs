@@ -108,7 +108,7 @@ fn raise_card(app: &mut Runtime, writer: &SessionWriter, key: &Key, id: u32) {
 pub(super) fn raise(app: &mut Runtime, key: &Key, id: u32) -> Effects {
     let Some(incident) = runner::run(app, key).and_then(|run| open(run, id)) else { return Effects::none() };
     app.notify(format!("Jam incident {}#{id}: {} — {}: {}", key.1, incident.path, kind(incident.kind), incident.detail.lines().next().unwrap_or_default()));
-    if let Some(writer) = app.sessions().get(&key.0).and_then(|session| session.writer) {
+    if let Some(writer) = app.sessions().writer(&key.0) {
         raise_card(app, &writer, key, id);
     }
     let root = SessionId::from(key.0.as_str());
@@ -117,7 +117,7 @@ pub(super) fn raise(app: &mut Runtime, key: &Key, id: u32) -> Effects {
 }
 
 pub(super) fn raise_cards(app: &mut Runtime, root: &str) {
-    let Some(writer) = app.sessions().get(root).and_then(|session| session.writer) else { return };
+    let Some(writer) = app.sessions().writer(root) else { return };
     for key in runner::keys(app, root) {
         let count = runner::run(app, &key).expect("active incident run").incidents.len();
         for index in 0..count {
@@ -132,7 +132,7 @@ pub(super) fn raise_cards(app: &mut Runtime, root: &str) {
 
 pub(super) fn close_cards(app: &Runtime, key: &Key) {
     let Some(run) = runner::run(app, key) else { return };
-    let Some(writer) = app.sessions().get(&key.0).and_then(|session| session.writer) else { return };
+    let Some(writer) = app.sessions().writer(&key.0) else { return };
     for incident in run.incidents.iter().filter(|incident| incident.resolution.is_some()) {
         let Some(card) = incident.card.map(NodeId) else { continue };
         let request = request(&key.1, incident.id);
@@ -143,7 +143,7 @@ pub(super) fn close_cards(app: &Runtime, key: &Key) {
 }
 
 pub(crate) fn answer_card(app: &mut Runtime, root: &SessionId, decision: NodeId, answer: &Answer) -> Option<Result<(), String>> {
-    let writer = app.sessions().get(root.as_str())?.writer?;
+    let writer = app.sessions().writer(root.as_str())?;
     let (run, id, waiting) = writer.with_dom(|dom| {
         let node = dom.get(decision).filter(|node| node.kind == ElementKind::Decision)?;
         let (run, id) = node.str_attr(attr::REQUEST_ID)?.strip_prefix(REQUEST_PREFIX)?.rsplit_once(':')?;
@@ -155,7 +155,6 @@ pub(crate) fn answer_card(app: &mut Runtime, root: &SessionId, decision: NodeId,
         archived = app.services.run_store.load(&key.0, &key.1).ok()?;
         &archived
     };
-    // Looking up the run under the answering session makes the card lead-only.
     let incident = run.incidents.iter().find(|incident| incident.id == id)?;
     if !waiting || incident.resolution.is_some() { return Some(Err("This Jam incident is no longer waiting".into())); }
     let [option] = answer.values.as_slice() else { return Some(Err("Choose one of the incident options".into())) };
@@ -163,7 +162,6 @@ pub(crate) fn answer_card(app: &mut Runtime, root: &SessionId, decision: NodeId,
     let by = if answer.by.is_empty() { USER } else { &answer.by };
     Some((|| {
         let mut card = Ok(());
-        // The scheduler saves its resolution first, then gives this card precedence over cancellation.
         let after_save = |_: &Runtime| { card = DomWriter::new(writer.as_ref()).answer(decision, answer.values.clone(), by, answer.reason.as_deref()); };
         let effects = match option.as_str() {
             CANCEL => runner::user_control_by(app, &key.0, &key.1, Control::Cancel, by, after_save),
@@ -233,7 +231,6 @@ pub(crate) fn release(app: &mut Runtime, root: &SessionId) -> Effects {
             let prompt = wake.prompt(app);
             return sessions::send_notice(app, root.clone(), prompt, sender);
         }
-        // Hold newer wakes until the in-flight steer has accepted or returned custody.
         inbox.steering = true;
         let prompt = wake.prompt(app);
         return sessions::steer_notice(root.clone(), prompt, move |app, root, rejected| {

@@ -10,8 +10,8 @@ use omgui_util::workload::{Owner, track_tokio};
 use serde_json::Value as Json;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::watch;
@@ -65,21 +65,12 @@ pub enum Probe {
     Handshake,
 }
 
-/// Per-launch safeguards for a harness that shares account state with other clients, such as Antigravity's
-/// `agy-run` wrapper. Only the adapter that is built with a guard consults it, so other harnesses are unaffected.
 #[async_trait]
 pub trait LaunchGuard: Send + Sync + 'static {
-    /// A guard for one child. The adapter keeps the prototype, so per-launch state (whether this child
-    /// reached setup, whether its startup failure was already handled) never leaks into the next launch.
     fn child(&self) -> Arc<dyn LaunchGuard>;
-    /// Refuse or delay this launch; called before the harness process is spawned.
     async fn before_launch(&self) -> Result<()>;
-    /// Setup finished. Later stderr belongs to the session and must not write account state.
     fn started(&self) {}
-    /// A JSON-RPC error response from the harness. This, not ordinary output, carries account and rate signals.
     fn rpc_error(&self, _error: &RpcError) {}
-    /// The process exited. Only a guard that never saw `started` may read `stderr` here; a session's
-    /// shutdown must not rescan old output.
     fn closed(&self, _status: Option<std::process::ExitStatus>, _stderr: &str) {}
 }
 
@@ -101,9 +92,7 @@ pub struct Dialect<M: 'static> {
     pub import: Option<fn(&Path, &dyn PatchSink) -> Result<()>>,
     pub export: Option<fn(&Dom, &Path) -> Result<()>>,
     pub probe: Probe,
-    /// Access ceilings the harness can enforce for a delegated child; empty means it can't be a delegation target.
     pub delegation_access: &'static [AccessLevel],
-    /// Files a delegated launch must show the user first; see `Adapter::launch_review`.
     pub launch_review: fn(&Path) -> Result<Vec<LaunchReviewFile>>,
 }
 
@@ -112,10 +101,17 @@ struct Shared<M: 'static> {
     mapper: Mutex<M>,
     sink: Arc<dyn PatchSink>,
     state: watch::Sender<SessionState>,
-    writer: OnceLock<Writer<&'static dyn Framing>>,
-    next: AtomicU64,
+    writer: Writer<&'static dyn Framing>,
     closing: AtomicBool,
     guard: Option<Arc<dyn LaunchGuard>>,
+}
+
+pub(crate) fn publish(state: &watch::Sender<SessionState>, next: SessionState) {
+    state.send_if_modified(|current| {
+        if *current == SessionState::Closed || *current == next { return false; }
+        *current = next;
+        true
+    });
 }
 
 fn report(result: Result<()>, harness: &str) {
@@ -128,12 +124,8 @@ impl<M: Send + 'static> Shared<M> {
     fn with<T>(&self, f: impl FnOnce(&mut M, &DomWriter) -> Result<T>) -> Result<T> {
         let mut mapper = self.mapper.locked();
         let result = f(&mut mapper, &DomWriter::new(&*self.sink));
-        self.state.send_replace((self.dialect.ledger)(&mut mapper).state());
+        publish(&self.state, (self.dialect.ledger)(&mut mapper).state());
         result
-    }
-
-    fn write(&self, frame: &Json) -> Result<()> {
-        Ok(self.writer.get().ok_or_else(|| Error::new(Errc::Closed, "the session is closed"))?.send(frame)?)
     }
 
     fn inbound(&self, frame: Frame<'_>, raw: &Json) {
@@ -145,8 +137,10 @@ impl<M: Send + 'static> Shared<M> {
         let result = outs.and_then(|outs| outs.into_iter().try_for_each(|out| self.out(out, request)));
         let result = match result {
             Err(error) if matches!(error.code, Errc::Parse | Errc::Protocol) => {
-                let refusal = Out::Answer(Box::pin(std::future::ready(Err(RpcError::Protocol(error.msg.clone())))));
-                let answered = if request.is_some() { self.out(refusal, request) } else { Ok(()) };
+                let answered = request.map_or(Ok(()), |(id, method)| {
+                    let refusal = self.dialect.framing.response(id.clone(), method, Err(RpcError::Protocol(error.msg.clone())));
+                    self.writer.send(&refusal).map_err(Error::from)
+                });
                 answered.and(self.keep(raw, &error))
             }
             other => other,
@@ -156,16 +150,16 @@ impl<M: Send + 'static> Shared<M> {
 
     fn out(&self, out: Out, request: Option<(&Json, &str)>) -> Result<()> {
         let reply = match out {
-            Out::Frame(frame) => return self.write(&frame),
+            Out::Frame(frame) => return Ok(self.writer.send(&frame)?),
             Out::Answer(reply) => reply,
         };
         let Some((id, method)) = request else {
             return fail(Errc::Internal, "an answer outside a request");
         };
-        let (writer, id, method, framing) = (self.writer.get().cloned(), id.clone(), method.to_owned(), self.dialect.framing);
+        let (writer, id, method, framing) = (self.writer.clone(), id.clone(), method.to_owned(), self.dialect.framing);
         tokio::spawn(async move {
             let frame = framing.response(id, &method, reply.await);
-            if let Some(Err(error)) = writer.map(|writer| writer.send(&frame)) {
+            if let Err(error) = writer.send(&frame) {
                 tracing::warn!(%error, method, "couldn't answer the harness");
             }
         });
@@ -239,15 +233,15 @@ impl<M: Send + 'static> Engine<M> {
     }
 
     pub(crate) async fn request_raw(&self, method: &str, params: Json) -> rpc::Result<Json> {
-        self.link.request_as(Json::from(self.next_id()), method, params).await
+        self.link.request(method, params).await
     }
 
     pub fn send(&self, frame: &Json) -> Result<()> {
-        self.shared.write(frame)
+        Ok(self.link.send(frame)?)
     }
 
     pub fn next_id(&self) -> u64 {
-        self.shared.next.fetch_add(1, Ordering::Relaxed)
+        self.link.next_id()
     }
 
     pub fn with<T>(&self, f: impl FnOnce(&mut M, &DomWriter) -> Result<T>) -> Result<T> {
@@ -297,7 +291,6 @@ impl<M: Send + 'static> HarnessSession for Engine<M> {
     async fn set_model(&self, selection: ModelSelection) -> Result<()> {
         let requested = selection.model.clone();
         let applied = self.run(Cmd::SetModel(selection)).await?;
-        // A dialect that resolves the request (a name to its id) answers with the value it applied.
         self.set_root(attr::MODEL, applied.as_str().map_or(requested, str::to_owned))
     }
 
@@ -373,7 +366,6 @@ impl<M: Send + 'static> EngineAdapter<M> {
         Self { dialect, program: program.into(), args: Vec::new(), missing: None, learned: Mutex::default(), guard: None }
     }
 
-    /// Attach the safeguards consulted for every session launch (not for availability probes).
     pub fn with_guard(mut self, guard: Arc<dyn LaunchGuard>) -> Self {
         self.guard = Some(guard);
         self
@@ -386,8 +378,6 @@ impl<M: Send + 'static> EngineAdapter<M> {
         }
         let mut cmd = super::proc::session_command(config, &self.program);
         cmd.args(&self.args);
-        // Availability and sign-in probes don't take a turn, so they skip admission and attach no guard at
-        // all: a probe must never read or write the shared STOP, cooldown or runs.log.
         let guard = match (&self.guard, start) {
             (Some(prototype), start) if !matches!(start, Start::Probe) => Some(prototype.child()),
             _ => None,
@@ -395,23 +385,21 @@ impl<M: Send + 'static> EngineAdapter<M> {
         if let Some(guard) = &guard {
             guard.before_launch().await?;
         }
-        // Do not check startup files before an admission wait.
         (dialect.launch)(&mut cmd, config, start)?;
         let mut mapper = match start {
             Start::Resume(dom) | Start::Fork(dom) => (dialect.resume_mapper)(dom, config)?,
             Start::Probe | Start::New => (dialect.new_mapper)(insert_root(&DomWriter::new(&*sink), dialect.harness, config)?, config)?,
         };
         let state = watch::Sender::new((dialect.ledger)(&mut mapper).state());
-        let (writer, next, closing) = (OnceLock::new(), AtomicU64::new(1), AtomicBool::new(false));
-        let shared = Arc::new(Shared { dialect, mapper: Mutex::new(mapper), sink, state, writer, next, closing, guard: guard.clone() });
         let owner = if matches!(start, Start::Probe) { Owner::Job(format!("{} availability", dialect.harness)) } else { Owner::Session(config.session_id.clone()) };
-        track_tokio(&mut cmd, owner).map_err(|error| super::rpc::startup_error(dialect.harness, "spawn", RpcError::Io(error)))?;
-        let link = StdioRpc::spawn(cmd, dialect.framing, shared.clone()).map_err(|error| super::rpc::startup_error(dialect.harness, "spawn", error))?;
-        let _ = shared.writer.set(link.writer());
+        let cmd = track_tokio(cmd, owner).map_err(|error| super::rpc::startup_error(dialect.harness, "spawn", RpcError::Io(error)))?;
+        let (link, shared) = StdioRpc::spawn_bound(cmd, dialect.framing, |writer| Arc::new(Shared {
+            dialect, mapper: Mutex::new(mapper), sink, state, writer, closing: AtomicBool::new(false), guard,
+        })).map_err(|error| super::rpc::startup_error(dialect.harness, "spawn", error))?;
         let engine = Engine { shared, link: Arc::new(link) };
         match (dialect.setup)(engine.clone(), config, start).await {
             Ok(answer) => {
-                if let Some(guard) = &guard {
+                if let Some(guard) = &engine.shared.guard {
                     guard.started();
                 }
                 Ok((engine, answer))
@@ -425,8 +413,6 @@ impl<M: Send + 'static> EngineAdapter<M> {
 
     async fn session(&self, config: SessionConfig, start: Start<'_>, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let harness = self.dialect.harness;
-        // No engine dialect implements the sandbox-only launch that keeps a worker's harness
-        // away from host tools and settings.
         refuse_sandbox_launch(harness, &config)?;
         if matches!(start, Start::Resume(_) | Start::Fork(_)) && start.native().is_none() {
             return fail(Errc::Corrupt, format!("the {harness} session has no native session id"));
@@ -481,7 +467,7 @@ impl<M: Send + 'static> Adapter for EngineAdapter<M> {
             }
             Err(_) => (AvailabilityStatus::Failed, format!("{shown} didn't answer")),
         };
-        Availability { executable: found.executable.clone(), version: found.version.clone(), ..Availability::unavailable(status, reason) }
+        Availability { executable: found.executable, version: found.version, ..Availability::unavailable(status, reason) }
     }
 
     fn capabilities(&self) -> Capabilities {

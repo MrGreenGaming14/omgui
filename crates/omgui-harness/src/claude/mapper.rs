@@ -21,6 +21,7 @@ pub enum Output {
     Write(Value),
     Apps(Vec<Candidate>),
     Mcp { request_id: String, server: String, message: Value },
+    Stop,
 }
 
 pub use omgui_core::schema::native_attr::CLAUDE_UUID as UUID_ATTR;
@@ -28,7 +29,6 @@ pub(super) use omgui_core::schema::native_attr::CLAUDE_RESUME_AT as RESUME_AT_AT
 const EFFORT_PREFERENCE: &str = "x-omgui-host-claude-effort-preference";
 const CURSOR_ORDER: &str = "x-omgui-host-claude-cursor-order";
 
-// Older journals have no marker and retain their original checkpoint semantics.
 const OPENING_UNCONFIRMED: &str = "x-omgui-host-claude-opening-unconfirmed";
 
 fn result_prompts(raw: &Value) -> impl Iterator<Item = &str> + Clone {
@@ -196,7 +196,6 @@ pub(super) enum StartupRetry {
     LegacyMcp,
 }
 
-// The desktop session survives either retry. Native history belongs to one Claude conversation.
 #[derive(Clone, Default)]
 struct SessionProjection {
     effort_preference: Option<String>,
@@ -206,7 +205,6 @@ struct SessionProjection {
     title: Option<String>,
     permission_mode: Option<String>,
     launch_permission: Option<LaunchPermission>,
-    // The journal still holds this cursor until the fresh process confirms its native ID.
     resume_at: Option<String>,
     preserve_native_id: bool,
     pending_fork: Option<uuid::Uuid>,
@@ -240,6 +238,7 @@ pub struct Mapper {
     title_revision: u64,
     permission_revision: u64,
     pub(super) caller: permission::CallerPermission,
+    delegated_mode: Option<&'static str>,
     confirmed_init: bool,
     confirmed_permission: bool,
     launch_preference: Option<(String, String)>,
@@ -454,16 +453,20 @@ impl Mapper {
         Self::new_attempt(sink, session, session_state, native)
     }
 
-    // Every other field is process-local and starts empty on each attempt.
     fn new_attempt(sink: Arc<dyn PatchSink>, root: NodeId, session: SessionProjection, native: NativeHistory) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(root), HashMap::new(), HashMap::new());
         Self { sink, ledger, session, native, title_revision: 0, permission_revision: 0, confirmed_init: false, confirmed_permission: false, launch_preference: None, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), discarded_agents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, pending_opening: None, active_prompts: BTreeSet::new(), queued_opening_order: None, retry: None, stopping: None,
-            caller: Default::default(),
+            caller: Default::default(), delegated_mode: None,
             mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), app_capabilities: Default::default(), restore_plan: false, endpoint: None, version_warning: false, context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
     }
 
     pub(super) async fn with_endpoint(mut self, config: &SessionConfig) -> Self {
         self.endpoint = super::version::custom_endpoint(config).await;
+        self
+    }
+
+    pub(super) fn lock_delegated_mode(mut self, mode: &'static str) -> Self {
+        self.delegated_mode = Some(mode);
         self
     }
 
@@ -552,7 +555,6 @@ impl Mapper {
         self.turn().or_else(|| self.steers.values().map(|steer| steer.node).min())
     }
 
-    // A streamed message or queued steer can be confirmed after newer journal nodes.
     fn allocate_cursor(&mut self, turn: NodeId, node: NodeId) -> Result<Cursor> {
         let order = node.0.max(self.native.last_order.saturating_add(1));
         self.native.last_order = order;
@@ -587,8 +589,6 @@ impl Mapper {
             self.w().set(user, attr::STATUS, MessageStatus::Error).and(self.exited())?;
             return Err(error);
         }
-        // A result may confirm this UUID after the assistant or a steer. Keep
-        // its original place in the turn without granting checkpoint eligibility.
         self.pending_opening = Some(Opening { uuid: uuid.to_owned(), cursor: self.allocate_cursor(turn, user)?, evidence });
         Ok(turn)
     }
@@ -620,8 +620,6 @@ impl Mapper {
     }
 
     pub fn steer(&mut self, prompt: Prompt, uuid: &str) -> Result<()> {
-        // During a queue drain the previous turn has ended. Keep new submissions
-        // provisional until the CLI identifies the next command it consumed.
         let active = self.turn();
         let turn = active.or_else(|| self.steers.values().map(|steer| steer.turn).max())
             .ok_or_else(|| Error::new(Errc::Busy, "no turn is running"))?;
@@ -637,7 +635,6 @@ impl Mapper {
     pub fn finish_steer(&mut self, uuid: &str, status: MessageStatus) -> Result<()> {
         let Some(steer) = self.steers.remove(uuid) else { return Ok(()) };
         let (turn, user, opening_order) = if status == MessageStatus::Done && self.turn() != Some(steer.turn) {
-            // The CLI can drain a queued steer as its next turn after the old result has arrived.
             let turn = match self.turn() {
                 Some(turn) => turn,
                 None => self.begin_turn(uuid)?,
@@ -696,8 +693,6 @@ impl Mapper {
         if !id.is_empty() {
             self.w().set(node, attr::ID, id)?;
         }
-        // Foreground output may identify a new turn before its queued opening
-        // command is named. Reserve the opening's native position before output.
         self.queued_opening_order = (id.is_empty() && self.has_pending_steers()).then(|| {
             self.native.last_order = node.0.max(self.native.last_order.saturating_add(1));
             self.native.last_order
@@ -739,8 +734,6 @@ impl Mapper {
 
     fn end_turn(&mut self, status: TurnStatus, retain_steers: bool) -> Result<()> {
         if let Some(Opening { cursor, .. }) = &self.pending_opening {
-            // An uncorrelated terminal frame closes the visible turn, but cannot
-            // establish that its opening UUID exists in the native transcript.
             self.w().set(cursor.node, attr::STATUS, status.as_str())?;
             self.pending_opening = None;
         }
@@ -764,8 +757,6 @@ impl Mapper {
         self.active_prompts.clear();
         self.queued_opening_order = None;
         self.finish_retry(if status == TurnStatus::Done { "completed" } else { status.as_str() })?;
-        // A result can already be in stdout when we write the next command to stdin.
-        // Only an interrupt, shutdown or explicit command disposition settles that command.
         self.settle_steers((!retain_steers).then(|| unconsumed_status(status)))?;
         self.pending.clear();
         self.stream = None;
@@ -798,7 +789,6 @@ impl Mapper {
     }
 
     pub(super) fn rewind_cursor(&self, turn: NodeId, earlier_user: &str, preceding_assistant: Option<&str>) -> String {
-        // Claude can report an earlier assistant even when it retained a later user message.
         preceding_assistant.filter(|uuid| uuid::Uuid::parse_str(uuid).is_ok()
             && self.native.assistant_cursors.get(*uuid).is_some_and(|assistant| assistant.turn < turn
                 && self.native.cursors.get(earlier_user).is_some_and(|user| assistant.order > user.order)))
@@ -882,7 +872,6 @@ impl Mapper {
     }
 
     pub(super) fn restore_effort(&self, config: &mut SessionConfig) {
-        // A pending model switch may select a model with different supported efforts.
         if config.effort.is_none() && (config.model.is_none() || config.model == self.session.model) {
             config.effort = self.effort_preference().map(str::to_owned);
         }
@@ -923,7 +912,6 @@ impl Mapper {
         if let Some(mode) = self.effective_approval_mode() {
             self.save_permission(&mode)?;
         } else if let Some(mode) = requested {
-            // Older CLIs can accept the launch flag without reporting the effective mode.
             self.record_mode(if mode == "plan" { SessionMode::Plan } else { SessionMode::Normal })?;
             self.save_permission(mode)?;
         }
@@ -932,7 +920,6 @@ impl Mapper {
 
     fn save_permission(&mut self, mode: &str) -> Result<()> {
         let Some((selection, configured)) = self.launch_preference.as_ref() else { return Ok(()) };
-        // A premature native exit must not unlock a later resume or fork either.
         let mode = if self.caller.mode() == Some("plan") { "plan" } else { mode };
         if self.session.launch_permission.as_ref().is_none_or(|p| !p.persisted || &p.selection != selection || &p.configured != configured || p.mode != mode) {
             self.w().set(self.ledger.session, permission::LAUNCH_PERMISSION, V::List(vec![selection.as_str().into(), configured.as_str().into(), mode.into()]))?;
@@ -943,8 +930,6 @@ impl Mapper {
 
     pub(super) fn effective_approval_mode(&self) -> Option<String> { self.session.permission_mode.clone().filter(|_| self.confirmed_permission) }
 
-    /// A control reply identifies only its request. Bind recovered controls to the
-    /// confirmed foreground session and close the binding on a later identity change.
     pub(super) fn bind_recovered_control(&mut self) -> Result<String> {
         if self.state() != SessionState::Idle {
             return fail(Errc::Busy, "Wait for the current turn before renaming the recovered session");
@@ -993,8 +978,6 @@ impl Mapper {
     }
 
     pub(super) fn record_launch_model(&mut self, applied: Option<&str>, configured: Option<&str>) -> Result<()> {
-        // `system/init` may already have supplied the canonical model. Otherwise use the
-        // acknowledged launch selection until native state is projected.
         let model = applied.or_else(|| if self.confirmed_init { None } else { configured });
         if let Some(model) = model { self.record_model(model)?; }
         Ok(())
@@ -1015,8 +998,6 @@ impl Mapper {
         if self.permission_revision == revision {
             self.record_permission_mode(mode)?;
         } else if let Some(current) = self.effective_approval_mode() {
-            // A newer event already wrote the projection, but an acknowledged
-            // host switch may just have released the saved Plan restriction.
             self.save_permission(&current)?;
         }
         Ok(self.session.permission_mode.as_deref() == Some(mode))
@@ -1063,9 +1044,6 @@ impl Mapper {
                 self.stopping = None;
                 let disposition = unconsumed_status(status);
                 if self.turn_open() {
-                    // The successor can emit foreground output before naming the
-                    // queued commands it consumed. Resolve these candidates at
-                    // that turn's boundary, after applying its positive receipts.
                     for steer in self.steers.values_mut() {
                         steer.interrupt_disposition = Some(disposition);
                     }
@@ -1173,7 +1151,14 @@ impl Mapper {
         raw.sort_all_objects();
         let kind = raw["type"].as_str().unwrap_or_default();
         match kind {
-            "system" => self.on_system(&raw),
+            "system" => {
+                let result = self.on_system(&raw);
+                if self.delegated_mode.is_some() && self.state() == SessionState::Closed {
+                    if let Err(error) = result { tracing::warn!(%error, "recording the Claude policy stop failed"); }
+                    return Ok(Some(Output::Stop));
+                }
+                result
+            }
             "stream_event" if raw["parent_tool_use_id"].is_null() => self.on_stream(&raw["event"]),
             "assistant" => self.on_assistant(&raw),
             "user" => return self.on_user(&raw),
@@ -1222,6 +1207,9 @@ impl Mapper {
         if matches!(subtype, "init" | "status")
             && let Some(report) = raw.get("permissionMode").or_else(|| raw.get("current_permission_mode"))
         {
+            if self.delegated_mode.is_some_and(|mode| report != mode) {
+                return self.timeout("Claude no longer reports the delegated permission mode");
+            }
             self.caller.observe(report.as_str());
             if let Some(mode) = report.as_str().filter(|mode| super::PERMISSION_MODES.contains(mode)) {
                 self.record_permission_mode(mode)?;
@@ -1333,7 +1321,6 @@ impl Mapper {
             || run.zip(current.run.as_deref()).is_some_and(|(a, b)| a != b) {
             return false;
         }
-        // Older CLIs can omit both fields. A bare task ID identifies only its first execution.
         let mut older = prior.iter().chain(self.native.agent_tools.get(task).into_iter().flatten())
             .chain(self.discarded_agents.get(task).into_iter().flatten()).peekable();
         older.peek().is_none() || (current.shares_identity(tool, run) && !older.any(|old| old.shares_identity(tool, run)))
@@ -1347,7 +1334,6 @@ impl Mapper {
             return Ok(());
         }
         if self.terminal_tasks.contains_key(task) {
-            // Claude resumes a local agent under its original task ID with a new tool call.
             if raw["task_type"] != "local_agent" || tool_use_id.is_none()
                 || (!self.native.agent_tools.contains_key(task) && !self.subagents.contains_key(task))
                 || self.subagents.get(task).into_iter().flatten().any(|old| old.shares_identity(tool_use_id, run_id)) {
@@ -1440,7 +1426,6 @@ impl Mapper {
                 shell.text.push_str(&chunk.text);
             }
         } else {
-            // Leave headroom after compaction so each small append stays a small journal record.
             let text = if chunk.append {
                 let joined = format!("{}{}", shell.text, chunk.text);
                 task_output::suffix(&joined, task_output::LIMIT / 2).to_owned()
@@ -1721,7 +1706,6 @@ impl Mapper {
             return Ok(None);
         }
         let Some(blocks) = content.as_array() else { return self.ext("user", raw).map(|()| None) };
-        // The structured output belongs to a single tool call. Batched results carry their own text.
         let single_result = blocks.iter().filter(|block| block["type"] == "tool_result").count() == 1;
         let structured = if single_result { &raw["tool_use_result"] } else { &Value::Null };
         let mut rest = Vec::new();
@@ -1942,14 +1926,10 @@ impl Mapper {
         let echoed = result_prompts(raw);
         let matches_turn = |id: &str| self.active_prompts.contains(id) || self.steers.contains_key(id);
         if echoed.clone().next().is_some() && !echoed.clone().any(matches_turn) {
-            // A new native-initiated turn may have no local opening prompt. Even
-            // then an ID from a completed turn cannot complete this one.
             if !self.active_prompts.is_empty() || echoed.clone().any(|id| self.native.cursors.contains_key(id)) {
                 return Ok(());
             }
         }
-        // A result is a consumption receipt even while the interrupt is in flight.
-        // Its acknowledgement only determines what happens to the unlisted queue.
         for uuid in echoed {
             self.finish_steer(uuid, MessageStatus::Done)?;
         }
@@ -1993,8 +1973,6 @@ impl Mapper {
         {
             self.record_resume_at(Some(&prompt))?;
         }
-        // Release the terminal turn immediately so queued native work owns a new
-        // ledger turn. Keep the interrupt handshake bound to its original turn.
         if let Some(stop) = self.stopping.as_mut().filter(|stop| stop.turn == turn) {
             if matches!(stop.phase, StopPhase::AwaitingAck) {
                 stop.phase = StopPhase::Result(status);
@@ -2060,7 +2038,7 @@ impl Mapper {
             DecisionKind::Plan => vec![(base(Some("Plan".to_owned())), input["plan"].as_str().unwrap_or_default().to_owned())],
             _ => {
                 let mut attrs = base(Some(request["title"].as_str().map_or_else(|| format!("Allow {tool}?"), str::to_owned)));
-                attrs.push((attr::OPTIONS, V::List(vec![answer::ALLOW_ONCE.into(), answer::ALLOW_SESSION.into(), answer::DENY.into()])));
+                attrs.push((attr::OPTIONS, V::List(self.approval_options().iter().copied().map(V::from).collect())));
                 attrs.extend(request["decision_reason"].as_str().map(|r| ("x-claude-decision-reason", r.into())));
                 attrs.extend(request["blocked_path"].as_str().map(|p| ("x-claude-blocked-path", p.into())));
                 let text = match request["description"].as_str() {
@@ -2072,7 +2050,9 @@ impl Mapper {
                     }
                     None => pretty_json(input),
                 };
-                attrs.push(("x-claude-session-permissions", pretty_json(&session_permission_rules(tool, request.get("permission_suggestions"))).into()));
+                if self.delegated_mode.is_none() {
+                    attrs.push(("x-claude-session-permissions", pretty_json(&session_permission_rules(tool, request.get("permission_suggestions"))).into()));
+                }
                 vec![(attrs, text)]
             }
         };
@@ -2085,7 +2065,7 @@ impl Mapper {
             self.ledger.wait(decision);
             decisions.push((decision, None));
         }
-        let suggestions = request.get("permission_suggestions").filter(|s| !s.is_null()).cloned();
+        let suggestions = self.delegated_mode.is_none().then(|| request.get("permission_suggestions").filter(|s| !s.is_null()).cloned()).flatten();
         let pending = Pending { request_id: request_id.to_owned(), kind, tool: tool.to_owned(), input: input.clone(), suggestions, decisions };
         if pending.decisions.is_empty() {
             return Ok(Some(Output::Write(control_response(request_id, Ok(permission_response(&pending))))));
@@ -2111,11 +2091,16 @@ impl Mapper {
         }
     }
 
+    fn approval_options(&self) -> &'static [&'static str] {
+        if self.delegated_mode.is_some() { &[answer::ALLOW_ONCE, answer::DENY] }
+        else { &[answer::ALLOW_ONCE, answer::ALLOW_SESSION, answer::DENY] }
+    }
+
     pub fn answer(&mut self, decision: NodeId, answer: Answer) -> Result<Option<Value>> {
         let slot = |(at, p): (usize, &Pending)| p.decisions.iter().position(|(d, a)| *d == decision && a.is_none()).map(|slot| (at, slot));
         let (at, slot) = self.pending.iter().enumerate().find_map(slot).ok_or_else(|| Error::new(Errc::NotFound, format!("unknown decision {decision}")))?;
         let allowed: &[&str] = match self.pending[at].kind {
-            DecisionKind::Approval => &[answer::ALLOW_ONCE, answer::ALLOW_SESSION, answer::DENY],
+            DecisionKind::Approval => self.approval_options(),
             DecisionKind::Plan => &[answer::APPROVE, answer::EDIT, answer::REJECT],
             _ => &[],
         };
@@ -2133,7 +2118,6 @@ impl Mapper {
         let response = permission_response(&pending);
         if pending.kind == DecisionKind::Plan {
             if response["behavior"] == "allow" {
-                // Claude can report the mode it restored before the user answers.
                 let restored = self.effective_approval_mode();
                 let restored = restored.as_deref().filter(|mode| *mode != "plan").unwrap_or("default");
                 self.caller.approve_exit(decision, restored);
@@ -2151,10 +2135,9 @@ impl Mapper {
     }
 }
 
-// Claude's wire format identifies safety checks but has no removal-specific code.
 fn removal_safety_reason(request: &Value) -> Option<&str> {
     match request.get("decision_reason_type") {
-        None => {} // Older CLI frames only carry the human-readable reason.
+        None => {}
         Some(kind) if kind == "safetyCheck" || kind == "subcommandResults" => {}
         _ => return None,
     }

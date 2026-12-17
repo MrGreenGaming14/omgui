@@ -33,7 +33,6 @@ pub enum DataQuery {
     },
     Outline,
     Slides,
-    /// The file's source: with neither field, the list of parts; else one part's text, by name or by page.
     Source {
         #[serde(default)]
         part: Option<String>,
@@ -46,7 +45,8 @@ pub enum DataQuery {
 struct DocInfo<'a> {
     uri: &'a SurfaceUri,
     name: &'a str,
-    path: &'a Path,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<&'a Path>,
     format: Format,
     mime: &'static str,
     pages: Vec<PageSize>,
@@ -55,7 +55,7 @@ struct DocInfo<'a> {
 struct Inner {
     uri: SurfaceUri,
     name: String,
-    path: PathBuf,
+    path: Option<PathBuf>,
     fonts: Fonts,
     loaded: Mutex<Arc<Loaded>>,
 }
@@ -68,8 +68,12 @@ struct Loaded {
 
 fn load(path: &Path) -> Result<Loaded> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let format = Format::detect(path, &bytes)
-        .ok_or_else(|| Error::new(Errc::Unsupported, format!("unsupported file type `{}`", path.display())))?;
+    parse(path, bytes)
+}
+
+fn parse(name: &Path, bytes: Vec<u8>) -> Result<Loaded> {
+    let format = Format::detect(name, &bytes)
+        .ok_or_else(|| Error::new(Errc::Unsupported, format!("unsupported file type `{}`", name.display())))?;
     Ok(Loaded { parsed: open_pages(format, &bytes)?, format, bytes: Bytes::from(bytes) })
 }
 
@@ -82,9 +86,8 @@ impl DocSurface {
         tokio::task::spawn_blocking(move || this.answer(query)).await?
     }
 
-    /// Re-reads the file after it changed; a file that fails to parse leaves the last version up.
     pub async fn reload(&self) -> Result<()> {
-        let path = self.0.path.clone();
+        let Some(path) = self.0.path.clone() else { return Ok(()) };
         let loaded = tokio::task::spawn_blocking(move || load(&path)).await??;
         *self.0.loaded.locked() = Arc::new(loaded);
         Ok(())
@@ -100,7 +103,7 @@ impl DocSurface {
         let Loaded { format, parsed, bytes } = &*loaded;
         if let DataQuery::Info = query {
             let pages = (0..parsed.page_count()).map(|i| parsed.page_size(i)).collect::<Result<_>>()?;
-            return json(&DocInfo { uri, name, path, format: *format, mime: format.mime(), pages });
+            return json(&DocInfo { uri, name, path: path.as_deref(), format: *format, mime: format.mime(), pages });
         }
         if let DataQuery::Source { part, page } = query {
             return source_answer(*format, bytes, part, page);
@@ -202,9 +205,21 @@ impl DocsServer {
         let path = path.into();
         let read = path.clone();
         let loaded = tokio::task::spawn_blocking(move || load(&read)).await??;
+        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        self.register(name, Some(path), loaded)
+    }
+
+    pub async fn open_bytes(&self, name: &str, bytes: Vec<u8>) -> Result<DocSurface> {
+        let name = Path::new(name).file_name().ok_or_else(|| request(format!("`{name}` has no file name")))?;
+        let name = name.to_string_lossy().into_owned();
+        let hint = PathBuf::from(&name);
+        let loaded = tokio::task::spawn_blocking(move || parse(&hint, bytes)).await??;
+        self.register(name, None, loaded)
+    }
+
+    fn register(&self, name: String, path: Option<PathBuf>, loaded: Loaded) -> Result<DocSurface> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let uri = SurfaceUri::new(SERVER_NAME, &id.to_string())?;
-        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
         let inner = Inner { uri: uri.clone(), name, path, fonts: self.fonts.clone(), loaded: Mutex::new(Arc::new(loaded)) };
         let surface = DocSurface(Arc::new(inner));
         self.surfaces.locked().insert(uri, surface.clone());

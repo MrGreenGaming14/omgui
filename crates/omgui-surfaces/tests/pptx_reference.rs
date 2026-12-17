@@ -1,6 +1,3 @@
-//! Renders the generated PPTX corpus (`scripts/pptx-corpus.py`) and, when LibreOffice is
-//! installed, compares every slide against `soffice`'s PDF export rasterized by our PDF renderer.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
@@ -22,7 +19,7 @@ fn decks() -> Vec<PathBuf> {
         .filter(|p| p.extension().is_some_and(|e| e == "pptx"))
         .collect();
     decks.sort();
-    assert!(decks.len() >= 11, "corpus missing; run scripts/pptx-corpus.py: {decks:?}");
+    assert!(decks.len() >= 11, "corpus missing; run crates/omgui-surfaces/tools/pptx-corpus.py: {decks:?}");
     decks
 }
 
@@ -67,7 +64,6 @@ fn every_fixture_renders_and_the_corrupt_slide_is_a_notice() {
     }
 }
 
-/// Mean absolute per-channel difference in 0..=1 over the overlapping area, after compositing on white.
 fn diff(a: &Rgba, b: &Rgba) -> f64 {
     let (w, h) = (a.width.min(b.width) as usize, a.height.min(b.height) as usize);
     let over_white = |c: u8, alpha: u8| f64::from(c) * f64::from(alpha) / 255.0 + 255.0 - f64::from(alpha);
@@ -105,7 +101,7 @@ fn renders_match_libreoffice_within_tolerance() {
             .args(["--headless", "--convert-to", "pdf", "--outdir"])
             .arg(&out)
             .arg(&path)
-            .env("HOME", &out) // private profile: works alongside a running LibreOffice
+            .env("HOME", &out)
             .output()
             .unwrap();
         let pdf_path = out.join(name.replace(".pptx", ".pdf"));
@@ -113,7 +109,6 @@ fn renders_match_libreoffice_within_tolerance() {
         let pdf = open_pages(Format::Pdf, &std::fs::read(&pdf_path).unwrap()).unwrap();
         let deck = open_pages(Format::Pptx, &std::fs::read(&path).unwrap()).unwrap();
         let ours = render_all(deck.as_ref(), &name, &fonts);
-        // LibreOffice's PDF export leaves hidden slides out.
         let shown: Vec<usize> = (0..deck.page_count()).filter(|&i| pdf.page_count() == deck.page_count() || !deck.hidden(i)).collect();
         assert_eq!(shown.len(), pdf.page_count(), "{name}: slide count differs from LibreOffice's export");
         for (page, &slide) in shown.iter().enumerate() {
@@ -134,7 +129,7 @@ fn renders_match_libreoffice_within_tolerance() {
 #[test]
 fn large_deck_first_slide_is_fast() {
     let Ok(path) = std::env::var("PPTX_LARGE") else {
-        println!("SKIP large deck timing: set PPTX_LARGE=path (scripts/pptx-corpus.py --large writes /tmp/pptx-large.pptx)");
+        println!("SKIP large deck timing: set PPTX_LARGE=path (crates/omgui-surfaces/tools/pptx-corpus.py --large writes /tmp/pptx-large.pptx)");
         return;
     };
     let bytes = std::fs::read(&path).unwrap();

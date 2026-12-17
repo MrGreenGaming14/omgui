@@ -1,5 +1,3 @@
-// Package tailscale owns the opt-in embedded tailnet node. Constructing a
-// Manager has no side effects. Only an explicit Start creates the backend.
 package tailscale
 
 import (
@@ -15,6 +13,7 @@ import (
 	"time"
 
 	"github.com/MrGreenGaming14/omp-gui/netd/internal/ipc"
+	"tailscale.com/client/local"
 )
 
 var ErrUnsupported = errors.New("built-in Tailscale is disabled in this build")
@@ -56,13 +55,13 @@ type Backend interface {
 	Snapshot(context.Context) (Status, []Peer, error)
 	Dial(context.Context, string, string) (net.Conn, error)
 	Listen(string, string) (net.Listener, error)
+	LocalClient() (*local.Client, error)
 	Logout(context.Context) error
 	Close() error
 	wipeState() error
 }
 
 type Manager struct {
-	// life serializes start/stop and keeps backend.Close from racing startup.
 	life       sync.Mutex
 	mu         sync.RWMutex
 	srv        Backend
@@ -174,8 +173,7 @@ func (m *Manager) Logout(ctx context.Context) error {
 	if m.srv == nil {
 		return nil
 	}
-	// The watch loop completes Start before touching the local API. Wait for
-	// that loop before issuing Logout, then release the embedded node.
+
 	m.cancel()
 	<-m.done
 	srv := m.srv
@@ -239,8 +237,27 @@ func (m *Manager) Listen(port uint16) (net.Listener, error) {
 	return srv.Listen("tcp", fmt.Sprintf(":%d", port))
 }
 
-// refreshPeers replaces the cached peers with a live snapshot so Kind sees paths
-// that turned direct after the last IPN bus event.
+func (m *Manager) Web(port uint16) (*local.Client, net.Listener, error) {
+	m.mu.RLock()
+	srv, running := m.srv, m.status.State == "Running"
+	m.mu.RUnlock()
+	if !builtinSupported {
+		return nil, nil, ErrUnsupported
+	}
+	if srv == nil || !running {
+		return nil, nil, errors.New("built-in Tailscale is not connected; connect it before starting web access")
+	}
+	lc, err := srv.LocalClient()
+	if err != nil {
+		return nil, nil, err
+	}
+	ln, err := srv.Listen("tcp", fmt.Sprintf(":%d", port))
+	if err != nil {
+		return nil, nil, fmt.Errorf("built-in Tailscale cannot listen on port %d: %w", port, err)
+	}
+	return lc, ln, nil
+}
+
 func (m *Manager) refreshPeers() {
 	m.mu.RLock()
 	srv := m.srv

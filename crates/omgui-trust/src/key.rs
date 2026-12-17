@@ -31,12 +31,6 @@ impl NodeIdentity {
         let private = PrivateKey::from_bytes(self.secret_bytes(), Algorithm::Ed25519).or_code(Errc::InvalidArgument)?;
         Ok(KeyPair::from(&private))
     }
-    /// Signs ONLY an RFC 8446 §4.4.3 TLS 1.3 CertificateVerify transcript
-    /// (64 space bytes, the 34-byte context string `"TLS 1.3, [server|client] CertificateVerify\0"`,
-    /// and strictly 32 or 48 bytes of transcript hash). Anything else — including
-    /// `omgui-grant-proof/1\0` challenge proofs and Biscuit blocks — is rejected with
-    /// `Errc::PermissionDenied`, so even a compromised `omgui-netd` process could never
-    /// trick Rust into signing them.
     pub fn sign_tls13_verify(&self, transcript: &[u8]) -> Result<[u8; 64]> {
         const SPACES: [u8; 64] = [0x20; 64];
         const SERVER: &[u8] = b"TLS 1.3, server CertificateVerify\0";
@@ -47,12 +41,9 @@ impl NodeIdentity {
         if tls13 { Ok(self.sign(transcript)) } else { Err(Error::new(Errc::PermissionDenied, "not a TLS 1.3 CertificateVerify transcript")) }
     }
 
-    /// Builds a minimal RFC 5280 v3 self-signed Ed25519 leaf certificate in DER
-    /// (CN="localhost", SAN DNS="localhost", validity 2020-01-01..2099-12-31),
-    /// signed with this identity's Ed25519 key. Zero extra crates (no `rcgen`).
     pub fn self_signed_tls_cert_der(&self) -> Vec<u8> {
         let tbs = tbs_certificate(&self.public_key().0);
-        let mut signature = vec![0]; // unused bits
+        let mut signature = vec![0];
         signature.extend_from_slice(&self.sign(&tbs));
         der_sequence(&[tbs, der_algorithm_ed25519(), der_tlv(0x03, &signature)])
     }
@@ -71,27 +62,45 @@ pub enum KeySource {
     Memory { reason: String },
 }
 
-pub fn load_app_identity(data_dir: &Path) -> Result<(NodeIdentity, KeySource)> { load_identity(&Slot::Keychain, &data_dir.join("node.key")) }
+const NODE_KEY_STORE_ENV: &str = "OMGUI_NODE_KEY_STORE";
+
+pub fn load_app_identity(data_dir: &Path) -> Result<(NodeIdentity, KeySource)> {
+    let file = data_dir.join("node.key");
+    match std::env::var_os(NODE_KEY_STORE_ENV) {
+        None => load_identity(&Slot::Keychain, &file),
+        Some(store) if store == "file" => load_file_identity(&file, format!("turned off by {NODE_KEY_STORE_ENV}=file")),
+        Some(store) => fail(Errc::InvalidArgument, format!("{NODE_KEY_STORE_ENV} must be \"file\", not {store:?}")),
+    }
+}
 
 pub(crate) fn load_identity(primary: &Slot, file: &Path) -> Result<(NodeIdentity, KeySource)> {
-    let fallback = Slot::File(file.to_owned());
-    let (active, source) = match primary.load() {
+    match primary.load() {
         Ok(Some(secret)) => return Ok((NodeIdentity::from_secret_bytes(&seed_of(&secret)?), KeySource::Keychain)),
-        Ok(None) => (primary, KeySource::Keychain),
-        Err(e) if e.code == Errc::Unsupported => (&fallback, KeySource::File { path: file.to_owned(), keychain_error: e.msg }),
+        Ok(None) => {}
+        Err(e) if e.code == Errc::Unsupported => return load_file_identity(file, e.msg),
         Err(e) => return Err(e),
-    };
-    let Some(secret) = fallback.load()? else {
-        let identity = NodeIdentity::generate()?;
-        active.store(identity.secret_bytes())?;
-        return Ok((identity, source));
-    };
-    let identity = NodeIdentity::from_secret_bytes(&seed_of(&secret)?);
-    if source == KeySource::Keychain {
-        primary.store(identity.secret_bytes())?;
-        fallback.delete()?;
     }
-    Ok((identity, source))
+    let fallback = Slot::File(file.to_owned());
+    let identity = match fallback.load()? {
+        Some(secret) => NodeIdentity::from_secret_bytes(&seed_of(&secret)?),
+        None => NodeIdentity::generate()?,
+    };
+    primary.store(identity.secret_bytes())?;
+    fallback.delete()?;
+    Ok((identity, KeySource::Keychain))
+}
+
+pub(crate) fn load_file_identity(file: &Path, keychain_error: String) -> Result<(NodeIdentity, KeySource)> {
+    let slot = Slot::File(file.to_owned());
+    let identity = match slot.load()? {
+        Some(secret) => NodeIdentity::from_secret_bytes(&seed_of(&secret)?),
+        None => {
+            let identity = NodeIdentity::generate()?;
+            slot.store(identity.secret_bytes())?;
+            identity
+        }
+    };
+    Ok((identity, KeySource::File { path: file.to_owned(), keychain_error }))
 }
 
 pub(crate) enum Slot {
@@ -134,7 +143,6 @@ impl Slot {
 
 fn keychain() -> Result<keyring::Entry> { keyring::Entry::new("omgui", "node-key").map_err(keychain_error) }
 
-/// Moves a key stored under the pre-rename service name to the current one, so the node identity survives the rename.
 fn migrate_legacy_keychain() -> Result<Option<Zeroizing<Vec<u8>>>> {
     let legacy = keyring::Entry::new("loa", "node-key").map_err(keychain_error)?;
     let secret = match legacy.get_secret() {
@@ -181,7 +189,6 @@ pub struct PublicKey(pub [u8; 32]);
 impl PublicKey {
     pub fn as_bytes(&self) -> &[u8; 32] { &self.0 }
     pub fn from_hex(text: &str) -> Result<Self> { Self::decode(&HEXLOWER_PERMISSIVE, text) }
-    /// First 5 bytes as lowercase hex (10 chars), matching the UI truncation of node keys.
     pub fn fmt_short(&self) -> String { HEXLOWER.encode(&self.0[..5]) }
     fn decode(encoding: &Encoding, text: &str) -> Result<Self> {
         let bytes = encoding.decode(text.as_bytes()).ok().and_then(|b| b.try_into().ok());
@@ -242,8 +249,6 @@ pub(crate) fn proof_valid(holder: &PublicKey, challenge: &Challenge, token: &[u8
     holder.verify(&proof_message(challenge, token), &proof.0)
 }
 
-// --- minimal DER (ASN.1) encoding for the self-signed X.509 v3 certificate ---
-
 fn der_len(len: usize) -> Vec<u8> {
     if len < 0x80 { return vec![len as u8]; }
     let mut out = vec![0];
@@ -268,35 +273,32 @@ fn der_sequence(items: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-/// id-Ed25519 (1.3.101.112) with absent parameters.
 fn der_algorithm_ed25519() -> Vec<u8> {
     der_sequence(&[der_tlv(0x06, &[0x2b, 0x65, 0x70])])
 }
 
-/// Name: single RDN "CN=localhost" (UTF8String).
 fn der_name_cn_localhost() -> Vec<u8> {
     let attribute = der_sequence(&[der_tlv(0x06, &[0x55, 0x04, 0x03]), der_tlv(0x0c, b"localhost")]);
     der_sequence(&[der_tlv(0x31, &attribute)])
 }
 
-/// RFC 5280 TBSCertificate v3 for a self-signed Ed25519 leaf.
 fn tbs_certificate(public: &[u8; 32]) -> Vec<u8> {
     let algorithm = der_algorithm_ed25519();
-    let mut key = vec![0]; // unused bits
+    let mut key = vec![0];
     key.extend_from_slice(public);
     let spki = der_sequence(&[algorithm.clone(), der_tlv(0x03, &key)]);
     let validity = der_sequence(&[der_tlv(0x17, b"200101000000Z"), der_tlv(0x18, b"20991231235959Z")]);
     let extensions = der_tlv(0xa3, &der_sequence(&[
-        der_sequence(&[der_tlv(0x06, &[0x55, 0x1d, 0x13]), der_tlv(0x01, &[0xff]), der_tlv(0x04, &der_sequence(&[]))]), // basicConstraints: critical TRUE, cA FALSE
-        der_sequence(&[der_tlv(0x06, &[0x55, 0x1d, 0x11]), der_tlv(0x04, &der_sequence(&[der_tlv(0x82, b"localhost")]))]), // SAN: dNSName localhost
-    ])); // [3] EXPLICIT
+        der_sequence(&[der_tlv(0x06, &[0x55, 0x1d, 0x13]), der_tlv(0x01, &[0xff]), der_tlv(0x04, &der_sequence(&[]))]),
+        der_sequence(&[der_tlv(0x06, &[0x55, 0x1d, 0x11]), der_tlv(0x04, &der_sequence(&[der_tlv(0x82, b"localhost")]))]),
+    ]));
     der_sequence(&[
-        der_tlv(0xa0, &der_tlv(0x02, &[0x02])), // version v3
-        der_tlv(0x02, &[0x01]), // serial number 1
+        der_tlv(0xa0, &der_tlv(0x02, &[0x02])),
+        der_tlv(0x02, &[0x01]),
         algorithm,
-        der_name_cn_localhost(), // issuer
+        der_name_cn_localhost(),
         validity,
-        der_name_cn_localhost(), // subject
+        der_name_cn_localhost(),
         spki,
         extensions,
     ])

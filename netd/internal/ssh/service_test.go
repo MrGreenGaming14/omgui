@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -128,6 +129,47 @@ func TestHostCallbacksKeepHashedPinsRevocationsAndCertificateAuthorities(t *test
 	appended := lines + "\n" + knownhosts.Line([]string{addr}, replacement.PublicKey()) + "\n"
 	if string(recorded) != appended {
 		t.Fatalf("unexpected trust file %q", recorded)
+	}
+}
+
+func TestHostCallbacksRejectCertificatesFromRevokedAuthority(t *testing.T) {
+	replacement, authority := makeSigner(t), makeSigner(t)
+	addr := "host.example:2222"
+	lines := "# enrollment\n" +
+		"@cert-authority " + knownhosts.Line([]string{addr}, authority.PublicKey()) + "\n" +
+		"@revoked " + knownhosts.Line([]string{addr}, authority.PublicKey()) + "\n" +
+		knownhosts.Line([]string{addr}, replacement.PublicKey())
+	file := filepath.Join(t.TempDir(), "known_hosts")
+	if err := os.WriteFile(file, []byte(lines), 0600); err != nil {
+		t.Fatal(err)
+	}
+	full, pins, _, cleanup, err := hostCallbacks([]string{file})
+	defer cleanup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := hostAddress(addr)
+
+	cert := &ssh.Certificate{
+		Key: replacement.PublicKey(), CertType: ssh.HostCert, ValidPrincipals: []string{"host.example"}, ValidBefore: ssh.CertTimeInfinity,
+	}
+	if err := cert.SignCert(rand.Reader, authority); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := full(addr, remote, cert); err == nil {
+		t.Fatal("accepted a certificate signed by a @revoked CA")
+	}
+	if err := pins(addr, remote, replacement.PublicKey()); err != nil {
+		t.Fatalf("pin-only view rejected the pinned underlying key: %v", err)
+	}
+
+	s := &Service{}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	want := fmt.Sprintf("key %s is marked @revoked in %s:%d", ssh.FingerprintSHA256(authority.PublicKey()), file, 3)
+	if err := s.verify(ctx, request{KnownHosts: []string{file}}, endpoint{Hostname: "host.example", Port: 2222}, addr, cert); err == nil || err.Error() != want {
+		t.Fatalf("verify error = %v, want %q", err, want)
 	}
 }
 

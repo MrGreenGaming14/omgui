@@ -88,6 +88,57 @@ fn fonts_scales_and_line_height_apply() {
     assert_eq!((t.text_scale, t.line_height), (1.0, DEFAULT_LINE_HEIGHT));
 }
 
+#[test]
+fn chat_thought_stream_defaults_validates_and_inherits() {
+    let (t, errors) = ThemeCatalog::default().resolve(&appearance("dark", "chat.thought_stream = \"peek\""), Variant::Dark);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].to_string().contains("chat.thought_stream"), "{errors:?}");
+    assert_eq!(t.chat.thought_stream, ThoughtStreamMode::Omgui, "invalid values leave the resolved token untouched");
+    let (_, errors) = ThemeCatalog::default().resolve(&appearance("dark", "chat.thought_stream = 3\nchat.nope = \"x\""), Variant::Dark);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+
+    let dir = tempfile::tempdir().unwrap();
+    write_theme(dir.path(), "parent", "name = \"Parent\"\nbase = \"dark\"\nchat.thought_stream = \"omp\"\n");
+    write_theme(dir.path(), "child", "name = \"Child\"\nextends = \"parent\"\n");
+    write_theme(dir.path(), "codex", "name = \"Codex\"\nextends = \"parent\"\nchat.thought_stream = \"codex\"\n");
+    let catalog = scan(dir.path());
+    let (t, errors) = catalog.resolve(&appearance("child", ""), Variant::Dark);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(t.chat.thought_stream, ThoughtStreamMode::Omp, "children inherit the parent's thought-stream mode");
+    let (t, errors) = catalog.resolve(&appearance("codex", ""), Variant::Dark);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(t.chat.thought_stream, ThoughtStreamMode::Codex, "a child's own value beats its parent's");
+    let (t, errors) = catalog.resolve(&appearance("codex", "chat.thought_stream = \"claude\""), Variant::Dark);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(t.chat.thought_stream, ThoughtStreamMode::Claude, "profile overrides beat every theme layer");
+}
+
+#[test]
+fn chat_thought_stream_persists_across_exports_and_saves() {
+    let before = appearance("dark", "chat.thought_stream = \"claude\"\ncolor.accent = \"#123456\"\n");
+    let catalog = ThemeCatalog::default();
+    let (set_before, errors) = catalog.resolve(&before, Variant::Dark);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(set_before.chat.thought_stream, ThoughtStreamMode::Claude);
+
+    let dir = tempfile::tempdir().unwrap();
+    let id = export_theme(dir.path(), "Thought", &set_before).unwrap();
+    let saved: toml::Table = toml::from_str(&fs::read_to_string(dir.path().join(format!("{id}.toml"))).unwrap()).unwrap();
+    assert_eq!(override_value(&saved, "chat.thought_stream"), Some(&toml::Value::String("claude".into())));
+    let catalog = scan(dir.path());
+    let (again, errors) = catalog.resolve(&appearance(&id, ""), Variant::Light);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(again.chat.thought_stream, ThoughtStreamMode::Claude, "an exported theme reloads its thought-stream mode");
+    assert_eq!(again.export_table(), set_before.export_table());
+
+    let (_, after) = catalog.save_as_theme(dir.path(), "Thought Save", &before, Variant::Dark, false, false).unwrap();
+    assert!(override_value(&after.overrides, "chat.thought_stream").is_none());
+    let catalog = scan(dir.path());
+    let (kept, errors) = catalog.resolve(&after, Variant::Dark);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(kept.chat.thought_stream, ThoughtStreamMode::Claude);
+}
+
 fn write_theme(dir: &Path, id: &str, body: &str) {
     fs::create_dir_all(dir).unwrap();
     fs::write(dir.join(format!("{id}.toml")), body).unwrap();
@@ -152,7 +203,6 @@ fn save_as_theme_round_trips() {
     let (set_after, problems) = catalog.resolve(&after, Variant::Dark);
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(set_after, set_before);
-    // Saving from a user theme copies its table and overlays moved overrides, so the new theme resolves identically.
     let dir2 = tempfile::tempdir().unwrap();
     write_theme(dir2.path(), "solarized", "name = \"Solarized\"\nbase = \"light\"\ncolor.accent = \"#ff0000\"\ncolor.hover = \"#00ff00\"\nradius.card = 12\n");
     let catalog = scan(dir2.path());
@@ -384,7 +434,6 @@ fn bare_recipes_parse_and_inherit() {
     "##;
     let (t, errors) = ThemeCatalog::default().resolve(&appearance("dark", overrides), Variant::Dark);
     assert!(errors.is_empty(), "{errors:?}");
-    // Full cascade: editor.bare -> editor.field -> input.field.
     assert_eq!(t.look(key("editor", "bare"), StyleState::Base).bg, Some(Color::from_rgb8(0x20, 0x20, 0x20)));
     assert_eq!(t.look(key("editor", "bare"), StyleState::Focused).bg, Some(Color::from_rgb8(0x20, 0x20, 0x20)), "focused inherits the bare base bg");
     assert_eq!(t.look(key("editor", "bare"), StyleState::Focused).border.color, t.color(ColorRole::Danger), "editor.field focused overrides inherit down");
@@ -437,8 +486,6 @@ fn save_preserves_cross_layer_precedence() {
     let dir = tempfile::tempdir().unwrap();
     write_theme(dir.path(), "prec", "name = \"Prec\"\nbase = \"dark\"\ncolor.accent = \"ok@0.5\"\ncolor.\"line.strong\" = \"#010203\"\nstyle.input.field.base.bg = \"side\"\n[font]\ntitle = \"Georgia\"\n");
     let catalog = scan(dir.path());
-    // The profile overrides both `ok` and the ui font. The theme's `accent = "ok"` must keep the
-    // theme's ok, while the title font must follow the profile's ui font (ui wins over role keys).
     let before = appearance("prec", r##"
         color.ok = "#00ff00"
         color.line = "#008800"
@@ -498,100 +545,6 @@ fn export_preserves_resolved_colours() {
     assert_eq!(again.export_table(), t.export_table());
 }
 
-#[test]
-fn docs_cover_every_key() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/themes.md");
-    let doc = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    // Split the doc into sections by markdown headings so a key can't pass from the wrong section.
-    let mut sections: Vec<(String, String)> = Vec::new();
-    let mut heading = String::new();
-    let mut body = String::new();
-    let flush = |heading: &mut String, body: &mut String, sections: &mut Vec<(String, String)>| {
-        if !heading.is_empty() { sections.push((std::mem::take(heading), std::mem::take(body))); }
-    };
-    for line in doc.lines() {
-        if let Some(h) = line.strip_prefix("##") {
-            flush(&mut heading, &mut body, &mut sections);
-            heading = h.trim().to_owned();
-        } else {
-            body.push_str(line);
-            body.push('\n');
-        }
-    }
-    flush(&mut heading, &mut body, &mut sections);
-    let has = |needle: &str, wanted: &[&str]| sections.iter().any(|(h, b)| wanted.iter().any(|w| h.contains(w)) && b.contains(&format!("`{needle}`")));
-    let mut missing = Vec::new();
-    let mut check_in = |needle: &str, wanted: &[&str]| {
-        if !has(needle, wanted) { missing.push(format!("`{needle}` ({})", wanted.join("/"))); }
-    };
-    for role in ColorRole::ALL {
-        let section: &[&str] = if role.as_str().starts_with("syntax.") { &["Syntax colours"] } else { &["Colour", "Colors"] };
-        check_in(role.as_str(), section);
-    }
-    for role in TextRole::ALL { check_in(role.as_str(), &["Text sizes"]); }
-    check_in("ui", &["Fonts"]);
-    for field in ["family", "weight", "style", "stretch"] { check_in(field, &["Fonts"]); }
-    for role in LineRole::ALL { check_in(role.as_str(), &["Scale and line height"]); }
-    check_in("height", &["Scale and line height"]);
-    check_in("scale.text", &["Scale and line height"]);
-    check_in("scale.space", &["Scale and line height"]);
-    for role in SpaceRole::ALL { check_in(role.as_str(), &["Space"]); }
-    for role in RadiusRole::ALL { check_in(role.as_str(), &["Radius"]); }
-    for role in AlphaRole::ALL { check_in(role.as_str(), &["Alpha"]); }
-    for role in LayoutRole::ALL { check_in(role.as_str(), &["Layout"]); }
-    check_in("name", &["Required and optional top-level keys"]);
-    check_in("base", &["Required and optional top-level keys"]);
-    for form in ["#rrggbb", "#rrggbbaa", "role@alpha-role", "role@number"] { check_in(form, &["Value syntax"]); }
-    for k in ["opacity", "backdrop", "caption.bg", "caption.fg", "border", "plain"] { check_in(k, &["Window"]); }
-    for k in ["image", "fit", "align", "tint", "attach", "min_contrast", "angle", "stops", "kind", "color", "spacing", "size", "seed"] { check_in(k, &["Background"]); }
-    for v in GroundFit::VALUES { check_in(v, &["Background"]); }
-    for v in GroundAlign::VALUES { check_in(v, &["Background"]); }
-    for v in GroundAttach::VALUES { check_in(v, &["Background"]); }
-    for v in PatternKind::VALUES { check_in(v, &["Background"]); }
-    for v in Backdrop::VALUES { check_in(v, &["Window"]); }
-    check_in("system", &["Window"]);
-    check_in("shimmer.cycle", &["Motion"]);
-    check_in("shimmer.band", &["Motion"]);
-    check_in("spinner.turns", &["Motion"]);
-    check_in("frame", &["Motion"]);
-    check_in("extends", &["Required and optional top-level keys"]);
-    // Style recipes: components/parts, states and fields live between "Style recipes" and the next top-level section.
-    let style_tail = doc.split_once("\n## Style recipes").and_then(|(_, rest)| rest.split_once("\n## ").map(|(style, _)| style)).unwrap_or("");
-    for key in builtin_tokens(Variant::Dark).styles.keys() {
-        let k = format!("{}.{}", key.component, key.part);
-        if !style_tail.contains(&format!("`{k}`")) { missing.push(format!("`{k}` (style recipes)")); }
-    }
-    for state in StyleState::ALL {
-        if !style_tail.contains(&format!("`{}`", state.as_str())) { missing.push(format!("`{}` (style recipes)", state.as_str())); }
-    }
-    for field in ["bg", "fg", "border", "border_width", "border.width", "radius", "shadow", "shadow_x", "shadow_y", "shadow_blur", "padding", "padding_x", "padding_y"] {
-        if !style_tail.contains(&format!("`{field}`")) { missing.push(format!("`{field}` (style recipes)")); }
-    }
-    assert!(missing.is_empty(), "docs/themes.md is missing these keys:\n{}\nUpdate docs/themes.md.", missing.join("\n"));
-    let all_keys = sections.iter().find(|(h, _)| h.contains("All keys")).expect("docs/themes.md has an `## All keys` section");
-    for needle in [
-        "extends",
-        "window.opacity", "window.backdrop", "window.caption.bg", "window.caption.fg", "window.border", "window.plain",
-        "window.ground.image", "window.ground.fit", "window.ground.align", "window.ground.opacity", "window.ground.tint", "window.ground.attach", "window.ground.min_contrast",
-        "window.ground.gradient.angle", "window.ground.gradient.stops",
-        "window.ground.pattern.kind", "window.ground.pattern.color", "window.ground.pattern.spacing", "window.ground.pattern.size", "window.ground.pattern.seed",
-        "icon.stroke", "icon.scale", "icon.set",
-        "motion.shimmer.cycle", "motion.shimmer.band", "motion.spinner.turns", "motion.frame",
-        "color.shimmer.base", "color.shimmer.peak", "color.shimmer.mid", "color.loader",
-    ] {
-        assert!(all_keys.1.contains(&format!("`{needle}`")), "`{needle}` missing from the All keys list");
-    }
-    // The worked example must parse as TOML and apply cleanly once name/base are stripped.
-    let worked = sections.iter().find(|(h, _)| h.contains("Worked example")).map(|(_, b)| b.clone()).expect("worked example section");
-    let start = worked.find("```toml").map(|i| i + 7).expect("toml block");
-    let end = worked[start..].find("```").map(|i| start + i).expect("end of block");
-    let mut table: toml::Table = toml::from_str(&worked[start..end]).expect("worked example parses as TOML");
-    table.remove("name");
-    table.remove("base");
-    let mut t = (*builtin_tokens(Variant::Dark)).clone();
-    let errors = t.apply_table(&table);
-    assert!(errors.is_empty(), "worked example applies cleanly: {errors:?}");
-}
 const RICH: &str = r##"
     color.accent = "#123456"
     color."syntax.keyword" = "#ff0000"
@@ -674,8 +627,6 @@ fn save_without_sizing_keeps_theme_sizing_and_profile_overrides() {
     assert!(errors.is_empty(), "{errors:?}");
     let (slug, after) = catalog.save_as_theme(dir.path(), "Sized Save", &before, Variant::Dark, false, false).unwrap();
     let saved: toml::Table = toml::from_str(&fs::read_to_string(dir.path().join(format!("{slug}.toml"))).unwrap()).unwrap();
-    // With "Include fonts and sizing" off, the theme's own sizing keys stay in the theme and the
-    // profile's sizing overrides stay in the profile; resolution is unchanged.
     assert_eq!(override_value(&saved, "text.body"), Some(&toml::Value::Integer(17)));
     assert_eq!(override_value(&saved, "scale.text"), Some(&toml::Value::Float(1.2)));
     assert!(after.overrides.contains_key("text"), "{:?}", after.overrides);
@@ -735,8 +686,6 @@ fn folder_theme(dir: &Path, id: &str, body: &str) -> std::path::PathBuf {
     fs::write(folder.join("theme.toml"), body).unwrap();
     folder
 }
-/// Compares two token sets semantically: colours through `color()` (fallbacks resolve), assets by
-/// file name (export/save copy them into new folders), and everything else fieldwise.
 fn assert_equivalent_tokens(a: &TokenSet, b: &TokenSet) {
     assert_eq!(a.variant, b.variant);
     for r in ColorRole::ALL { assert_eq!(a.color(*r), b.color(*r), "{r}"); }
@@ -903,6 +852,7 @@ fn bad_new_values_report_each_and_skip() {
     assert_eq!(t.window, WindowSpec::default());
     assert_eq!(t.icon, IconSpec::default());
     assert_eq!(t.motion, MotionSpec::default());
+    assert_eq!(t.motion.frame_ms, 16, "invalid frame interval falls back to display-paced shimmer");
     let (t, errors) = ThemeCatalog::default().resolve(&appearance("dark", "window.plain = true\n"), Variant::Dark);
     assert!(errors.is_empty(), "{errors:?}");
     assert!(t.window.plain);

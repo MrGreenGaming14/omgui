@@ -114,7 +114,7 @@ impl Connection {
 
     pub fn kind(&self) -> TransportKind { self.inner.kind }
     pub fn remote_addr(&self) -> Option<SocketAddr> { self.inner.remote_addr }
-
+    pub(crate) fn closed_watch(&self) -> watch::Receiver<Option<String>> { self.inner.done.subscribe() }
 
     pub async fn open_stream(&self) -> Result<Stream> {
         let resp: Value = self.inner.netd.call("p2p.open_stream", &json!({ "conn_id": self.inner.conn_id }))
@@ -312,7 +312,6 @@ pub(crate) struct Net {
     conns: Arc<Mutex<BTreeMap<u64, Link>>>,
     closed_ids: Arc<Mutex<BTreeMap<u64, String>>>,
     events: JoinHandle<()>,
-    /// Set by `close`, so dropping this handle later can't stop the epoch a restart bound since.
     closed: AtomicBool,
 }
 
@@ -409,6 +408,19 @@ impl Net {
 
     pub async fn tsnet_stop(&self) -> Result<()> {
         self.netd.call::<_, Value>("tsnet.stop", &json!({})).await.map(drop)
+    }
+
+    pub async fn web_start(&self, mode: &str, port: u16, token: &str) -> Result<String> {
+        let args = json!({ "mode": mode, "port": port, "token": token });
+        let resp: Value = tokio::time::timeout(std::time::Duration::from_secs(75), self.netd.call("web.start", &args))
+            .await.map_err(|_| Error::new(Errc::Timeout, "starting the web app timed out"))??;
+        resp.get("url").and_then(Value::as_str).filter(|url| url.starts_with("https://")).map(str::to_owned)
+            .ok_or_else(|| protocol("web.start returned no HTTPS url"))
+    }
+
+    pub async fn web_stop(&self) -> Result<()> {
+        tokio::time::timeout(std::time::Duration::from_secs(5), self.netd.call::<_, Value>("web.stop", &json!({})))
+            .await.map_err(|_| Error::new(Errc::Timeout, "stopping the web app timed out"))?.map(drop)
     }
 
     pub async fn tsnet_logout(&self) -> Result<()> {

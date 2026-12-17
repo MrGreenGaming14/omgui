@@ -101,7 +101,6 @@ impl Fonts {
         if bold { self.bold.as_ref().or(self.regular.as_ref()) } else { self.regular.as_ref() }
     }
 
-    /// The loaded face for `bold` text; `None` for `Fonts::none()`.
     pub(crate) fn face(&self, bold: bool) -> Option<&FontArc> {
         self.pick(bold)
     }

@@ -7,7 +7,7 @@ use omgui_app::Application;
 use omgui_bus::SessionWriter;
 use omgui_contracts_base::{delegation::AccessLevel, tools::{CallCtx, ToolOutput}};
 use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, HarnessSession, Prompt, SessionConfig};
-use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, Draft, ElementKind, NodeId, Patch, PatchSink, TurnStatus, Value, answer, attr};
+use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, Draft, ElementKind, NodeId, Patch, PatchSink, TextUpdate, TurnStatus, Value, answer, attr};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_jam::USER;
 use omgui_mcp::{Manager, ServerSpec, allow_all, to_output};
@@ -46,7 +46,6 @@ async fn session(app: &Application, id: &str, text: &str) {
 async fn host_call(app: &Application, session: &str, name: &str, args: Json) -> ToolOutput {
     let delegated = app.snapshot(session).unwrap().root().unwrap().attr(attr::DELEGATED_ACCESS).is_some();
     let tools = if delegated { app.delegated_interop_tools("omp") } else { app.session_interop_tools("omp") };
-    // ScriptedAdapter records tool metadata but strips the runnable closures.
     let tool = tools.into_iter().find(|tool| tool.name == name).unwrap();
     let ctx = CallCtx { session_id: session.to_owned(), harness: Some("omp".into()), ..Default::default() };
     tokio::time::timeout(Duration::from_secs(4), (tool.run)(ctx, args)).await.unwrap().unwrap()
@@ -306,11 +305,8 @@ async fn idle_replies_wake_the_author_and_busy_mentions_wait_for_one_notice() {
     assert!(reply_notice.contains(&format!("#main {}/{} @reviewer replied: Initial proposal", posted(&first), posted(&reply))));
     assert_eq!(lead_context(&app, reply_notice), None);
 
-    // The child registered a steerable adapter for the same harness. Restore
-    // the non-steerable lead registration to exercise the idle-only path.
     add_omp(&app, lead.clone());
 
-    // Drive the harness's actual journal feed, leaving a running turn open between patches.
     let writer = writer(&app, LEAD);
     let turn = start_turn(&writer);
     until(|| status_is(&app, LEAD, "working").then_some(())).await;
@@ -318,7 +314,6 @@ async fn idle_replies_wake_the_author_and_busy_mentions_wait_for_one_notice() {
     let boards = app.orchestration_boards().unwrap();
     let one = boards.post(LEAD, USER, None, "Build finished", "See this, @lead.").unwrap();
     let two = boards.post(LEAD, USER, None, "Tests passed", "See this too, @lead.").unwrap();
-    // A later ping on the same board event stream proves both earlier pings were processed.
     boards.post(LEAD, USER, None, "Review can start", "@reviewer").unwrap();
     until(|| adapter.seen().prompts.iter().any(|text| text.contains("mentioned you: Review can start")).then_some(())).await;
     assert_eq!(lead.seen().prompts.len(), 2);
@@ -484,11 +479,14 @@ struct ApprovalCall(Arc<dyn PatchSink>, &'static str);
 
 impl PatchSink for ApprovalCall {
     fn commit_at(&self, mut draft: Draft, ts: i64) -> Result<Patch> {
-        // ScriptedAdapter's "ask" emits a standalone approval; attach it to a tool call.
         if let Draft::Insert { parent, kind: ElementKind::Decision, .. } = &mut draft {
             *parent = self.0.commit_at(Draft::insert(*parent, ElementKind::Call, [(attr::TOOL, self.1)], ""), ts)?.node;
         }
         self.0.commit_at(draft, ts)
+    }
+
+    fn reconcile_text_at(&self, node: NodeId, update: TextUpdate<'_>, ts: i64) -> Result<Option<u64>> {
+        self.0.reconcile_text_at(node, update, ts)
     }
 }
 

@@ -24,7 +24,6 @@ pub struct Node {
     pub children: Vec<NodeId>,
     pub attrs: Attrs,
     pub text: String,
-    /// When the node was inserted: its insert patch's timestamp in Unix ms (0 when unknown).
     #[serde(default)]
     pub created: i64,
 }
@@ -55,6 +54,47 @@ impl Node {
         self.kind == ElementKind::Turn
             && matches!(self.str_attr(schema::attr::STATUS).and_then(schema::TurnStatus::parse), Some(schema::TurnStatus::Running | schema::TurnStatus::Waiting))
     }
+
+    fn activity(&self, root: Option<NodeId>) -> Activity {
+        match self.kind {
+            ElementKind::Turn if self.is_open_turn() => Activity::OpenTurn,
+            ElementKind::Decision if self.is_waiting_decision() => Activity::Waiting,
+            ElementKind::Job if Some(self.parent) == root
+                && self.str_attr(schema::attr::KIND) == Some(schema::JobKind::Shell.as_str())
+                && self.str_attr(schema::attr::STATUS) == Some(schema::JobStatus::Running.as_str()) => Activity::RunningShell,
+            _ => Activity::None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Activity { None, OpenTurn, RunningShell, Waiting }
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ActivityIndex {
+    open_turns: usize,
+    running_shells: usize,
+    waiting: Vec<NodeId>,
+}
+
+impl ActivityIndex {
+    fn add(&mut self, id: NodeId, activity: Activity) {
+        match activity {
+            Activity::OpenTurn => self.open_turns += 1,
+            Activity::RunningShell => self.running_shells += 1,
+            Activity::Waiting => self.waiting.push(id),
+            Activity::None => {}
+        }
+    }
+
+    fn remove(&mut self, id: NodeId, activity: Activity) {
+        match activity {
+            Activity::OpenTurn => self.open_turns -= 1,
+            Activity::RunningShell => self.running_shells -= 1,
+            Activity::Waiting => self.waiting.retain(|&other| other != id),
+            Activity::None => {}
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -63,6 +103,7 @@ pub struct Dom {
     root: Option<NodeId>,
     last_id: u64,
     seq: u64,
+    activity: ActivityIndex,
 }
 
 impl Dom {
@@ -85,9 +126,12 @@ impl Dom {
         }
         let mut seen = std::collections::HashSet::with_capacity(map.len());
         let mut stack: Vec<NodeId> = root.into_iter().collect();
+        let mut activity = ActivityIndex::default();
         seen.extend(root);
         while let Some(parent) = stack.pop() {
-            for child in &map[&parent].children {
+            let node = &map[&parent];
+            activity.add(parent, node.activity(root));
+            for child in node.children.iter().rev() {
                 if !(map.get(child).is_some_and(|n| n.parent == parent) && seen.insert(*child)) {
                     return corrupt(format!("node {parent} lists child {child}, which is missing, listed twice or names another parent"));
                 }
@@ -101,7 +145,7 @@ impl Dom {
         if next_id <= max {
             return corrupt(format!("next id {next_id} isn't above node {max}"));
         }
-        Ok(Self { nodes: map, root, last_id: next_id.0 - 1, seq })
+        Ok(Self { nodes: map, root, last_id: next_id.0 - 1, seq, activity })
     }
 
     pub fn seq(&self) -> u64 { self.seq }
@@ -111,6 +155,12 @@ impl Dom {
     pub fn contains(&self, id: NodeId) -> bool { self.nodes.contains_key(&id) }
     pub fn len(&self) -> usize { self.nodes.len() }
     pub fn is_empty(&self) -> bool { self.nodes.is_empty() }
+    pub fn has_open_turn(&self) -> bool { self.activity.open_turns != 0 }
+    pub fn has_running_shell(&self) -> bool { self.activity.running_shells != 0 }
+
+    pub fn waiting_decisions(&self) -> impl ExactSizeIterator<Item = &Node> {
+        self.activity.waiting.iter().map(|id| &self.nodes[id])
+    }
 
     pub fn children(&self, id: NodeId) -> impl Iterator<Item = &Node> {
         let ids = self.get(id).map_or(&[][..], |n| &n.children);
@@ -203,6 +253,17 @@ impl Dom {
         }
     }
 
+    fn add_activity(&mut self, id: NodeId, activity: Activity) {
+        if activity == Activity::Waiting && !self.activity.waiting.is_empty()
+            && self.root().and_then(|root| root.children.last()) != Some(&id)
+        {
+            let index = self.iter().take_while(|node| node.id != id).filter(|node| node.is_waiting_decision()).count();
+            self.activity.waiting.insert(index, id);
+        } else {
+            self.activity.add(id, activity);
+        }
+    }
+
     fn mutate(&mut self, patch: &Patch) {
         let id = patch.node;
         match &patch.op {
@@ -212,16 +273,27 @@ impl Dom {
                     None => self.root = Some(id),
                 }
                 let (kind, parent, attrs, text) = (*kind, *parent, attrs.clone(), text.clone());
-                self.nodes.insert(id, Node { id, kind, parent, children: Vec::new(), attrs, text, created: patch.ts });
+                let node = Node { id, kind, parent, children: Vec::new(), attrs, text, created: patch.ts };
+                let activity = node.activity(self.root);
+                self.nodes.insert(id, node);
+                self.add_activity(id, activity);
                 self.last_id = id.0;
             }
             Op::Set { name, value } => {
                 let node = self.nodes.get_mut(&id).expect("checked");
+                let previous = matches!(name.as_str(), schema::attr::STATUS | schema::attr::KIND).then(|| node.activity(self.root));
                 match (name.as_str(), value) {
                     (TEXT, Some(Value::Str(text))) => node.text.clone_from(text),
                     (TEXT, _) => node.text.clear(),
                     (_, Some(value)) => drop(node.attrs.insert(name.clone(), value.clone())),
                     (_, None) => drop(node.attrs.remove(name)),
+                }
+                if let Some(previous) = previous {
+                    let current = node.activity(self.root);
+                    if current != previous {
+                        self.activity.remove(id, previous);
+                        self.add_activity(id, current);
+                    }
                 }
             }
             Op::Append { text } => self.nodes.get_mut(&id).expect("checked").text.push_str(text),
@@ -229,7 +301,8 @@ impl Dom {
                 let parent = self.nodes[&id].parent;
                 let doomed: Vec<NodeId> = self.descendants(id).map(|n| n.id).collect();
                 for gone in doomed {
-                    self.nodes.remove(&gone);
+                    let node = self.nodes.remove(&gone).expect("descendant");
+                    self.activity.remove(gone, node.activity(self.root));
                 }
                 match self.nodes.get_mut(&parent) {
                     Some(node) => node.children.retain(|c| *c != id),

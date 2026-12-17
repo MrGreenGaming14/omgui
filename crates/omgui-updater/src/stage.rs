@@ -1,13 +1,14 @@
 use crate::attest::{self, Attester};
 use crate::feeds::http;
-use crate::unpack;
+use crate::unpack::{self, Entry};
 use omgui_util::fs::{read_json, write_json_atomic};
 use ed25519_dalek::{Signature, VerifyingKey};
-use crate::model::{Artifact, Checksum, Release};
+use crate::model::{ArchiveFormat, Artifact, Checksum, Release};
 use omgui_util::error::{Context, Errc, Error, Result, fail};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -16,7 +17,6 @@ use tokio::io::AsyncWriteExt;
 pub(crate) const MANIFEST_FILE: &str = "staged.json";
 const SIGNATURE_LIMIT: u64 = 64 * 1024;
 const ATTESTATION_LIMIT: u64 = 1024 * 1024;
-/// Release asset beside `<artifact>` holding its Sigstore build attestation bundle.
 pub(crate) const ATTESTATION_SUFFIX: &str = ".sigstore.json";
 const MAX_ARTIFACT_SIZE: u64 = 1024 * 1024 * 1024;
 
@@ -34,6 +34,8 @@ pub(crate) struct StagedManifest {
     pub signature_name: Option<String>,
     #[serde(default)]
     pub attestation_name: Option<String>,
+    #[serde(default)]
+    pub format: Option<ArchiveFormat>,
 }
 
 #[derive(Clone, Debug)]
@@ -49,6 +51,24 @@ impl Staged {
 
     fn artifact_file(&self, name: &str) -> PathBuf {
         self.dir.join("artifact").join(name)
+    }
+
+    pub(crate) fn artifact(&self) -> PathBuf {
+        self.artifact_file(&self.manifest.artifact_name)
+    }
+
+    fn format(&self) -> Result<ArchiveFormat> {
+        if let Some(format) = self.manifest.format {
+            return Ok(format);
+        }
+        let name = &self.manifest.artifact_name;
+        if name.ends_with(".tar.gz") {
+            Ok(ArchiveFormat::TarGz)
+        } else if name.ends_with(".zip") {
+            Ok(ArchiveFormat::Zip)
+        } else {
+            fail(Errc::Corrupt, format!("{name} has no recorded archive format"))
+        }
     }
 }
 
@@ -111,6 +131,7 @@ pub(crate) async fn stage(
         size: got.size,
         signature_name,
         attestation_name,
+        format: Some(artifact.format),
     };
     let pending = Staged { dir: tmp.path().to_owned(), manifest };
     let trust = electron_trust.map(|(keys, attesters)| (keys.to_vec(), attesters.to_vec()));
@@ -208,18 +229,15 @@ fn single_name(name: &str) -> Result<()> {
     }
 }
 
-/// How a staged artifact proved where it came from.
 pub(crate) enum Proof {
     Attested,
     Signed,
 }
 
-/// Checks the staged artifact against its build attestation (by one of `attesters`) or its
-/// signature (by one of `trusted` keys). `NotFound` when it carries neither proof.
 pub(crate) fn verify_proof(staged: &Staged, trusted: &[VerifyingKey], attesters: &[Attester]) -> Result<Proof> {
     let artifact = staged.artifact_file(&staged.manifest.artifact_name);
     let unsigned = || Error::new(Errc::NotFound, format!("signature check failed: {} has no signature or build attestation", artifact.display()));
-    let digest = artifact_digest(&artifact).map_err(|e| Error::new(Errc::Corrupt, format!("{}: {e}", artifact.display())))?;
+    let digest = digest_file(&artifact).map_err(|e| Error::new(Errc::Corrupt, format!("{}: {e}", artifact.display())))?;
     let (actual, expected) = (hex::encode(digest), staged.manifest.sha256.to_ascii_lowercase());
     if actual != expected {
         return Err(mismatch("sha256", &expected, &actual));
@@ -257,10 +275,72 @@ fn verify_signature(text: &[u8], digest: &[u8; 32], trusted: &[VerifyingKey], ar
     }
 }
 
-fn artifact_digest(path: &Path) -> io::Result<[u8; 32]> {
-    let (mut file, mut hasher, mut buf) = (fs::File::open(path)?, Sha256::new(), vec![0u8; 64 * 1024]);
+pub(crate) fn verify_payload(staged: &Staged) -> Result<()> {
+    let format = staged.format()?;
+    let payload = staged.payload();
+    let actual = tree(&payload).map_err(|e| Error::new(Errc::Corrupt, format!("staged payload {} cannot be checked: {e}", payload.display())))?;
+    let expected = unpack::expected_tree(format, &staged.artifact())?;
+    let differs = |rel: &Path, why: &str| Error::new(Errc::Corrupt, format!("staged payload {} {why}", rel.display()));
+    for (rel, want) in &expected {
+        match actual.get(rel) {
+            Some(have) if have == want => {}
+            Some(_) => return Err(differs(rel, "differs from the archive it was installed from")),
+            None => return Err(differs(rel, "is missing from the archive it was installed from")),
+        }
+    }
+    if let Some(rel) = actual.keys().find(|rel| !expected.contains_key(*rel)) {
+        return Err(differs(rel.as_path(), "is not in the archive it was installed from"));
+    }
+    Ok(())
+}
+
+fn tree(root: &Path) -> Result<BTreeMap<PathBuf, Entry>> {
+    let mut found = BTreeMap::new();
+    let mut pending = vec![PathBuf::new()];
+    let mut buf = vec![0u8; 64 * 1024];
+    while let Some(dir) = pending.pop() {
+        let path = root.join(&dir);
+        for entry in fs::read_dir(&path).context(path.display())? {
+            let entry = entry.context(path.display())?;
+            let shown = entry.path();
+            let rel = dir.join(entry.file_name());
+            let meta = fs::symlink_metadata(&shown).context(shown.display())?;
+            let kind = meta.file_type();
+            let leaf = if kind.is_dir() {
+                pending.push(rel.clone());
+                Entry::Dir
+            } else if kind.is_symlink() {
+                Entry::Symlink(fs::read_link(&shown).context(shown.display())?)
+            } else if kind.is_file() {
+                Entry::File { len: meta.len(), sha256: digest_into(&shown, &mut buf).context(shown.display())?, executable: is_executable(&meta) }
+            } else {
+                return fail(Errc::Corrupt, format!("{} is not a file, link or directory", shown.display()));
+            };
+            found.insert(rel, leaf);
+        }
+    }
+    Ok(found)
+}
+
+#[cfg(unix)]
+fn is_executable(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn is_executable(_: &fs::Metadata) -> bool {
+    false
+}
+
+fn digest_file(path: &Path) -> io::Result<[u8; 32]> {
+    digest_into(path, &mut vec![0u8; 64 * 1024])
+}
+
+fn digest_into(path: &Path, buf: &mut [u8]) -> io::Result<[u8; 32]> {
+    let (mut file, mut hasher) = (fs::File::open(path)?, Sha256::new());
     loop {
-        match io::Read::read(&mut file, &mut buf)? {
+        match io::Read::read(&mut file, buf)? {
             0 => return Ok(hasher.finalize().into()),
             n => hasher.update(&buf[..n]),
         }

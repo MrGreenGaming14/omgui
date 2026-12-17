@@ -120,7 +120,6 @@ outcomes = ['pass']
         runs.save("lead", &original).unwrap();
         boards.index_run("lead", &original.id, "checks", original.status.as_str()).unwrap();
     }
-    // The existing run's graph, not the source now on disk, owns a rerun.
     fs::write(&path, "not a graph anymore").unwrap();
     let app = app(dir.path());
     let act = |action| app.session_jam_action("lead", action);

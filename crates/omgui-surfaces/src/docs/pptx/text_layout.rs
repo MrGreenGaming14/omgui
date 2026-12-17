@@ -1,7 +1,3 @@
-//! Slide text: font lookup (system fonts by family with metric-compatible substitutes), paragraph
-//! layout (bullets, indents, spacing, wrapping, alignment, anchoring, autofit, vertical text,
-//! columns) and glyph drawing with tiny-skia.
-
 use super::model::*;
 use crate::docs::raster::Fonts;
 use ab_glyph::{Font, FontArc, FontVec, GlyphId, OutlineCurve};
@@ -10,12 +6,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, PathSegment, PixmapMut, Rect, Stroke, Transform};
 
-/// A loaded font with its vertical metrics per em and an outline cache.
 pub(crate) struct Face {
     font: FontArc,
     upem: f32,
     pub ascent: f32,
-    /// Positive.
     pub descent: f32,
     pub gap: f32,
     outlines: Mutex<HashMap<GlyphId, Option<Arc<Path>>>>,
@@ -46,7 +40,6 @@ impl Face {
         self.font.kern_unscaled(a, b) / self.upem
     }
 
-    /// The glyph outline in em units, y down from the baseline.
     fn outline(&self, id: GlyphId) -> Option<Arc<Path>> {
         let mut cache = self.outlines.lock().unwrap_or_else(|e| e.into_inner());
         cache
@@ -92,16 +85,12 @@ impl Face {
     }
 }
 
-/// A face plus the synthetic styling it needs for the requested weight/slant, and the metrics it is
-/// laid out with (a stand-in for a missing Office font takes over that font's width and line height).
 #[derive(Clone)]
 pub(crate) struct FontRef {
     pub face: Arc<Face>,
     pub fake_bold: bool,
     pub fake_italic: bool,
-    /// Horizontal scale of the glyphs.
     pub stretch: f32,
-    /// Per em; `descent` includes the line gap.
     pub ascent: f32,
     pub descent: f32,
 }
@@ -112,7 +101,6 @@ impl FontRef {
         Self { face, fake_bold, fake_italic, stretch: 1.0, ascent, descent }
     }
 
-    /// Advance of glyph `id`, per em.
     pub fn advance(&self, id: GlyphId) -> f32 {
         self.face.advance(id) * self.stretch
     }
@@ -122,11 +110,8 @@ impl FontRef {
     }
 }
 
-/// Text whose advance sum (per em) characterises a font's width.
 const WIDTH_SAMPLE: &str = "The quick brown fox jumps over the lazy dog 0123456789 Head Table with merged cells and style";
 
-/// Metrics of Office fonts whose metric-compatible substitute may be missing: the sample's advance
-/// sum per em (regular, bold), ascent and descent (+ gap) per em.
 fn office_metrics(family: &str) -> Option<((f32, f32), f32, f32)> {
     Some(match family.to_ascii_lowercase().as_str() {
         "calibri" | "calibri light" => ((39.497, 40.266), 0.952, 0.269),
@@ -135,7 +120,6 @@ fn office_metrics(family: &str) -> Option<((f32, f32), f32, f32)> {
     })
 }
 
-/// `font` standing in for `family`: scaled to its width and given its line metrics.
 fn emulate(mut font: FontRef, family: &str, bold: bool) -> FontRef {
     let Some(((regular, heavy), ascent, descent)) = office_metrics(family) else { return font };
     let target = if bold { heavy } else { regular };
@@ -147,7 +131,6 @@ fn emulate(mut font: FontRef, family: &str, bold: bool) -> FontRef {
     font
 }
 
-/// The system font database (also handed to usvg for SVG text).
 static DB: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
     let mut db = fontdb::Database::new();
     db.load_system_fonts();
@@ -157,7 +140,6 @@ static DB: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
     Arc::new(db)
 });
 static FACES_BY_ID: LazyLock<Mutex<HashMap<fontdb::ID, Option<Arc<Face>>>>> = LazyLock::new(Mutex::default);
-/// (family, bold, italic) → resolved face.
 type ResolvedFonts = HashMap<(String, bool, bool), Option<FontRef>>;
 static RESOLVED: LazyLock<Mutex<ResolvedFonts>> = LazyLock::new(Mutex::default);
 static FALLBACK: LazyLock<Mutex<HashMap<bool, Arc<Face>>>> = LazyLock::new(Mutex::default);
@@ -166,7 +148,6 @@ pub(crate) fn font_db() -> Arc<fontdb::Database> {
     DB.clone()
 }
 
-/// Metric-compatible substitutes for common Office fonts (what LibreOffice uses).
 fn substitute(family: &str) -> Option<&'static str> {
     Some(match family.to_ascii_lowercase().as_str() {
         "calibri" | "calibri light" => "Carlito",
@@ -217,7 +198,6 @@ fn lookup(family: &str, bold: bool, italic: bool) -> Option<FontRef> {
     None
 }
 
-/// The face for `family`; `None` when `fonts` has no fonts at all (`Fonts::none()`: glyph boxes).
 pub(crate) fn resolve(fonts: &Fonts, family: &str, bold: bool, italic: bool) -> Option<FontRef> {
     let fallback = fonts.face(bold)?;
     let key = (family.to_owned(), bold, italic);
@@ -237,19 +217,16 @@ pub(crate) fn resolve(fonts: &Fonts, family: &str, bold: bool, italic: bool) -> 
     })
 }
 
-/// Advance of a glyph box when no fonts are loaded, per point of size.
 const BOX_ADVANCE: f32 = 0.6;
 
 #[derive(Clone)]
 pub(crate) struct Glyph {
     pub id: GlyphId,
-    /// Offset from the segment start.
     pub x: f32,
     pub advance: f32,
     pub ch: char,
 }
 
-/// A run of glyphs sharing one font and style on one line.
 #[derive(Clone)]
 pub(crate) struct Seg {
     pub font: Option<FontRef>,
@@ -258,14 +235,11 @@ pub(crate) struct Seg {
     pub width: f32,
     pub glyphs: Vec<Glyph>,
     pub color: Color,
-    /// 0 none, 1 single, 2 double.
     pub underline: u8,
     pub strike: u8,
-    /// Superscript (+) / subscript (−) offset, points.
     pub rise: f32,
     pub highlight: Option<Color>,
     pub bullet: bool,
-    /// Picture bullet (media key).
     pub image: Option<String>,
 }
 
@@ -287,19 +261,15 @@ pub(crate) struct Line {
 
 pub(crate) struct TextLayout {
     pub lines: Vec<Line>,
-    /// Height of the laid-out text (layout space, insets excluded).
     pub height: f32,
-    /// Layout space → the shape's local box.
     pub to_local: Transform,
 }
 
-/// One glyph during line breaking.
 #[derive(Clone)]
 struct Pg {
     run: usize,
     font: Option<FontRef>,
     id: GlyphId,
-    /// Drawn size: the run's size, reduced for small capitals and superscript/subscript.
     size: f32,
     advance: f32,
     ch: char,
@@ -307,10 +277,7 @@ struct Pg {
     tab: bool,
 }
 
-/// Superscript/subscript glyphs are drawn at this fraction of the run size (LibreOffice's
-/// escapement height); the rise stays relative to the full size.
 const ESCAPEMENT_SCALE: f32 = 0.58;
-/// Small capitals: originally lowercase letters drawn as capitals at this fraction of the size.
 const SMALL_CAPS_SCALE: f32 = 0.8;
 
 struct Style<'a> {
@@ -326,7 +293,6 @@ fn metrics(font: &Option<FontRef>, size: f32) -> (f32, f32) {
     }
 }
 
-/// Characters of symbol fonts PowerPoint uses for bullets, mapped to Unicode.
 fn symbol_char(font: Option<&str>, c: char) -> char {
     let Some(font) = font.map(str::to_ascii_lowercase) else { return c };
     if font.starts_with("wingdings") {
@@ -356,7 +322,6 @@ fn symbol_char(font: Option<&str>, c: char) -> char {
 
 const TAB: f32 = 72.0;
 
-/// Lays out `body` inside `rect` (left, top, right, bottom in the local box; insets are applied here).
 pub(crate) fn layout(body: &TextBody, rect: (f32, f32, f32, f32), fonts: &Fonts) -> TextLayout {
     let bp = &body.body;
     let (il, it, ir, ib) = bp.insets;
@@ -390,7 +355,6 @@ pub(crate) fn layout(body: &TextBody, rect: (f32, f32, f32, f32), fonts: &Fonts)
             font: resolve(fonts, &para.end.font, para.end.bold, para.end.italic),
         };
         let fallback = |bold: bool, italic: bool| resolve(fonts, "", bold, italic);
-        // Glyphs of the paragraph.
         let mut glyphs: Vec<Pg> = Vec::new();
         for (ri, run) in para.runs.iter().enumerate() {
             let st = &styles[ri];
@@ -448,7 +412,6 @@ pub(crate) fn layout(body: &TextBody, rect: (f32, f32, f32, f32), fonts: &Fonts)
             }
         }
         let has_text = glyphs.iter().any(|g| !g.space);
-        // Bullet.
         let bullet_seg = para.bullet.as_ref().filter(|_| has_text).map(|b| {
             let size = b.size * font_scale;
             let first = styles.first().map_or(&end_style, |s| s);
@@ -499,7 +462,6 @@ pub(crate) fn layout(body: &TextBody, rect: (f32, f32, f32, f32), fonts: &Fonts)
         if pi > 0 {
             y += spacing(pp.space_before);
         }
-        // Break into lines: (glyph range, start x, forced break at end).
         let bullet_x = pp.margin_left + pp.indent;
         let first_start = match &bullet_seg {
             Some(b) if pp.indent < 0.0 => pp.margin_left.max(bullet_x + b.width),
@@ -524,7 +486,6 @@ pub(crate) fn layout(body: &TextBody, rect: (f32, f32, f32, f32), fonts: &Fonts)
                 let abs = line_start_x + x;
                 glyphs[i].advance = ((abs / TAB).floor() + 1.0) * TAB - abs;
             }
-            // The word starting at `i`: non-space glyphs, then its trailing spaces.
             let mut end = i;
             let mut word_w = 0.0;
             while end < glyphs.len() && !glyphs[end].space {
@@ -532,7 +493,6 @@ pub(crate) fn layout(body: &TextBody, rect: (f32, f32, f32, f32), fonts: &Fonts)
                 end += 1;
             }
             if end == i {
-                // Whitespace never forces a break.
                 x += glyphs[i].advance;
                 i += 1;
                 continue;
@@ -547,7 +507,6 @@ pub(crate) fn layout(body: &TextBody, rect: (f32, f32, f32, f32), fonts: &Fonts)
             }
             let avail = wrap_w - line_start_x;
             if word_w > avail + 0.01 {
-                // A word wider than the line: break between characters.
                 let mut k = i;
                 while k < end {
                     if x + glyphs[k].advance > avail + 0.01 && k > start {
@@ -567,14 +526,12 @@ pub(crate) fn layout(body: &TextBody, rect: (f32, f32, f32, f32), fonts: &Fonts)
         if start < glyphs.len() || drafts.is_empty() || glyphs.last().is_some_and(|g| g.ch == '\n') {
             drafts.push((start, glyphs.len(), line_start_x));
         }
-        // Place lines.
         let draft_count = drafts.len();
         for (li, (a, b, start_x)) in drafts.into_iter().enumerate() {
             let slice = &glyphs[a..b];
             let content_end = slice.iter().rposition(|g| !g.space).map_or(0, |p| p + 1);
             let forced = slice.last().is_some_and(|g| g.ch == '\n');
             let last = li + 1 == draft_count;
-            // Metrics.
             let (mut asc, mut desc) = (0.0f32, 0.0f32);
             for g in slice {
                 let st = &styles[g.run];
@@ -601,7 +558,6 @@ pub(crate) fn layout(body: &TextBody, rect: (f32, f32, f32, f32), fonts: &Fonts)
                 Spacing::Points(v) => v,
             };
             let baseline = y + asc * height / natural;
-            // Horizontal placement.
             let content_w: f32 = slice[..content_end].iter().map(|g| g.advance).sum();
             let region = if wrap_w.is_finite() { col_w } else { lw };
             let free = region - start_x - content_w;
@@ -684,7 +640,6 @@ pub(crate) fn layout(body: &TextBody, rect: (f32, f32, f32, f32), fonts: &Fonts)
         y += spacing(pp.space_after);
     }
     let height = y;
-    // Columns, else vertical anchoring.
     if columns > 1 {
         let mut col = 0;
         let mut col_top = 0.0;
@@ -762,15 +717,12 @@ fn paint(color: Color, alpha: f32) -> Paint<'static> {
     paint
 }
 
-/// Fills the rectangle (x, y, w, h).
 fn fill_rect(pixmap: &mut PixmapMut, (x, y, w, h): (f32, f32, f32, f32), color: Color, alpha: f32, ts: Transform) {
     if let Some(r) = Rect::from_xywh(x, y, w.max(0.01), h.max(0.01)) {
         pixmap.fill_path(&PathBuilder::from_rect(r), &paint(color, alpha), FillRule::Winding, ts, None);
     }
 }
 
-/// Draws one laid-out line (text segments; picture bullets are the caller's) with `ts` mapping layout
-/// space to device pixels.
 pub(crate) fn draw_line(pixmap: &mut PixmapMut, line: &Line, ts: Transform, alpha: f32) {
     for seg in &line.segs {
         if seg.image.is_some() {
@@ -848,7 +800,6 @@ pub(crate) fn draw_line(pixmap: &mut PixmapMut, line: &Line, ts: Transform, alph
     }
 }
 
-/// Width of `text` set in `family` at `size` points.
 pub(crate) fn measure(fonts: &Fonts, family: &str, bold: bool, size: f32, text: &str) -> f32 {
     let font = resolve(fonts, family, bold, false);
     text.chars()
@@ -856,8 +807,6 @@ pub(crate) fn measure(fonts: &Fonts, family: &str, bold: bool, size: f32, text: 
         .sum()
 }
 
-/// A single unwrapped line of `text` for labels (charts, error pages): returns the laid-out line
-/// with its top-left at `(x, y)`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn label(fonts: &Fonts, family: &str, bold: bool, size: f32, color: Color, text: &str, x: f32, y: f32) -> Line {
     let font = resolve(fonts, family, bold, false);
@@ -906,7 +855,6 @@ pub(crate) fn label(fonts: &Fonts, family: &str, bold: bool, size: f32, color: C
     Line { para: 0, x, top: y, height: asc + desc, baseline: y + asc, width: cx - x, segs }
 }
 
-/// Plain text bodies for tests: one 20 pt run per paragraph, no insets, top anchored, wrapping.
 #[cfg(test)]
 pub(crate) mod tests_support;
 

@@ -1,22 +1,17 @@
-//! Theme parts (`a:theme`), colour maps and DrawingML colour resolution to concrete RGBA.
-
 use super::model::Color;
 use super::xml::Node;
 use std::collections::HashMap;
 
 const SCHEME_NAMES: [&str; 12] =
     ["dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"];
-/// Office 2013–2022 theme, used when a deck has no theme part.
 const OFFICE_COLORS: [u32; 12] =
     [0x000000, 0xFFFFFF, 0x44546A, 0xE7E6E6, 0x4472C4, 0xED7D31, 0xA5A5A5, 0xFFC000, 0x5B9BD5, 0x70AD47, 0x0563C1, 0x954F72];
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Theme {
     pub colors: HashMap<String, [u8; 3]>,
-    /// Major (headings) and minor (body) latin typefaces.
     pub major: String,
     pub minor: String,
-    /// `fmtScheme` lists, indexed by style matrix references (1-based).
     pub fills: Vec<Node>,
     pub lines: Vec<Node>,
     pub effects: Vec<Node>,
@@ -82,7 +77,6 @@ impl Theme {
         theme
     }
 
-    /// Resolves a typeface reference: `+mj-lt`/`+mn-lt` (and the ea/cs variants) to the theme fonts.
     pub fn font(&self, typeface: &str) -> String {
         match typeface {
             t if t.starts_with("+mj") => self.major.clone(),
@@ -104,7 +98,6 @@ fn system_color(name: &str) -> Option<[u8; 3]> {
     })
 }
 
-/// `p:clrMap` / `p:clrMapOvr`: maps `bg1`, `tx1`, `bg2`, `tx2`, accents and links to theme slots.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ClrMap(pub HashMap<String, String>);
 
@@ -126,7 +119,6 @@ impl ClrMap {
         map
     }
 
-    /// `p:clrMapOvr`: `overrideClrMapping` replaces the map, `masterClrMapping` keeps it.
     pub fn overridden(&self, ovr: Option<&Node>) -> Self {
         match ovr.and_then(|o| o.child("overrideClrMapping")) {
             Some(map) => Self::parse(map),
@@ -135,7 +127,6 @@ impl ClrMap {
     }
 }
 
-/// Colour resolution context: theme, colour map and the `phClr` of the style reference being applied.
 #[derive(Copy, Clone)]
 pub(crate) struct Colors<'a> {
     pub theme: &'a Theme,
@@ -148,19 +139,16 @@ impl<'a> Colors<'a> {
         Self { placeholder, ..self }
     }
 
-    /// A scheme slot (`tx1`, `accent3`, `dk2`, …) through the colour map.
     pub fn scheme(&self, name: &str) -> Color {
         let slot = self.map.0.get(name).map_or(name, String::as_str);
         let [r, g, b] = self.theme.colors.get(slot).copied().unwrap_or([0, 0, 0]);
         Color([r, g, b, 255])
     }
 
-    /// The first colour element among `parent`'s children.
     pub fn color_in(&self, parent: &Node) -> Option<Color> {
         parent.children.iter().find_map(|c| self.color(c))
     }
 
-    /// A colour element (`srgbClr`, `schemeClr`, `sysClr`, `prstClr`, `hslClr`, `scrgbClr`) with its transforms.
     pub fn color(&self, node: &Node) -> Option<Color> {
         let base = match node.name.as_str() {
             "srgbClr" => {
@@ -225,7 +213,6 @@ fn rgb_to_hsl(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
     (h * 60.0, s, l)
 }
 
-/// `h` in degrees.
 fn hsl_to_rgb(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
     let (s, l) = (s.clamp(0.0, 1.0), l.clamp(0.0, 1.0));
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
@@ -243,7 +230,6 @@ fn hsl_to_rgb(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
     (r + m, g + m, b + m)
 }
 
-/// Applies DrawingML colour transforms in document order.
 pub(crate) fn transform(base: Color, transforms: &[Node]) -> Color {
     let [r, g, b, a] = base.0.map(|v| f64::from(v) / 255.0);
     let (mut rgb, mut a) = ([r, g, b], a);
@@ -299,7 +285,6 @@ pub(crate) fn transform(base: Color, transforms: &[Node]) -> Color {
     Color([to_byte(rgb[0]), to_byte(rgb[1]), to_byte(rgb[2]), to_byte(a)])
 }
 
-/// `prstClr` names are CSS colour names with `dk`/`lt`/`med` abbreviations.
 fn preset_color(name: &str) -> Option<[u8; 3]> {
     let lower = name.to_ascii_lowercase();
     let full = if let Some(rest) = lower.strip_prefix("dk") {

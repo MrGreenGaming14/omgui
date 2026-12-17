@@ -18,11 +18,8 @@ fn varints_are_little_endian_and_bounded() {
     let mut bytes = &[0xac, 0x02][..];
     assert_eq!(varint(&mut bytes), Ok(300));
     assert!(bytes.is_empty());
-    // Truncated: the continuation bit promises another byte.
     assert_eq!(varint(&mut &[0x80][..]), Err(()));
-    // Ten continuation bytes are more than a u64.
     assert_eq!(varint(&mut &[0xff; 10][..]), Err(()));
-    // The tenth byte may only carry the top bit.
     assert_eq!(varint(&mut &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02][..]), Err(()));
     assert_eq!(varint(&mut &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01][..]), Ok(u64::MAX));
 }
@@ -30,11 +27,9 @@ fn varints_are_little_endian_and_bounded() {
 #[test]
 fn only_varint_and_length_delimited_fields_are_understood() {
     assert_eq!(keys(&[0x08, 0x01, 0x12, 0x01, 0x00]), [(1, 0), (2, 2)]);
-    // Fixed32 (wire type 5), fixed64 (1) and a group (3) are not in the verified format.
     assert_eq!(fields_bad(&[0x0d, 0, 0, 0, 0]), true);
     assert_eq!(fields_bad(&[0x09, 0, 0, 0, 0, 0, 0, 0, 0]), true);
     assert_eq!(fields_bad(&[0x0b]), true);
-    // Field number zero is invalid.
     assert_eq!(fields_bad(&[0x00]), true);
 }
 
@@ -46,11 +41,9 @@ fn fields_bad(bytes: &[u8]) -> bool {
 
 #[test]
 fn an_oversized_length_is_rejected_not_allocated() {
-    // Field 9, length-delimited, claiming 127 bytes with only one present.
     let mut fields = Fields::new(&[0x4a, 0x7f, 0x08, 0x01]);
     assert!(fields.next().is_none());
     assert!(fields.bad);
-    // A length varint that doesn't fit a usize.
     let mut fields = Fields::new(&[0x4a, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]);
     assert!(fields.next().is_none());
     assert!(fields.bad);
@@ -58,17 +51,13 @@ fn an_oversized_length_is_rejected_not_allocated() {
 
 #[test]
 fn a_truncated_usage_message_is_rejected() {
-    // Field 9 says two bytes but the varint key alone needs one more.
     assert_eq!(parse_usage(&[0x4a, 0x02, 0x08]), Err(()));
-    // Field 9 is present but is a varint, not a message.
     assert_eq!(parse_usage(&[0x48, 0x01]), Err(()));
 }
 
 #[test]
 fn a_known_counter_with_the_wrong_wire_type_is_unreadable() {
-    // Field 2 (input) as length-delimited inside the usage message.
     assert_eq!(parse_usage(&[0x4a, 0x03, 0x12, 0x01, 0x00]), Err(()));
-    // An unknown length-delimited field is still fine.
     assert_eq!(parse_usage(&[0x4a, 0x03, 0x3a, 0x01, 0x00]), Ok(Some(Tokens::default())));
 }
 
@@ -182,7 +171,6 @@ fn an_unfinished_row_is_reported_once_it_finishes() {
     std::fs::remove_file(&db).unwrap();
     let connection = rusqlite::Connection::open(&db).unwrap();
     connection.execute_batch("CREATE TABLE steps (idx INTEGER PRIMARY KEY, status INTEGER, metadata BLOB)").unwrap();
-    // idx 0 finished, idx 1 still running with the same counters as step 1 of the fixture.
     connection.execute("INSERT INTO steps (idx, status, metadata) VALUES (1, 3, x'4a080805100718034801')", []).unwrap();
     connection.execute("INSERT INTO steps (idx, status, metadata) VALUES (2, 1, x'4a080805100718034801')", []).unwrap();
     drop(connection);
@@ -217,12 +205,33 @@ fn a_delegated_session_attributes_its_usage_to_the_parent() {
 fn an_unverified_version_reports_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let mut recorder = reported(dir.path(), None);
-    for version in [None, Some("1.6.0"), Some("agy_acp_server_1.6.1+build"), Some("2.0.0"), Some("1.5.24"), Some("1.5.25-beta"),
-                    Some("1.5.25+build."), Some("1.5.025"), Some("unknown1.5.25"), Some("not a version"), Some("")] {
+    for version in [None, Some("1.6.0"), Some("1.6.0-rc.1"), Some("1.6.0+build.7"), Some("agy_acp_server_1.6.1+build"), Some("2.0.0"),
+                    Some("1.5.24"), Some("1.5.25-beta"), Some("1.5.25+build."), Some("1.5.025"), Some("unknown1.5.25"),
+                    Some("not a version"), Some("")] {
         recorder.set_version(version);
         recorder.turn_end(Some(CONVERSATION), None);
         recorder.flush();
         assert!(lines(dir.path()).is_empty(), "{version:?} must report nothing");
+    }
+}
+
+#[test]
+fn every_verified_patch_reads_the_fixture_identically() {
+    let calls = |dir: &Path| {
+        lines(dir).into_iter().map(|line| (line["id"].clone(), line["input_tokens"].clone(), line["output_tokens"].clone(), line["cache_read_tokens"].clone())).collect::<Vec<_>>()
+    };
+    let mut expected: Option<Vec<_>> = None;
+    for version in ["1.5.25", "1.5.26", "1.5.30", "1.5.99"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut recorder = reported(dir.path(), None);
+        recorder.set_version(Some(version));
+        recorder.turn_end(Some(CONVERSATION), Some("gemini-3.1-pro"));
+        recorder.flush();
+        assert_eq!(lines(dir.path()).len(), 2, "{version} must report both fixture calls");
+        match &expected {
+            None => expected = Some(calls(dir.path())),
+            Some(expected) => assert_eq!(&calls(dir.path()), expected, "{version} must decode like 1.5.25"),
+        }
     }
 }
 
@@ -235,7 +244,6 @@ fn a_database_that_isnt_agy_format_reports_nothing() {
     recorder.flush();
     assert!(lines(dir.path()).is_empty());
 
-    // A database of the right shape but with an unreadable step reports nothing for any step.
     let db = dir.path().join("conversations").join(format!("{CONVERSATION}.db"));
     std::fs::remove_file(&db).unwrap();
     let connection = rusqlite::Connection::open(&db).unwrap();
@@ -276,7 +284,7 @@ fn a_missing_conversation_database_is_skipped() {
 fn live_usage_parses_supplied_fixture_and_clamping() {
     let fixture = r#"{"status":"SUCCESS","response":"tsv text","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Hydrogen","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","description":"...","window":"weekly","remaining_fraction":0.7143301367759705,"reset_time":"2026-12-15T13:56:07Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","description":"...","window":"5h","remaining_fraction":0.9484438896179199,"reset_time":"2026-12-11T05:45:25Z"}]}]}}}"#;
 
-    let parsed = parse_live(fixture);
+    let parsed = parse_live(fixture).unwrap();
     assert_eq!(parsed.len(), 2);
     assert_eq!(parsed[0].label, "Gemini Models · 7d");
     assert_eq!(parsed[0].window, "7d");
@@ -311,7 +319,7 @@ fn live_usage_parses_supplied_fixture_and_clamping() {
     })
     .to_string();
     assert_eq!(
-        parse_live(&clamped),
+        parse_live(&clamped).unwrap(),
         vec![
             QuotaLimit { label: "5h".into(), window: "5h", fraction: 1.0, resets_at: None },
             QuotaLimit { label: "7d".into(), window: "7d", fraction: 0.0, resets_at: None },
@@ -340,12 +348,12 @@ fn live_usage_rejects_malformed_and_unknown_inputs() {
         r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[{"window":"5h"},{"window":"5h","remaining_fraction":"0.5"},{"window":"5h","remaining_fraction":null},{"window":"weekly","remaining_fraction":true}]}]}}}"#,
     ];
     for input in malformed {
-        assert!(parse_live(input).is_empty(), "expected no limits for {input}");
+        assert!(parse_live(input).is_none_or(|limits| limits.is_empty()), "expected no limits for {input}");
     }
 }
 
 #[tokio::test]
-async fn live_usage_async_reader_runs_agy_usage_json_with_short_timeout() {
+async fn live_usage_async_reader_runs_agy_usage_json_with_bounded_timeout() {
     let dir = tempfile::tempdir().unwrap();
     let payload = json!({
         "status": "SUCCESS",
@@ -372,12 +380,18 @@ async fn live_usage_async_reader_runs_agy_usage_json_with_short_timeout() {
     assert!((parsed[0].fraction - 0.6).abs() < 1e-6);
     assert_eq!(parsed[0].resets_at, Some(1_767_323_045_000));
 
-    let bad_json = crate::account_support::fake_program(dir.path(), "agy-bad-json", "printf 'not-json\\n'");
-    assert!(fetch_live(&bad_json).await.unwrap().is_empty());
+    for payload in ["not-json", r#"{"command":{"data":{"groups":[{"buckets":"invalid"}]}}}"#] {
+        let malformed = crate::account_support::fake_program(dir.path(), "agy-bad-json", &format!("printf '%s\\n' '{payload}'"));
+        assert!(matches!(fetch_live(&malformed).await, Err(LiveUsageError::Read(_))));
+    }
+    let empty = crate::account_support::fake_program(dir.path(), "agy-empty", r#"printf '%s\n' '{"command":{"data":{"groups":[]}}}'"#);
+    assert!(fetch_live(&empty).await.unwrap().is_empty());
 
-    let failing = crate::account_support::fake_program(dir.path(), "agy-fail", "exit 2");
-    assert!(fetch_live(&failing).await.is_err());
+    let failing = crate::account_support::fake_program(dir.path(), "agy-fail", "echo private-account >&2; exit 2");
+    let error = fetch_live(&failing).await.unwrap_err();
+    assert!(matches!(error, LiveUsageError::Read(_)));
+    assert!(!error.to_string().contains("private-account"));
 
     let slow = crate::account_support::fake_program(dir.path(), "agy-slow", "sleep 2");
-    assert!(fetch_live_with_timeout(&slow, Duration::from_millis(50)).await.is_err());
+    assert!(matches!(fetch_live_with_timeout(&slow, Duration::from_millis(50)).await, Err(LiveUsageError::Timeout)));
 }

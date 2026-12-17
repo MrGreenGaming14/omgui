@@ -6,40 +6,59 @@ use omgui_core::{Dom, Draft, NodeId as DomNodeId, schema::is_host_only_field};
 use omgui_trust::{Action, Challenge, GrantId, GrantStore, NodeIdentity, Proof, PublicKey, Request, Resource, Scope, SessionFacts, VerifiedGrant, prove, turn_of};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Result, fail};
-use omgui_util::time::now_ms;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 const SESSION_ACTIONS: [Action; 4] = [Action::View, Action::Fork, Action::Suggest, Action::Drive];
 
+#[derive(Clone)]
+pub(crate) struct Clock(Arc<dyn Fn() -> i64 + Send + Sync>);
+
+impl Clock {
+    pub fn system() -> Self { Self(Arc::new(omgui_util::time::now_ms)) }
+    #[cfg(test)]
+    pub fn custom(now: impl Fn() -> i64 + Send + Sync + 'static) -> Self { Self(Arc::new(now)) }
+    pub fn now_ms(&self) -> i64 { (self.0)() }
+}
+
 pub(crate) struct GrantAccess {
     store: Arc<GrantStore>,
     held: Mutex<HashMap<NodeKey, Vec<VerifiedGrant>>>,
+    clock: Clock,
 }
 
 impl GrantAccess {
+    pub fn now_ms(&self) -> i64 { self.clock.now_ms() }
+
+    fn is_live(&self, grant: &VerifiedGrant, now: i64) -> bool {
+        grant.expires_ms() > now && !grant.chain().iter().any(|link| self.store.is_revoked(&link.grant))
+    }
+
     pub fn live_grants(&self, peer: &NodeKey, now: i64) -> Vec<VerifiedGrant> {
         let held = self.held.locked();
-        let live = |g: &&VerifiedGrant| g.expires_ms() > now && !g.chain().iter().any(|link| self.store.is_revoked(&link.grant));
-        held.get(peer).into_iter().flatten().filter(live).cloned().collect()
+        held.get(peer).into_iter().flatten().filter(|g| self.is_live(g, now)).cloned().collect()
     }
 
     pub fn allows(&self, peer: &NodeKey, request: &Request<'_>, now: i64) -> bool {
         self.live_grants(peer, now).iter().any(|grant| grant.authorize(request, now).is_ok())
     }
 
+    pub fn allows_grants(&self, grants: &[VerifiedGrant], request: &Request<'_>, now: i64) -> bool {
+        grants.iter().filter(|g| self.is_live(g, now)).any(|grant| grant.authorize(request, now).is_ok())
+    }
+
     pub fn session_actions(&self, peer: &NodeKey, facts: &SessionFacts) -> Vec<Action> {
-        let now = now_ms();
+        let now = self.now_ms();
         SESSION_ACTIONS.into_iter().filter(|action| self.allows(peer, &Request::session(*action, facts), now)).collect()
     }
 
     pub fn turn_visible(&self, peer: &NodeKey, facts: &SessionFacts, turn: DomNodeId) -> bool {
-        self.allows(peer, &Request::turn(Action::View, facts, turn), now_ms())
+        self.allows(peer, &Request::turn(Action::View, facts, turn), self.now_ms())
     }
 
     pub fn allows_in(&self, peer: &NodeKey, dom: &Dom, action: Action, node: Option<DomNodeId>) -> bool {
         let Some(facts) = SessionFacts::from_dom(dom) else { return false };
-        let (now, turn) = (now_ms(), node.and_then(|node| turn_of(dom, node)));
+        let (now, turn) = (self.now_ms(), node.and_then(|node| turn_of(dom, node)));
         self.live_grants(peer, now).iter().any(|grant| {
             grant.authorize(&Request::session(action, &facts), now).is_ok()
                 || turn.is_some_and(|turn| grant.authorize(&Request::turn(action, &facts, turn), now).is_ok())
@@ -54,7 +73,6 @@ fn target(draft: &Draft) -> DomNodeId {
     }
 }
 
-// Native records and the fields that classify them are owner-managed.
 fn writes_private_record(draft: &Draft, dom: &Dom) -> bool {
     use omgui_contracts_base::session::is_opencode_record;
     use omgui_core::{attr, schema::TEXT};
@@ -132,25 +150,31 @@ pub(crate) struct GrantService {
 }
 
 impl GrantService {
-    pub fn new(store: Arc<GrantStore>, identity: NodeIdentity, renew_margin_ms: i64) -> Self {
-        let access = Arc::new(GrantAccess { store: Arc::clone(&store), held: Mutex::default() });
+    pub(crate) fn with_clock(store: Arc<GrantStore>, identity: NodeIdentity, renew_margin_ms: i64, clock: Clock) -> Self {
+        let access = Arc::new(GrantAccess { store: Arc::clone(&store), held: Mutex::default(), clock });
         Self { access, store, identity, renew_margin_ms, undelivered: Mutex::default() }
     }
 
     pub fn key(&self) -> PublicKey { self.identity.public_key() }
 
-    pub async fn challenge(&self, peer: NodeId, stream: &mut Stream) -> Result<()> {
+    pub async fn challenge(&self, peer: NodeId, stream: &mut Stream) -> Result<Vec<VerifiedGrant>> {
         let challenge = Challenge::random()?;
         let reply: Frame = wire::call(stream, &Frame::from(Body::Challenge(WireChallenge { nonce: challenge.0.to_vec() }))).await?;
         let Some(Body::Present(present)) = reply.body else { return Err(protocol("expected the requester's grants")) };
-        let (requester, root, now) = (peer, self.key(), now_ms());
-        let proven = present.grants.iter().filter_map(|grant| {
-            let proof = Proof(grant.proof.as_slice().try_into().ok()?);
-            self.store.verify(&root, &grant.token, &proof, &requester, &challenge, now)
-                .inspect_err(|denied| tracing::debug!(%peer, %denied, "presented grant refused")).ok()
-        });
-        self.access.held.locked().insert(requester.into(), proven.collect());
-        Ok(())
+        let (requester, root, now) = (peer, self.key(), self.access.now_ms());
+        let proven: Vec<VerifiedGrant> = present
+            .grants
+            .iter()
+            .filter_map(|grant| {
+                let proof = Proof(grant.proof.as_slice().try_into().ok()?);
+                self.store
+                    .verify(&root, &grant.token, &proof, &requester, &challenge, now)
+                    .inspect_err(|denied| tracing::debug!(%peer, %denied, "presented grant refused"))
+                    .ok()
+            })
+            .collect();
+        self.access.held.locked().insert(requester.into(), proven.clone());
+        Ok(proven)
     }
 
     pub async fn present(&self, peer: NodeId, stream: &mut Stream) -> Result<()> {
@@ -158,7 +182,7 @@ impl GrantService {
             return Err(protocol("expected a challenge"));
         };
         let challenge = Challenge(challenge.nonce.as_slice().try_into().map_err(|_| protocol("challenge is not 32 bytes"))?);
-        let (root, now) = (peer, now_ms());
+        let (root, now) = (peer, self.access.now_ms());
         let grants = self.store.received_all()?.into_iter().filter(|g| g.root == root && g.live(now));
         let grants = grants.map(|g| PresentedGrant { proof: prove(&self.identity, &challenge, &g.token).0.to_vec(), token: g.token }).collect();
         wire::send(&mut stream.send, &Frame::from(Body::Present(Present { grants }))).await
@@ -172,7 +196,7 @@ impl GrantService {
             Resource::Folder { path } => Request::folder(action, path),
             _ => return false,
         };
-        self.access.allows(&peer.into(), &request, now_ms())
+        self.access.allows(&peer.into(), &request, self.access.now_ms())
     }
 
     pub fn infos(&self) -> Vec<GrantInfo> {
@@ -211,11 +235,11 @@ impl GrantService {
         if held.issuer != sender {
             return Err(refused("only a grant's issuer may revoke it"));
         }
-        self.store.record_revocation(id, &held.issuer, now_ms())?;
-        self.store.mark_refused(id, now_ms())
+        let now = self.access.now_ms();
+        self.store.record_revocation(id, &held.issuer, now)?;
+        self.store.mark_refused(id, now)
     }
 }
-
 
 #[cfg(test)]
 mod native_write_tests;

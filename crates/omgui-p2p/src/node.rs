@@ -1,4 +1,4 @@
-use crate::auth::{GrantInfo, GrantService};
+use crate::auth::{Clock, GrantInfo, GrantService};
 use crate::discovery::{Availability, NearbyPeer};
 use crate::peers_db::{DiscoverySource, PeerDirectory, PeerInfo};
 use crate::protocols::extra::{AddedProtocol, ProtocolHandler};
@@ -8,7 +8,7 @@ use crate::protocols::{PROTOCOLS, control, extra, folder, handler, session};
 use crate::sessions::Sessions;
 use crate::transport::{Connection, Discovery, Net, OnDiscovery, Router, Stream, TransportKind};
 use crate::wire::{self, Control, GrantDelivery, GrantRevocation, Hello, ProtocolVersion};
-use crate::{DEFAULT_PORT, NetdSlot, NodeId, projection};
+use crate::{DEFAULT_PORT, NetdSlot, NodeId};
 use futures::FutureExt;
 use omgui_bus::SessionWriter;
 use omgui_contracts_base::surface::SurfaceUri;
@@ -18,7 +18,6 @@ use omgui_trust::{Action, GrantId, GrantSpec, GrantStore, KeySource, NodeIdentit
 use omgui_util::LockExt;
 use omgui_util::error::{Context, Errc, Error, Result, fail};
 use omgui_util::exec::which;
-use omgui_util::time::now_ms;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -114,8 +113,6 @@ pub struct NodeStatus {
 pub enum NodeEvent {
     Changed,
     TailscaleChanged,
-    // `origin` is the local journal authorized by the request, not a wire field.
-    // Consumers must not replay a queued request against a replacement journal.
     PromptRequested { peer: NodeId, session: String, origin: Weak<SessionWriter>, text: String },
     AnswerRequested { peer: NodeId, session: String, origin: Weak<SessionWriter>, decision: omgui_core::NodeId, values: Vec<String>, reason: Option<String> },
 }
@@ -146,7 +143,6 @@ fn timed_out(what: &str) -> Error { Error::new(Errc::Timeout, format!("{what} ti
 
 fn not_running() -> Error { Error::new(Errc::Closed, "the peer endpoint is not running") }
 
-/// Map an IPv4-mapped IPv6 address back to plain IPv4 (dual-stack listeners report these).
 fn unmapped(ip: IpAddr) -> IpAddr {
     match ip { IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4), ip => ip }
 }
@@ -159,8 +155,27 @@ fn system_tailscale(mode: TailscaleMode) -> Availability {
     }
 }
 
+fn web_mode(mode: TailscaleMode, builtin: &BuiltinTailscaleState, system_installed: bool) -> Result<&'static str> {
+    match mode {
+        TailscaleMode::Off => fail(Errc::Unsupported, "Tailscale is off; choose built-in or system Tailscale in Peers to serve the web app"),
+        TailscaleMode::Builtin if matches!(builtin, BuiltinTailscaleState::Running { .. }) => Ok("builtin"),
+        TailscaleMode::Builtin => fail(Errc::Unsupported, "Built-in Tailscale isn't connected; sign in from Peers to serve the web app"),
+        TailscaleMode::System if system_installed => Ok("system"),
+        TailscaleMode::System => fail(Errc::Unsupported, "tailscale is not installed; install it or choose built-in Tailscale in Peers"),
+    }
+}
+
 impl Node {
     pub fn open(config: NodeConfig, identity: &NodeIdentity, key_source: KeySource, library: Arc<Library>, grants: Arc<GrantStore>) -> Result<Self> {
+        Self::open_with_clock_inner(config, identity, key_source, library, grants, Clock::system())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_with_clock(config: NodeConfig, identity: &NodeIdentity, key_source: KeySource, library: Arc<Library>, grants: Arc<GrantStore>, clock: Clock) -> Result<Self> {
+        Self::open_with_clock_inner(config, identity, key_source, library, grants, clock)
+    }
+
+    fn open_with_clock_inner(config: NodeConfig, identity: &NodeIdentity, key_source: KeySource, library: Arc<Library>, grants: Arc<GrantStore>, clock: Clock) -> Result<Self> {
         std::fs::create_dir_all(&config.data_dir).with_context(|| config.data_dir.display())?;
         let key = identity.public_key();
         let tailscale = system_tailscale(config.tailscale.mode);
@@ -168,7 +183,7 @@ impl Node {
         let status = NodeStatus { key, name: config.name.clone(), app_version: config.app_version.clone(), key_source, endpoint: Endpoint::Stopped, mdns, tailscale, builtin_tailscale: BuiltinTailscaleState::Stopped };
         Ok(Self(Arc::new(Inner {
             peers: PeerDirectory::open(&config.data_dir.join("peers.sqlite"))?,
-            grants: GrantService::new(grants, identity.clone(), config.renew_margin_ms),
+            grants: GrantService::with_clock(grants, identity.clone(), config.renew_margin_ms, clock),
             sessions: Sessions::new(library),
             remote: Mutex::default(),
             tailscale: tokio::sync::Mutex::new(config.tailscale.clone()),
@@ -179,6 +194,8 @@ impl Node {
             events: broadcast::channel(256).0,
         })))
     }
+
+    pub(crate) fn now_ms(&self) -> i64 { self.0.grants.access.now_ms() }
 
     pub fn key(&self) -> NodeId { self.0.key }
     pub fn config(&self) -> &NodeConfig { &self.0.config }
@@ -397,7 +414,10 @@ impl Node {
 
     pub async fn set_tailscale(&self, settings: TailscaleSettings, auth_key: Option<String>) -> Result<()> {
         let mut current = self.0.tailscale.lock().await;
-        // Startup applies the latest settings once its listener is ready.
+        let net = self.0.net.locked().clone();
+        if current.mode != settings.mode && let Some(net) = net {
+            net.web_stop().await?;
+        }
         if auth_key.is_some() || !matches!(self.status().endpoint, Endpoint::Stopped | Endpoint::Starting) {
             self.apply_tailscale(&settings, auth_key).await?;
         }
@@ -408,6 +428,22 @@ impl Node {
     pub async fn tsnet_logout(&self) -> Result<()> {
         let _settings = self.0.tailscale.lock().await;
         self.network()?.tsnet_logout().await
+    }
+
+    pub async fn start_web(&self, port: u16, token: &str) -> Result<String> {
+        let settings = self.0.tailscale.lock().await;
+        let system_installed = settings.mode == TailscaleMode::System && which("tailscale").is_some();
+        let mode = web_mode(settings.mode, &self.status().builtin_tailscale, system_installed)?;
+        self.network()?.web_start(mode, port, token).await
+    }
+
+    pub async fn stop_web(&self) -> Result<()> {
+        let _settings = self.0.tailscale.lock().await;
+        let net = self.0.net.locked().clone();
+        match net {
+            Some(net) => net.web_stop().await,
+            None => Ok(()),
+        }
     }
 
     pub async fn scan_tailscale(&self) -> Result<usize> {
@@ -434,7 +470,7 @@ impl Node {
     }
 
     pub async fn issue_grant(&self, holder: &str, scopes: Vec<Scope>, until_ms: Option<i64>, reshare: bool) -> Result<GrantId> {
-        let (holder, now) = (Self::parse_key(holder)?, now_ms());
+        let (holder, now) = (Self::parse_key(holder)?, self.now_ms());
         let ttl_ms = until_ms.map_or(omgui_trust::DEFAULT_TTL_MS, |until| (until - now).min(omgui_trust::DEFAULT_TTL_MS));
         let grants = &self.0.grants;
         let issued = grants.store.issue(&grants.identity, holder, GrantSpec { scopes, ttl_ms, reshare, until_ms }, now)?;
@@ -444,7 +480,7 @@ impl Node {
     }
 
     pub async fn renew_grant(&self, id: &GrantId, until_ms: Option<i64>) -> Result<()> {
-        let issued = self.0.grants.store.extend(&self.0.grants.identity, id, until_ms, now_ms())?;
+        let issued = self.0.grants.store.extend(&self.0.grants.identity, id, until_ms, self.now_ms())?;
         self.changed();
         self.deliver(issued.holder, id, issued.token).await;
         Ok(())
@@ -452,7 +488,7 @@ impl Node {
 
     pub async fn revoke_grant(&self, id: &GrantId) -> Result<()> {
         let grants = &self.0.grants;
-        grants.store.revoke(&grants.key(), id, now_ms())?;
+        grants.store.revoke(&grants.key(), id, self.now_ms())?;
         grants.undelivered.locked().remove(id);
         self.changed();
         let holder = grants.store.issued()?.into_iter().find(|g| &g.id == id).map(|g| g.holder);
@@ -482,7 +518,7 @@ impl Node {
         let waiting: HashSet<GrantId> = grants.undelivered.locked().clone();
         let holder = peer;
         for record in grants.store.issued().unwrap_or_default().into_iter().filter(|g| g.holder == holder && waiting.contains(&g.id) && g.revoked_ms.is_none()) {
-            match grants.store.extend(&grants.identity, &record.id, record.until_ms, now_ms()) {
+            match grants.store.extend(&grants.identity, &record.id, record.until_ms, self.now_ms()) {
                 Ok(fresh) => self.deliver(peer, &record.id, fresh.token).await,
                 Err(error) => {
                     tracing::debug!(id = %record.id, %error, "waiting grant can no longer be delivered");
@@ -495,7 +531,7 @@ impl Node {
     pub async fn renew_due(&self) -> Vec<(GrantId, Result<i64>)> {
         let grants = &self.0.grants;
         let key = grants.key();
-        let renew = grants.store.renew_due(&key, grants.renew_margin_ms, now_ms(), |issuer, id| control::renew(self.clone(), issuer, id));
+        let renew = grants.store.renew_due(&key, grants.renew_margin_ms, self.now_ms(), |issuer, id| control::renew(self.clone(), issuer, id));
         let outcomes = renew.await.unwrap_or_default();
         if !outcomes.is_empty() {
             self.changed();
@@ -554,9 +590,10 @@ impl Node {
     }
 
     fn live_received(&self) -> impl Iterator<Item = (NodeId, Vec<Scope>)> {
-        let now = now_ms();
+        let now = self.now_ms();
         let grants = self.0.grants.store.received_all().unwrap_or_default();
-        grants.into_iter().filter(move |g| g.live(now)).filter_map(|g| Some((g.root, g.scopes().unwrap_or_default())))
+        let store = Arc::clone(&self.0.grants.store);
+        grants.into_iter().filter(move |g| g.live(now) && !store.is_revoked(&g.id)).filter_map(|g| Some((g.root, g.scopes().unwrap_or_default())))
     }
 
     pub fn shared_surfaces(&self) -> Vec<(NodeId, SurfaceUri)> {
@@ -617,12 +654,11 @@ impl Node {
     pub async fn open_remote(&self, peer: &str, session: &str) -> Result<RemoteView> { session::open(self, Self::parse_key(peer)?, session).await }
 
     pub async fn fork_remote(&self, peer: &str, session: &str) -> Result<String> {
-        let view = self.open_remote(peer, session).await?;
-        if !view.can(Action::Fork) {
-            return fail(Errc::PermissionDenied, "the grant does not allow forking this session");
-        }
+        let peer = Self::parse_key(peer)?;
+        let (conn, _, seed) = session::subscribe(self, peer, session).await?;
+        conn.close(0, b"closed");
         let new_id = omgui_util::text::unique(&format!("{session}-fork"));
-        projection::fork(self.0.sessions.library.store(), &view.patches(), &new_id, &self.0.key.to_string())?;
+        seed.fork(self.0.sessions.library.store(), &new_id, peer, self.key())?;
         Ok(new_id)
     }
 }
@@ -646,4 +682,20 @@ async fn resolve(address: &str) -> Result<Vec<SocketAddr>> {
     let invalid = |reason: String| Error::new(Errc::InvalidArgument, format!("invalid address {address:?}: {reason}"));
     let found: Vec<SocketAddr> = tokio::net::lookup_host(&target).await.map_err(|e| invalid(e.to_string()))?.collect();
     if found.is_empty() { Err(invalid("no addresses".into())) } else { Ok(found) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn web_mode_needs_a_ready_tailscale() {
+        let running = BuiltinTailscaleState::Running { ip4: None, ip6: None, dns_name: None, tailnet: None };
+        let login = BuiltinTailscaleState::NeedsLogin { auth_url: None };
+        assert!(web_mode(TailscaleMode::Off, &running, true).is_err());
+        assert!(web_mode(TailscaleMode::Builtin, &login, true).is_err());
+        assert_eq!(web_mode(TailscaleMode::Builtin, &running, false).ok(), Some("builtin"));
+        assert!(web_mode(TailscaleMode::System, &running, false).is_err());
+        assert_eq!(web_mode(TailscaleMode::System, &BuiltinTailscaleState::Stopped, true).ok(), Some("system"));
+    }
 }

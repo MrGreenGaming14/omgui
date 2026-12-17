@@ -1,4 +1,3 @@
-//! Provider quota windows reported by OMP, together with signed-in account inventory.
 mod history;
 mod inventory;
 
@@ -33,7 +32,6 @@ impl ResetTarget {
         }
     }
 
-    /// Targets exposed as redeemable by the current OMP CLI use a positive integer credential ID.
     pub fn parse(value: &str) -> Option<Self> {
         let (provider, id) = value.split_once('/')?;
         (!provider.is_empty() && provider.len() <= 128
@@ -52,6 +50,7 @@ pub struct Limit {
     pub fraction: Option<f32>,
     pub resets_at: Option<i64>,
     pub reported_at: Option<i64>,
+    pub stale: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +69,6 @@ pub struct Account {
     email: Option<Email>,
     pub source: AccountSource,
     pub reset_target: Option<ResetTarget>,
-    /// Timestamp of the reset-credit observation, independent of quota window timestamps.
     pub reset_reported_at: Option<i64>,
     pub limits: Vec<Limit>,
     pub resets: (u64, u64),
@@ -113,7 +111,7 @@ pub fn parse(json: &str) -> Result<Usage, String> {
         let limits = report["limits"].as_array().into_iter().flatten().map(|l| {
             let window = l["window"]["id"].as_str().and_then(display_text).unwrap_or("");
             let fallback = if window.is_empty() { "Limit" } else { window };
-            Limit { label: l["label"].as_str().and_then(display_text).unwrap_or(fallback).into(), window: window.into(), fraction: used_fraction(&l["amount"]), resets_at: l["window"]["resetsAt"].as_i64(), reported_at }
+            Limit { label: l["label"].as_str().and_then(display_text).unwrap_or(fallback).into(), window: window.into(), fraction: used_fraction(&l["amount"]), resets_at: l["window"]["resetsAt"].as_i64(), reported_at, stale: false }
         });
         let credits = &report["resetCredits"];
         accounts.push(Account { label, email, source: AccountSource::Report, reset_target,
@@ -181,7 +179,6 @@ fn account_identity<'a>(email: Option<&str>, names: impl IntoIterator<Item = &'a
 
 fn safe_account_name(value: &str) -> Option<&str> {
     let name = display_text(value)?;
-    // Accept human words, not opaque handles or numbered account placeholders.
     let mut has_word = false;
     let mut after_account = false;
     if name.chars().count() > 64 { return None; }
@@ -201,8 +198,6 @@ fn safe_account_name(value: &str) -> Option<&str> {
 }
 
 fn email_in(value: &str) -> Option<&str> {
-    // Sign-in labels can wrap a mailbox in a display name. Don't guess when
-    // the string includes more than one address.
     let mut addresses = value.split(|c: char| c.is_whitespace()
         || matches!(c, '<' | '>' | '(' | ')' | '[' | ']' | '"' | ',' | ';' | ':' | '=' | '·' | '—' | '–' | '|' | '，' | '；'))
         .map(|part| part.trim_end_matches('.'))
@@ -258,9 +253,8 @@ fn provider_name(id: &str) -> String {
 }
 
 async fn omp(program: &Path, args: &[String], failure: &str) -> Result<String, String> {
-    let mut command = omgui_util::exec::command(program, args, &[], None);
-    // CLI diagnostics may include credentials from the request or provider response.
-    track_tokio(&mut command, Owner::Job(format!("OMP {} {}", args[0], args[1]))).map_err(|_| failure.to_owned())?;
+    let command = omgui_util::exec::command(program, args, &[], None);
+    let command = track_tokio(command, Owner::Job(format!("OMP {} {}", args[0], args[1]))).map_err(|_| failure.to_owned())?;
     tokio::time::timeout(Duration::from_secs(30), omgui_util::exec::run_checked(command))
         .await.map_err(|_| failure.to_owned())?.map_err(|_| failure.to_owned())
 }

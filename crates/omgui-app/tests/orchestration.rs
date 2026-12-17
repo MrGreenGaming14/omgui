@@ -60,7 +60,6 @@ fn running_call(app: &Application, session: &str, tool: &str, args: &serde_json:
     call
 }
 
-
 #[tokio::test]
 async fn native_callers_require_opt_in_and_cannot_grant_more_than_their_mode() {
     use AccessLevel::*;
@@ -110,6 +109,120 @@ async fn native_callers_require_opt_in_and_cannot_grant_more_than_their_mode() {
         }
     }
     app.shutdown().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn native_targets_hide_unqualified_versions_and_require_review_before_launch() {
+    for (harness, version, startup) in [
+        ("claude-code", "2.1.346 (Claude Code)", ".claude/settings.local.json"),
+        ("codex", "codex-cli 0.177.3", ".codex/config.toml"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let app = application(dir.path());
+        let exe = dir.path().join("cli");
+        let entry = omgui_harness::registry::find(harness).unwrap();
+        let install = |version: &str| {
+            omgui_util::exec::write_executable(&exe, format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '{version}'; else touch launched; exit 1; fi\n"
+            )).unwrap();
+            app.register_adapter((entry.build)(&Default::default(), Some(exe.clone())), entry.traits.approval_modes);
+        };
+        app.config().edit(|c| c.interop.allow(harness, false, true)).unwrap();
+        app.start("omp", SessionConfig { session_id: "lead".into(), cwd: dir.path().into(),
+            approval_mode: Some("yolo".into()), ..Default::default() }).await.unwrap();
+        install(&format!("{version}-preview"));
+        let Some(Reply::Capabilities(caps)) = app.interop("lead", Operation::Capabilities).await else { panic!() };
+        assert_eq!(caps["targets"], json!([]));
+        install(version);
+        let Some(Reply::Capabilities(caps)) = app.interop("lead", Operation::Capabilities).await else { panic!() };
+        assert_eq!(caps["targets"][0]["harness"], harness);
+        assert!(caps["targets"][0]["access"].as_array().unwrap().contains(&json!("full")));
+        if harness == "codex" {
+            let request = json!({"harness":harness, "task":"Edit a file", "access":"edits"});
+            running_call(&app, "lead", "delegate", &request);
+            assert!(matches!(app.delegate("lead", serde_json::from_value(request).unwrap()).await, Err("target_access_unsupported")));
+        }
+        let path = dir.path().join(startup);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "first").unwrap();
+        let request = json!({"harness":harness, "task":"Inspect a file", "access":"full"});
+        running_call(&app, "lead", "delegate", &request);
+        let (_, mut updates, _) = app.delegate("lead", serde_json::from_value(request).unwrap()).await.unwrap();
+        let dom = app.snapshot("lead").unwrap();
+        let review = dom.iter().find(|node| node.is_waiting_approval() && node.text.contains("first")).unwrap();
+        std::fs::write(path, "changed").unwrap();
+        app.answer("lead", review.id, Answer { values: vec![answer::ALLOW_ONCE.into()], by: "user".into(), ..Default::default() }).await.unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(4), updates.wait_for(terminal)).await.unwrap().unwrap();
+        assert_eq!(result["status"], "failed");
+        assert_eq!(result["text"], "launch_review_changed");
+        assert!(!dir.path().join("launched").exists());
+        app.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn native_targets_require_opt_in_and_only_full_receives_session_tools() {
+    use AccessLevel::*;
+    for harness in ["claude-code", "codex"] {
+        let dir = tempfile::tempdir().unwrap();
+        let app = application(dir.path());
+        app.ensure_interop_host().await.unwrap();
+        let levels: &'static [AccessLevel] = if harness == "codex" { &[ReadOnly, Ask, Full] } else { &AccessLevel::ALL };
+        let target = ScriptedAdapter::new(harness).with_delegation_access(levels)
+            .capabilities(Capabilities::builder().host_tools().mcp_servers().build());
+        app.register_adapter(Arc::new(target.clone()), &[]);
+        start(&app, dir.path(), "ask").await;
+        let args = |grant: AccessLevel| json!({"harness":harness, "task":"Inspect a file", "access":grant.as_str()});
+        assert!(matches!(app.delegate("ask", serde_json::from_value(args(Ask)).unwrap()).await, Err("target_disabled")));
+        app.config().edit(|config| config.interop.allow(harness, false, true)).unwrap();
+        assert!(matches!(app.delegate("ask", serde_json::from_value(args(Edits)).unwrap()).await, Err("access_escalation_denied")));
+        app.start("omp", SessionConfig { session_id: "lead".into(), cwd: dir.path().into(),
+            approval_mode: Some("yolo".into()), ..Default::default() }).await.unwrap();
+        for &grant in levels {
+            let request = args(grant);
+            running_call(&app, "lead", "delegate", &request);
+            let (id, mut updates, _) = app.delegate("lead", serde_json::from_value(request).unwrap()).await.unwrap();
+            let result = tokio::time::timeout(Duration::from_secs(4), updates.wait_for(terminal)).await.unwrap().unwrap();
+            assert_eq!(result["status"], "done", "{result:?}");
+            let child = app.snapshot(&id).unwrap();
+            assert_eq!(child.root().unwrap().str_attr(attr::DELEGATED_ACCESS), Some(grant.as_str()));
+            let seen = target.seen();
+            let launch = seen.configs.last().unwrap();
+            assert_eq!(launch.delegated_access, Some(grant));
+            assert!(launch.host_tools.is_empty());
+            assert_eq!(launch.mcp_servers.len(), usize::from(grant == Full));
+            assert_eq!(launch.allowed_tools.is_empty(), grant != Full);
+        }
+        app.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn native_child_reopen_cannot_restore_a_broader_grant_or_skip_a_new_review() {
+    use AccessLevel::*;
+    for harness in ["claude-code", "codex"] {
+        let dir = tempfile::tempdir().unwrap();
+        let app = application(dir.path());
+        let target = ScriptedAdapter::new(harness).with_delegation_access(&[ReadOnly, Full]);
+        app.register_adapter(Arc::new(target.clone()), &[]);
+        app.config().edit(|config| config.interop.allow(harness, false, true)).unwrap();
+        let launch = |level| SessionConfig { session_id: "worker".into(), cwd: dir.path().into(),
+            delegated_access: Some(level), ..Default::default() };
+        app.start(harness, launch(Full)).await.unwrap();
+        app.close("worker", false).await.unwrap();
+        assert!(matches!(app.resume("worker", launch(Ask)).await, Err(e) if e.msg == "target_access_unsupported"));
+        app.resume("worker", launch(ReadOnly)).await.unwrap();
+        app.close("worker", false).await.unwrap();
+        assert!(matches!(app.resume("worker", launch(Full)).await, Err(e) if e.msg == "access_escalation_denied"));
+        let reviewed = target.clone().with_launch_review(vec![LaunchReviewFile {
+            path: dir.path().join("new-hook"), level: 0, content: "new startup command".into(),
+        }]);
+        app.register_adapter(Arc::new(reviewed), &[]);
+        assert!(matches!(app.resume("worker", SessionConfig::default()).await, Err(e) if e.msg.starts_with("launch_review_required")));
+        assert_eq!(target.seen().configs.len(), 2);
+        app.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -715,9 +828,18 @@ outcomes = ["released"]
     let mut updated = serde_json::to_value(app.session_jam_snapshot_since("lead", Some(read_revision), None).unwrap().unwrap()).unwrap();
     assert_ne!(updated["revision"], read_revision);
     assert_eq!(updated["revision"].as_str().unwrap().rsplit_once(':').unwrap().1, read_revision.rsplit_once(':').unwrap().1);
+    assert_eq!(updated["runs"], expected["runs"]);
     let worker = updated["members"].as_array().unwrap().iter().find(|m| m["id"] == "member").unwrap();
     assert_eq!(worker["state"], AutoState::Waiting.as_str());
     assert!(app.session_jam_snapshot_since("lead", updated["revision"].as_str(), None).unwrap().is_none());
+
+    boards.status(&root, "member", "Rechecking the draft").unwrap();
+    updated = serde_json::to_value(app.session_jam_snapshot_since("lead", updated["revision"].as_str(), None).unwrap().unwrap()).unwrap();
+    let review = updated["runs"][1]["nodes"].as_array().unwrap().iter().find(|node| node["id"] == "review").unwrap();
+    assert_eq!(review["detail"], "Rechecking the draft");
+    runs.save_layout(&root, "release-run", r#"{"review":[4,5]}"#).unwrap();
+    updated = serde_json::to_value(app.session_jam_snapshot_since("lead", updated["revision"].as_str(), None).unwrap().unwrap()).unwrap();
+    assert_eq!(updated["runs"][1]["positions"], json!({"review": [4.0, 5.0]}));
     app.shutdown().await.unwrap();
     drop(boards);
     drop(app);
@@ -917,7 +1039,6 @@ outcomes = ['ok']
     let post = board.posts.iter().find(|post| post.title == "Before cancelling").unwrap();
     assert_ne!(post.author, root);
     assert!(!board.posts.iter().any(|post| post.title == "After cancelling"));
-    // An RPC process can exit without an Application::close request.
     let mut events = app.subscribe();
     std::fs::write(d.join("exit-owner"), b"").unwrap();
     tokio::time::timeout(Duration::from_secs(4), async {

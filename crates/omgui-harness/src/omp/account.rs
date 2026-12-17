@@ -44,7 +44,7 @@ impl OmpLaunch {
         if let Some(cwd) = &self.cwd {
             command.current_dir(cwd);
         }
-        track(&mut command, Owner::Job("OMP config path".into())).context("enrolling OMP config path")?;
+        let command = track(&mut command, Owner::Job("OMP config path".into())).context("enrolling OMP config path")?;
         let out = command.output().with_context(|| format!("running {} config path", executable.display()))?;
         let dir = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         if !out.status.success() || dir.is_empty() {
@@ -164,6 +164,10 @@ impl OmpService {
 
 #[async_trait]
 impl OmpRpc for OmpService {
+    async fn invalidate_catalog(&self) {
+        self.client.lock().await.take();
+    }
+
     async fn get_login_providers(&self) -> Result<Vec<LoginProvider>> {
         #[derive(Deserialize)]
         struct Providers {
@@ -396,7 +400,15 @@ impl OmpSettingsValidator {
         spec.env.extend([("PI_CODING_AGENT_DIR".into(), agent_dir), ("OMP_PROFILE".into(), "default".into()), ("PI_CONFIG_FILES".into(), String::new())]);
         spec.current_dir = Some(dir.path().to_path_buf());
         let out = process::output(&spec).await?;
-        if out.code != Some(0) || (file == "models.yml" && out.stderr.contains("models.yml")) {
+        if file == "models.yml" && (out.code != Some(0) || out.stderr.contains("models.yml")) {
+            let reason = if out.stderr.contains("\"apiKey\" is required") {
+                "Select None for a keyless endpoint or set the API key variable for each custom provider."
+            } else {
+                "Check provider IDs, base URLs, API types, authentication and model IDs."
+            };
+            return fail(Errc::Rejected, format!("OMP rejected models.yml. {reason}"));
+        }
+        if out.code != Some(0) {
             return fail(Errc::Rejected, format!("omp rejected {file}: {}", out.stderr.trim()));
         }
         Ok(out.stdout)

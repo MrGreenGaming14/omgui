@@ -20,8 +20,6 @@ const MAGIC: [u8; 8] = *b"LOAJRNL\0";
 const SNAP_MAGIC: [u8; 8] = *b"LOASNAP\0";
 const VERSION: u32 = 1;
 const BATCH_VERSION: u32 = 2;
-/// Snapshot format 2 stores each node's insert time; format 1 snapshots are ignored and the
-/// journal is replayed instead, so those times come back from the patches.
 const SNAP_VERSION: u32 = 2;
 const BATCH_FLAG: u32 = 1 << 31;
 const SNAP_HEADER: usize = 52;
@@ -33,6 +31,7 @@ const SYNC_PATCHES: usize = 64;
 const SYNC_DELAY: Duration = Duration::from_millis(200);
 const LOCK_WAIT: Duration = Duration::from_millis(100);
 const SNAPSHOT_RETRY_PATCHES: u64 = 64;
+const RECENT_FRAMES: usize = 8;
 
 #[derive(Clone, PartialEq, prost::Message)]
 struct Header {
@@ -75,7 +74,6 @@ pub enum Listing {
     Unreadable { id: String, error: Error },
 }
 
-/// A cheap change detector for the canonical journal file, not its snapshots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JournalFingerprint {
     len: u64,
@@ -103,7 +101,6 @@ impl JournalFingerprint {
     }
 }
 
-/// Lineage projected without loading a conversation DOM.
 #[derive(Clone, Debug, Default)]
 pub struct SessionLineage {
     pub parent: Option<String>,
@@ -210,8 +207,9 @@ pub struct Patches {
 impl Patches {
     fn new(path: &Path, offset: u64, end: u64, next_seq: u64) -> Result<Self> {
         let mut file = File::open(path).with_context(|| path.display())?;
-        file.seek(SeekFrom::Start(offset)).with_context(|| path.display())?;
-        let reader = BufReader::with_capacity(64 * 1024, file);
+        let room = end.saturating_sub(offset);
+        if room != 0 { file.seek(SeekFrom::Start(offset)).with_context(|| path.display())?; }
+        let reader = BufReader::with_capacity(room.min(64 * 1024) as usize, file);
         Ok(Self { path: path.to_owned(), reader, offset, end, next_seq, record: (offset, next_seq), queued: VecDeque::new(), buf: Vec::new() })
     }
 
@@ -280,16 +278,15 @@ impl Patches {
             let (tail_from, reason) = match self.read()? {
                 Frame::Whole { len, batch } => {
                     self.accept(len, batch, Some(self.next_seq))?;
-                    (inner.end, inner.last_seq, inner.last_record) = (self.offset, self.finish_frame(), Some(self.record));
+                    inner.record_frame(self.record, self.offset, self.finish_frame());
                     continue;
                 }
                 Frame::Short => return Ok(()),
                 Frame::BadLen(len) => (off, format!("bad record length {len}")),
                 Frame::BadCrc(len) => (off + RECORD_HEADER + u64::from(len), "checksum mismatch".into()),
             };
-            let mut rest = File::open(&self.path).with_context(|| self.path.display())?;
-            rest.seek(SeekFrom::Start(tail_from)).with_context(|| self.path.display())?;
-            let mut rest = rest.take(self.end - tail_from);
+            self.reader.seek(SeekFrom::Start(tail_from)).with_context(|| self.path.display())?;
+            let mut rest = self.reader.by_ref().take(self.end - tail_from);
             let mut chunk = [0u8; 8192];
             loop {
                 match rest.read(&mut chunk).with_context(|| self.path.display())? {
@@ -375,7 +372,6 @@ impl Snapshot {
                 let (tag, wire) = decode_key(&mut body).map_err(decode_error)?;
                 match (tag, wire) {
                     (1, WireType::Varint) => seq = decode_varint(&mut body).map_err(decode_error)?,
-                    // Snapshots are written in DOM traversal order: the first node is the root.
                     (3, WireType::LengthDelimited) => {
                         let len = decode_varint(&mut body).map_err(decode_error)?;
                         let frame = usize::try_from(len).ok().and_then(|len| body.get(..len))
@@ -434,7 +430,8 @@ struct Inner {
     data_start: u64,
     end: u64,
     last_seq: u64,
-    last_record: Option<(u64, u64)>,
+    recent: [(u64, u64); RECENT_FRAMES],
+    cursor: usize,
     version: u32,
     snapshots: Vec<Snapshot>,
     snapshot_retry_at: u64,
@@ -507,9 +504,6 @@ impl Journal {
         self.inner.locked().append_batch(patches.into_iter())
     }
 
-    /// Append a patch and report errors if a scheduled checkpoint was attempted.
-    /// A checkpoint error does not undo the append. Use `write_snapshot` to
-    /// explicitly checkpoint without waiting for the automatic retry window.
     pub fn append_applied(&self, patch: &Patch, dom: &Dom) -> Result<()> {
         if dom.seq() != patch.seq {
             return fail(Errc::InvalidArgument, format!("the DOM is at seq {}, the patch at seq {}", dom.seq(), patch.seq));
@@ -543,20 +537,17 @@ impl Journal {
         self.fork_into(at_seq, new_session_id, None)
     }
 
-    /// Publish a fork only when its lineage and initialization are durable.
     pub fn fork_initialized<T>(&self, at_seq: u64, new_session_id: &str,
         initialize: impl FnOnce(&Dom) -> Result<(Vec<Draft>, T)>) -> Result<T>
     {
         self.fork_initialized_owned(at_seq, new_session_id, initialize).map(|(_, _, prepared)| prepared)
     }
 
-    /// Return the initialized DOM and retain exclusive ownership of the published journal.
     pub fn fork_initialized_owned<T>(&self, at_seq: u64, new_session_id: &str,
         initialize: impl FnOnce(&Dom) -> Result<(Vec<Draft>, T)>) -> Result<(Journal, Dom, T)>
     {
         validate_session_id(new_session_id)?;
         let root = self.live()?.dir.parent().unwrap_or(Path::new(".")).to_owned();
-        // Place the journal one level below the staging directory, outside Store's listing.
         let staging = tempfile::Builder::new().prefix(".fork-").tempdir_in(&root).with_context(|| root.display())?;
         let fork = self.fork_into(at_seq, new_session_id, Some(staging.path()))?;
         let mut dom = fork.load()?;
@@ -607,7 +598,12 @@ impl Journal {
             }
             let (from, to) = (src.data_start, out.data_start);
             let shift = move |offset: u64| offset - from + to;
-            (out.end, out.last_seq, out.last_record, out.pending) = (shift(cut), copied_seq, at_record.map(|(offset, seq)| (shift(offset), seq)), 1);
+            out.pending = 1;
+            if let Some((offset, seq)) = at_record {
+                out.record_frame((shift(offset), seq), shift(cut), copied_seq);
+            } else {
+                (out.end, out.last_seq) = (shift(cut), copied_seq);
+            }
             for patch in partial_frame { out.append(&patch)?; }
             if let Some(root) = dom.root().map(|n| n.id) {
                 let ts = now_ms();
@@ -644,8 +640,6 @@ fn report_checkpoint_error(session: &str, seq: u64, message: &str, error: &Error
     if tracing::enabled!(tracing::Level::WARN) {
         tracing::warn!(%session, seq, %error, "{message}");
     } else {
-        // The Electron addon can run without a Rust tracing subscriber.
-        // Diagnostic output must never turn a stored patch into a failed commit.
         let _ = writeln!(io::stderr().lock(), "{message} (session {session}, revision {seq}): {error}");
     }
 }
@@ -671,6 +665,17 @@ impl Inner {
         Ok(())
     }
 
+    fn record_frame(&mut self, record: (u64, u64), end: u64, last_seq: u64) {
+        self.recent[self.cursor] = record;
+        self.cursor = (self.cursor + 1) % RECENT_FRAMES;
+        (self.end, self.last_seq) = (end, last_seq);
+    }
+
+    fn recent_frames(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        let (head, tail) = self.recent.split_at(self.cursor);
+        head.iter().rev().chain(tail.iter().rev()).copied().take_while(|&(_, seq)| seq != 0)
+    }
+
     fn append(&mut self, patch: &Patch) -> Result<()> {
         self.writable()?;
         if patch.seq != self.last_seq + 1 {
@@ -685,7 +690,7 @@ impl Inner {
             self.damaged = truncate_file(&self.path, self.end).is_err();
             return Err(e).with_context(|| self.path.display());
         }
-        (self.last_record, self.end, self.last_seq) = (Some((self.end, patch.seq)), self.end + len, patch.seq);
+        self.record_frame((self.end, patch.seq), self.end + len, patch.seq);
         self.pending += 1;
         let oldest = *self.oldest.get_or_insert_with(Instant::now);
         if self.pending >= SYNC_PATCHES || oldest.elapsed() >= SYNC_DELAY { self.sync() } else { Ok(()) }
@@ -719,7 +724,7 @@ impl Inner {
         let written = encoded.and_then(|()| self.publish_batch(&buf));
         self.buf = buf;
         written?;
-        (self.last_record, self.end, self.last_seq) = (Some((self.end, first_seq)), self.end + len, last_seq);
+        self.record_frame((self.end, first_seq), self.end + len, last_seq);
         (self.pending, self.oldest) = (0, None);
         Ok(())
     }
@@ -731,7 +736,6 @@ impl Inner {
         gate.lock().with_context(|| gate_path.display())?;
         let upgrade = self.version == VERSION;
         let written = (|| -> Result<()> {
-            // Older builds reject this version before attempting to repair any tail.
             if upgrade { self.set_version(BATCH_VERSION)?; }
             let file = self.file()?;
             file.write_all(buf)?;
@@ -766,12 +770,9 @@ impl Inner {
         if !self.snapshot_due() { return Ok(()); }
         let seq = self.last_seq;
         if seq < self.snapshot_retry_at {
-            // A due checkpoint syncs the journal before writing the snapshot.
-            // Keep that durability guarantee during the cooldown.
             return self.sync().context("sync the session journal during checkpoint backoff");
         }
         let result = self.write_snapshot(dom);
-        // A pruning error follows a successful write and does not change its schedule.
         if result.is_err() && self.snapshot_due() {
             self.snapshot_retry_at = seq.saturating_add(SNAPSHOT_RETRY_PATCHES);
         }
@@ -798,7 +799,7 @@ impl Inner {
 
     fn write_snapshot(&mut self, dom: &Dom) -> Result<()> {
         self.file()?;
-        let Some((prev, _)) = self.last_record.filter(|_| dom.seq() == self.last_seq) else {
+        let Some((prev, _)) = self.recent_frames().next().filter(|_| dom.seq() == self.last_seq) else {
             return fail(Errc::InvalidArgument, format!("the DOM is at seq {}, the journal at seq {}", dom.seq(), self.last_seq));
         };
         if self.snapshots.last().is_some_and(|s| s.seq == self.last_seq) { return Ok(()); }
@@ -866,10 +867,12 @@ impl Inner {
         if seq > self.last_seq + 1 {
             return fail(Errc::InvalidArgument, format!("seq {seq} is past the last patch {}", self.last_seq));
         }
-        let (offset, next) = match self.last_record {
-            _ if seq == self.last_seq + 1 => (self.end, seq),
-            Some((offset, first_seq)) if seq >= first_seq => (offset, first_seq),
-            _ => self.snapshots.iter().rev().find(|s| s.seq < seq).map_or((self.data_start, 1), |s| (s.offset, s.seq + 1)),
+        let (offset, next) = if seq == self.last_seq + 1 {
+            (self.end, seq)
+        } else if let Some(frame) = self.recent_frames().find(|&(_, first)| first <= seq) {
+            frame
+        } else {
+            self.snapshots.iter().rev().find(|s| s.seq < seq).map_or((self.data_start, 1), |s| (s.offset, s.seq + 1))
         };
         let mut reader = Patches::new(&self.path, offset, self.end, next)?;
         while reader.next_seq < seq { reader.expect(seq)?; }
@@ -903,6 +906,7 @@ fn recover_at(dir: &Path, options: JournalOptions, sample: (Header, u32, u64, u6
     let (header, version, data_start, file_len) = sample;
     let mut inner = Inner::new(dir, options, data_start);
     inner.version = version;
+    let mut latest = None;
     for s in Snapshot::list(dir)? {
         let mut probe = Patches::new(&path, s.prev_offset, file_len, s.seq)?;
         if (data_start..file_len).contains(&s.prev_offset)
@@ -910,10 +914,11 @@ fn recover_at(dir: &Path, options: JournalOptions, sample: (Header, u32, u64, u6
             && probe.accept(len, batch, None).is_ok()
             && probe.offset == s.offset && probe.finish_frame() == s.seq
         {
-            (inner.end, inner.last_seq, inner.last_record) = (s.offset, s.seq, Some(probe.record));
+            latest = Some((probe.record, s.offset, s.seq));
             inner.snapshots.push(s);
         }
     }
+    if let Some((record, end, seq)) = latest { inner.record_frame(record, end, seq); }
     Patches::new(&path, inner.end, file_len, inner.last_seq + 1)?.scan(&mut inner)?;
     Ok((header, file_len, inner))
 }
@@ -924,8 +929,6 @@ fn validate_session_id(id: &str) -> Result<()> {
     fail(Errc::InvalidArgument, format!("session id {id:?} must be 1 to 128 ASCII letters, digits, '-', '_' or '.', and not start with '.'"))
 }
 
-// This stable lock lives outside the directory being renamed. Windows requires all
-// handles inside the staged directory to close before it can be published.
 enum NamespaceLock { Shared, Exclusive }
 
 fn publication_gate(root: &Path, mode: NamespaceLock) -> Result<File> {
@@ -976,7 +979,6 @@ fn truncate_file(path: &Path, len: u64) -> io::Result<()> {
     file.sync_all()
 }
 
-/// A new journal outside the store's namespace until its caller admits it.
 pub struct StagedJournal {
     staging: tempfile::TempDir,
     journal: Arc<Journal>,
@@ -988,8 +990,6 @@ impl StagedJournal {
 
     pub fn publish(mut self) -> Result<Arc<Journal>> {
         let dir = self.staging.path().with_file_name(self.journal.session_id());
-        // Keep the sink usable across publication. Closing the underlying files
-        // also permits the directory rename on Windows.
         let mut inner = self.journal.inner.locked();
         inner.sync()?;
         inner.files = None;
@@ -1031,7 +1031,6 @@ impl Store {
         JournalFingerprint::new(&metadata).with_context(|| path.display())
     }
 
-    /// Enumerate journal files without opening them or creating the store.
     pub fn fingerprints(root: &Path) -> Result<HashMap<String, JournalFingerprint>> {
         let mut files = HashMap::new();
         let entries = match fs::read_dir(root) {
@@ -1084,8 +1083,6 @@ impl Store {
                 gate.lock_shared().with_context(|| gate_path.display())?;
                 (read_header(&path)?, Some(gate))
             }
-            // The sampled length predates the first batch, which creates the gate
-            // before changing the journal. The existing prefix remains readable.
             Err(error) if error.kind() == io::ErrorKind::NotFound => (sample, None),
             Err(error) => return Err(error).with_context(|| gate_path.display()),
         };
@@ -1117,8 +1114,6 @@ impl Store {
         if dir.try_exists().with_context(|| dir.display())? {
             return fail(Errc::AlreadyExists, format!("session {id} already exists"));
         }
-        // Store only lists its immediate children. An interrupted creation is
-        // never mistaken for history, even by a reader in another runtime.
         let staging = tempfile::Builder::new().prefix(".start-").tempdir_in(&self.root)
             .with_context(|| self.root.display())?;
         let header = Header { session_id: id.to_owned(), parent_session: None, forked_at: None };
@@ -1152,13 +1147,11 @@ impl Store {
             if let Some(parent) = parent_of(&sample.0, &dir.join(JOURNAL_FILE))? {
                 return Ok(parent.into());
             }
-            // Delegated and imported journals can record lineage only as root attributes.
             let (_, _, inner) = recover_at(&dir, self.options.clone(), sample)?;
             inner.read_lineage()
         })
     }
 
-    /// Read the valid prefix without opening an exclusive writer or repairing the journal.
     pub fn visit_patches(&self, id: &str, mut visit: impl FnMut(&Patch)) -> Result<()> {
         self.view(&self.dir(id)?, |_, inner| {
             for patch in inner.reader_at(1)? { visit(&patch?); }
@@ -1167,7 +1160,6 @@ impl Store {
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
-        // Keep the name reserved while closing the child lock for Windows removal.
         let _gate = publication_gate(&self.root, NamespaceLock::Exclusive)?;
         let dir = self.dir(id)?;
         drop(lock(&dir)?);

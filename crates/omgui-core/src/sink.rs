@@ -1,12 +1,34 @@
-use crate::dom::Dom;
+use crate::dom::{Dom, NodeId};
 use crate::patch::{Draft, Patch};
 use omgui_util::LockExt;
-use omgui_util::error::Result;
+use omgui_util::error::{Errc, Error, Result};
 use omgui_util::time::now_ms;
+use std::borrow::Cow;
 use std::sync::Mutex;
+
+pub enum TextUpdate<'a> {
+    Final(Cow<'a, str>),
+    Growing(&'a str),
+}
+
+impl TextUpdate<'_> {
+    pub fn draft(self, dom: &Dom, node: NodeId) -> Result<Option<Draft>> {
+        let current = &dom.get(node).ok_or_else(|| Error::new(Errc::NotFound, format!("node {node} doesn't exist")))?.text;
+        Ok(match self {
+            Self::Final(text) => (text != current.as_str()).then(|| Draft::set_text(node, text.into_owned())),
+            Self::Growing(text) => match text.strip_prefix(current.as_str()) {
+                Some("") => None,
+                Some(tail) => Some(Draft::append(node, tail)),
+                None => Some(Draft::set_text(node, text)),
+            },
+        })
+    }
+}
 
 pub trait PatchSink: Send + Sync {
     fn commit_at(&self, draft: Draft, ts: i64) -> Result<Patch>;
+
+    fn reconcile_text_at(&self, node: NodeId, update: TextUpdate<'_>, ts: i64) -> Result<Option<u64>>;
 
     fn commit(&self, draft: Draft) -> Result<Patch> {
         self.commit_at(draft, now_ms())
@@ -32,5 +54,14 @@ impl PatchSink for MemorySink {
         let patch = state.0.commit(draft, ts)?;
         state.1.push(patch.clone());
         Ok(patch)
+    }
+
+    fn reconcile_text_at(&self, node: NodeId, update: TextUpdate<'_>, ts: i64) -> Result<Option<u64>> {
+        let mut state = self.state.locked();
+        let Some(draft) = update.draft(&state.0, node)? else { return Ok(None) };
+        let patch = state.0.commit(draft, ts)?;
+        let seq = patch.seq;
+        state.1.push(patch);
+        Ok(Some(seq))
     }
 }

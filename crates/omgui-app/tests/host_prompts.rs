@@ -72,8 +72,6 @@ async fn unattended_ssh_denial_finishes_the_producer_not_the_harness() {
     }).await.expect("the headless decision times out and resolves the SSH tool");
     assert!(app.pending_host_prompts().is_empty());
 
-    // The scripted harness consumes its one waiting turn on *any* answer call.
-    // The genuine answer still succeeds only if the SSH timer never called it.
     app.answer("session", harness_question, Answer { values: vec!["Blue".into()], ..Default::default() }).await.unwrap();
     app.shutdown().await.unwrap();
 }
@@ -115,5 +113,34 @@ async fn a_different_sessions_card_cannot_answer_a_live_ssh_prompt() {
     app.answer_host_prompt(pending.id, answer::DENY).await.unwrap();
     let reply = tokio::time::timeout(Duration::from_secs(3), call).await.unwrap().unwrap();
     assert!(reply.is_error && reply.joined_text().contains("denied by the user"));
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn only_the_local_operator_may_answer_a_local_approval_card() {
+    let directory = tempfile::tempdir().unwrap();
+    let (app, _) = application(directory.path());
+    start(&app, directory.path(), "session").await;
+    app.send("session", Prompt { text: "Which color?".into(), ..Default::default() }).await.unwrap();
+    let writer = app.library().live("session").unwrap().writer;
+    let harness_question = writer.with_dom(|dom| dom.iter().find(|node| node.is_waiting_decision()).unwrap().id);
+    let confirm = tokio::spawn({
+        let app = app.clone();
+        async move { app.confirm_local_operation("session".into(), "Docker: restart container".into(), "api".into()).await }
+    });
+    let card = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(card) = writer.with_dom(|dom| dom.iter().find(|node| node.is_waiting_approval()).map(|node| node.id)) { break card; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("the local approval card appears");
+    assert!(app.local_operator_only("session", card));
+    assert!(!app.local_operator_only("session", harness_question), "ordinary questions stay answerable remotely");
+    assert!(!app.local_operator_only("other", card));
+    let forged = app.answer("session", card, Answer { values: vec![answer::ALLOW_ONCE.into()], by: "peer".into(), ..Default::default() }).await;
+    assert_eq!(forged.unwrap_err().code, Errc::PermissionDenied);
+    app.answer("session", card, Answer { values: vec![answer::ALLOW_ONCE.into()], ..Default::default() }).await.unwrap();
+    assert!(confirm.await.unwrap());
+    assert!(!app.local_operator_only("session", card));
     app.shutdown().await.unwrap();
 }

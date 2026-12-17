@@ -16,8 +16,17 @@ async fn unpack_keeps_git_and_refuses_escapes() {
     unpack(&workspace, &tar(&source, &["-cf", "-", "./.git", "./new.txt"], &[]).await.unwrap(), &base).await.unwrap();
     assert_eq!(std::fs::read_to_string(workspace.join(".git/config")).unwrap(), "host");
     assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 2, "new.txt and .git; stale.txt is gone");
-    let escape = tar(&source, &["-cf", "-", "-P", "--transform=s,^,../,", "./new.txt"], &[]).await.unwrap();
-    assert!(unpack(&workspace, &escape, &base).await.is_err() && !root.path().join("new.txt").exists());
+    let mut escape = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Regular);
+    header.set_mode(0o644);
+    header.set_size(3);
+    header.as_old_mut().name[..10].copy_from_slice(b"../new.txt");
+    header.set_cksum();
+    escape.append(&header, &b"new"[..]).unwrap();
+    let error = unpack(&workspace, &escape.into_inner().unwrap(), &base).await.unwrap_err();
+    assert_eq!(error.code, Errc::InvalidArgument, "{}", error.msg);
+    assert!(!root.path().join("new.txt").exists());
 }
 
 #[test]

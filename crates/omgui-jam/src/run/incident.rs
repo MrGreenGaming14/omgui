@@ -1,8 +1,6 @@
 use super::{Action, FaultKind, Incident, NodeState, Resolution, Resolve, Run, Visit};
 
 impl Run {
-    /// Record an execution fault. A `failed` edge owns the fault when present; otherwise
-    /// the row holds its group open without taking up a concurrency slot.
     pub fn fault(&mut self, path: &str, kind: FaultKind, detail: &str) -> Vec<Action> {
         let agent = self.agent_row(path);
         let Some(row) = agent.or_else(|| self.program_row(path)) else { return Vec::new() };
@@ -17,14 +15,7 @@ impl Run {
         });
 
         if agent.is_none() { self.nodes[row].current_visit().output = Some(detail.into()); }
-        if routed {
-            if agent.is_some() { return self.fail_agent(row, detail) }
-            self.programs.remove(&row);
-            self.set_fault_failure(row, detail.into());
-            self.count_live(scope, false);
-            self.complete(row, group, NodeState::Failed);
-            return self.pump();
-        }
+        if routed { return self.fail_worker(row, detail.into()); }
 
         if let Some(agent) = self.agents.get_mut(&row) {
             agent.faulted = true;
@@ -81,13 +72,12 @@ impl Run {
                 node.outcome = Some(outcome.clone());
                 node.summary = Some(format!("Skipped by @{by}"));
                 self.incidents[index].resolution = Some(Resolution::Skipped { by: by.into(), at, outcome });
-                Ok(self.settle_faulted(row, NodeState::Done))
+                Ok(self.finish_worker(row, NodeState::Done))
             }
             Resolve::Fail => {
                 let detail = self.incidents[index].detail.clone();
-                self.set_fault_failure(row, detail);
                 self.incidents[index].resolution = Some(Resolution::Failed { by: by.into(), at });
-                Ok(self.settle_faulted(row, NodeState::Failed))
+                Ok(self.fail_worker(row, detail))
             }
         }
     }
@@ -130,19 +120,11 @@ impl Run {
         }
     }
 
-    pub(super) fn set_fault_failure(&mut self, row: usize, detail: String) {
+    fn fail_worker(&mut self, row: usize, detail: String) -> Vec<Action> {
         let node = &mut self.nodes[row];
         node.outcome = Some("failed".into());
         node.summary = Some(detail);
         node.items.clear();
-    }
-
-    fn settle_faulted(&mut self, row: usize, state: NodeState) -> Vec<Action> {
-        let group = match self.agents.remove(&row) {
-            Some(agent) => agent.group,
-            None => self.programs.remove(&row).unwrap().group,
-        };
-        self.complete(row, group, state);
-        self.pump()
+        self.finish_worker(row, NodeState::Failed)
     }
 }

@@ -91,8 +91,6 @@ impl State {
                 }
             }
             "workspace/didChangeConfiguration" => {
-                // OMP sends its settings once after initialized. One shared
-                // server cannot honor mutually incompatible configurations.
                 if let Some(settings) = &self.settings {
                     if settings != &params["settings"] { self.peer(peer).failed = true; }
                 } else {
@@ -112,8 +110,6 @@ impl State {
                 {
                     self.peer(peer).send(mapped);
                 }
-                // Even a symbol search or a request on a different file can
-                // observe another file's unsaved text through the crate graph.
                 if self.documents.dirty() {
                     let blocked: Vec<_> = self.pending.iter().filter_map(|(&wire, request)| {
                         (!self.documents.visible(request.peer)).then_some(wire)
@@ -127,8 +123,6 @@ impl State {
                     self.upstream.push(message);
                 }
             }
-            // A router is permanently bound to one root. In particular never
-            // pass through workspace/didChangeWorkspaceFolders, even on reload.
             _ => {}
         }
     }
@@ -160,8 +154,6 @@ impl State {
         });
         self.pending.insert(wire, Request { peer, original, snapshot, tokens });
         if message["method"] == "workspace/executeCommand" {
-            // applyEdit has no parent request ID. Serialize only the operations
-            // allowed to originate it, leaving semantic reads concurrent.
             self.commands.push_back(message);
             self.next_command();
         } else {
@@ -185,8 +177,6 @@ impl State {
         } else if !self.executing.as_ref().is_some_and(|command| command.wire == wire && command.reply.is_some()) {
             self.upstream.push(notification("$/cancelRequest", json!({"id":wire})));
         }
-        // Leave an executing command fenced until its upstream response. Any
-        // late applyEdit is declined instead of being sent to the next peer.
         for (&id, edit) in &self.edits {
             if edit.command == wire && let Some(peer) = self.peers.iter_mut().find(|peer| peer.id == edit.peer && peer.ready) {
                 peer.send(notification("$/cancelRequest", json!({"id":id})));
@@ -212,9 +202,6 @@ impl State {
     pub(super) async fn response(&mut self, mut message: Value) {
         let Some(wire) = message["id"].as_u64() else { return };
         if let Some(command) = self.executing.as_mut().filter(|command| command.wire == wire) {
-            // A server may complete executeCommand before it receives the
-            // applyEdit acknowledgements. Both halves must finish before the
-            // command result or another command can cross this boundary.
             if !self.edits.is_empty() {
                 command.reply = Some(message);
                 return;

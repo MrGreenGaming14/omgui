@@ -107,7 +107,7 @@ pub struct Sandbox {
 impl Sandbox {
     pub(crate) fn process(provider: &'static str, mut command: Command, mode: WorkspaceMode, teardown: Option<Teardown>) -> Result<Self> {
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
-        track_tokio(&mut command, Owner::Job(format!("Sandbox ({provider})")))?;
+        let mut command = track_tokio(command, Owner::Job(format!("Sandbox ({provider})")))?;
         let mut child = command.spawn()?;
         let channel = Channel { reader: Box::new(child.stdout.take().expect("piped stdout")), writer: Box::new(child.stdin.take().expect("piped stdin")) };
         Ok(Self { channel: Some(channel), mode, child: Some(child), teardown, scratch: None, provider })
@@ -125,7 +125,6 @@ impl Sandbox {
     }
 
     pub async fn stop(self) -> Result<()> {
-        // Explicit stop owns its cleanup even if the waiting tool call is dropped.
         tokio::spawn(self.stop_owned()).await.map_err(|error| Error::new(Errc::Io, format!("Sandbox cleanup: {error}")))?
     }
 
@@ -315,7 +314,6 @@ fn docker_stub(machine: &Machine) -> Result<PathBuf> {
 }
 
 fn windows_docker_stub(override_path: Option<PathBuf>, executable: impl FnOnce() -> std::io::Result<PathBuf>) -> Result<PathBuf> {
-    // Do not use `which`: Windows executable lookup can select the native .exe.
     let path = override_path.or_else(|| executable().ok().map(|path| path.with_file_name(LINUX_STUB)))
         .ok_or_else(|| Error::new(Errc::NotFound, NO_LINUX_STUB))?;
     if !path.is_absolute() {
@@ -329,8 +327,6 @@ fn windows_docker_stub(override_path: Option<PathBuf>, executable: impl FnOnce()
 
 fn docker_mount(stub: &Path, windows: bool) -> Result<String> {
     let source = stub.to_str().ok_or_else(|| Error::new(Errc::InvalidArgument, "Docker stub path must be UTF-8"))?;
-    // docker.exe accepts native drive paths, not Win32 verbatim prefixes.
-    // Docker Desktop cannot reliably share a UNC file with its Linux VM.
     let source = if windows {
         let path = source.strip_prefix(r"\\?\").unwrap_or(source);
         if !matches!(path.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic()) {
@@ -338,7 +334,6 @@ fn docker_mount(stub: &Path, windows: bool) -> Result<String> {
         }
         path
     } else { source };
-    // --mount uses CSV fields even when passed as a single argv entry.
     let source = if source.contains('"') { std::borrow::Cow::Owned(source.replace('"', "\"\"")) } else { std::borrow::Cow::Borrowed(source) };
     Ok(format!("type=bind,\"src={source}\",dst={MOUNTED_STUB},readonly"))
 }
@@ -356,9 +351,9 @@ fn validate_windows_docker_stub(path: &Path) -> Result<()> {
     let mut file = std::fs::File::open(path).with_context(|| format!("Cannot open Linux sandbox stub {}", path.display()))?;
     match file.read_exact(&mut header) {
         Ok(()) if &header[..7] == b"\x7fELF\x02\x01\x01"
-            && matches!(header[7], 0 | 3) // System V or Linux ABI
-            && matches!(header[16..18], [2 | 3, 0]) // executable or position-independent executable
-            && header[18..20] == [62, 0] // x86-64
+            && matches!(header[7], 0 | 3)
+            && matches!(header[16..18], [2 | 3, 0])
+            && header[18..20] == [62, 0]
             && header[20..24] == [1, 0, 0, 0]
             && header[24..32] != [0; 8] => return Ok(()),
         Err(error) if error.kind() != ErrorKind::UnexpectedEof => {
@@ -380,12 +375,12 @@ fn docker(program: &Path) -> std::process::Command {
     cmd
 }
 
-async fn bounded_command(mut command: Command, label: &str) -> Result<String> {
-    track_tokio(&mut command, Owner::Job(label.to_owned()))?;
+async fn bounded_command(command: Command, label: &str) -> Result<String> {
+    let command = track_tokio(command, Owner::Job(label.to_owned()))?;
     command_deadline(command, label).await
 }
 
-async fn command_deadline(command: Command, label: &str) -> Result<String> {
+async fn command_deadline(command: impl Into<omgui_util::workload::Tracked>, label: &str) -> Result<String> {
     tokio::time::timeout(Duration::from_secs(5), run_checked(command)).await
         .map_err(|_| Error::new(Errc::Io, format!("{label} did not respond within 5 s")))?
 }
@@ -397,7 +392,6 @@ async fn docker_cli(program: &Path, args: &[&str]) -> Result<String> {
 }
 
 async fn docker_endpoint(program: &Path) -> Result<String> {
-    // A context overrides DOCKER_HOST. Bind mounts must resolve on this machine, not an SSH/TCP host.
     let endpoint = if std::env::var_os("DOCKER_CONTEXT").is_none_or(|value| value.is_empty())
         && let Some(host) = std::env::var_os("DOCKER_HOST").filter(|value| !value.is_empty())
     {
@@ -491,14 +485,12 @@ fn docker_rm_request(program: &Path, endpoint: &str, id: &str) -> std::process::
 
 async fn docker_remove(program: &Path, endpoint: &str, id: &str) -> Result<()> {
     let remove = docker_rm_request(program, endpoint, id);
-    if let Err(error) = command_deadline(remove.into(), "Docker container removal").await
+    if let Err(error) = command_deadline(Command::from(remove), "Docker container removal").await
         && !error.msg.contains("No such container")
         && !error.msg.contains("already in progress")
     {
         return Err(error);
     }
-    // --rm may be removing the container concurrently with our explicit remove.
-    // A transient response is not evidence of cleanup; query the exact immutable id.
     let filter = format!("id={id}");
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -511,10 +503,7 @@ async fn docker_remove(program: &Path, endpoint: &str, id: &str) -> Result<()> {
 }
 
 fn docker_create(cmd: &mut std::process::Command, config: &SandboxSettings, spec: &SandboxSpec, mount: &str) -> Result<()> {
-    // A task can decline network access, but cannot override the user's denial.
     let network = if config.docker_network && spec.options.network != Some(false) { "bridge" } else { "none" };
-    // The stub is the only host mount. Copy project files over its protocol, including
-    // workspaces on UNC shares or ovnfs mounts the daemon cannot access.
     cmd.args(["create", "--pull=never", "--rm", "-i", "--name", &spec.name, "--network", network, "--workdir", "/workspace", "--mount", mount]);
     if let Some(memory) = spec.options.memory_mib {
         cmd.arg("--memory").arg(format!("{memory}m"));
@@ -522,8 +511,6 @@ fn docker_create(cmd: &mut std::process::Command, config: &SandboxSettings, spec
     if let Some(cpus) = spec.options.cpus {
         cmd.arg("--cpus").arg(cpus.to_string());
     }
-    // The Docker CLI otherwise adds values from the user's proxy settings to the
-    // container environment, even with the network disabled.
     for proxy in ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "FTP_PROXY", "ALL_PROXY",
                   "http_proxy", "https_proxy", "no_proxy", "ftp_proxy", "all_proxy"] {
         cmd.arg("--env").arg(format!("{proxy}="));
@@ -544,15 +531,11 @@ async fn docker_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     if cfg!(windows) { docker_engine(&program, &endpoint).await?; }
     let mut cmd = docker_cmd(&program, &endpoint);
     docker_create(&mut cmd, &m.config, &spec, &linux_stub_mount(&docker_stub(&m)?)?)?;
-    // Keep creation supervised if the awaiting tool call drops. A successful result no
-    // longer held by a caller is dropped, triggering the same cleanup as an interrupted run.
     tokio::spawn(async move {
         let created = bounded_command(cmd.into(), "Docker container creation").await?;
         let id = created.trim();
         if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            // Creation succeeded but the CLI did not return the documented id;
-            // the unique name from the create request is the only handle left.
-            command_deadline(docker_rm_request(&program, &endpoint, &spec.name).into(), "Docker container cleanup").await?;
+            command_deadline(Command::from(docker_rm_request(&program, &endpoint, &spec.name)), "Docker container cleanup").await?;
             return fail(Errc::Protocol, "Docker did not return a container id");
         }
         let mut attach = docker_cmd(&program, &endpoint);
@@ -561,7 +544,6 @@ async fn docker_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
         match Sandbox::process("docker", attach.into(), WorkspaceMode::Copied, Some(cleanup)) {
             Ok(sandbox) => Ok(sandbox),
             Err(error) => {
-                // Container creation has succeeded but the attach client did not start.
                 docker_remove(&program, &endpoint, id).await?;
                 Err(error)
             }
@@ -596,16 +578,19 @@ async fn ssh_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     };
     let cleanup = format!("rm -rf -- {q_dir}");
     let binary = tokio::fs::read(&local_stub).await?;
-    let mut upload = Command::from(remote(format!("umask 077 && mkdir -p -- {q_root} && cat > {q_stub} && chmod 700 -- {q_stub}")));
-    track_tokio(&mut upload, Owner::Job("SSH sandbox upload".into()))?;
-    let mut upload = upload.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).spawn()?;
+    let upload = Command::from(remote(format!("umask 077 && mkdir -p -- {q_root} && cat > {q_stub} && chmod 700 -- {q_stub}")));
+    let mut upload = track_tokio(upload, Owner::Job("SSH sandbox upload".into()))?;
+    upload.command_mut().stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
+    let mut upload = upload.spawn()?;
     let written = upload.stdin.take().expect("piped stdin").write_all(&binary).await;
     let output = upload.wait_with_output().await?;
     if !output.status.success() || written.is_err() {
         let _ = Command::from(remote(cleanup)).output().await;
         return fail(Errc::Io, format!("ssh: stub upload failed ({}): {}", output.status, String::from_utf8_lossy(&output.stderr).trim()));
     }
-    Sandbox::process("ssh", remote(format!("exec {q_stub} {q_root}")).into(), WorkspaceMode::Copied, Some(Teardown::Ssh(remote(cleanup))))
+    let result = Sandbox::process("ssh", remote(format!("exec {q_stub} {q_root}")).into(), WorkspaceMode::Copied, Some(Teardown::Ssh(remote(cleanup.clone()))));
+    if result.is_err() { let _ = Command::from(remote(cleanup)).output().await; }
+    result
 }
 
 fn peers(m: &Machine) -> Option<Vec<(String, Option<String>)>> {

@@ -3066,6 +3066,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "tokio",
  "tracing",
@@ -3095,6 +3096,7 @@ dependencies = [
  "omgui-mcp",
  "omgui-models",
  "omgui-p2p",
+ "omgui-project-files",
  "omgui-projects",
  "omgui-remote",
  "omgui-sandbox",
@@ -3146,6 +3148,99 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "omgui-ci-features"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "axum",
+ "biscuit-parser",
+ "bitflags 2.13.2",
+ "bytemuck",
+ "byteorder",
+ "bytes",
+ "cc",
+ "chrono",
+ "cipher",
+ "const-oid 0.9.6",
+ "der 0.7.10",
+ "digest 0.10.7",
+ "digest 0.11.3",
+ "either",
+ "fastrand",
+ "flate2",
+ "fontdb",
+ "futures-channel",
+ "futures-core",
+ "futures-io",
+ "futures-sink",
+ "futures-util",
+ "generic-array",
+ "getrandom 0.3.4",
+ "getrandom 0.4.3",
+ "hashbrown",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "image",
+ "indexmap",
+ "inout",
+ "libc",
+ "linux-raw-sys",
+ "log",
+ "memchr",
+ "moxcms",
+ "num-traits",
+ "once_cell",
+ "percent-encoding",
+ "proc-macro2",
+ "process-wrap",
+ "quick-xml 0.42.0",
+ "quote",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "reqwest",
+ "resvg",
+ "rustix",
+ "schemars",
+ "semver",
+ "serde",
+ "serde_core",
+ "serde_json",
+ "serde_spanned",
+ "sha2 0.11.1",
+ "simd-adler32",
+ "slab",
+ "smallvec",
+ "stable_deref_trait",
+ "subtle",
+ "syn 2.0.119",
+ "syn 3.0.10",
+ "sync_wrapper",
+ "tar",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "toml_datetime",
+ "toml_edit",
+ "toml_parser",
+ "toml_writer",
+ "tower",
+ "ttf-parser",
+ "usvg",
+ "uuid",
+ "windows-sys 0.61.2",
+ "winnow",
+ "yoke",
+ "zerocopy",
+ "zerofrom",
+ "zeroize",
+ "zlib-rs",
 ]
 
 [[package]]
@@ -3344,6 +3439,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-project-files"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "omgui-projects"
 version = "0.1.0"
 dependencies = [
@@ -3463,7 +3569,6 @@ dependencies = [
  "bytes",
  "calamine",
  "chromiumoxide",
- "crc32fast",
  "des",
  "docx-rs",
  "flate2",
@@ -3478,15 +3583,12 @@ dependencies = [
  "omgui-contracts-base",
  "omgui-contracts-harness",
  "omgui-core",
- "omgui-harness",
  "omgui-mcp",
  "omgui-util",
- "prost 0.14.6",
  "quick-xml 0.42.0",
  "resvg",
  "rmcp",
  "rust_xlsxwriter",
- "rusty_h264",
  "schemars",
  "serde",
  "serde_json",
@@ -4651,55 +4753,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
-name = "rusty_h264"
-version = "0.17.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5992607bae362950bf82f22d3cd74d0a5673da26af90ac4fa2aa77be6f6bad37"
-dependencies = [
- "rusty_h264-common",
- "rusty_h264-decoder",
- "rusty_h264-encoder",
-]
-
-[[package]]
-name = "rusty_h264-accel"
-version = "0.17.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e443555f5505e09198e33de3481ffc2abb57fb03a515e91537ad4a605e7ac51"
-
-[[package]]
-name = "rusty_h264-common"
-version = "0.17.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c509b78794ac18b13b941c07cd47da2a33875489096c343a0f1e0e1a0254927"
-dependencies = [
- "bytemuck",
- "once_cell",
- "portable-atomic",
- "rusty_h264-accel",
- "wide",
-]
-
-[[package]]
-name = "rusty_h264-decoder"
-version = "0.17.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6088e8adbc9287c02f99e605d9c37ecb3ce5781bb295e6201a64f19215b5512b"
-dependencies = [
- "rusty_h264-common",
-]
-
-[[package]]
-name = "rusty_h264-encoder"
-version = "0.17.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "701226c2eb8c841e24da5e1f453d46c01d2dd1c8093a91c8ab2c377b24ed924c"
-dependencies = [
- "rusty_h264-accel",
- "rusty_h264-common",
-]
-
-[[package]]
 name = "rustybuzz"
 version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4722,15 +4775,6 @@ name = "ryu-js"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9"
-
-[[package]]
-name = "safe_arch"
-version = "0.7.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96b02de82ddbe1b636e6170c21be622223aea188ef2e139be0a5b219ec215323"
-dependencies = [
- "bytemuck",
-]
 
 [[package]]
 name = "same-file"
@@ -6250,16 +6294,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bae2f2b2b816647a1cab1acc91f5bd20812d53cb344382635ec2181940c8034f"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "wide"
-version = "0.7.33"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ce5da8ecb62bcd8ec8b7ea19f69a51275e91299be594ea5cc6ef7819e16cd03"
-dependencies = [
- "bytemuck",
- "safe_arch",
 ]
 
 [[package]]

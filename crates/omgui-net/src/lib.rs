@@ -1,5 +1,3 @@
-//! Supervised client for the omgui-netd companion daemon.
-
 pub mod pipe;
 
 use futures::future::BoxFuture;
@@ -26,7 +24,6 @@ const EVENT_CAPACITY: usize = 8192;
 pub type BoxReader = Box<dyn tokio::io::AsyncRead + Send + Unpin>;
 pub type BoxWriter = Box<dyn tokio::io::AsyncWrite + Send + Unpin>;
 
-/// Signs TLS 1.3 CertificateVerify transcripts with the node identity.
 pub trait TlsVerifySigner: Send + Sync + 'static {
     fn public_key(&self) -> PublicKey;
     fn sign_tls13_verify(&self, transcript: &[u8]) -> Result<[u8; 64]>;
@@ -41,7 +38,6 @@ impl TlsVerifySigner for NodeIdentity {
 
 pub type Handler = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<Value>> + Send + Sync>;
 
-/// Locates the omgui-netd binary: `OMGUI_NETD`, a sibling of the current executable, then `omgui-netd` on `PATH`.
 pub fn find_netd() -> Option<PathBuf> {
     if let Ok(path) = std::env::var("OMGUI_NETD") {
         let path = PathBuf::from(path);
@@ -105,7 +101,7 @@ struct ClientInner {
 
 impl Drop for ClientInner {
     fn drop(&mut self) {
-        self.stdin.locked().take(); // EOF triggers graceful shutdown; grace period, then kill
+        self.stdin.locked().take();
         let mut child = self.child.locked().take();
         if let Some(child) = child.as_mut() {
             let deadline = Instant::now() + Duration::from_millis(250);
@@ -157,7 +153,6 @@ fn handle_frame(this: &Arc<ClientInner>, frame: Value) {
     }
 }
 
-/// A live connection to an omgui-netd daemon.
 pub struct NetdClient {
     inner: Arc<ClientInner>,
 }
@@ -203,8 +198,8 @@ impl NetdClient {
         let endpoint = pipe::new_endpoint();
         let mut cmd = omgui_util::exec::command(exe, &[], &[], None);
         cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-        track_tokio(&mut cmd, Owner::Job("OMGUI network companion".into()))?;
-        let mut cmd = process_wrap::tokio::CommandWrap::from(cmd);
+        let cmd = track_tokio(cmd, Owner::Job("OMGUI network companion".into()))?;
+        let mut cmd = cmd.wrapped();
         #[cfg(windows)]
         omgui_util::exec::job_tree(&mut cmd);
         #[cfg(unix)]
@@ -316,7 +311,6 @@ impl NetdClient {
     pub fn endpoint(&self) -> &str { &self.inner.endpoint }
 }
 
-/// A lazily spawned, shared `NetdClient` that respawns after the daemon dies.
 #[derive(Clone, Default)]
 pub struct NetdSlot(Arc<SlotInner>);
 

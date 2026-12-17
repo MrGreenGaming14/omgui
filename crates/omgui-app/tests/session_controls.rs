@@ -23,7 +23,7 @@ fn application(directory: &std::path::Path) -> (Application, ScriptedAdapter) {
 }
 
 async fn controls(app: &Application, id: &str, catalog: bool) -> Value {
-    serde_json::to_value(app.session_controls(Some(id), Some("different-harness"), catalog, None).await.unwrap()).unwrap()
+    serde_json::to_value(app.session_controls(Some(id), Some("different-harness"), catalog, None, None).await.unwrap()).unwrap()
 }
 
 #[tokio::test]

@@ -120,7 +120,6 @@ impl GrantStore {
         Ok(Self { db: Mutex::new(db) })
     }
 
-    /// Inspect the grants of an existing profile without modifying its database.
     pub fn open_read_only(path: &Path) -> Result<Self> {
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).or_code(Errc::Io)?;
         Ok(Self { db: Mutex::new(db) })

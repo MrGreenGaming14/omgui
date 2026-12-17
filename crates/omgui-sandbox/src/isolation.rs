@@ -10,12 +10,16 @@ fn error(message: impl Into<String>) -> Error {
 }
 
 fn output(cmd: &mut Command) -> Result<Vec<u8>> {
-    track(cmd, Owner::Job("Sandbox checkout".into()))?;
-    checkout_output(cmd)
+    let out = track(cmd, Owner::Job("Sandbox checkout".into()))?.output()?;
+    checked_output(cmd, out)
 }
 
 fn checkout_output(cmd: &mut Command) -> Result<Vec<u8>> {
     let out = cmd.output()?;
+    checked_output(cmd, out)
+}
+
+fn checked_output(cmd: &Command, out: std::process::Output) -> Result<Vec<u8>> {
     if !out.status.success() {
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
         return Err(error(format!("{} {}: {}", cmd.get_program().to_string_lossy(), args.join(" "), String::from_utf8_lossy(&out.stderr).trim())));
@@ -103,12 +107,9 @@ impl Ovnfs {
         let state = directory.join("state");
         fs::create_dir(&mount)?;
         let before = native_id(&mount)?;
-        // Use a private daemon: the stock one can install Git remotes in the source
-        // or link to its hooks. Neither is appropriate for an isolated task.
         let mut daemon = Self { binary, scratch: Some(scratch), mount, state, repo: repo.into(), checkout: None, started: true };
         checkout_output(daemon.command().arg("start"))?;
         daemon.checkout = Some(name.to_owned());
-        // Match Git worktree isolation: ignored files, often credentials, stay outside.
         let stdout = checkout_output(daemon.command().args(["new", "--name", name, "--rule", "hidden ignored & !tracked"]))?;
         let path = Path::new(std::str::from_utf8(&stdout).map_err(|_| error("ovnfs returned a non-UTF-8 path"))?.trim());
         let root = omgui_util::fs::canonicalize(path)?;
@@ -139,7 +140,6 @@ impl Ovnfs {
 impl Drop for Ovnfs {
     fn drop(&mut self) {
         if self.close().is_err() && self.started {
-            // Never walk or remove an active mount after a failed daemon stop.
             if let Some(scratch) = self.scratch.take() { let _ = scratch.keep(); }
         }
     }
@@ -176,12 +176,10 @@ fn native_id(path: &Path) -> Result<NativeId> {
     use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, GetFileInformationByHandle};
     let file = fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path)?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: the handle belongs to `file`, and `info` is a valid output buffer.
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
         return Err(std::io::Error::last_os_error().into());
     }
     let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-    // Zero only means the filesystem doesn't report one; refuse rather than fall back to a path.
     if index == 0 { return Err(error(format!("{} has no stable filesystem identity", path.display()))); }
     Ok((info.dwVolumeSerialNumber, index))
 }
@@ -196,11 +194,6 @@ fn native_id(path: &Path) -> Result<NativeId> {
 #[cfg(not(any(windows, unix)))]
 fn native_id(_: &Path) -> Result<NativeId> { Ok(()) }
 
-/// The original checkout a patch was produced against, retained so an apply can refuse a
-/// different checkout that now occupies the same path.
-///
-/// The canonical workspace and Git root name the checkout, and their concrete filesystem
-/// identities tell a replacement at the same paths from the original.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckoutIdentity {
     workspace: PathBuf,
@@ -220,7 +213,6 @@ impl CheckoutIdentity {
 
     pub fn root(&self) -> &Path { &self.root }
 
-    /// Refuse when the recorded path now names a different checkout.
     pub fn recheck(&self) -> Result<()> {
         if Self::capture(&self.workspace)? != *self {
             return fail(Errc::Conflict, "the sandbox workspace was replaced since the run, so its patch was not applied");
@@ -358,8 +350,8 @@ fn overlay(source: &Path, checkout: &Path) -> Result<()> {
 fn apply_pass(root: &Path, patch: &[u8], check: bool) -> Result<()> {
     let mut command = git(root);
     command.arg("apply").args(check.then_some("--check")).args(["--binary", "-"]);
-    track(&mut command, Owner::Job("Sandbox patch".into()))?;
-    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = track(&mut command, Owner::Job("Sandbox patch".into()))?.spawn()?;
     std::io::Write::write_all(&mut child.stdin.take().expect("piped stdin"), patch)?;
     let out = child.wait_with_output()?;
     if !out.status.success() {
@@ -379,10 +371,6 @@ pub fn apply_patch(workspace: &Path, patch: &[u8]) -> Result<()> {
     apply_to(&root, patch, || Ok(()))
 }
 
-/// Apply a patch only to the exact checkout it was recorded against.
-///
-/// The identity is rechecked before `git apply --check` and again immediately before the write,
-/// so a checkout that replaced the original at the same path is refused before anything changes.
 pub fn apply_patch_verified(identity: &CheckoutIdentity, patch: &[u8]) -> Result<()> {
     identity.recheck()?;
     apply_to(identity.root(), patch, || identity.recheck())
@@ -468,7 +456,6 @@ mod ovnfs_tests {
         assert!(!mounted.exists() && !state.exists(), "the mount and its private state survived teardown");
         assert!(!source.join("new.txt").exists(), "isolated changes reached the original");
 
-        // Dropping an aborted checkout must also leave no mount or guest edits.
         let cancelled = IsolatedCheckout::create(&source).unwrap();
         let Some(Cleanup::Ovnfs(daemon)) = &cancelled.cleanup else { panic!("Git fallback is not ovnfs"); };
         let mounted = daemon.mount.clone();

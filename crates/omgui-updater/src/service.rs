@@ -128,7 +128,6 @@ struct Inner {
     installations: BTreeMap<String, RwLock<()>>,
 }
 
-/// Keeps an installation stable through startup, including adapter retries.
 #[must_use = "keep the lease alive until the launch completes"]
 pub struct LaunchLease<'a> {
     _guard: RwLockReadGuard<'a, ()>,
@@ -192,7 +191,6 @@ impl Updater {
         self.0.config.products.iter().find(|p| p.id == id).ok_or_else(|| Error::new(Errc::NotFound, format!("unknown product {id}")))
     }
 
-    /// The running app build, which also identifies the gate code in use.
     fn app_version(&self) -> Option<&Version> {
         app_version(&self.0.config.products)
     }
@@ -253,7 +251,6 @@ impl Updater {
         self.current(self.product(id).ok()?).ok().flatten()?.executable
     }
 
-    /// Keep this lease until startup has finished so activation cannot race with the launch.
     pub async fn launch(&self, id: &str) -> Result<LaunchLease<'_>> {
         let lease = self.installation(id)?.read().await;
         let executable = match self.active(id)? {
@@ -332,7 +329,6 @@ impl Updater {
         self.stage_product(id, None).await
     }
 
-    /// Authenticate and validate an Electron archive before publishing a staged payload.
     pub async fn stage_electron_app(&self, expected: &Version) -> Result<Version> {
         self.stage_product(crate::APP, Some(expected)).await
     }
@@ -481,8 +477,6 @@ impl Updater {
         self.swap_locked(id, turns)
     }
 
-    /// Activate a complete, authenticated Electron install without overwriting the running
-    /// installation (including DLLs open on Windows). Old launchers follow the active pointer.
     pub async fn install_electron_app(&self, expected: &Version) -> Result<PathBuf> {
         let id = crate::APP;
         let _installation = self.installation(id)?.write().await;
@@ -509,18 +503,75 @@ impl Updater {
         }).await?
     }
 
-    /// Follow a newer Electron build on startup. Unlike the legacy launcher, this never
-    /// follows a staged payload whose layout or authenticated proof is missing.
+    pub fn electron_previous(&self) -> Result<Option<Version>> {
+        let Some(running) = self.app_version() else { return Ok(None) };
+        let Some(active) = self.active(crate::APP)? else { return Ok(None) };
+        if active.current != *running {
+            return Ok(None);
+        }
+        Ok(active.previous.filter(|previous| previous < running))
+    }
+
+    pub fn electron_pending_restore(&self) -> Result<Option<Version>> {
+        let Some(running) = self.app_version() else { return Ok(None) };
+        let Some(active) = self.active(crate::APP)? else { return Ok(None) };
+        Ok((active.restored_from.as_ref() == Some(running) && active.current < *running).then_some(active.current))
+    }
+
+    pub async fn restore_electron_app(&self, expected: &Version, turns: &TurnGate) -> Result<PathBuf> {
+        let id = crate::APP;
+        let _installation = self.installation(id)?.write().await;
+        if turns.busy() {
+            return Err(Error::new(Errc::Busy, "active work must finish before the desktop can be restored"));
+        }
+        let updater = self.clone();
+        let expected = expected.clone();
+        tokio::task::spawn_blocking(move || {
+            let result = (|| {
+                let no_previous = || Error::new(Errc::NotFound, format!("{id} has no previous version to restore"));
+                let running = updater.app_version().cloned().ok_or_else(|| not_installed(id, "the running version is unknown"))?;
+                let active = updater.active(id)?.ok_or_else(no_previous)?;
+                if active.current != running {
+                    return fail(Errc::Conflict, format!("the running desktop build {running} is not the active build {}", active.current));
+                }
+                let target = active.previous.filter(|previous| previous < &running).ok_or_else(no_previous)?;
+                if target != expected {
+                    return fail(Errc::Conflict, format!("{expected} is no longer the previous desktop build; {target} is"));
+                }
+                let exe = updater.verified_restored(&target)?;
+                let restored = Active { current: target, previous: None, restored_from: Some(running) };
+                write_json_atomic(&updater.active_path(id), &restored)?;
+                updater.edit(|state| state.pending_swap.remove(id))?;
+                Ok(exe)
+            })();
+            updater.note(id, result)
+        }).await?
+    }
+
     pub fn electron_handoff(&self) -> Result<Option<PathBuf>> {
         let Some(running) = self.app_version() else { return Ok(None) };
-        let Some(active) = self.active(crate::APP)?.filter(|active| active.current > *running) else { return Ok(None) };
-        self.verified_electron(&active.current).map(Some)
+        let Some(active) = self.active(crate::APP)? else { return Ok(None) };
+        if active.current > *running {
+            return self.verified_electron(&active.current).map(Some);
+        }
+        if active.current < *running && active.restored_from.as_ref() == Some(running) {
+            return self.verified_electron(&active.current).map(Some);
+        }
+        Ok(None)
     }
 
     fn verified_electron(&self, version: &Version) -> Result<PathBuf> {
         let product = self.product(crate::APP)?;
         self.verified(product, version)?;
         crate::electron::executable(&self.staged(crate::APP, version)?.payload(), version)
+    }
+
+    fn verified_restored(&self, version: &Version) -> Result<PathBuf> {
+        let product = self.product(crate::APP)?;
+        let staged = self.staged(crate::APP, version)?;
+        self.verified(product, version)?;
+        stage::verify_payload(&staged)?;
+        crate::electron::executable(&staged.payload(), version)
     }
 
     fn swap_locked(&self, id: &str, turns: &TurnGate) -> Result<SwapOutcome> {
@@ -549,7 +600,7 @@ impl Updater {
     }
 
     fn activate(&self, id: &str, to: &Version, from: Option<Version>) -> Result<SwapOutcome> {
-        let active = Active { current: to.clone(), previous: from.clone() };
+        let active = Active { current: to.clone(), previous: from.clone(), restored_from: None };
         write_json_atomic(&self.active_path(id), &active)?;
         self.prune(id, &active);
         Ok(SwapOutcome::Swapped { from, to: to.clone() })
@@ -566,7 +617,10 @@ impl Updater {
             let active = self.active(id)?.ok_or_else(no_previous)?;
             let previous = active.previous.ok_or_else(no_previous)?;
             self.verified(p, &previous)?;
-            write_json_atomic(&self.active_path(id), &Active { current: previous.clone(), previous: Some(active.current.clone()) })?;
+            write_json_atomic(
+                &self.active_path(id),
+                &Active { current: previous.clone(), previous: Some(active.current.clone()), restored_from: None },
+            )?;
             self.edit(|state| state.pending_swap.remove(id))?;
             Ok(SwapOutcome::Swapped { from: Some(active.current), to: previous })
         })();

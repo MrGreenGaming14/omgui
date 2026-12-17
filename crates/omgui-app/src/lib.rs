@@ -1,5 +1,3 @@
-//! Headless application runtime. A frontend can project the journals and subscribe to
-//! changes, but adapters, live bindings and their teardown belong to `Application`.
 mod api;
 mod configuration;
 pub mod decision;
@@ -43,7 +41,6 @@ pub(crate) struct Inner {
     pub(crate) remote: remote::RemoteSessions,
     pub(crate) host_prompts: host_prompts::HostPrompts,
     library: Arc<Library>,
-    session_catalog: Mutex<api::SessionCatalog>,
     config: ConfigStore,
     data: PathBuf,
     node: String,
@@ -52,15 +49,11 @@ pub(crate) struct Inner {
     sessions: Mutex<session::Sessions>,
     session_services: Mutex<Option<(PathBuf, omgui_projects::Summarizers)>>,
     events: broadcast::Sender<AppEvent>,
-    /// Work an integration started for a session's live binding. It runs before that binding is
-    /// torn down, so closing or rebinding the session can stop and await that work.
     closers: Mutex<HashMap<String, HashMap<u64, CloseHook>>>,
 }
 
-/// Work to finish before a session's live binding is shut down. It must be bounded.
 pub type CloseHook = Arc<dyn Fn() -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
 
-/// Keeps one close hook registered for as long as the integration that owns it lives.
 pub struct CloseRegistration {
     app: Application,
     id: String,
@@ -86,20 +79,17 @@ struct RegisteredAdapter {
 }
 
 impl Application {
-    /// Use the same library for all local sessions, including delegated work.
-    /// Construction and synchronous queries do not need an entered Tokio runtime.
     pub fn new(library: Arc<Library>, data: PathBuf, node: String) -> Self {
         Self::with_peer_slot(library, data, node, omgui_p2p::NodeSlot::default())
     }
 
     pub fn with_peer_slot(library: Arc<Library>, data: PathBuf, node: String, peer: omgui_p2p::NodeSlot) -> Self {
         Self(Arc::new(Inner {
-            orchestration: Default::default(),
+            orchestration: delegation::Orchestration::new(&data),
             decisions: Default::default(),
             remote: remote::RemoteSessions::new(peer),
             host_prompts: Default::default(),
             library,
-            session_catalog: Mutex::default(),
             config: ConfigStore::in_dir(&data),
             data,
             node,
@@ -135,7 +125,6 @@ impl Application {
         self.0.adapters.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(id).cloned()
     }
 
-    /// After a lag indication, resynchronize from `snapshot`/`list`.
     pub fn subscribe(&self) -> broadcast::Receiver<AppEvent> { self.0.events.subscribe() }
 
     fn publish(&self, event: AppEvent) { let _ = self.0.events.send(event); }
@@ -144,23 +133,16 @@ impl Application {
         self.0.sessions.locked().slots.iter().filter_map(|(id, slot)| slot.binding().map(|_| id.clone())).collect()
     }
 
-    /// Register work to finish before this session's live binding is torn down.
-    ///
-    /// Closing a session, or replacing its binding, cancels and awaits the work, so an
-    /// integration's background run cannot outlive the session that admitted it. Hooks run at
-    /// most once per registration; dropping the registration removes it.
     pub fn on_close(&self, id: &str, hook: CloseHook) -> CloseRegistration {
         let key = NEXT_CLOSE_HOOK.fetch_add(1, Ordering::Relaxed);
         self.0.closers.locked().entry(id.to_owned()).or_default().insert(key, hook);
         CloseRegistration { app: self.clone(), id: id.to_owned(), key }
     }
 
-    /// Take the hooks for a binding that is ending; each runs exactly once.
     fn take_close_hooks(&self, id: &str) -> Vec<CloseHook> {
         self.0.closers.locked().remove(id).map(|hooks| hooks.into_values().collect()).unwrap_or_default()
     }
 
-    /// Run a closed or rebinding session's close hooks before its binding goes away.
     pub(crate) async fn run_close_hooks(&self, id: &str) {
         futures::future::join_all(self.take_close_hooks(id).into_iter().map(|hook| hook())).await;
     }

@@ -7,7 +7,7 @@ use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{Adapter, Answer, Prompt, SessionConfig};
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_settings::app::SandboxSettings;
-use omgui_core::{Dom, Draft, ElementKind, NodeId, Op, Patch, PatchSink, Role, answer, attr};
+use omgui_core::{Dom, Draft, ElementKind, NodeId, Op, Patch, PatchSink, Role, TextUpdate, answer, attr};
 use omgui_util::error::{Errc, Error, Result, fail};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -30,20 +30,14 @@ report of what you did.";
 
 pub type OpenJournal = Arc<dyn Fn(&str) -> Result<Arc<SessionWriter>> + Send + Sync>;
 
-/// A native sink for run lifecycle. It sees every event, whether or not a frontend subscribed.
 pub type Observer = Arc<dyn Fn(SandboxEvent) + Send + Sync>;
 
-/// A run's cancellation signal, shared with the frontend that admitted it.
-///
-/// A frontend trips it when the session that admitted the run closes or rebinds. Dropping the
-/// trigger also counts as cancellation, so a lost frontend never leaves a worker running.
 #[derive(Clone)]
 pub struct Cancel {
     state: tokio::sync::watch::Receiver<bool>,
 }
 
 impl Cancel {
-    /// The receiving side a run uses and the trigger the admitting frontend keeps.
     pub fn pair() -> (Self, CancelTrigger) {
         let (trigger, state) = tokio::sync::watch::channel(false);
         (Self { state }, CancelTrigger(trigger))
@@ -51,7 +45,6 @@ impl Cancel {
 
     pub fn is_cancelled(&self) -> bool { *self.state.borrow() || self.state.has_changed().is_err() }
 
-    /// Resolve once cancellation is signalled or the frontend is gone.
     pub async fn cancelled(&mut self) {
         loop {
             if *self.state.borrow() { return }
@@ -60,38 +53,24 @@ impl Cancel {
     }
 }
 
-/// Cancels every run admitted with the paired [`Cancel`], including future ones.
 #[derive(Clone)]
 pub struct CancelTrigger(tokio::sync::watch::Sender<bool>);
 
 impl CancelTrigger {
-    /// Signal cancellation; later triggers are no-ops.
     pub fn cancel(&self) { let _ = self.0.send(true); }
 }
 
-/// How a worker's own approval requests are answered.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Approvals {
-    /// Answer every approval with allow once, deciding for the worker's options.
     AllowOnce,
-    /// Refuse every approval, so a run that needs one fails instead of widening access.
     Deny,
 }
 
-/// Limits a frontend places on a sandbox tool it admitted.
-///
-/// The gate runs on the tool call, before any checkout or provider starts, so a frontend can
-/// recheck that the caller is still the live session it admitted.
 pub struct Admission {
-    /// Providers this caller may use; `None` allows every offered provider.
     pub kinds: Option<Vec<SandboxKind>>,
-    /// Refuse request options, so saved settings alone decide the sandbox's reach.
     pub lock_options: bool,
-    /// How the worker's approval requests are answered.
     pub approvals: Approvals,
-    /// Rechecked before a provider starts; it must fail closed.
     pub check: Option<Arc<dyn Fn(&CallCtx) -> Result<()> + Send + Sync>>,
-    /// Tripped when the session that admitted the run closes or rebinds.
     pub cancel: Option<Cancel>,
 }
 
@@ -111,7 +90,6 @@ pub struct SandboxRun {
     pub task: String,
     pub isolated: bool,
     pub workspace: PathBuf,
-    /// The checkout an isolated run's patch may later be applied to.
     pub identity: Option<CheckoutIdentity>,
 }
 
@@ -186,7 +164,6 @@ impl RunLog {
         }
     }
 
-    /// Drop the oldest finished runs beyond `keep`; a running run is never dropped.
     pub fn prune(&mut self, keep: usize) {
         let mut removable = self.entries.len().saturating_sub(keep);
         if removable == 0 { return }
@@ -211,7 +188,6 @@ impl SandboxService {
         Self { machine, journal, events: broadcast::channel(256).0, observer: None }
     }
 
-    /// Observe every run event in process, so a native frontend owns the result without a subscriber.
     pub fn with_observer(mut self, observer: Observer) -> Self {
         self.observer = Some(observer);
         self
@@ -243,14 +219,11 @@ impl SandboxService {
         self.host_tool_with(adapter, template, None)
     }
 
-    /// A sandbox tool for a caller a frontend admitted, with only the providers it may use.
     pub fn host_tool_admitted(&self, adapter: Arc<dyn Adapter>, template: &SessionConfig, admission: Admission) -> Option<ToolSpec> {
         self.host_tool_with(adapter, template, Some(admission))
     }
 
     fn host_tool_with(&self, adapter: Arc<dyn Adapter>, template: &SessionConfig, admission: Option<Admission>) -> Option<ToolSpec> {
-        // A worker's outer harness runs on this host, so only an adapter that can launch it with
-        // no native tools, extensions, MCP servers or tool configuration may offer this tool.
         let capabilities = adapter.capabilities();
         if !capabilities.host_tools || !capabilities.sandbox_only {
             return None;
@@ -318,7 +291,6 @@ struct Task {
     check: Option<Arc<dyn Fn(&CallCtx) -> Result<()> + Send + Sync>>,
     cancel: Option<Cancel>,
     lock_options: bool,
-    /// An admitted run keeps nothing from the caller it does not own.
     admitted: bool,
 }
 
@@ -332,13 +304,10 @@ impl Task {
         if args.task.trim().is_empty() {
             return fail(Errc::InvalidArgument, "invalid arguments: task must not be empty");
         }
-        // Authority is rechecked before anything starts, so a stale, delegated or changed
-        // caller can never reach a provider.
         if let Some(check) = &self.check {
             check(&ctx)?;
         }
         self.check_cancel()?;
-        // Rechecked here so no caller can reach a provider through a tool built for another launch.
         if !self.adapter.capabilities().sandbox_only {
             return fail(Errc::Unsupported, "this harness can't launch a sandbox-only worker");
         }
@@ -353,8 +322,6 @@ impl Task {
         let worker = format!("{}-sandbox-{started:x}-{run}", self.template.session_id);
         let (parent, workspace) = (self.template.session_id.clone(), self.template.cwd.clone());
         let (kind, task, isolated) = (args.kind, args.task.clone(), args.isolation);
-        // A patch is applied to the parent workspace later, so record its original identity now.
-        // A workspace that can't be isolated is still reported as a failed run.
         let identity = isolated.then(|| CheckoutIdentity::capture(&workspace)).transpose();
         let (identity, refused) = match identity {
             Ok(identity) => (identity, None),
@@ -376,7 +343,6 @@ impl Task {
         result
     }
 
-    /// The cancellation signal a caller closed before this run reached a provider.
     fn check_cancel(&self) -> Result<()> {
         if self.cancel.as_ref().is_some_and(Cancel::is_cancelled) {
             return fail(Errc::Cancelled, "the session that admitted this sandbox closed or rebound");
@@ -412,8 +378,6 @@ impl Task {
         let spec = SandboxSpec { name, workspace: workspace.to_path_buf(), env: Vec::new(), options: args.options.clone() };
         self.check_cancel()?;
         if let Some(check) = &self.check { check(ctx)?; }
-        // Docker completes its bounded create request before handling a normal cancellation,
-        // so it removes the container only after daemon-side creation has finished.
         let start = provider::start(&self.machine, args.kind, spec);
         let mut sandbox = if matches!(args.kind, SandboxKind::Firecracker | SandboxKind::Vm) {
             self.interruptible(start).await?
@@ -462,13 +426,8 @@ impl Task {
             None => PREAMBLE.to_owned(),
         });
         config.mcp_servers.clear();
-        // The worker's harness must not run ordinary host tools or load host extensions/MCP/tool
-        // configuration, whatever the caller's own launch allowed. Adapters that can't enforce
-        // this refuse the launch instead of falling back to the caller's policy.
         config.sandbox_only = true;
         if self.admitted {
-            // A worker admitted by a frontend gets no approval exemptions, event sinks or
-            // private state from the caller's launch.
             config.allowed_tools.clear();
             config.delegated_commands = None;
             config.delegation_source_cwd = None;
@@ -506,7 +465,6 @@ impl Task {
                 result = allow => result,
             },
         };
-        // A cancelled run still shuts its worker session down before the run reports its end.
         let shutdown = session.shutdown().await;
         result?;
         shutdown?;
@@ -514,8 +472,6 @@ impl Task {
     }
 }
 
-/// Ends a run that is dropped before its terminal event, so a cancelled call cannot leave a
-/// permanently running row or an unreleased worker journal.
 struct Outcome<'a> {
     task: &'a Task,
     run: u64,
@@ -546,6 +502,10 @@ impl PatchSink for ApprovalsSink {
             let _ = self.approvals.send(patch.node);
         }
         Ok(patch)
+    }
+
+    fn reconcile_text_at(&self, node: NodeId, update: TextUpdate<'_>, ts: i64) -> Result<Option<u64>> {
+        self.writer.reconcile_text_at(node, update, ts)
     }
 }
 

@@ -22,7 +22,6 @@ use tokio::process::Command;
 
 pub const HARNESS: &str = "acp";
 const PROTOCOL_VERSION: u64 = 1;
-/// The ACP mode that asks before acting; a delegated child runs in it so its permission requests reach the user.
 const ASK_MODE: &str = "default";
 
 pub static DIALECT: Dialect<AcpMapper> = Dialect {
@@ -75,10 +74,10 @@ fn launch(_: &mut Command, config: &SessionConfig, start: &Start<'_>) -> Result<
 
 fn resume_mapper(dom: &Dom, config: &SessionConfig) -> Result<AcpMapper> {
     let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "the session DOM is empty"))?;
-    let model = config.model.clone().or_else(|| root.str_attr(attr::MODEL).map(str::to_owned));
-    let mut mapper = AcpMapper::new(root.id, model, Host::new(&config.cwd)?);
-    mapper.delegated = config.delegated_access.is_some();
-    mapper.policy = Policy::before_setup(config);
+    let mut mapper = (DIALECT.new_mapper)(root.id, config)?;
+    if mapper.model.is_none() {
+        mapper.model = root.str_attr(attr::MODEL).map(str::to_owned);
+    }
     mapper.adopt(dom);
     Ok(mapper)
 }
@@ -98,11 +97,8 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
         let label = if agy { "Antigravity" } else { "ACP" };
         let boot = async {
             if read_only {
-                // Persist the ceiling before a native id can make the journal resumable.
                 e.with(|m, w| w.set(m.root(), attr::DELEGATED_ACCESS, AccessLevel::ReadOnly.as_str()))?;
             }
-            // A delegated child never gets to write through this client or run its terminals; agy writes nothing
-            // through ACP itself, so this mostly denies a misbehaving or malicious agent.
             let capabilities = if config.delegated_access.is_some() {
                 json!({ "fs": { "readTextFile": !read_only, "writeTextFile": false }, "terminal": false })
             } else {
@@ -125,24 +121,25 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
                 });
             }
             let info = &init["agentInfo"];
-            let verified_policy = agy && config.delegated_access.is_some() && antigravity::auto_approval_verified(info["version"].as_str());
-            // The app records the original grant. A child downgraded to Ask must
-            // not receive a session bearer that can delegate the higher grant.
+            let verified_policy = agy && config.delegated_access.is_some() && info["version"].as_str().is_some_and(antigravity::policy_verified);
             let downgraded = agy && config.delegated_access.is_some_and(|access| access >= AccessLevel::Edits) && !verified_policy;
             if agy {
                 antigravity::check_version(info["version"].as_str(), config.delegated_access.is_some())?;
                 if read_only && !verified_policy {
-                    return fail(Errc::Unsupported, "target_access_unsupported: read-only Antigravity needs a verified agy release (1.5.25 to below 1.6.0)");
+                    return fail(Errc::Unsupported, format!("target_access_unsupported: read-only Antigravity needs a verified agy release ({})", antigravity::verified_range()));
                 }
-                e.with(|m, _| {
-                    m.usage_version(info["version"].as_str());
+                e.with(|m, w| {
+                    let version = info["version"].as_str();
+                    if let Some(usage) = &mut m.usage {
+                        usage.set_version(version);
+                    }
+                    if downgraded {
+                        let version = version.unwrap_or_default();
+                        let notice = format!("agy {version} isn't verified for automatic approvals. Edits and Full use Ask without app session tools; Read-only delegation is unavailable.");
+                        w.ext(m.root(), HARNESS, "notice", &notice)?;
+                    }
                     Ok(())
                 })?;
-                if downgraded {
-                    let version = info["version"].as_str().unwrap_or_default();
-                    let notice = format!("agy {version} isn't verified for automatic approvals. Edits and Full use Ask without app session tools; Read-only delegation is unavailable.");
-                    e.with(|m, w| m.unverified_notice(w, &notice))?;
-                }
             }
             let name = info["name"].as_str().map(|name| info["version"].as_str().map_or_else(|| name.to_owned(), |version| format!("{name} {version}")));
             if let Start::Probe = start {
@@ -173,11 +170,10 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
                 }
             };
             adopt(&e, config, &offered).await.map_err(|error| Error::new(error.code, format!("Could not start {label} (config): {}", error.msg)))?;
-            // Automatic approvals need a verified version, default mode and an established native session.
             if verified_policy {
                 e.with(|m, _| {
                     if m.mode_id() == Some(ASK_MODE) && m.native.is_some() {
-                        m.arm_policy(config);
+                        m.policy = Policy::for_config(config);
                     } else if read_only {
                         return fail(Errc::Unsupported, "target_access_unsupported: could not establish default mode for a read-only Antigravity session");
                     }
@@ -207,15 +203,12 @@ async fn adopt(e: &Engine<AcpMapper>, config: &SessionConfig, offered: &Json) ->
         }
     }
     let model = config.model.as_deref().filter(|_| models.is_null());
-    if let Some(model) = model
-        && e.with(|m, _| Ok(select_option(&m.config_options, "model").is_none()))?
-    {
-        return fail(Errc::Unsupported, format!("the agent offers no way to select model {model}"));
-    }
     for (category, value) in [("model", model), ("thought_level", config.effort.as_deref())] {
         let Some(value) = value else { continue };
         if e.with(|m, _| Ok(select_option(&m.config_options, category).is_some()))? {
             set_config_option(e, category, value).await?;
+        } else if category == "model" {
+            return fail(Errc::Unsupported, format!("the agent offers no way to select model {value}"));
         }
     }
     let delegated = config.delegated_access.is_some();
@@ -234,7 +227,6 @@ async fn adopt(e: &Engine<AcpMapper>, config: &SessionConfig, offered: &Json) ->
         if config.mode != Some(omgui_core::SessionMode::Plan)
             && let Some(approval) = approval.filter(|mode| m.modes.iter().any(|offered| offered == mode))
         {
-            // Only launch settings may raise the ceiling. Publish it only once setup succeeds.
             m.caller_mode = Some(approval.to_owned());
             return Ok((Some(Some(approval.to_owned())), true));
         }
@@ -265,7 +257,6 @@ async fn switch_mode(e: &Engine<AcpMapper>, target: &str) -> Result<()> {
     })
 }
 
-/// Client-side actions a delegated child may never take, whatever it asks for.
 fn client_action_refused(method: &str) -> bool {
     method == "fs/write_text_file" || method.starts_with("terminal/")
 }
@@ -290,7 +281,6 @@ async fn set_config_option(e: &Engine<AcpMapper>, category: &str, wanted: &str) 
         Ok((value, params))
     })?;
     if let Some(params) = params {
-        // The engine hands the reply to the mapper (which stores its `configOptions`) before `request` returns.
         e.request("session/set_config_option", params).await?;
     }
     let current = e.with(|m, _| Ok(select_option(&m.config_options, category).and_then(|option| option["currentValue"].as_str().map(str::to_owned))))?;
@@ -301,8 +291,6 @@ async fn set_config_option(e: &Engine<AcpMapper>, category: &str, wanted: &str) 
     fail(Errc::Protocol, format!("the agent didn't apply {label} {wanted}{still}"))
 }
 
-/// Maps a requested value onto one of the option's choices: an exact `value`, else the unique choice whose
-/// `value` or `name` matches once case and punctuation are normalized (`gemini-3.8-flash` finds `Gemini 3.8 Flash`).
 fn resolve_choice(option: &Json, label: &str, wanted: &str) -> Result<String> {
     let choices: Vec<(&str, &str)> = select_values(option).filter_map(|choice| {
         let value = choice["value"].as_str()?;
@@ -367,20 +355,16 @@ fn decode(m: &mut AcpMapper, w: &DomWriter, frame: Frame<'_>) -> Result<Vec<Out>
         }
         Frame::Note(..) => Vec::new(),
         Frame::Request(id, "session/request_permission", params) => m.permission(w, id.clone(), params)?,
-        Frame::Request(_, method, params) => {
+        Frame::Request(id, method, params) => {
             if m.delegated && (client_action_refused(method) || (m.policy.is_read_only() && method == "fs/read_text_file")) {
                 let refused = RpcError::Command { command: "request".into(), message: format!("`{method}` is not available to a delegated session"), code: Some(METHOD_NOT_FOUND.to_string()), data: None };
-                return Ok(vec![Out::Answer(Box::pin(std::future::ready(Err(refused))))]);
+                return Ok(vec![Out::Frame(DIALECT.framing.response(id.clone(), method, Err(refused)))]);
             }
             let (host, method, params) = (m.host.clone(), method.to_owned(), params.clone());
             return Ok(vec![Out::Answer(Box::pin(async move { host.serve(&method, params).await }))]);
         }
         Frame::Response(id, result) => m.response(w, id, result.as_ref().map_err(ToString::to_string))?,
-        Frame::Closed(shutdown) => {
-            m.scratch = None;
-            m.host.release_all();
-            m.closed(w, shutdown)?
-        }
+        Frame::Closed(shutdown) => m.closed(w, shutdown)?,
     };
     Ok(frames.into_iter().map(Out::Frame).collect())
 }
@@ -394,7 +378,7 @@ fn prompt(e: Engine<AcpMapper>, prompt: Prompt) -> Fut<'static, (), DeliveryErro
             }
             m.prompt(w, id.to_string(), &prompt)?;
             let params = json!({ "sessionId": m.native(), "prompt": prompt_blocks(&prompt) });
-            Ok(e.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": params })))
+            Ok(e.send(&DIALECT.framing.request(&id.into(), "session/prompt", params)))
         }).map_err(DeliveryError::Rejected)?;
         if let Err(error) = sent {
             e.feed(|m, w| m.response(w, &id.to_string(), Err(error.msg.clone()))).map_err(DeliveryError::Uncertain)?;
@@ -408,7 +392,10 @@ fn command(e: Engine<AcpMapper>, cmd: Cmd) -> Fut<'static, Json> {
     Box::pin(async move {
         match cmd {
             Cmd::Interrupt => e.feed(|m, w| m.interrupt(w))?,
-            Cmd::Answer(decision, answer) => e.feed(|m, w| Ok(vec![m.answer(decision, &answer, w)?]))?,
+            Cmd::Answer(decision, answer) => {
+                let frame = e.with(|m, w| m.answer(decision, &answer, w))?;
+                e.send(&frame)?;
+            }
             Cmd::SetModel(selection) => {
                 let offered = e.with(|m, _| Ok(m.models.as_ref().map(|models| legacy_model_values(models).any(|m| m["modelId"] == selection.model))))?;
                 match (offered, &selection.role) {
@@ -492,7 +479,6 @@ fn prompt_blocks(prompt: &Prompt) -> Vec<Json> {
     }
     blocks
 }
-
 
 #[cfg(test)]
 mod mcp_tests;

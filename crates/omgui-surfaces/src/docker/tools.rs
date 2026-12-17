@@ -1,6 +1,3 @@
-//! Structured Docker MCP tools. The Engine transport has no approval policy;
-//! every tool applies the policy before making any sensitive Engine request.
-
 use super::engine::{ContainerId, Engine, INVENTORY_LIMIT, Lifecycle, Logs};
 use super::{Approve, not_approved};
 use omgui_contracts_base::tools::{ToolOutput, ToolSpec};
@@ -47,27 +44,21 @@ struct NoArgs {}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ContainerArgs {
-    /// Full 64-character lowercase container ID from docker_list_containers.
     container: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct LogArgs {
-    /// Full 64-character lowercase container ID from docker_list_containers.
     container: String,
-    /// Last N lines (default 100, maximum 1000).
     tail: Option<u32>,
-    /// Only return logs since this Unix timestamp in seconds.
     since: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ExecArgs {
-    /// Full 64-character lowercase container ID from docker_list_containers.
     container: String,
-    /// Executable and arguments. Docker runs these as argv, not a shell script.
     argv: Vec<String>,
 }
 

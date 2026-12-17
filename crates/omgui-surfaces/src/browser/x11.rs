@@ -7,8 +7,7 @@ use omgui_util::error::{Errc, Error, Result};
 use omgui_util::time::now_us;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::{self, ModeInfo, Rotation, SetConfig};
@@ -59,8 +58,6 @@ impl X11Capture {
         Ok(Self { conn, root, screen_width, screen_height, layout, previous: None })
     }
 
-    /// Set the compositor clock on our private, single-output Xvfb before Chrome
-    /// starts. Wheel hit testing waits for this clock; capture still runs at 60 Hz.
     pub(super) fn set_refresh_rate(&self, hz: u32) -> Result<()> {
         let conn = &self.conn;
         randr::query_version(conn, 1, 3).map_err(x11)?.reply().map_err(x11)?;
@@ -69,7 +66,6 @@ impl X11Capture {
         let &[crtc] = resources.crtcs.as_slice() else { return Err(x11("expected one virtual CRTC")) };
         let (width, height) = (self.screen_width as u16, self.screen_height as u16);
         const NAME: &[u8] = b"omgui-input";
-        // A virtual output has no physical blanking intervals.
         let info = ModeInfo { width, height, hsync_start: width, hsync_end: width, htotal: width,
             vsync_start: height, vsync_end: height, vtotal: height,
             dot_clock: self.screen_width * self.screen_height * hz, name_len: NAME.len() as u16, ..Default::default() };
@@ -97,23 +93,23 @@ impl X11Capture {
             return Err(x11(format!("GetImage sent {} bytes for {width}x{height}", data.len())));
         }
         to_rgba(&mut data, self.layout);
-        let full = Bytes::from(data);
 
         let band = match &self.previous {
             Some((w, h, previous)) if !keyframe && (*w, *h) == (width, height) => {
-                let Some(band) = changed_rows(previous, &full, width) else { return Ok(None) };
+                let Some(band) = changed_rows(previous, &data, width) else { return Ok(None) };
                 Some(band)
             }
             _ => None,
         };
-        self.previous = Some((width, height, full.clone()));
+        let full = Bytes::from(data);
         let (region, keyframe, data) = match band {
             Some((first, last)) if first > 0 || last + 1 < height => {
                 let rows = first as usize * row..(last as usize + 1) * row;
                 (Rect { x: 0, y: first, width, height: last + 1 - first }, false, full.slice(rows))
             }
-            _ => (Rect { x: 0, y: 0, width, height }, true, full),
+            _ => (Rect { x: 0, y: 0, width, height }, true, full.clone()),
         };
+        self.previous = Some((width, height, full));
         let (seq, captured_us, input_seq, encoding) = (0, 0, 0, Encoding::Rgba);
         Ok(Some(Frame { seq, captured_us, input_seq, width, height, region, encoding, keyframe, data }))
     }
@@ -134,34 +130,100 @@ fn to_rgba(data: &mut [u8], layout: PixelLayout) {
     }
 }
 
-pub(crate) struct CaptureTarget {
-    pub feed: Arc<FrameFeed>,
-    pub log: Arc<Mutex<InputLog>>,
-    pub size: Arc<Mutex<(u32, u32)>>,
-    pub stop: AtomicBool,
-    pub keyframe: AtomicBool,
-    pub interval: Duration,
+#[derive(Default)]
+struct Demand {
+    feed: Option<FrameFeed>,
+    baseline: bool,
+    requested: bool,
 }
 
-pub(crate) fn spawn_capture(mut capture: X11Capture, target: Arc<CaptureTarget>) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        target.keyframe.store(true, Ordering::Relaxed);
-        while !target.stop.load(Ordering::Relaxed) {
+impl Demand {
+    fn feed(&self) -> Result<&FrameFeed> {
+        self.feed.as_ref().ok_or_else(|| Error::new(Errc::Closed, "virtual display capture stopped"))
+    }
+}
+
+pub(crate) struct CaptureTarget {
+    size: Arc<Mutex<(u32, u32)>>,
+    demand: Mutex<Demand>,
+    wake: Condvar,
+}
+
+impl CaptureTarget {
+    pub(super) fn new(feed: FrameFeed, size: Arc<Mutex<(u32, u32)>>) -> Self {
+        let demand = Mutex::new(Demand { feed: Some(feed), ..Default::default() });
+        Self { size, demand, wake: Condvar::new() }
+    }
+
+    pub(super) fn subscribe(&self) -> Result<tokio::sync::broadcast::Receiver<Arc<Frame>>> {
+        let mut demand = self.demand.locked();
+        let receiver = demand.feed()?.subscribe();
+        demand.baseline = true;
+        self.wake.notify_one();
+        Ok(receiver)
+    }
+
+    pub(super) fn request_keyframe(&self) -> Result<()> {
+        let mut demand = self.demand.locked();
+        demand.feed()?;
+        demand.requested = true;
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    pub(super) fn resize(&self, width: u32, height: u32) {
+        let mut demand = self.demand.locked();
+        *self.size.locked() = (width, height);
+        demand.baseline = true;
+    }
+
+    pub(super) fn stop(&self) {
+        self.demand.locked().feed = None;
+        self.wake.notify_one();
+    }
+
+    fn run(&self, log: &Mutex<InputLog>, interval: Duration, mut grab: impl FnMut(u32, u32, bool) -> Result<Option<Frame>>) {
+        loop {
+            let mut demand = self.wake.wait_while(self.demand.locked(), |d| {
+                !d.requested && d.feed.as_ref().is_some_and(|feed| feed.viewers() == 0)
+            }).unwrap_or_else(|e| e.into_inner());
+            if demand.feed.is_none() {
+                return;
+            }
+            let keyframe = demand.baseline || demand.requested;
+            demand.baseline = false;
+            demand.requested = false;
+            let (width, height) = *self.size.locked();
+            drop(demand);
+
             let started = Instant::now();
-            let (width, height) = *target.size.locked();
             let captured_us = now_us();
-            let input_seq = target.log.locked().seq_before(captured_us);
-            match capture.grab(width, height, target.keyframe.swap(false, Ordering::Relaxed)) {
-                Ok(Some(frame)) => target.feed.publish(Frame { captured_us, input_seq, ..frame }),
+            let input_seq = log.locked().seq_before(captured_us);
+            match grab(width, height, keyframe) {
+                Ok(Some(frame)) => {
+                    let demand = self.demand.locked();
+                    let Some(feed) = &demand.feed else { return };
+                    if !demand.baseline {
+                        feed.publish_live(Frame { captured_us, input_seq, ..frame });
+                    }
+                }
                 Ok(None) => {}
                 Err(error) => {
+                    self.stop();
                     tracing::warn!(%error, "virtual display capture stopped");
                     return;
                 }
             }
-            if let Some(rest) = target.interval.checked_sub(started.elapsed()) {
+            if let Some(rest) = interval.checked_sub(started.elapsed()) {
                 std::thread::sleep(rest);
             }
         }
-    })
+    }
 }
+
+pub(crate) fn spawn_capture(mut capture: X11Capture, target: Arc<CaptureTarget>, log: Arc<Mutex<InputLog>>, interval: Duration) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || target.run(&log, interval, |w, h, key| capture.grab(w, h, key)))
+}
+
+#[cfg(test)]
+mod tests;

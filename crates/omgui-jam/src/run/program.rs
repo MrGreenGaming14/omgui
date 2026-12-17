@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Exec {
@@ -11,7 +12,7 @@ pub struct Exec {
     pub label: String,
     pub argv: Option<Vec<String>>,
     pub shell: Option<String>,
-    pub env: Vec<(String, String)>,
+    pub env: Arc<[(String, String)]>,
     pub timeout_ms: u64,
     pub main: String,
     pub channel: Option<String>,
@@ -28,7 +29,7 @@ impl Exec {
 pub struct PendingExec {
     pub command: String,
     pub cwd: String,
-    pub env: Vec<(String, String)>,
+    pub env: Arc<[(String, String)]>,
     pub timeout_ms: u64,
     pub exit: BTreeMap<String, String>,
     #[serde(default)]
@@ -39,7 +40,6 @@ impl PendingExec {
     pub fn reviewed_key(&self) -> Option<&str> { self.approval_key.as_deref() }
 }
 
-/// The concrete argv and directory used for both approval and launch.
 pub struct ResolvedInvocation {
     executable: PathBuf,
     found: bool,
@@ -82,8 +82,6 @@ impl ResolvedInvocation {
         let executable = resolve_executable(&name, &cwd, env);
         let found = executable.is_some();
         let executable = executable.unwrap_or(name);
-        // Keep the launch spelling (e.g. a symlink's basename can affect argv[0]), but
-        // make retargeting a symlink invalidate the approval too.
         let target = found.then(|| executable.canonicalize().ok()).flatten();
         let cwd_target = cwd.canonicalize().ok();
         let approval_key = serde_json::to_string(&("jam-exec-v2", native_path(&executable), found,
@@ -131,7 +129,6 @@ fn resolve_executable(program: &Path, cwd: &Path, env: &[(String, String)]) -> O
     found
 }
 
-/// Executable folder scripts run directly; known non-executable scripts use their interpreter.
 fn interpreter(script: &Path) -> &'static [&'static str] {
     #[cfg(unix)]
     if omgui_util::exec::is_executable(script) { return &[]; }
@@ -149,7 +146,6 @@ fn interpreter(script: &Path) -> &'static [&'static str] {
 struct Env<'a>(&'a [(String, String)]);
 impl Serialize for Env<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        // Keep the order of supplied variables (later duplicates take precedence).
         serializer.collect_seq(self.0.iter().filter(|(key, _)| !key.starts_with("JAM_")))
     }
 }
@@ -171,21 +167,17 @@ impl Serialize for Args<'_> {
     }
 }
 
-/// The environment variable holding a folder jam's directory; programs' relative files resolve there first.
 pub const JAM_DIR: &str = "JAM_DIR";
 
-/// A running program's progress, reported by a stdout line such as `{"status": "test", "step": 2, "steps": 5}`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
     pub text: String,
-    /// `(step, steps)` with `step <= steps` and `steps > 0`.
     pub progress: Option<(u32, u32)>,
 }
 
 const STATUS_CHARS: usize = 200;
 
 impl Status {
-    /// `None` unless `line` is a JSON object with a string `status` and no `outcome` (the final report).
     pub fn parse(line: &str) -> Option<Self> {
         let line = line.trim();
         if !line.starts_with('{') { return None; }
@@ -224,11 +216,9 @@ impl Run {
 
     pub fn exited_with_stderr(&mut self, path: &str, code: Option<i32>, stdout: &str, stderr: &str) -> Vec<Action> {
         let Some(row) = self.program_row(path) else { return Vec::new() };
-        if self.nodes[row].state != NodeState::Running || self.programs[&row].restart { return Vec::new() }
-        let program = self.programs.remove(&row).unwrap();
-        let group = &self.groups[program.group];
-        let scope = group.scope;
-        let allowed = group.outcomes.as_deref().unwrap_or_else(|| &self.graph(scope).nodes[group.node.unwrap()].outcomes);
+        let program = &self.programs[&row];
+        if self.nodes[row].state != NodeState::Running || program.restart { return Vec::new() }
+        let allowed = self.row_outcomes(row);
         let report = code.and_then(|_| stdout.lines().rev().find(|line| !line.trim().is_empty()))
             .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok())
             .filter(|value| value.get("outcome").and_then(serde_json::Value::as_str).is_some_and(|outcome| allowed.iter().any(|name| name == outcome)));
@@ -254,20 +244,15 @@ impl Run {
         let visit = node.current_visit();
         visit.exit = code;
         visit.output = Some(output);
-        self.count_live(scope, false);
-        self.complete(row, program.group, state);
-        self.pump()
+        self.finish_worker(row, state)
     }
 
     pub fn denied(&mut self, path: &str) -> Vec<Action> {
         let Some(row) = self.program_row(path) else { return Vec::new() };
         if self.nodes[row].state != NodeState::Held { return Vec::new() }
-        let group = self.programs.remove(&row).unwrap().group;
         self.nodes[row].outcome = Some("denied".into());
         self.nodes[row].summary = Some("Denied by the user".into());
-        self.count_live(self.groups[group].scope, false);
-        self.complete(row, group, NodeState::Failed);
-        self.pump()
+        self.finish_worker(row, NodeState::Failed)
     }
 
     pub fn hold(&mut self, path: &str, invocation: &ResolvedInvocation) {
@@ -285,6 +270,12 @@ impl Run {
     pub fn held_exec(&self, path: &str) -> Option<&Exec> {
         let row = self.program_row(path)?;
         (self.nodes[row].state == NodeState::Held).then_some(&self.programs[&row].exec)
+    }
+
+    pub fn running_exec(&self, path: &str) -> Option<&Exec> {
+        let row = self.program_row(path)?;
+        let program = &self.programs[&row];
+        (self.nodes[row].state == NodeState::Running && !program.restart).then_some(&program.exec)
     }
 
     pub fn program_approved(&mut self, path: &str, by: &str) {
@@ -326,7 +317,7 @@ impl Run {
         self.programs.iter().find_map(|(&row, program)| (!program.faulted && program.exec.path == path).then_some(row))
     }
 
-    pub(super) fn program_env(&self, scope: usize, path: &str, item: Option<&str>) -> Vec<(String, String)> {
+    pub(super) fn program_env(&self, scope: usize, path: &str, item: Option<&str>) -> Arc<[(String, String)]> {
         let context = &self.scopes[scope];
         let mut env = vec![
             ("JAM_RUN".into(), self.id.clone()), ("JAM_NODE".into(), path.into()), ("JAM_ITEM".into(), item.unwrap_or_default().into()),
@@ -339,7 +330,7 @@ impl Run {
             env.push((format!("JAM_OUT_{name}_SUMMARY"), group.summary.clone()));
             env.push((format!("JAM_OUT_{name}_ITEMS"), group.items.join("\n")));
         }
-        env
+        env.into()
     }
 }
 

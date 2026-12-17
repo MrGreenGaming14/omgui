@@ -64,7 +64,6 @@ pub fn which(program: impl AsRef<Path>) -> Option<PathBuf> {
     which_in(program.as_ref(), std::env::var_os("PATH").as_deref(), std::env::var_os("PATHEXT").as_deref())
 }
 
-/// A POSIX `sh`: PATH first, then Git for Windows next to `git` or in its standard install folders.
 pub fn posix_sh() -> Option<PathBuf> { which("sh").or_else(git_sh) }
 
 #[cfg(windows)]
@@ -170,7 +169,6 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(windows)]
 pub fn job_tree(cmd: &mut process_wrap::tokio::CommandWrap) { tree(cmd.wrap(process_wrap::tokio::KillOnDrop)) }
 
-/// Own job object on Windows / own process group on Unix so `start_kill` ends the whole tree.
 pub fn tree(cmd: &mut process_wrap::tokio::CommandWrap) {
     #[cfg(windows)]
     cmd.wrap(process_wrap::tokio::JobObject).wrap(process_wrap::tokio::CreationFlags(windows::Win32::System::Threading::PROCESS_CREATION_FLAGS(CREATE_NO_WINDOW)));
@@ -224,7 +222,7 @@ pub async fn probe_cli(exe: &Path, args: &[&str], timeout: Duration) -> io::Resu
     let mut command = Command::new(exe);
     command.args(args);
     let name = exe.file_name().unwrap_or(exe.as_os_str()).to_string_lossy();
-    crate::workload::track_tokio(&mut command, crate::workload::Owner::Job(format!("{name} version probe")))?;
+    let mut command = crate::workload::track_tokio(command, crate::workload::Owner::Job(format!("{name} version probe")))?;
     match tokio::time::timeout(timeout, output(&mut command)).await {
         Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, format!("`{shown}` didn't answer {}", args.join(" ")))),
         Ok(Err(err)) => Err(io::Error::new(err.kind(), format!("`{shown}` didn't run: {err}"))),
@@ -235,14 +233,14 @@ pub async fn probe_cli(exe: &Path, args: &[&str], timeout: Duration) -> io::Resu
     }
 }
 
-pub async fn run_checked(mut cmd: Command) -> Result<String> {
-    let out = output(&mut cmd).await?;
+pub async fn run_checked(cmd: impl Into<crate::workload::Tracked>) -> Result<String> {
+    let out = output(&mut cmd.into()).await?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     out.status.success().then_some(stdout).ok_or_else(|| Error::new(Errc::Io, format!("{}: {}", out.status, first_stderr(&out.stderr))))
 }
 
-pub async fn output(cmd: &mut Command) -> io::Result<std::process::Output> {
-    cmd.no_window().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+pub async fn output(cmd: &mut crate::workload::Tracked) -> io::Result<std::process::Output> {
+    cmd.command_mut().no_window().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     retry_busy(|| cmd.spawn())?.wait_with_output().await
 }
 
@@ -259,8 +257,6 @@ impl StderrTail {
         Self::spawn_filtered(r, lines, |_| true)
     }
 
-    /// Inspect complete lines before they enter the diagnostic ring. A filter
-    /// can consume sensitive protocol notices without retaining their payloads.
     pub fn spawn_filtered(
         r: impl AsyncRead + Unpin + Send + 'static, lines: usize, mut keep: impl FnMut(&[u8]) -> bool + Send + 'static,
     ) -> Self {
@@ -278,12 +274,10 @@ impl StderrTail {
         tail
     }
 
-    /// Like `spawn`, but reads on a dedicated thread so a still-open pipe never blocks tokio runtime shutdown.
     pub fn spawn_reader(r: impl std::io::Read + Send + 'static, lines: usize) -> Self {
         let (done, closed) = tokio::sync::watch::channel(false);
         let tail = Self(Arc::default(), closed);
         let ring = tail.0.clone();
-        // The watch sender lives in the closure; if spawning fails it drops here and `closed()` resolves via the watch error.
         let _ = std::thread::Builder::new().name("stderr-tail".into()).spawn(move || {
             let (mut reader, mut line) = (std::io::BufReader::new(r), Vec::new());
             while std::io::BufRead::read_until(&mut reader, b'\n', &mut line).is_ok_and(|n| n > 0) {

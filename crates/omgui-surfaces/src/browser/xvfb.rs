@@ -28,7 +28,7 @@ impl VirtualDisplay {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         let failed = |e| display_error(format!("cannot run {}: {e}", xvfb.display()));
-        track_tokio(&mut command, Owner::Job("Browser display (Xvfb)".into())).map_err(failed)?;
+        let mut command = track_tokio(command, Owner::Job("Browser display (Xvfb)".into())).map_err(failed)?;
         let mut child = command.spawn().map_err(failed)?;
         let (Some(stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
             return Err(display_error("Xvfb pipes missing"));

@@ -1,30 +1,21 @@
-//! Shape outlines: DrawingML preset geometries (`prstGeom` with their `avLst` adjust values and text
-//! rectangles) and custom geometry paths, built as tiny-skia paths in the shape's local box
-//! (`0..w` × `0..h`, points).
-
 use super::model::{GeomPath, PathCommand};
 use std::f32::consts::PI;
 use tiny_skia::{Path, PathBuilder};
 
-/// One drawable part of a shape outline.
 pub(crate) struct SubPath {
     pub path: Path,
     pub fill: bool,
     pub stroke: bool,
     pub even_odd: bool,
-    /// Fill shading of this part (`darken`/`lighten` path modifiers): 1 = as is, < 1 darker, > 1 lighter.
     pub shade: f32,
 }
 
 pub(crate) struct Outline {
     pub paths: Vec<SubPath>,
-    /// Text rectangle (left, top, right, bottom) in the local box.
     pub text: (f32, f32, f32, f32),
-    /// `false` when the preset is unknown and the outline is the fallback rectangle.
     pub known: bool,
 }
 
-/// Path builder with DrawingML `arcTo` semantics (angles are visual angles on the ellipse).
 struct Pb {
     pb: PathBuilder,
     cur: (f32, f32),
@@ -32,13 +23,11 @@ struct Pb {
     open: bool,
 }
 
-/// The parametric angle (radians) of the point at visual angle `deg` on an ellipse with radii `wr`, `hr`.
 fn param(wr: f32, hr: f32, deg: f32) -> f32 {
     let a = deg.to_radians();
     (wr * a.sin()).atan2(hr * a.cos())
 }
 
-/// Point at visual angle `deg` on the ellipse centred at `(cx, cy)`.
 fn on_ellipse(cx: f32, cy: f32, wr: f32, hr: f32, deg: f32) -> (f32, f32) {
     let t = param(wr, hr, deg);
     (cx + wr * t.cos(), cy + hr * t.sin())
@@ -91,7 +80,6 @@ impl Pb {
         self
     }
 
-    /// Elliptic arc from parametric angle `t0` to `t1` (radians) about `(cx, cy)`, as cubic segments.
     fn param_arc(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, t0: f32, t1: f32) {
         let pieces = (((t1 - t0).abs() - 1e-3) / (PI / 2.0)).ceil().max(1.0) as usize;
         let step = (t1 - t0) / pieces as f32;
@@ -106,7 +94,6 @@ impl Pb {
         }
     }
 
-    /// DrawingML `arcTo`: radii in path space (`wr`, `hr`), scaled by `sx`, `sy` to the box.
     fn arc_scaled(&mut self, wr: f32, hr: f32, st: f32, sw: f32, sx: f32, sy: f32) -> &mut Self {
         if sw == 0.0 {
             return self;
@@ -166,7 +153,6 @@ fn even_odd(pb: Pb) -> Option<SubPath> {
     sub(pb, true, true).map(|s| SubPath { even_odd: true, ..s })
 }
 
-/// Corner treatment for the rectangle family.
 #[derive(Copy, Clone)]
 enum Corner {
     Square,
@@ -174,7 +160,6 @@ enum Corner {
     Snip(f32),
 }
 
-/// A rectangle with per-corner rounding/snipping: top-left, top-right, bottom-right, bottom-left.
 fn corner_rect(w: f32, h: f32, corners: [Corner; 4]) -> Pb {
     let mut pb = Pb::new();
     let size = |c: Corner| match c {
@@ -203,7 +188,6 @@ fn corner_rect(w: f32, h: f32, corners: [Corner; 4]) -> Pb {
     pb
 }
 
-/// A star with `n` points, inner radius `inner` (fraction of the outer), stretched to the box.
 fn star(w: f32, h: f32, n: usize, inner: f32) -> (Pb, (f32, f32, f32, f32)) {
     let points: Vec<(f32, f32)> = (0..2 * n)
         .map(|i| {
@@ -223,7 +207,6 @@ fn star(w: f32, h: f32, n: usize, inner: f32) -> (Pb, (f32, f32, f32, f32)) {
     (pb, (l, t, rr, b))
 }
 
-/// Base points of a callout wedge on the box edge nearest the tip, ordered along a clockwise walk.
 fn wedge(w: f32, h: f32, tip: (f32, f32)) -> Option<(usize, [(f32, f32); 3])> {
     let (dx, dy) = ((tip.0 - w / 2.0) / w, (tip.1 - h / 2.0) / h);
     if dx.abs() <= 0.5 && dy.abs() <= 0.5 {
@@ -281,7 +264,6 @@ fn normalize_sweep(st: f32, end: f32) -> f32 {
     if sw == 0.0 { 360.0 } else { sw }
 }
 
-/// Smooth curve through the corner points of a bent connector (curved connectors 4 and 5).
 fn smooth(points: &[(f32, f32)]) -> Pb {
     let mut pb = Pb::new();
     pb.m(points[0].0, points[0].1);
@@ -293,9 +275,7 @@ fn smooth(points: &[(f32, f32)]) -> Pb {
     pb
 }
 
-/// The outline of preset `name` in a `w`×`h` box; unknown presets are drawn as rectangles.
 pub(crate) fn preset(name: &str, adjust: &[(String, f64)], w: f32, h: f32) -> Outline {
-    // Adjust values are fractions here (file values / 100000); `default` is already a fraction.
     let adj = |key: &str, default: f32| {
         let alt = if key == "adj" { "adj1" } else if key == "adj1" { "adj" } else { key };
         adjust.iter().find(|(k, _)| k == key || k == alt).map_or(default, |(_, v)| *v as f32 / 100000.0)
@@ -474,7 +454,6 @@ pub(crate) fn preset(name: &str, adjust: &[(String, f64)], w: f32, h: f32) -> Ou
             let (len, thick) = if horizontal { (w, h) } else { (h, w) };
             let head = (ss * a2).min(len);
             let (s1, s2) = (thick / 2.0 - thick * a1 / 2.0, thick / 2.0 + thick * a1 / 2.0);
-            // Built pointing to +length, then mapped.
             let pts = [(0.0, s1), (len - head, s1), (len - head, 0.0), (len, thick / 2.0), (len - head, thick), (len - head, s2), (0.0, s2)];
             let map = |(a, b): (f32, f32)| match name {
                 "rightArrow" => (a, b),
@@ -622,7 +601,6 @@ pub(crate) fn preset(name: &str, adjust: &[(String, f64)], w: f32, h: f32) -> Ou
                     .map(|p| (hc + p.0, vc + p.1))
                     .collect();
                 if pts.len() > 2 {
-                    // Rotate the sampled run so it does not wrap through the band.
                     let split = (1..pts.len())
                         .find(|&i| {
                             let (a, b) = (pts[i - 1], pts[i]);
@@ -801,7 +779,6 @@ pub(crate) fn preset(name: &str, adjust: &[(String, f64)], w: f32, h: f32) -> Ou
         _ if name.starts_with("actionButton") => {
             let mut button = Pb::new();
             button.poly(&[(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]);
-            // Icon in the centred square of 3/4 the short side.
             let d = ss * 0.375;
             let p = |x: f32, y: f32| (hc + x * d, vc + y * d);
             let mut icon = Pb::new();
@@ -885,12 +862,10 @@ pub(crate) fn preset(name: &str, adjust: &[(String, f64)], w: f32, h: f32) -> Ou
     Outline { paths: paths.into_iter().flatten().collect(), text, known }
 }
 
-/// Whether `name` is a preset this module draws (others fall back to a rectangle).
 pub(crate) fn is_known(name: &str) -> bool {
     preset(name, &[], 100.0, 100.0).known
 }
 
-/// Custom geometry paths scaled from their own path space to the `w`×`h` box.
 pub(crate) fn custom(paths: &[GeomPath], w: f32, h: f32) -> Outline {
     let mut out = Vec::new();
     for gp in paths {

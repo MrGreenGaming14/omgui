@@ -8,7 +8,6 @@ pub const EFFORTS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "xhig
 
 pub const THINKING_LEVELS: [&str; 9] = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto", "inherit"];
 
-/// omp's built-in chat and model-kind roles.
 pub const BUILTIN_ROLES: [&str; 16] = [
     "default", "smol", "slow", "vision", "plan", "commit", "tiny", "memory", "task", "advisor", "widget",
     "image", "web", "speech", "dictation", "judge",
@@ -28,7 +27,6 @@ pub enum Selector {
 }
 
 impl Selector {
-    /// Parse a selector that will be forwarded unchanged as a launch argument.
     pub fn parse_launch(text: &str) -> Result<Self> {
         if text.len() > 256 || text.starts_with('-') || text.chars().any(|c| c.is_whitespace() || c.is_control()) {
             return Err(invalid("selector", "must be at most 256 bytes, contain no whitespace or control characters, and not start with `-`"));

@@ -2,12 +2,14 @@ pub mod docx;
 mod images;
 mod ooxml;
 pub mod pdf;
+mod preview;
 pub mod pptx;
 pub mod raster;
 pub mod source;
 mod server;
 pub mod xlsx;
 
+pub use preview::{DocPreview, MAX_PREVIEW_EDGE, preview_bytes, preview_page};
 pub use raster::{DocPalette, DocTypography, Fonts, RenderOpts};
 pub use server::{DataQuery, DocSurface, DocsServer, SERVER_NAME};
 
@@ -139,13 +141,10 @@ impl PageSize {
     }
 }
 
-/// One click step of a page's animation: the effects it starts run for `duration_ms` in total.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct AnimationStep {
     pub duration_ms: u32,
-    /// Starts without a click, right after the previous step (or as the slide opens for the first step).
     pub auto: bool,
-    /// What the step does, for agents and the step list: "Fade in Title 1", "Fly out Picture 3", …
     pub summary: Vec<String>,
 }
 
@@ -153,16 +152,13 @@ pub struct AnimationStep {
 #[serde(rename_all = "lowercase")]
 pub enum TransitionKind { Cut, Fade, Push, Wipe, Cover, Uncover, Split, Zoom }
 
-/// The transition into a page, with the direction its kind uses.
 #[derive(Copy, Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Transition {
     pub kind: TransitionKind,
     pub duration_ms: u32,
-    /// Unit vector the incoming page moves along (push, wipe, cover, uncover); `(0, 0)` when the kind has none.
     pub direction: (f32, f32),
 }
 
-/// A page's builds and the transition into it.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct PageAnimation {
     pub steps: Vec<AnimationStep>,
@@ -173,7 +169,6 @@ pub struct PageAnimation {
 #[serde(rename_all = "lowercase", tag = "kind", content = "target")]
 pub enum LinkTarget { Url(String), Page(usize) }
 
-/// A clickable region of a page, in page points.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct PageLink {
     pub x: f32,
@@ -198,44 +193,35 @@ pub trait Paged: Send + Sync {
         None
     }
 
-    /// The builds and transition of page `index`; `None` for pages that never animate.
     fn animation(&self, _index: usize) -> Option<PageAnimation> {
         None
     }
 
-    /// Page `index` part-way through its animation: `step` click steps are complete and the
-    /// next one has run for `elapsed_ms` (0 = not started). With no animation this is `render`.
     fn render_frame(&self, index: usize, scale: f32, fonts: &Fonts, opts: &RenderOpts, _step: usize, _elapsed_ms: u32) -> Result<Rgba> {
         self.render(index, scale, fonts, opts)
     }
 
-    /// Clickable regions of page `index`.
     fn links(&self, _index: usize) -> Vec<PageLink> {
         Vec::new()
     }
 
-    /// Speaker notes of page `index`.
     fn notes(&self, _index: usize) -> Option<String> {
         None
     }
 
-    /// Whether page `index` is hidden in presentation (decks); viewers show it dimmed.
     fn hidden(&self, _index: usize) -> bool {
         false
     }
 
-    /// Problems on page `index` a viewer should show: a parse error, or content that isn't drawn.
     fn notices(&self, _index: usize) -> Vec<String> {
         Vec::new()
     }
 
-    /// Laid-out lines of text on page `index` in page points, for search highlighting.
     fn text_boxes(&self, _index: usize) -> Vec<TextBox> {
         Vec::new()
     }
 }
 
-/// One laid-out line of text on a page, in page points.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct TextBox {
     pub x: f32,

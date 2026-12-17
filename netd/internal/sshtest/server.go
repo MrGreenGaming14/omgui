@@ -1,5 +1,3 @@
-// Package sshtest provides a loopback SSH and agent fixture for integration tests.
-// It is linked only into test-tagged daemon builds.
 package sshtest
 
 import (
@@ -31,48 +29,86 @@ type startup struct {
 }
 
 func Run(root, public string, inPlace bool) error {
-	_, hostKey, err := ed25519.GenerateKey(rand.Reader)
+	fx, err := Start(root, public, inPlace, nil)
 	if err != nil {
 		return err
 	}
-	hostSigner, err := ssh.NewSignerFromKey(hostKey)
-	if err != nil {
+	defer fx.Close()
+	if err := json.NewEncoder(os.Stdout).Encode(startup{
+		Port: fx.Addr.Port, KnownLine: knownhosts.Line([]string{fx.Addr.String()}, fx.hostPub) + "\n",
+		Authorized: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(fx.allowed))), Agent: fx.Agent,
+	}); err != nil {
 		return err
+	}
+	_, err = io.Copy(io.Discard, os.Stdin)
+	return err
+}
+
+type Fixture struct {
+	Addr  *net.TCPAddr
+	Agent string
+
+	ln      net.Listener
+	agent   net.Listener
+	allowed ssh.PublicKey
+	hostPub ssh.PublicKey
+}
+
+func (fx *Fixture) Close() {
+	_ = fx.ln.Close()
+	if fx.agent != nil {
+		_ = fx.agent.Close()
+	}
+}
+
+func Start(root, public string, inPlace bool, hostSigner ssh.Signer) (*Fixture, error) {
+	if hostSigner == nil {
+		_, hostKey, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			return nil, err
+		}
+		hostSigner, err = ssh.NewSignerFromKey(hostKey)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var allowed ssh.PublicKey
+	var agentLn net.Listener
 	var agentPath string
 	if public == "" {
 		_, key, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		sign, err := ssh.NewSignerFromKey(key)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		allowed = sign.PublicKey()
 		keyring := agent.NewKeyring()
 		if err := keyring.Add(agent.AddedKey{PrivateKey: key}); err != nil {
-			return err
+			return nil, err
 		}
 		listener, name, err := listenAgent(root)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		defer listener.Close()
-		agentPath = name
+		agentLn, agentPath = listener, name
 		go accept(listener, func(conn net.Conn) { _ = agent.ServeAgent(keyring, conn) })
 	} else {
+		var err error
 		allowed, _, _, _, err = ssh.ParseAuthorizedKey([]byte(public))
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return err
+		if agentLn != nil {
+			_ = agentLn.Close()
+		}
+		return nil, err
 	}
-	defer ln.Close()
 	config := &ssh.ServerConfig{PublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 		if meta.User() != "tester" || !bytes.Equal(allowed.Marshal(), key.Marshal()) {
 			return nil, errors.New("unrecognized test user or public key")
@@ -80,17 +116,10 @@ func Run(root, public string, inPlace bool) error {
 		return nil, nil
 	}}
 	config.AddHostKey(hostSigner)
-	fixture := &server{root: root, config: config, inPlace: inPlace}
-	go accept(ln, fixture.handle)
-	address := ln.Addr().(*net.TCPAddr)
-	if err := json.NewEncoder(os.Stdout).Encode(startup{
-		Port: address.Port, KnownLine: knownhosts.Line([]string{address.String()}, hostSigner.PublicKey()) + "\n",
-		Authorized: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(allowed))), Agent: agentPath,
-	}); err != nil {
-		return err
-	}
-	_, err = io.Copy(io.Discard, os.Stdin)
-	return err
+	srv := &server{root: root, config: config, inPlace: inPlace}
+	go accept(ln, srv.handle)
+	addr := ln.Addr().(*net.TCPAddr)
+	return &Fixture{Addr: addr, Agent: agentPath, ln: ln, agent: agentLn, allowed: allowed, hostPub: hostSigner.PublicKey()}, nil
 }
 
 func accept(ln net.Listener, handle func(net.Conn)) {

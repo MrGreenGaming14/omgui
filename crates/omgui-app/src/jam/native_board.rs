@@ -5,8 +5,6 @@ use omgui_contracts_base::tools::ToolSpec;
 use super::{BoardCaller, Op, board, board_specs, runner};
 use crate::{Application, Inner};
 
-/// The RPC adapter installs these callbacks on one attempt, never on the owner's tool registry.
-/// No tool arguments (or caller-supplied session identifiers) participate in choosing the member.
 pub(super) fn tools(app: &Application, member: &str) -> Vec<ToolSpec> {
     let mut tools = board_specs(&BoardCaller::Native {
         app: Arc::downgrade(&app.0),

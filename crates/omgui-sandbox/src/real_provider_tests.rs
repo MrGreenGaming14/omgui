@@ -49,7 +49,6 @@ async fn exercise(machine: &Machine, kind: SandboxKind, name: &str, workspace: O
         assert_eq!(std::fs::read(marker.path().join("new.txt")).unwrap(), b"new in guest\n");
         Ok::<_, Error>(())
     }).await;
-    // Tear down without a guest Shutdown request, as happens on a cancelled run.
     sandbox.stop().await.expect("provider teardown");
     #[cfg(target_os = "linux")]
     assert!(!Path::new("/proc").join(pid.to_string()).exists(), "provider process {pid} was not reaped");
@@ -103,7 +102,6 @@ async fn real_provider_docker_network_authority() {
             .await.expect("Docker start timed out").unwrap();
         let result = tokio::time::timeout(Duration::from_secs(15), async {
             let client = StubClient::connect(sandbox.channel.take().unwrap()).await?;
-            // Inspect only the local interface names; no connection to an external service.
             client.run(ExecRequest::shell("for iface in /sys/class/net/*; do printf '%s\\n' \"${iface##*/}\"; done", &[])).await
         }).await;
         sandbox.stop().await.expect("Docker teardown");

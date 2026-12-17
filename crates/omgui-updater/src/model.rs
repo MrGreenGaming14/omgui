@@ -67,6 +67,8 @@ pub struct HeldUpdate {
 pub struct Active {
     pub current: Version,
     pub previous: Option<Version>,
+    #[serde(default)]
+    pub restored_from: Option<Version>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,12 +82,9 @@ pub enum InstalledStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignatureStatus {
-    /// A build attestation from a trusted workflow covers it.
     Attested,
-    /// A trusted release key signed it.
     Signed,
     Unsigned,
-    /// Neither an attester nor a release key is trusted, so nothing can verify it.
     NothingTrusted,
     Rejected(String),
 }
@@ -149,7 +148,6 @@ impl GateCheck {
 pub enum Verdict {
     Pass,
     Harmful,
-    /// The check failed to run; it blocks the update like a harmful one, but found nothing.
     Unrun,
 }
 
@@ -184,7 +182,6 @@ pub struct GateReport {
     pub from: Version,
     pub to: Version,
     pub checks: Vec<CheckResult>,
-    /// The app build whose gate code made this report; a report from another build is stale.
     #[serde(default)]
     pub gated_by: Option<Version>,
 }
@@ -202,7 +199,6 @@ impl GateReport {
         self.checks.iter().filter(|c| c.verdict == Verdict::Unrun)
     }
 
-    /// "2 harmful checks", "1 check that could not run", or both joined.
     pub fn summary(&self) -> String {
         let plural = |n: usize| if n == 1 { "" } else { "s" };
         let (harmful, unrun) = (self.harmful().count(), self.unrun().count());

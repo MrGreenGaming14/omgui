@@ -1,7 +1,5 @@
 //go:build omgui_netd_test
 
-// Test-only control routes compiled into omgui-netd when the
-// omgui_netd_test build tag is set. Production builds omit this file.
 package main
 
 import (
@@ -13,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 
 	"github.com/MrGreenGaming14/omp-gui/netd/internal/ipc"
 	"github.com/MrGreenGaming14/omp-gui/netd/internal/signer"
@@ -31,9 +30,7 @@ func init() {
 	}
 
 	extraControl = append(extraControl, func(p *ipc.Peer, tokens *ipc.Tokens) {
-		// test.sign {payload_b64} signs the base64-encoded transcript through
-		// the Rust node identity and returns {sig_b64}; the Rust-side rejection
-		// (e.g. a grant-proof payload) propagates unchanged as a *RPCError.
+
 		p.Handle("test.sign", func(ctx context.Context, params json.RawMessage) (any, error) {
 			var req struct {
 				PayloadB64 string `json:"payload_b64"`
@@ -56,9 +53,6 @@ func init() {
 			return map[string]any{"sig_b64": base64.StdEncoding.EncodeToString(sig)}, nil
 		})
 
-		// test.echo_stream {} registers a data token and replies {stream_token};
-		// the connecting data stream is echoed byte-for-byte until EOF, then
-		// half-closed.
 		p.Handle("test.echo_stream", func(ctx context.Context, params json.RawMessage) (any, error) {
 			token, connCh, err := tokens.Register(ctx)
 			if err != nil {
@@ -75,11 +69,74 @@ func init() {
 			}()
 			return map[string]any{"stream_token": hex.EncodeToString(token[:])}, nil
 		})
+
+		var compatMu sync.Mutex
+		compatRevision, compatValue, compatNote := "rev2", "", ""
+		var compatSeq uint64
+		p.Handle("test.compat", func(_ context.Context, params json.RawMessage) (any, error) {
+			compatMu.Lock()
+			defer compatMu.Unlock()
+			type rev1Request struct {
+				Op       string `json:"op"`
+				Revision string `json:"revision"`
+				Value    string `json:"value"`
+			}
+			var req rev1Request
+			var note string
+			var err error
+			if compatRevision == "rev2" {
+				var extended struct {
+					rev1Request
+					Note string `json:"note"`
+				}
+				err = json.Unmarshal(params, &extended)
+				req, note = extended.rev1Request, extended.Note
+			} else {
+				err = json.Unmarshal(params, &req)
+			}
+			if err != nil {
+				return nil, &ipc.RPCError{Code: "InvalidArgument", Msg: err.Error()}
+			}
+			switch req.Op {
+			case "set_revision":
+				if req.Revision != "rev1" && req.Revision != "rev2" {
+					return nil, &ipc.RPCError{Code: "InvalidArgument", Msg: "unknown revision"}
+				}
+				compatRevision = req.Revision
+			case "status":
+			case "record":
+				if req.Value == "" {
+					return nil, &ipc.RPCError{Code: "InvalidArgument", Msg: "value required"}
+				}
+				compatSeq++
+				compatValue = req.Value
+				if compatRevision == "rev2" {
+					compatNote = note
+				}
+			case "v2_only":
+				if compatRevision != "rev2" {
+					return nil, &ipc.RPCError{Code: "Unsupported", Msg: "v2_only requires rev2"}
+				}
+				compatSeq++
+				compatValue = "v2:" + req.Value
+			case "unsupported":
+				return nil, &ipc.RPCError{Code: "Unsupported", Msg: "unsupported operation"}
+			default:
+				return nil, &ipc.RPCError{Code: "InvalidArgument", Msg: "unknown op"}
+			}
+			resp := map[string]any{
+				"revision": compatRevision,
+				"seq":      compatSeq,
+				"value":    compatValue,
+			}
+			if compatRevision == "rev2" {
+				resp["note"] = compatNote
+			}
+			return resp, nil
+		})
 	})
 }
 
-// echoStream copies every byte read from conn back onto conn until EOF, then
-// half-closes the write side and exits.
 func echoStream(conn net.Conn) {
 	defer conn.Close()
 	buf := make([]byte, 64*1024)

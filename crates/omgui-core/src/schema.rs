@@ -102,6 +102,7 @@ schema! {
         DECISIONS = "decisions", FILES = "files", OPEN_ITEMS = "open_items", POINTERS = "pointers",
         TYPE = "type", RAW = "raw", TODO_SERIES = "x-omgui-todo-series",
         EDITOR_FILES = "x-omgui-editor-files", PENDING_REWIND = "x-omgui-pending-rewind", APP_CONTEXT = "x-omgui-app-context",
+        PLAN_REVIEWED = "x-omgui-host-plan-reviewed",
         CURRENT_TOOL = "x-job-current-tool", CANCELLABLE = "x-job-cancellable",
         RUN_DETAILS = "x-omgui-host-agent-run",
         READ = "read", MENTIONS = "mentions", MEMBERS = "members", EDITED = "edited", RECORD = "record", LAYOUT = "layout",
@@ -114,7 +115,7 @@ schema! {
         req ID: Str, req HARNESS: Str, req NODE: Str, req CREATED: Int, opt SCHEMA: Int, opt PROJECT: Str,
         opt TITLE: Str, opt CWD: Str, opt MODEL: Str, opt MODEL_ROLE: Str, opt EFFORT: Str,
         opt MODE: Str(SessionMode), opt PARENT_SESSION: Str, opt PARENT_CALL: Int, opt DELEGATED_ACCESS: Str, opt DELEGATION_DETACHED: Bool, opt FORKED_AT: Int, opt NATIVE_ID: Str,
-        opt EXCLUDED: Bool, opt STATUS: Str,
+        opt EXCLUDED: Bool, opt STATUS: Str, opt PLAN_REVIEWED: Str,
     }
     Turn = "turn" under [Session] {
         opt ID: Str, opt STATUS: Str(TurnStatus), opt STARTED: Int, opt ENDED: Int,
@@ -168,8 +169,6 @@ schema! {
     Run = "run" under [Board] { req ID: Str, req NAME: Str, opt STATUS: Str, opt RECORD: Str, opt CREATED: Int, opt LAYOUT: Str }
 }
 
-/// Adapters can use the x-omgui-host- namespace for new private journal attributes.
-/// Keep existing wire names here so older journals receive the same protection.
 pub mod native_attr {
     macro_rules! existing {
         ($($id:ident = $key:literal),+ $(,)?) => {
@@ -206,12 +205,10 @@ pub fn is_host_only_attr(name: &str) -> bool {
         || native_attr::contains(name) || name.starts_with("x-omgui-host-")
 }
 
-/// Turn and message IDs identify native transcript checkpoints. Session IDs are public.
 pub fn is_host_only_field(kind: ElementKind, name: &str) -> bool {
     is_host_only_attr(name) || (name == attr::ID && matches!(kind, ElementKind::Turn | ElementKind::Message))
 }
 
-/// Fields a reader outside the owning session may see.
 pub fn is_shared_field(kind: ElementKind, name: &str, whole_session: bool) -> bool {
     match kind {
         ElementKind::Session => matches!(name, attr::ID | attr::SCHEMA | attr::HARNESS | attr::NODE | attr::CREATED)

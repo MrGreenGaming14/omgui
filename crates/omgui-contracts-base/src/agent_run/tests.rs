@@ -18,7 +18,6 @@ fn encode_is_sparse_compact_and_zero_preserving() {
     assert!(encoded.contains("\"index\":0"));
     assert!(encoded.contains("\"completionPercent\":0"));
     assert!(encoded.contains("\"pending\":false"));
-    // Compacts: only the three reported fields appear.
     assert_eq!(encoded.matches(':').count(), 3);
     assert_eq!(serde_json::from_str::<RunDetails>(&encoded).unwrap(), details);
 }
@@ -62,7 +61,6 @@ fn merge_applies_only_reported_fields() {
     assert_eq!(base.description.as_deref(), Some("d"));
     assert_eq!(base.index, Some(2));
     assert_eq!(base.pending, Some(false));
-    // Empty vector is unreported; the old tool list survives.
     assert_eq!(base.recent_tools[0].name, "old");
     assert_eq!(base.recent_output, ["line"]);
 }

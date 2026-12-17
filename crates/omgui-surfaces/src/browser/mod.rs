@@ -9,9 +9,6 @@ mod tab;
 mod x11;
 #[cfg(target_os = "linux")]
 mod xvfb;
-#[cfg(all(test, unix))]
-#[path = "../../../../experiments/astryx-workspace/exercise.rs"]
-mod astryx_workspace;
 
 pub use chrome::{BrowserConfig, VIRTUAL_DISPLAY_UNAVAILABLE, browser_label, chrome_candidates, find_chrome, find_xvfb};
 pub use server::BrowserServer;
@@ -30,6 +27,7 @@ fn cdp(e: chromiumoxide::error::CdpError) -> Error {
     Error::new(Errc::Io, format!("chrome devtools protocol: {e}"))
 }
 
+#[cfg(target_os = "linux")]
 fn display_error(e: impl std::fmt::Display) -> Error {
     Error::new(Errc::Io, format!("virtual display: {e}"))
 }

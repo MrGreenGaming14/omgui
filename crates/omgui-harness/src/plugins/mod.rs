@@ -45,9 +45,7 @@ pub struct Plugin {
     pub source: Option<Source>,
     pub installed: Installed,
     pub local: Option<PathBuf>,
-    /// Codex's `installPolicy` for a catalog row; anything but `AVAILABLE` makes Install unavailable.
     pub install_policy: Option<String>,
-    /// Codex's `authPolicy`: `ON_INSTALL` means the plugin may ask for a sign-in.
     pub auth_policy: Option<String>,
     pub native_details: Option<Details>,
 }
@@ -56,7 +54,6 @@ pub struct Plugin {
 pub enum Installed {
     #[default]
     No,
-    /// Declared in native config; no evidence that the runtime loaded it.
     Configured,
     Yes { enabled: Option<bool> },
 }
@@ -169,7 +166,6 @@ pub struct Action {
     pub scope: Option<String>,
 }
 
-/// A planned native action. Fields stay private so only `preview` can build one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preview {
     action: Action,
@@ -191,7 +187,6 @@ impl Preview {
     pub fn warnings(&self) -> &[String] { &self.warnings }
     pub fn reload(&self) -> Option<&str> { self.reload.as_deref() }
 
-    /// The config edit, or the program and argv as one shell-quoted line.
     pub fn command(&self) -> String {
         #[cfg(feature = "opencode")]
         if self.opencode_edit.is_some() {
@@ -250,13 +245,11 @@ impl Plugin {
     }
 }
 
-/// A directory that canonically exists, so a later read stays inside it.
 fn proven_dir(path: &Path) -> Option<PathBuf> {
     let path = omgui_util::fs::canonicalize(path).ok()?;
     path.is_dir().then_some(path)
 }
 
-/// A catalog's relative plugin source inside its checkout; absolute, `..` and symlinked paths never become local.
 #[cfg(any(feature = "claude", feature = "omp"))]
 fn resolve_local(root: Option<&Path>, source: &Path) -> Option<PathBuf> {
     let root = root?;
@@ -303,7 +296,6 @@ pub async fn available(id: &str, program: &Path, cwd: &Path) -> Listing {
     }
 }
 
-/// Read the harness' local metadata once and keep the requested half. Catalogs need the installed rows to dedupe against.
 #[cfg(any(feature = "claude", feature = "omp"))]
 async fn metadata(cwd: &Path, read: fn(&Path, &Path) -> Inventory, available: bool) -> Listing {
     let Some(home) = omgui_util::fs::home() else { return Listing::noticed("Cannot locate the harness home directory.".into()) };
@@ -478,7 +470,6 @@ fn parse_source(value: &serde_json::Value) -> Option<Source> {
     }
 }
 
-/// The installed list is local; the available list downloads a remote catalog.
 #[cfg(feature = "codex")]
 async fn codex_installed(program: &Path, cwd: &Path) -> Listing {
     let unsupported = "This Codex version does not support JSON plugin discovery.";
@@ -497,9 +488,6 @@ async fn codex_installed(program: &Path, cwd: &Path) -> Listing {
     .unwrap_or_else(|err| Listing::noticed(err.to_string()))
 }
 
-/// Codex keeps each installed bundle at `<CODEX_HOME>/plugins/cache/<marketplace>/<name>/<version>`, the path
-/// `codex plugin add --json` reports; remote plugins list no path of their own. Fill what the list omits from the
-/// bundle's `.codex-plugin/plugin.json`.
 #[cfg(feature = "codex")]
 fn codex_bundles(rows: &mut [Plugin], codex: &Path) {
     let part = |part: &str| !part.is_empty() && Path::new(part).components().count() == 1
@@ -551,7 +539,7 @@ async fn codex_output(program: &Path, cwd: &Path, args: &[&str], timeout: std::t
 
     let mut cmd = Command::new(omgui_util::exec::resolve(program));
     cmd.args(args).current_dir(cwd);
-    track_tokio(&mut cmd, Owner::Job("Codex plugin discovery".into()))
+    let mut cmd = track_tokio(cmd, Owner::Job("Codex plugin discovery".into()))
         .map_err(|error| format!("Could not run Codex plugin discovery: {error}"))?;
     match tokio::time::timeout(timeout, omgui_util::exec::output(&mut cmd)).await {
         Err(_) => Err(timed_out.into()),
@@ -571,8 +559,6 @@ async fn codex_output(program: &Path, cwd: &Path, args: &[&str], timeout: std::t
     }
 }
 
-/// Codex can print a `WARNING: …` line on stdout first: skip whole leading lines until the JSON
-/// starts, then parse every remaining line as one document, so trailing junk is an error.
 #[cfg(feature = "codex")]
 pub(super) fn codex_json(stdout: &[u8]) -> Result<serde_json::Value, String> {
     let text = String::from_utf8_lossy(stdout);
@@ -583,8 +569,6 @@ pub(super) fn codex_json(stdout: &[u8]) -> Result<serde_json::Value, String> {
     serde_json::from_str(&payload).map_err(|err| err.to_string())
 }
 
-/// Codex's `installed` rows, every one of them well formed: a non-empty string `pluginId` and a
-/// boolean `installed`. One malformed row rejects the snapshot; it is never skipped.
 #[cfg(feature = "codex")]
 pub(super) fn codex_installed_rows(list: &serde_json::Value) -> Result<&[serde_json::Value], String> {
     let Some(rows) = list.get("installed").and_then(serde_json::Value::as_array) else {
@@ -600,7 +584,6 @@ pub(super) fn codex_installed_rows(list: &serde_json::Value) -> Result<&[serde_j
     Ok(rows)
 }
 
-/// Keeps the requested half; a missing field is an error, not an empty list.
 #[cfg(feature = "codex")]
 fn parse_codex(stdout: &[u8], available: bool) -> Result<Listing, String> {
     let list: CodexList = serde_json::from_value(codex_json(stdout).map_err(|err| format!("Invalid Codex plugin inventory: {err}"))?)

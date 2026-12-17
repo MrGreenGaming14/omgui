@@ -1,6 +1,3 @@
-//! One app-owned pool per resource type. Keys must capture every compatibility
-//! and isolation boundary; values own their teardown and any scarce permits.
-
 use crate::{LockExt, error::{Errc, Result, fail}};
 use std::{
     collections::HashMap,
@@ -46,7 +43,6 @@ impl<V> Slot<V> {
     }
 }
 
-/// Pins a single generation, not the pool or unrelated idle resources.
 pub struct Lease<K: Eq + Hash + Send + Sync + 'static, V: Send + Sync + 'static> {
     key: K,
     cell: Arc<OnceCell<Result<V>>>,
@@ -70,21 +66,16 @@ impl<K: Eq + Hash + Clone + Send + Sync + 'static, V: Send + Sync + 'static> Poo
         Self { capacity, state: Arc::new(Mutex::new(state)), closing: Notify::new() }
     }
 
-    /// Same-key callers share startup (including its error). If the starter is
-    /// cancelled, OnceCell lets a remaining caller take over with its own start.
     pub async fn acquire<F, Fut>(&self, key: K, start: F, healthy: fn(&V) -> bool) -> Result<Lease<K, V>>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<V>>,
     {
-        // Register before checking closed so shutdown cannot miss this caller.
         let closing = self.closing.notified();
         let runtime = Handle::current();
         let cell = self.reserve(&key)?;
         let mut lease = Lease { key, cell, pool: Arc::downgrade(&self.state), runtime };
 
-        // Probe outside the lock. The reservation pins the generation until
-        // we either retire it as sole user or let existing users drain it.
         if let Some(Ok(value)) = lease.cell.get() && !healthy(value) {
             let replacement = {
                 let mut state = self.state.locked();
@@ -145,15 +136,26 @@ impl<K: Eq + Hash + Clone + Send + Sync + 'static, V: Send + Sync + 'static> Poo
         Ok(cell)
     }
 
-    /// Relieve admission pressure without ever preempting an active consumer.
-    /// Drop resource handles after releasing the pool lock.
     pub fn evict_idle(&self) -> usize {
         let retired = self.state.locked().entries.extract_if(|_, slot| slot.consumers == 0).collect::<Vec<_>>();
         retired.len()
     }
 
-    /// Stop admission, cancel pending acquisitions and release idle resources.
-    /// Already issued leases remain usable until their owners drop them.
+    pub fn retire_where(&self, matches: impl Fn(&K) -> bool) {
+        let retired = self.state.locked().entries.extract_if(|key, slot| {
+            if !matches(key) { return false; }
+            slot.draining = true;
+            slot.consumers == 0
+        }).collect::<Vec<_>>();
+        drop(retired);
+    }
+
+    pub fn usage(&self, healthy: fn(&V) -> bool) -> (usize, usize) {
+        self.state.locked().entries.values().filter(|slot|
+            !slot.draining && slot.cell.get().is_some_and(|result| result.as_ref().is_ok_and(healthy))
+        ).fold((0, 0), |(ready, consumers), slot| (ready + 1, consumers + slot.consumers))
+    }
+
     pub fn shutdown(&self) {
         let idle = {
             let mut state = self.state.locked();
@@ -165,7 +167,6 @@ impl<K: Eq + Hash + Clone + Send + Sync + 'static, V: Send + Sync + 'static> Poo
         drop(idle);
     }
 
-    /// Counts include in-flight reservations. Keys and values are never reported.
     pub fn status(&self) -> serde_json::Value {
         let state = self.state.locked();
         let allocated = state.entries.len();
@@ -180,8 +181,6 @@ impl<K: Eq + Hash + Send + Sync, V: Send + Sync> Drop for Lease<K, V> {
         let Some(pool) = self.pool.upgrade() else { return; };
         let mut state = pool.locked();
         let (closed, idle) = (state.closed, state.idle);
-        // A failed start releases capacity immediately, even if other callers
-        // haven't observed the error yet. They must not unpin a newer slot.
         let Some(slot) = state.entries.get_mut(&self.key) else { return; };
         if !Arc::ptr_eq(&slot.cell, &self.cell) { return; }
         slot.consumers -= 1;
@@ -198,8 +197,6 @@ impl<K: Eq + Hash + Send + Sync, V: Send + Sync> Drop for Lease<K, V> {
     }
 }
 
-// One timer per pool, not per release. Recheck current idle times after each
-// wake: a lease may have been reused, replaced or pinned in the meantime.
 async fn reap<K: Eq + Hash, V>(pool: Weak<Mutex<State<K, V>>>, first: Instant) {
     let mut next = Some(first);
     while let Some(deadline) = next {

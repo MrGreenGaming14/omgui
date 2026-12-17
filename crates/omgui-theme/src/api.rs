@@ -1,4 +1,3 @@
-//! Bounded theme snapshots and profile edits scoped to one app data directory.
 mod assets;
 
 use std::fs;
@@ -26,24 +25,19 @@ pub struct ThemeService<'a> {
 impl<'a> ThemeService<'a> {
     pub fn new(data: &'a Path) -> Self { Self { data } }
 
-    /// Scan without resolving a profile or loading its asset payloads.
     pub fn catalog(&self) -> (ThemeCatalog, Vec<String>) {
         ThemeCatalog::scan(&self.data.join("themes"))
     }
 
-    /// Returns `None` if the supplied revision still describes the active appearance.
     pub fn read(&self, dark: bool, known: Option<&str>) -> Option<ThemeSnapshot> {
         read(self.data, dark, known)
     }
 
-    /// Callers should serialize edits with other profile and config writes.
     pub fn edit(&self, dark: bool, command: ThemeCommand) -> Result<()> {
         edit(self.data, dark, command)
     }
 }
 
-/// Renderer API v1. Colors are sRGB `#rrggbb[aa]`, lengths are logical pixels,
-/// and numeric tokens use decimal strings. Recipe names identify semantic parts.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThemeSnapshot {
@@ -152,10 +146,8 @@ fn write_document(path: &Path, original: Option<&[u8]>, doc: DocumentMut) -> io:
     omgui_util::fs::sync_dir(parent)
 }
 
-// Selecting System supersedes the old app-wide choice, not unrelated preferences.
 fn clear_legacy_color_scheme(data: &Path, original: &[u8]) -> Result<()> {
     let mut doc = parse_document(original).context("Read app config")?;
-    // toml_edit attaches standalone comments to the following key.
     if let Some(prefix) = doc.as_table().key("color_scheme").and_then(|k| k.leaf_decor().prefix())
         .and_then(|raw| raw.as_str()).filter(|s| s.contains('#')) {
         doc.set_trailing(format!("{}{prefix}", doc.trailing().as_str().unwrap_or("")));

@@ -4,7 +4,6 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 
 impl Run {
-    /// Apply a checked graph without restarting retained visits.
     pub fn reconfigure(&mut self, loaded: Loaded) -> Result<Vec<Action>, String> {
         self.reconfigure_by(loaded, crate::USER)
     }
@@ -25,7 +24,6 @@ impl Run {
         for (id, group) in self.groups.iter().enumerate() {
             if !self.scopes[group.scope].closed { by_scope[group.scope].push(id); }
         }
-        // Parent groups are remapped first; an active instance can then find its new graph.
         for (scope, groups) in by_scope.into_iter().enumerate() {
             if self.scopes[scope].closed { continue }
             let name = if let Some((row, parent)) = self.scopes[scope].parent {
@@ -39,7 +37,6 @@ impl Run {
                 let model = &self.graph(group.scope).nodes[node];
                 match &model.kind {
                     NodeKind::Graph { .. } => self.loaded.instance_key(&self.scopes[group.scope].graph, model).unwrap().to_owned(),
-                    // If an instance changes kind, let its in-flight child finish.
                     NodeKind::Agent(_) | NodeKind::Program(_) => {
                         let name = self.scopes[scope].graph.clone();
                         self.loaded.retain_graph(&previous, &name);
@@ -108,7 +105,6 @@ impl Run {
                     group.outcomes = Some(outcomes.clone());
                 }
             } else if let Some(&row) = group.rows.first() && let Some(&node) = ids.get(self.nodes[row].node.as_str()) {
-                // Re-adding a removed id must not reuse its historical session path.
                 let progress = &mut self.scopes[scope].progress[node];
                 progress.visit = progress.visit.max(group.visit);
             }

@@ -56,10 +56,10 @@ fn windows_docker_stub_rejects_pe_wrong_elf_and_truncation() {
     let path = dir.path().join(LINUX_STUB);
     let mut elf = [0; 64];
     elf[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
-    elf[16] = 3; // position-independent executable
-    elf[18] = 62; // x86-64
-    elf[20] = 1; // ELF version
-    elf[25] = 1; // nonzero entry address
+    elf[16] = 3;
+    elf[18] = 62;
+    elf[20] = 1;
+    elf[25] = 1;
     std::fs::write(&path, elf).unwrap();
     validate_windows_docker_stub(&path).unwrap();
 

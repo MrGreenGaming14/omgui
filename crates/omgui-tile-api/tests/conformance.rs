@@ -1,12 +1,3 @@
-//! Golden fixtures: `tests/fixtures/v<api>/<case>/{tile.rhai, cases.json}`.
-//!
-//! `cases.json`: `{ "api"?, "capabilities"?, "ctx"?, "compile_error"?, "steps": [..] }`.
-//! A step is one of `{"init": {params, saved}}`, `{"view": {}}`,
-//! `{"event": {kind, id, value}}`, `{"subscriptions": {}}`, each with either
-//! `"expect"` (state / node / {state, effects} / subs) or `"error"` (substring).
-//! The current state threads through init and event steps; a step may set
-//! `"state"` to override it.
-
 use std::collections::BTreeSet;
 use std::path::Path;
 

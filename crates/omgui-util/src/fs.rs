@@ -8,11 +8,18 @@ pub fn private_temp_dir(prefix: &str) -> io::Result<impl AsRef<Path> + use<>> {
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
+    write_atomic_checked(path, bytes, mode, || Ok(()))
+}
+
+pub fn write_atomic_checked(path: &Path, bytes: &[u8], mode: Option<u32>, before_commit: impl Fn() -> io::Result<()>) -> io::Result<()> {
     let linked = fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
     let target = if linked { fs::canonicalize(path)? } else { path.to_path_buf() };
     let dir = target.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    let staging = dir.ancestors()
+        .map(|path| if path.as_os_str().is_empty() { Path::new(".") } else { path })
+        .find(|path| path.is_dir())
+        .ok_or(io::ErrorKind::NotFound)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(staging)?;
     tmp.write_all(bytes)?;
     #[cfg(unix)]
     let perms = mode.map(<fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode);
@@ -22,7 +29,31 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<
         tmp.as_file().set_permissions(perms)?;
     }
     tmp.as_file().sync_all()?;
-    tmp.persist(&target).map_err(|e| e.error)?;
+    before_commit()?;
+    if staging == dir {
+        tmp.persist(&target).map_err(|e| e.error)?;
+    } else {
+        let mut missing: Vec<_> = dir.ancestors()
+            .take_while(|path| !path.as_os_str().is_empty() && *path != staging)
+            .collect();
+        let mut created = Vec::new();
+        let committed = (|| {
+            while let Some(parent) = missing.pop() {
+                match fs::create_dir(parent) {
+                    Ok(()) => created.push(parent),
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists && parent.is_dir() => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            before_commit()?;
+            tmp.persist(&target).map_err(|e| e.error)?;
+            Ok(())
+        })();
+        if let Err(err) = committed {
+            for parent in created.into_iter().rev() { let _ = fs::remove_dir(parent); }
+            return Err(err);
+        }
+    }
     sync_dir(dir)
 }
 
@@ -126,7 +157,6 @@ pub fn data_dir(app: &str) -> Option<PathBuf> {
     Some(env_dir("XDG_DATA_HOME").or_else(local).or_else(|| env_dir("APPDATA"))?.join(app))
 }
 
-/// Renames `base/old` to `base/new` when only the old one exists; `Ok(true)` if it moved.
 pub fn migrate_data_dir(base: &Path, old: &str, new: &str) -> std::io::Result<bool> {
     let (from, to) = (base.join(old), base.join(new));
     if to.exists() || !from.exists() {
@@ -139,3 +169,36 @@ fn env_dir(key: &str) -> Option<PathBuf> { std::env::var_os(key).map(PathBuf::fr
 
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn rejecting_atomic_commit_preserves_the_target_and_leaves_no_staging_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target");
+    fs::write(&target, b"original").unwrap();
+
+    let err = write_atomic_checked(&target, b"replacement", None, || {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }).unwrap_err();
+
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(fs::read(&target).unwrap(), b"original");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+    let parent = dir.path().join("new");
+    let new_target = parent.join("file");
+    let denied = || Err(io::ErrorKind::PermissionDenied.into());
+    assert!(write_atomic_checked(&new_target, b"new", None, denied).is_err());
+    assert!(!parent.exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+    let lost_during_commit = || {
+        if parent.exists() { Err(io::ErrorKind::PermissionDenied.into()) } else { Ok(()) }
+    };
+    assert!(write_atomic_checked(&new_target, b"new", None, lost_during_commit).is_err());
+    assert!(!parent.exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+    write_atomic(&new_target, b"new", None).unwrap();
+    assert_eq!(fs::read(new_target).unwrap(), b"new");
+}

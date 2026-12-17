@@ -1,0 +1,12 @@
+{
+  "extends": "../desktop/tsconfig.json",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "allowJs": true,
+    "resolveJsonModule": true,
+    "typeRoots": ["../desktop/node_modules/@types"],
+    "types": ["node"],
+    "paths": {"*": ["../desktop/node_modules/*"]}
+  },
+  "include": ["cli/**/*.ts", "lint/**/*.ts", "verification/**/*.ts"]
+}

@@ -13,7 +13,6 @@ stops = [
 ]
 
 [color]
-# Opaque bases stay legible without renderer blur.
 ground = "#0e0f11"
 side = "#161719"
 card = "#212225"
@@ -90,7 +89,6 @@ chip = 7
 card = 12
 composer = 20
 
-# Keep the built-in ground recipe so it yields to the window gradient.
 [style.container.raised.base]
 border = "line"
 

@@ -12,7 +12,7 @@ pub mod wire;
 mod icon_names;
 
 pub use recipe::{Corners, Interaction, Rail};
-pub use tokens::{Backdrop, ChromePaint, GroundAlign, GroundAttach, GroundFit, GroundGradient, GroundPattern, GroundSpec, IconSpec, Look, MotionSpec, Paint, PatternKind, StyleKey, StyleSpec, StyleStates, TokenSet, TokenValue, WindowSpec, font_name, hex_string, override_value, set_override};
+pub use tokens::{Backdrop, ChatSpec, ChromePaint, GroundAlign, GroundAttach, GroundFit, GroundGradient, GroundPattern, GroundSpec, IconSpec, Look, MotionSpec, Paint, PatternKind, StyleKey, StyleSpec, StyleStates, ThoughtStreamMode, TokenSet, TokenValue, WindowSpec, font_name, hex_string, override_value, set_override};
 pub use icon_names::ICONS;
 pub use user::{MAX_THEMES, SIZING_KINDS, ThemeCatalog, UserTheme, asset_paths, delete_theme, export_theme, export_theme_named, local_metadata, local_paths, read_local, themes_stamp};
 
@@ -80,11 +80,8 @@ const _: () = assert!(ColorRole::COUNT <= u128::BITS as usize, "explicit colour 
 impl ColorRole {
     pub fn term(n: usize) -> Self { Self::ALL[Self::Term0 as usize + n.min(15)] }
 
-    /// The `n`th (1-based, cycling) image-chip colour in the composer.
     pub fn chip(n: u32) -> Self { Self::ALL[Self::Chip1 as usize + (n.saturating_sub(1) as usize % 5)] }
 
-    /// Custom syntax follows a related terminal or text role when a user sets it.
-    /// Otherwise the built-in Neutral syntax token remains in effect.
     fn syntax_source(self) -> Option<Self> {
         Some(match self {
             Self::SyntaxComment => Self::Text3,
@@ -99,7 +96,6 @@ impl ColorRole {
         })
     }
 
-    /// The shimmer, spinner and done mark follow semantic roles unless explicitly set.
     pub fn fallback(self) -> Option<Paint> {
         Some(match self {
             Self::ShimmerBase => Paint::Role(Self::Text2),
@@ -124,7 +120,6 @@ impl ThemeCatalog {
         self.resolve_traced(a, preferred, |_, _, _| {})
     }
 
-    /// Reports successful declarations while applying each layer.
     pub fn resolve_traced(
         &self,
         a: &Appearance,
@@ -139,7 +134,6 @@ impl ThemeCatalog {
             base.fonts = chain.iter().flat_map(|t| &t.fonts).cloned().collect();
             base.fonts.sort_unstable();
             base.fonts.dedup();
-            // Apply parents first, resolving each layer's assets against its own folder.
             for t in chain {
                 errors.extend(base.apply_table_traced(&t.table, t.folder.as_deref(), |set, key| declared(set, Some(t), key)));
             }

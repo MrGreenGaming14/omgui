@@ -1,0 +1,106 @@
+.workspace[data-mobile-nav] .chat-layout {
+  --omgui-gutter: var(--spacing-3);
+}
+
+.workspace[data-mobile-nav] .composer-area {
+  gap: var(--spacing-1);
+}
+
+.workspace[data-mobile-nav] .composer-keyword-field {
+  --composer-input-inset: var(--spacing-1);
+}
+
+.workspace[data-mobile-nav] .composer-tools {
+  min-inline-size: 0;
+  max-inline-size: 35%;
+}
+
+.workspace[data-mobile-nav] .mobile-branch {
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.workspace[data-mobile-nav] .composer-send-actions > button,
+.workspace[data-mobile-nav] .conversation-composer :has(> .session-controls) > button {
+  min-block-size: 2.5rem;
+  min-inline-size: 2.5rem;
+}
+
+.workspace[data-mobile-nav] .composer-toolbar {
+  padding-inline: var(--spacing-1);
+}
+
+.workspace[data-mobile-nav] .composer-toolbar button {
+  padding-inline: var(--spacing-1-5);
+  min-block-size: 2.5rem;
+}
+
+.workspace[data-mobile-nav] :is(.composer-input, .composer-keyword-mirror) {
+  font-size: max(1rem, calc(var(--text-body-size) * var(--composer-text-scale, 1)));
+}
+
+.workspace[data-mobile-nav] .conversation-composer > :has(.composer-keyword-field) {
+  border-radius: var(--radius-page, var(--spacing-5));
+  padding: var(--spacing-2) var(--spacing-3);
+  row-gap: var(--spacing-2);
+}
+
+.workspace[data-mobile-nav] .conversation-composer :has(> .session-controls),
+.workspace[data-mobile-nav] .session-controls > .session-controls-fields,
+.workspace[data-mobile-nav] .composer-send-actions {
+  min-inline-size: 0;
+  gap: var(--spacing-1);
+}
+
+.workspace[data-mobile-nav] .session-controls:has(.mobile-model-trigger) {
+  flex: 1 1 0;
+}
+
+.workspace[data-mobile-nav] .session-controls-fields:has(.mobile-model-trigger) {
+  flex-wrap: nowrap;
+}
+
+.workspace[data-mobile-nav] .mobile-model-trigger {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  min-block-size: 2.5rem;
+  gap: var(--spacing-1);
+  padding-inline: var(--spacing-1);
+}
+
+@container composer-footer (width >= 22rem) {
+  .workspace[data-mobile-nav] .session-controls .mobile-model-trigger .composer-icon {
+    display: block;
+  }
+}
+
+.mobile-model-sheet-body .mobile-model-list {
+  padding-inline: var(--spacing-1);
+  max-block-size: min(40dvh, 24rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.mobile-model-sheet-body li {
+  min-block-size: 2.75rem;
+}
+
+@media (height <= 31.25rem) {
+  .workspace[data-mobile-nav] .composer-area {
+    gap: var(--spacing-1);
+    padding-block-end: var(--spacing-1);
+  }
+
+  .workspace[data-mobile-nav] .composer-toolbar button {
+    min-block-size: 2rem;
+  }
+
+  .workspace[data-mobile-nav] .conversation-composer > :has(.composer-keyword-field) {
+    padding-block: var(--spacing-1);
+    row-gap: var(--spacing-1);
+  }
+
+  .workspace[data-mobile-nav] :is(.composer-input, .composer-keyword-mirror) {
+    max-block-size: min(5rem, 24dvh);
+  }
+}

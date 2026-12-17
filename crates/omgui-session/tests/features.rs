@@ -203,21 +203,17 @@ fn plan_step_ignores_harness_todos_and_editor_requests() {
     let dom = || writer.with_dom(Dom::clone);
     let root = writer.commit(Draft::insert(NodeId::DOCUMENT, K::Session,
         [(attr::ID, "p1".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "me".into()), (attr::CREATED, Value::Int(1))], "")).unwrap().node;
-    // An omp todo snapshot is a harness todo, not a plan step.
     writer.commit(Draft::insert(root, K::Todo, [(attr::STATE, Value::from("in_progress"))], "Investigate the parser")).unwrap();
     assert_eq!(plan::open_step(&dom()), None, "harness todos must not raise a plan review");
     let step = plan::ensure_step(&dom(), writer.as_ref()).unwrap();
     assert_eq!(plan::open_step(&dom()), Some(step));
     assert_eq!(dom().get(step).unwrap().str_attr(attr::ORIGIN), Some("plan"));
-    // A harness todo added later must not hide the app's step.
     writer.commit(Draft::insert(root, K::Todo, [(attr::STATE, Value::from("in_progress"))], "Write tests")).unwrap();
     assert_eq!(plan::open_step(&dom()), Some(step));
     assert_eq!(plan::ensure_step(&dom(), writer.as_ref()).unwrap(), step, "ensure_step keeps one open step");
-    // Journals written before the origin marker are recognized by their fixed texts.
     let legacy = writer.commit(Draft::insert(root, K::Todo, [(attr::STATE, Value::from("in_progress"))], "Revise the plan")).unwrap().node;
     assert_eq!(plan::open_step(&dom()), Some(legacy));
     writer.commit(Draft::set(legacy, attr::STATE, "done")).unwrap();
-    // omp journals its free-text editor as a plan decision with an explicit option list.
     let turn = writer.commit(Draft::insert(root, K::Turn, [(attr::STATUS, "running")], "")).unwrap().node;
     let editor = writer.commit(Draft::insert(turn, K::Decision,
         [(attr::KIND, Value::from("plan")), (attr::STATUS, Value::from("waiting")), (attr::OPTIONS, Value::List(Vec::new()))], "Edit")).unwrap().node;
@@ -258,13 +254,17 @@ async fn compaction_and_the_advisor_use_the_small_model() {
     assert_eq!(compaction.attr(attr::COVERS), Some(&Value::List(turns.iter().map(|t| Value::Int(t.0 as i64)).collect())));
     assert_eq!(root_of(&lib, "s1-c").str_attr(attr::PARENT_SESSION), Some("s1"));
 
-    let advisor = Advisor::new(model);
-    let note = advisor.review(&dom, turns[0], Some("Use tabs.")).await.unwrap().unwrap();
-    assert!(asked.lock().unwrap()[1].contains("Use tabs.") && asked.lock().unwrap()[1].contains("user: first"));
-    assert!(asked.lock().unwrap()[1].contains("runs on the echo harness"), "the advisor must know whose turn it judges");
+    let advisor = live.writer.with_dom(|dom| Advisor::prepare(dom, turns[0], Some("Use tabs."))).unwrap();
+    let note = advisor.review(model.clone()).await.unwrap().unwrap();
+    {
+        let asked = asked.lock().unwrap();
+        assert!(asked[1].contains("Use tabs.") && asked[1].contains("user: first"));
+        assert!(!asked[1].contains("user: second"));
+        assert!(asked[1].contains("runs on the echo harness"), "the advisor must know whose turn it judges");
+    }
     let message = hooks::record_note(live.writer.as_ref(), turns[0], &note).unwrap();
     assert_eq!(live.writer.with_dom(|d| d.get(message).unwrap().str_attr(attr::BY).map(str::to_owned)).as_deref(), Some(hooks::ADVISOR));
-    assert_eq!(advisor.review(&dom, turns[0], None).await.unwrap(), None, "OK means no note");
+    assert_eq!(Advisor::prepare(&dom, turns[0], None).unwrap().review(model).await.unwrap(), None, "OK means no note");
 }
 
 #[test]
@@ -308,7 +308,6 @@ async fn rewind_reopens_at_each_journal_boundary_without_resending_or_losing_the
     use omgui_contracts_harness::{RewindBinding, RewindReceipt};
     use omgui_session::rewind::{self, Recovery};
 
-    // Model process exit after intent, receipt, cursor, and each suffix removal.
     for boundary in 0..=4 {
         let dir = tempfile::tempdir().unwrap();
         let lib = library(dir.path());

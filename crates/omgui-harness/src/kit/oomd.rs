@@ -7,11 +7,8 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
-// journalctl's __MONOTONIC_TIMESTAMP is in microseconds since boot. Wall
-// clock changes must not make a stale kill look like this process's exit.
 pub(super) fn now() -> Option<u64> {
     let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: time is writable storage for one timespec.
     if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) } != 0 { return None; }
     Some(time.tv_sec as u64 * 1_000_000 + time.tv_nsec as u64 / 1_000)
 }
@@ -30,8 +27,6 @@ impl Workload {
         Some(Self { group, launched, initial_kills, exit: None })
     }
 
-    // Called on the first successful wait, before the guardian, stdout and
-    // stderr drains. Cancellation of a subsequent wait must not move this time.
     pub(super) fn killed(&mut self) {
         self.exit.get_or_insert_with(|| Observation {
             exited: now(),
@@ -62,7 +57,6 @@ impl Observation {
             && corroborated(&records, group, start, end) {
             return ExitCause::SystemdOomd;
         }
-        // Even a local delta might be a different process in this workload.
         if self.kernel_kills.is_some_and(|(before, after)| after > before) {
             return ExitCause::KernelOomInGroup;
         }
@@ -73,11 +67,7 @@ impl Observation {
 const MAX_BYTES: u64 = 64 * 1024;
 
 async fn recent_kills() -> Option<Vec<u8>> {
-    // SIGKILL may wake waitpid before oomd has written its completion
-    // message. Give journald a short head start before our one bounded read.
     tokio::time::sleep(Duration::from_millis(100)).await;
-    // Query only the current boot and trusted service fields, never a session's
-    // PATH, user logs or error output. No journal access is required to run.
     let mut command = Command::new("/usr/bin/journalctl");
     command.env_clear().current_dir("/").args([
         "--system", "--boot=0", "--no-pager", "--quiet", "--lines=32", "--output=json",
@@ -109,8 +99,6 @@ struct Record<'a> {
 }
 
 fn corroborated(records: &[u8], group: &str, launched: u64, exited: u64) -> bool {
-    // oomd logs *after* sending SIGKILL. Allow a short journald delivery
-    // skew, but never accept a kill before launch or long before this exit.
     let window = launched.max(exited.saturating_sub(2_000_000))..=exited.saturating_add(500_000);
     records.split(|&byte| byte == b'\n').any(|line| {
         let Ok(row) = serde_json::from_slice::<Record<'_>>(line) else { return false };

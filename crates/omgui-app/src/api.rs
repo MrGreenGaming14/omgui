@@ -1,18 +1,14 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::{Arc, MutexGuard, Weak};
 
-use omgui_bus::{JournalFingerprint, SessionLineage, SessionWriter, Store};
-use omgui_contracts_base::session::SessionSummary;
+pub use omgui_session::library::SessionRow;
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
 use omgui_core::{Dom, ElementKind, NodeId, SessionMode, attr};
-use omgui_util::LockExt;
 use omgui_util::error::Result;
 use serde::{Deserialize, Serialize};
 
 use crate::Application;
 
-/// Journal publications refer to a revision of the canonical local snapshot.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum AppEvent {
@@ -23,86 +19,6 @@ pub enum AppEvent {
     Problem { session: String, message: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionRow {
-    pub id: String,
-    pub title: String,
-    pub project: Option<String>,
-    #[serde(default)]
-    pub delegated: bool,
-    pub harness: Option<String>,
-    pub node: String,
-    pub waiting: bool,
-    pub working: bool,
-    pub bound: bool,
-    pub updated: i64,
-    pub seq: u64,
-}
-
-impl SessionRow {
-    fn of(dom: &Dom) -> Option<Self> {
-        let SessionSummary { id, title, project, node, waiting, updated } = SessionSummary::from_dom(dom)?;
-        let root = dom.root()?;
-        let harness = root.str_attr(attr::HARNESS).map(str::to_owned);
-        let delegated = root.attr(attr::DELEGATED_ACCESS).is_some();
-        Some(Self { id, title, project, delegated, harness, node, waiting, working: false, bound: false, updated, seq: dom.seq() })
-    }
-}
-
-/// Catalog queries cache small projections separately from the DOMs used by transcripts.
-#[derive(Default)]
-pub(super) struct SessionCatalog {
-    pub(super) entries: HashMap<String, CatalogEntry>,
-}
-
-#[derive(Default)]
-pub(super) struct CatalogEntry {
-    revision: Option<Revision>,
-    pub(super) lineage: Option<SessionLineage>,
-    // Outer None means only lineage is known; inner None means no session root.
-    row: Option<Option<SessionRow>>,
-    busy: bool,
-    pub(super) tree: Option<crate::session_activity::TreeDetails>,
-}
-
-enum Revision {
-    Disk(JournalFingerprint),
-    Live(Weak<SessionWriter>, u64),
-}
-
-impl CatalogEntry {
-    fn at(&mut self, revision: Revision) -> &mut Self {
-        let matching = match (&self.revision, &revision) {
-            (Some(Revision::Disk(old)), Revision::Disk(new)) => old == new,
-            (Some(Revision::Live(old, a)), Revision::Live(new, b)) => a == b && Weak::ptr_eq(old, new),
-            _ => false,
-        };
-        if !matching {
-            *self = Self { revision: Some(revision), ..Self::default() };
-        }
-        self
-    }
-
-    fn refresh_disk(&mut self, id: &str, fingerprint: JournalFingerprint, store: &Store, rows: bool) {
-        let entry = self.at(Revision::Disk(fingerprint));
-        let refreshed = if rows && entry.row.is_none() {
-            store.read_with_lineage(id).map(|(dom, lineage)| {
-                entry.lineage = Some(lineage);
-                entry.row = Some(SessionRow::of(&dom));
-            })
-        } else if entry.lineage.is_none() {
-            store.session_lineage(id).map(|lineage| entry.lineage = Some(lineage))
-        } else {
-            Ok(())
-        };
-        if let Err(error) = refreshed {
-            tracing::warn!(session = %id, %error, "skipping an unreadable session journal");
-        }
-    }
-}
-
-/// Transportable commands use ordinary app defaults. Rust integrations needing
-/// model selectors, attachments or custom host tools can use the typed methods.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
@@ -129,59 +45,23 @@ impl Application {
     }
 
     pub fn list(&self) -> Result<Vec<SessionRow>> {
-        let catalog = self.session_catalog(true)?;
+        let catalog = self.library().session_catalog(true)?;
         let bound: HashSet<_> = self.bindings().into_iter().collect();
-        let mut sessions = Vec::with_capacity(catalog.entries.len());
-        for (id, entry) in &catalog.entries {
-            if let Some(mut row) = entry.row.clone().flatten() {
+        let entries = catalog.iter();
+        let mut rows = Vec::with_capacity(entries.size_hint().0);
+        for (id, entry) in entries {
+            if let Some(Some(mut row)) = entry.row.clone() {
                 row.bound = bound.contains(id);
-                row.working = row.bound && entry.busy;
-                sessions.push(row);
+                row.working &= row.bound;
+                rows.push(row);
             }
         }
         drop(catalog);
-        sessions.sort_unstable_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
-        Ok(sessions)
-    }
-
-    pub(super) fn session_catalog(&self, rows: bool) -> Result<MutexGuard<'_, SessionCatalog>> {
-        // Serialize refreshes so simultaneous list and tree calls share the work.
-        let mut catalog = self.0.session_catalog.locked();
-        let store = self.library().store();
-        let mut disk = Store::fingerprints(store.root())?;
-        let live = self.library().live_sessions();
-        catalog.entries.retain(|id, _| disk.contains_key(id) || live.iter().any(|(key, _)| key == id));
-
-        for (id, live) in live {
-            disk.remove(&id);
-            live.writer.with_dom_and_projection_revision(|dom, projection_revision| {
-                let revision = Revision::Live(Arc::downgrade(&live.writer), projection_revision);
-                let entry = catalog.entries.entry(id).or_default().at(revision);
-                entry.lineage.get_or_insert_with(|| live.journal.parent().cloned()
-                    .map_or_else(|| SessionLineage::from_dom(dom), SessionLineage::from));
-                if rows && entry.row.is_none() {
-                    entry.row = Some(SessionRow::of(dom));
-                    entry.busy = crate::delegation::sessions::dom_busy(dom);
-                }
-                // The cached fields may be unchanged; callers still observe
-                // the canonical journal sequence, including progress edits.
-                if let Some(Some(row)) = &mut entry.row { row.seq = dom.seq(); }
-            });
-        }
-        for (id, fingerprint) in disk {
-            if let Some(entry) = catalog.entries.get_mut(&id) {
-                entry.refresh_disk(&id, fingerprint, store, rows);
-            } else {
-                let mut entry = CatalogEntry::default();
-                entry.refresh_disk(&id, fingerprint, store, rows);
-                catalog.entries.insert(id, entry);
-            }
-        }
-        Ok(catalog)
+        rows.sort_unstable_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
+        Ok(rows)
     }
 }
 
-/// Empty abandoned launches aren't history; a recovery marker or lineage still is.
 pub fn keeps_history(dom: &Dom) -> bool {
     dom.root().is_some_and(|root| dom.children_of_kind(root.id, ElementKind::Turn).next().is_some() || root.attr(attr::PARENT_SESSION).is_some())
         || omgui_session::rewind::has_recovery_state(dom)
@@ -190,7 +70,8 @@ pub fn keeps_history(dom: &Dom) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omgui_bus::NodeKey;
+    use std::sync::Arc;
+    use omgui_bus::{NodeKey, SessionWriter};
     use omgui_core::{Draft, PatchSink, Value};
 
     fn live_catalog() -> (tempfile::TempDir, Application, Arc<SessionWriter>, NodeId, NodeId) {
@@ -206,6 +87,33 @@ mod tests {
     }
 
     #[test]
+    fn saved_catalog_keeps_project_and_chat_clocks_distinct_in_either_read_order() {
+        for list_first in [false, true] {
+            let (_temp, app, writer, root, _) = live_catalog();
+            writer.commit(Draft::set(root, attr::PROJECT, " chosen ")).unwrap();
+            writer.commit(Draft::set(root, attr::NATIVE_ID, "native")).unwrap();
+            let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STARTED, 200_i64)], "")).unwrap().node;
+            writer.commit_at(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, "user")], "First"), 300).unwrap();
+            app.library().close("s").unwrap();
+            if list_first { assert_eq!(app.list().unwrap()[0].updated, 300); }
+            let members = app.library().project_members(Some("chosen")).unwrap();
+            assert_eq!((members[0].last_active, members[0].project.as_str()), (200, " chosen "));
+            assert_eq!(app.library().native_sessions("omp").unwrap()["native"], "s");
+            let row = app.list().unwrap().remove(0);
+            assert_eq!((row.updated, row.title.as_str()), (300, "First"));
+            let live = app.library().open("s").unwrap();
+            live.writer.commit(Draft::clear(root, attr::PROJECT)).unwrap();
+            live.writer.commit(Draft::set(root, attr::NATIVE_ID, "next")).unwrap();
+            assert!(app.library().project_members(None).unwrap().is_empty());
+            assert_eq!(app.list().unwrap()[0].project, None);
+            app.library().close("s").unwrap();
+            let native = app.library().native_sessions("omp").unwrap();
+            assert!(!native.contains_key("native"));
+            assert_eq!(native["next"], "s");
+        }
+    }
+
+    #[test]
     fn live_catalog_preserves_rows_and_revisions_across_progress_batches() {
         let (_temp, app, writer, root, job) = live_catalog();
         let before = app.list().unwrap().remove(0);
@@ -215,15 +123,12 @@ mod tests {
         ]).unwrap();
         let after_progress = app.list().unwrap().remove(0);
         assert_eq!(after_progress, SessionRow { seq: before.seq + 2, ..before });
-        let catalog = app.session_catalog(false).unwrap();
-        assert!(matches!(catalog.entries["s"].revision.as_ref(), Some(Revision::Live(_, rev)) if *rev == before.seq));
-        drop(catalog);
+        assert_eq!(writer.with_dom_and_projection_revision(|_, revision| revision), before.seq);
 
         writer.commit_batch_if_revision(after_progress.seq, [
             Draft::set(root, attr::TITLE, "Renamed"),
             Draft::insert(root, ElementKind::Decision, [(attr::KIND, "approval"), (attr::STATUS, "waiting")], ""),
             Draft::set(job, attr::ENDED, 500_i64),
-            // A progress edit at the tail must not mask the earlier invalidation.
             Draft::set(job, attr::CONTEXT_TOKENS, 60_i64),
         ]).unwrap();
         let changed = app.list().unwrap().remove(0);
@@ -253,6 +158,56 @@ mod tests {
             Draft::set(job, attr::CONTEXT_TOKENS, 80_i64),
         ]).unwrap();
         assert_eq!(app.list().unwrap()[0], SessionRow { updated: 560, seq: follow_up.seq + 3, ..follow_up });
+    }
+
+    #[test]
+    fn live_tree_and_list_share_renames_and_restore_the_first_prompt() {
+        let (_temp, app, writer, root, job) = live_catalog();
+        let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, "running")], "")).unwrap().node;
+        let user = |text: &str| Draft::insert(turn, ElementKind::Message, [(attr::ROLE, "user")], text);
+        let first = writer.commit(user("First prompt")).unwrap().node;
+        writer.commit(user("Follow-up")).unwrap();
+        writer.commit(Draft::set(root, attr::TITLE, "Original")).unwrap();
+        let tree_title = || app.session_tree("s", str::to_owned).unwrap().rows.remove(0).label;
+        assert_eq!(tree_title(), "Original");
+        let before = app.list().unwrap().remove(0);
+        writer.commit_batch_if_revision(before.seq, [
+            Draft::set(root, attr::TITLE, "  Renamed  "),
+            Draft::set(job, attr::CONTEXT_TOKENS, 41_i64),
+        ]).unwrap();
+        assert_eq!(tree_title(), "Renamed");
+        assert_eq!(app.list().unwrap().remove(0), SessionRow { title: "Renamed".into(), seq: before.seq + 2, ..before });
+
+        writer.commit(Draft::set(root, attr::TITLE, "  ")).unwrap();
+        assert_eq!(app.list().unwrap()[0].title, "First prompt");
+        assert_eq!(tree_title(), "First prompt");
+        writer.commit_batch_if_revision(writer.seq(), [
+            Draft::set_text(first, "Edited while named"),
+            Draft::set(root, attr::TITLE, "Explicit"),
+        ]).unwrap();
+        assert_eq!(tree_title(), "Explicit");
+        let seq = writer.seq();
+        assert!(writer.commit_batch_if_revision(seq, [
+            Draft::clear(root, attr::TITLE),
+            Draft::insert(root, ElementKind::Decision, [(attr::KIND, "question"), (attr::STATUS, "waiting")], ""),
+            Draft::insert(root, ElementKind::Job, [(attr::KIND, "shell"), (attr::STATUS, "running")], ""),
+            Draft::clear(root, attr::ID),
+        ]).is_err());
+        writer.with_dom(|dom| {
+            assert!(!dom.has_running_shell());
+            assert_eq!(dom.waiting_decisions().count(), 0);
+        });
+        assert_eq!(tree_title(), "Explicit");
+        assert_eq!(app.list().unwrap()[0].seq, seq);
+        writer.commit(Draft::clear(root, attr::TITLE)).unwrap();
+        assert_eq!(tree_title(), "Edited while named");
+        assert_eq!(app.list().unwrap()[0].title, "Edited while named");
+        app.library().close("s").unwrap();
+        assert_eq!(tree_title(), "Edited while named");
+        let live = app.library().open("s").unwrap();
+        live.writer.commit(Draft::set(root, attr::TITLE, "After reopen")).unwrap();
+        assert_eq!(app.list().unwrap()[0].title, "After reopen");
+        assert_eq!(tree_title(), "After reopen");
     }
 
     #[test]

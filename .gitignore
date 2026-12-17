@@ -4,4 +4,7 @@
 /desktop/node_modules/
 /desktop/dist/
 /desktop/native/*.node
-/scripts/__pycache__/
+/desktop/native/omgui-bridge
+/desktop/native/omgui-bridge.exe
+/desktop/native/omgui-files
+__pycache__/

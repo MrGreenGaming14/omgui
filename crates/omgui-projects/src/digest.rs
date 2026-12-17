@@ -94,7 +94,7 @@ pub(crate) fn build_prompt(dom: &Dom) -> Result<Prompt> {
     if let Some(title) = root.str_attr(attr::TITLE) {
         let _ = writeln!(text, "Title: {}", clip(title, BRIEF_CHARS));
     }
-    render_open_items(dom, root, &mut text);
+    render_open_items(dom, &mut text);
     if let Some(compaction) = dom.children_of_kind(root.id, K::Compaction).filter(|c| c.str_attr(attr::STATUS).is_none_or(|s| s == JobStatus::Done.as_str()) && !c.text.is_empty()).last() {
         let _ = writeln!(text, "\n## Earlier summary\n{}", clip_marked(&compaction.text, MESSAGE_CHARS));
     }
@@ -126,12 +126,11 @@ fn clip_marked(s: &str, max: usize) -> String {
     if kept.len() == s.len() { s.to_owned() } else { format!("{kept}… [{} more bytes]", s.len() - kept.len()) }
 }
 
-fn render_open_items(dom: &Dom, root: &Node, out: &mut String) {
+fn render_open_items(dom: &Dom, out: &mut String) {
     let todos = latest_todos(dom).into_iter().filter(|node| {
         !matches!(node.str_attr(attr::STATE).and_then(TodoState::parse), Some(TodoState::Done | TodoState::Cancelled))
     });
-    let decisions = dom.descendants(root.id).filter(|node| node.is_waiting_decision());
-    let mut items = todos.chain(decisions).peekable();
+    let mut items = todos.chain(dom.waiting_decisions()).peekable();
     if items.peek().is_some() {
         out.push_str("\n## Open\n");
     }

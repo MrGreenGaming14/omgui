@@ -4,11 +4,11 @@ use crate::projection::Projection;
 use crate::transport::{Connection, RecvHalf, SendHalf, Stream};
 use crate::wire::{self, Ack, Answer, Body, Drive, DriveResult, Envelope, Frame, ListSessions, Prompt, Seed, SessionEntry, SessionList, Subscribe, WireUpdate};
 use crate::{NodeId, protocol, refused};
-use omgui_bus::{Authorize, Event, NodeKey, Persist, Policy, SessionId, SessionWriter, WriterConfig};
-use omgui_core::{Dom, Draft, ElementKind, NodeId as DomNodeId, Patch};
+use omgui_bus::{Authorize, Event, Journal, NodeKey, Persist, Policy, SessionId, SessionWriter, Store, WriterConfig};
+use omgui_core::{Dom, Draft, ElementKind, NodeId as DomNodeId, Patch, attr};
 use omgui_trust::{Action, PublicKey, SessionFacts};
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Result};
+use omgui_util::error::{Errc, Result, fail};
 use omgui_util::time::now_ms;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -114,9 +114,8 @@ async fn subscription(node: &Node, peer: NodeId, subscribe: Subscribe, stream: S
     }
     let (dom, mut events) = writer.subscribe(Policy::every_patch(SUBSCRIBER_QUEUE));
     let actions = SessionFacts::from_dom(&dom).map(|facts| access.session_actions(&key, &facts)).unwrap_or_default();
-    let (mut projection, seed) = Projection::seeded(&dom, &allows, subscribe.supports_continuations)?;
-    send(&mut tx, Body::Seed(Seed::new(dom.seq(), &seed, &actions))).await?;
-    drop(dom);
+    let (mut projection, seed) = Projection::seeded(dom, &allows, subscribe.supports_continuations, &actions)?;
+    send(&mut tx, Body::Seed(seed)).await?;
     let (requests_tx, mut requests) = tokio::sync::mpsc::channel(16);
     let reader = tokio::spawn(async move {
         while let Ok(Some(Frame { body: Some(body) })) = wire::recv(&mut rx).await {
@@ -128,9 +127,8 @@ async fn subscription(node: &Node, peer: NodeId, subscribe: Subscribe, stream: S
     let ended = loop {
         let answer = tokio::select! {
             event = events.recv() => match event {
-                Some(Event::Patch(patch)) if !access.live_grants(&key, now_ms()).is_empty() => {
+                Some(Event::Patch(patch)) if !access.live_grants(&key, access.now_ms()).is_empty() => {
                     let mut visible = projection.accept(&patch, &allows)?;
-                    // Send one bounded frame per projected patch. Only the last one advances the peer's base sequence.
                     let last = visible.pop();
                     for projected in visible {
                         send(&mut tx, Body::Update(WireUpdate { source_seq: patch.seq, patch: Some((&projected).into()), more: true })).await?;
@@ -171,7 +169,7 @@ fn driven(writer: &SessionWriter, projection: &Projection, access: &GrantAccess,
     if let Err(error) = writer.with_dom(|dom| access.authorize(writer.session(), &peer, &draft, dom)) {
         return failed(error.to_string());
     }
-    match writer.request(&peer, Some(drive.base_seq), draft, now_ms()) {
+    match writer.request(&peer, Some(drive.base_seq), draft, access.now_ms()) {
         Ok(patch) => DriveResult { patch: Some((&patch).into()), conflict_current: None, error: String::new() },
         Err(error) if error.code == Errc::Conflict => DriveResult { patch: None, conflict_current: Some(writer.seq()), error: "the session moved on".into() },
         Err(error) => failed(error.to_string()),
@@ -197,11 +195,11 @@ pub(crate) async fn list(node: &Node, peer: NodeId) -> Result<Vec<RemoteSession>
     }).collect())
 }
 
-struct Recorder(Arc<Mutex<Vec<Patch>>>);
+struct ReplicaLog(Option<Arc<Journal>>);
 
-impl Persist for Recorder {
+impl Persist for ReplicaLog {
     fn append(&mut self, patch: &Patch) -> Result<()> {
-        self.0.locked().push(patch.clone());
+        if let Some(journal) = &mut self.0 { journal.append(patch)?; }
         Ok(())
     }
 }
@@ -219,7 +217,6 @@ pub struct RemoteView {
     session: String,
     actions: Vec<Action>,
     writer: Arc<SessionWriter>,
-    patches: Arc<Mutex<Vec<Patch>>>,
     source_seq: Arc<AtomicU64>,
     send: tokio::sync::Mutex<SendHalf>,
     pending: Pending,
@@ -241,26 +238,53 @@ impl std::fmt::Debug for RemoteView {
     }
 }
 
-pub(crate) async fn open(node: &Node, peer: NodeId, session: &str) -> Result<RemoteView> {
-    let (conn, stream) = request(node, peer, Body::Subscribe(Subscribe { session: session.to_owned(), after_source_seq: 0, supports_continuations: true })).await?;
-    let Stream { send: tx, recv: mut rx } = stream;
-    let Some(Body::Seed(seed)) = wire::expect::<Frame>(&mut rx).await?.body else { return Err(protocol("expected the session seed")) };
-    let patches = Arc::new(Mutex::new(Vec::new()));
-    let writer = Arc::new(SessionWriter::new(WriterConfig {
-        session: SessionId::from(session),
-        owner: key(peer),
-        local: key(node.key()),
-        dom: Dom::new(),
-        persist: Box::new(Recorder(Arc::clone(&patches))),
-        authorize: Arc::new(Refuse),
-    }));
-    for patch in seed.patches {
-        replicate(&writer, patch)?;
+pub(crate) async fn subscribe(node: &Node, peer: NodeId, session: &str) -> Result<(Connection, Stream, Seed)> {
+    let (conn, mut stream) = request(node, peer, Body::Subscribe(Subscribe { session: session.to_owned(), after_source_seq: 0, supports_continuations: true })).await?;
+    let Some(Body::Seed(seed)) = wire::expect::<Frame>(&mut stream.recv).await?.body else { return Err(protocol("expected the session seed")) };
+    Ok((conn, stream, seed))
+}
+
+impl Seed {
+    fn replica(self, session: &str, peer: NodeId, local: NodeId, log: ReplicaLog) -> Result<SessionWriter> {
+        let writer = SessionWriter::new(WriterConfig {
+            session: SessionId::from(session),
+            owner: key(peer),
+            local: key(local),
+            dom: Dom::new(),
+            persist: Box::new(log),
+            authorize: Arc::new(Refuse),
+        });
+        for patch in self.patches { replicate(&writer, patch)?; }
+        Ok(writer)
     }
+
+    pub(crate) fn fork(self, store: &Store, new_id: &str, peer: NodeId, local: NodeId) -> Result<Arc<Journal>> {
+        let allowed = self.actions.iter().any(|name| Action::parse(name) == Some(Action::Fork));
+        let staged = allowed.then(|| store.stage(new_id)).transpose()?;
+        let log = ReplicaLog(staged.as_ref().map(|stage| Arc::clone(stage.journal())));
+        let mut dom = self.replica(new_id, peer, local, log)?.into_dom();
+        let Some(staged) = staged else { return fail(Errc::PermissionDenied, "the grant does not allow forking this session") };
+        let root = dom.root().ok_or_else(|| protocol("the session has no root"))?;
+        let parent = root.str_attr(attr::ID).unwrap_or_default();
+        let lineage = omgui_bus::lineage(root.id, new_id, parent, dom.seq());
+        let owner = Draft::set(root.id, attr::NODE, local.to_string());
+        let ts = now_ms();
+        for draft in lineage.into_iter().chain([owner]) {
+            let patch = dom.commit(draft, ts)?;
+            staged.journal().append_applied(&patch, &dom)?;
+        }
+        staged.journal().write_snapshot(&dom)?;
+        staged.publish()
+    }
+}
+
+pub(crate) async fn open(node: &Node, peer: NodeId, session: &str) -> Result<RemoteView> {
+    let (conn, Stream { send: tx, recv: rx }, seed) = subscribe(node, peer, session).await?;
     let (source_seq, pending, ended) = (Arc::new(AtomicU64::new(seed.source_seq)), Pending::default(), Arc::new(Mutex::new(None)));
-    let pump = tokio::spawn(pump(rx, Arc::clone(&writer), Arc::clone(&source_seq), Arc::clone(&pending), Arc::clone(&ended)));
     let actions = wire::actions(&seed.actions);
-    Ok(RemoteView { peer, session: session.to_owned(), actions, writer, patches, source_seq, send: tokio::sync::Mutex::new(tx), pending, ended, pump, conn })
+    let writer = Arc::new(seed.replica(session, peer, node.key(), ReplicaLog(None))?);
+    let pump = tokio::spawn(pump(rx, Arc::clone(&writer), Arc::clone(&source_seq), Arc::clone(&pending), Arc::clone(&ended)));
+    Ok(RemoteView { peer, session: session.to_owned(), actions, writer, source_seq, send: tokio::sync::Mutex::new(tx), pending, ended, pump, conn })
 }
 
 fn replicate(writer: &SessionWriter, patch: omgui_bus::proto::Patch) -> Result<()> {
@@ -306,7 +330,6 @@ impl RemoteView {
     pub fn can(&self, action: Action) -> bool { self.actions.contains(&action) }
     pub fn source_seq(&self) -> u64 { self.source_seq.load(Ordering::Acquire) }
     pub fn ended(&self) -> Option<String> { self.ended.locked().clone() }
-    pub(crate) fn patches(&self) -> Vec<Patch> { self.patches.locked().clone() }
 
     async fn call(&self, body: Body) -> Result<Body> {
         let (tx, rx) = oneshot::channel();
