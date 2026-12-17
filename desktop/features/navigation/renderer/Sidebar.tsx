@@ -31,7 +31,7 @@ function SettingsIcon(props: SVGProps<SVGSVGElement>) {
   </svg>;
 }
 
-export type SidebarPage = 'Usage' | 'Updates' | 'Configs' | 'Settings' | 'Accounts';
+import type {SidebarPage} from '../../../app/shared/slots';
 
 interface SidebarProps {
   history: HistoryState;
@@ -288,8 +288,8 @@ export const Sidebar = memo(function Sidebar({
           {mobile ? <img src="./icon-192.png" alt="" className="mobile-logo" /> : <i className="local-dot" aria-hidden />}
           <StackItem size="fill">
             {mobile ? <Text weight="semibold" type="large">Oh My GUI</Text> : <VStack gap={0}>
-              <Text weight="semibold">{window.omgui.webAccess ? 'This computer' : location.hostname.split('.')[0]}</Text>
-              <Text type="supporting" color="secondary">{window.omgui.webAccess ? 'Local workspace' : 'Remote workspace'}</Text>
+              <Text weight="semibold">{window.omgui.host === 'desktop' ? 'This computer' : location.hostname.split('.')[0]}</Text>
+              <Text type="supporting" color="secondary">{window.omgui.host === 'desktop' ? 'Local workspace' : 'Remote workspace'}</Text>
             </VStack>}
           </StackItem>
           {onClose && <Button label="Close sessions" isIconOnly icon={<Icon icon="close" size="sm" />} variant="ghost" onClick={onClose} />}

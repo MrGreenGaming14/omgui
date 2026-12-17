@@ -1,12 +1,12 @@
 import {useSlots} from '../../../app/shared/slots';
 import {useDomainResource, type PollTarget} from '../../../ui/useDomainResource';
-import {useCallback, useId, useRef, useState, type ComponentType} from 'react';
+import {useCallback, useId, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Icon} from '@astryxdesign/core/Icon';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import {modelErrorText} from '../../session-controls/renderer/api';
+import {invalidateModelCatalog, modelErrorText} from '../../session-controls/renderer/api';
 import {Feedback, loadCatalog, ResourceStatus, splitSelectors, useApplyModel, type SessionTarget} from './domainScreenControls';
 import {ComposerIcon} from '../../../ui/ComposerIcons';
 import {PlusIcon} from '../../../ui/SidebarIcons';
@@ -35,7 +35,7 @@ function Catalog({search, setSearch, ...target}: SessionTarget & {
     if (force.current) {
       force.current = false;
       await window.omgui.modelsRefresh();
-      window.dispatchEvent(new Event('omgui:modelsRefresh'));
+      invalidateModelCatalog();
     }
     return loadCatalog();
   }, []);
@@ -295,11 +295,10 @@ function HarnessForm({item, busy, change, revision}: {item: HarnessDefault; busy
   </form>;
 }
 
-type RolesSlot = {ModelRoles: ComponentType<{settings?: ModelSettings}>};
-
-function Settings({screen, providers, editor, edit, view, ModelRoles}: RolesSlot & {
+function Settings({screen, providers, editor, edit, view}: {
   screen: PollTarget; providers: boolean; editor?: Editor; edit: (item?: Editor, saved?: boolean) => void; view: (id: string) => void;
 }) {
+  const {ModelRoles} = useSlots();
   const resource = useDomainResource(loadSettings, screen, settingsStamp);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{error?: string; notice?: string; provider?: string}>({});
@@ -313,7 +312,7 @@ function Settings({screen, providers, editor, edit, view, ModelRoles}: RolesSlot
       const saved = await window.omgui.modelsEdit(revision, action);
       if (!saved) return false;
       resource.setValue(saved);
-      window.dispatchEvent(new CustomEvent('omgui:modelsRefresh', {detail: saved.stamp}));
+      invalidateModelCatalog(saved.stamp);
       let notice = 'Model settings saved.';
       if (action.kind === 'customProvider' && !saved.catalogError && action.value.models.length) {
         const enabled = new Set(saved.models.filter(row => row.enabled).map(row => row.selector));
@@ -327,7 +326,7 @@ function Settings({screen, providers, editor, edit, view, ModelRoles}: RolesSlot
     finally { setBusy(false); }
   };
   return <>
-    {!providers && <ModelRoles settings={settings} />}
+    {!providers && <ModelRoles settingsStamp={settings?.stamp} />}
     <ResourceStatus error={resource.error && modelErrorText(resource.error)} reload={resource.reload} loading={!settings} />
     {!settings && editor && <Button label="Cancel" variant="ghost" onClick={() => edit()} />}
     {settings && <VStack gap={4}>
@@ -362,7 +361,7 @@ function Settings({screen, providers, editor, edit, view, ModelRoles}: RolesSlot
   </>;
 }
 
-export function ModelsScreen({session, harness, project, onOpenAccounts, isDetached, ModelRoles}: SessionTarget & RolesSlot & {
+export function ModelsScreen({session, harness, project, onOpenAccounts, isDetached}: SessionTarget & {
   onOpenAccounts: () => void; isDetached: boolean;
 }) {
   const {AccountsPanel} = useSlots();
@@ -397,7 +396,7 @@ export function ModelsScreen({session, harness, project, onOpenAccounts, isDetac
     </VStack>}
     {page === 'Catalog' && !editor ? <Catalog {...{session, harness, project, screen, search, setSearch}} />
       : page === 'Accounts' ? <AccountsPanel />
-      : <Settings key={editor ? 'Providers' : page} ModelRoles={ModelRoles} screen={screen}
+      : <Settings key={editor ? 'Providers' : page} screen={screen}
           providers={!!editor || page === 'Providers'} editor={editor} edit={edit}
           view={id => { setSearch(`${id}/`); navigate('Catalog'); }} />}
   </VStack>;

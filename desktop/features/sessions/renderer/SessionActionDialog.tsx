@@ -13,9 +13,13 @@ export type SessionAction = {kind: 'rename' | 'move' | 'delete'; row: SessionRow
 const noProject = '\0';
 const actionNames = {rename: 'Rename session', move: 'Move to project', delete: 'Delete session'};
 
-export function SessionActionDialog({action: {kind, row}, onClose, onChanged}: {
-  action: SessionAction; onClose: () => void; onChanged: (kind: SessionAction['kind'], id: string) => void;
-}) {
+export interface SessionActionDialogProps {
+  action: SessionAction;
+  onClose: () => void;
+  onChanged: (kind: SessionAction['kind'], id: string) => void;
+}
+
+export function SessionActionDialog({action: {kind, row}, onClose, onChanged}: SessionActionDialogProps) {
   const session = sessionTitle(row);
   const currentProject = row.project?.trim() || noProject;
   const [title, setTitle] = useState(row.title);

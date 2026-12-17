@@ -88,10 +88,10 @@ function append(terminal: Terminal, text: string) {
 }
 
 export class ProjectTerminalHost {
-  private readonly terminals = new Map<number, Terminal>();
+  private readonly terminals = new WeakMap<object, Terminal>();
 
   async start({owner, session, handle, resolveRoot, confirm}: {
-    owner: number; session: string; handle: string;
+    owner: object; session: string; handle: string;
     resolveRoot: () => string | Promise<string>;
     confirm: Confirm;
   }): Promise<TerminalSnapshot> {
@@ -134,11 +134,11 @@ export class ProjectTerminalHost {
     }
   }
 
-  read(owner: number, session: string, handle: string): TerminalSnapshot {
+  read(owner: object, session: string, handle: string): TerminalSnapshot {
     return this.drain(owner, this.require(owner, session, handle));
   }
 
-  async submit(owner: number, session: string, handle: string, command: string): Promise<void> {
+  async submit(owner: object, session: string, handle: string, command: string): Promise<void> {
     const terminal = this.require(owner, session, handle);
     const input = terminal.child!.stdin;
     if (!input.writable || terminal.exited) throw notOpen();
@@ -156,23 +156,23 @@ export class ProjectTerminalHost {
     } finally { terminal.writing = false; }
   }
 
-  stop(owner: number, session: string, handle: string) {
+  stop(owner: object, session: string, handle: string) {
     const terminal = this.terminals.get(owner);
     if (terminal?.session === session && terminal.handle === handle) this.end(owner, terminal);
   }
 
-  closeWindow(owner: number) {
+  closeWindow(owner: object) {
     const terminal = this.terminals.get(owner);
     if (terminal) this.end(owner, terminal);
   }
 
-  private require(owner: number, session: string, handle: string) {
+  private require(owner: object, session: string, handle: string) {
     const terminal = this.terminals.get(owner);
     if (!terminal?.ready || terminal.session !== session || terminal.handle !== handle) throw notOpen();
     return terminal;
   }
 
-  private drain(owner: number, terminal: Terminal): TerminalSnapshot {
+  private drain(owner: object, terminal: Terminal): TerminalSnapshot {
     const {output, truncated, exited} = terminal;
     terminal.output = '';
     terminal.truncated = false;
@@ -181,7 +181,7 @@ export class ProjectTerminalHost {
     return {state: 'exited', output, truncated, message: exited};
   }
 
-  private end(owner: number, terminal: Terminal) {
+  private end(owner: object, terminal: Terminal) {
     if (this.terminals.get(owner) !== terminal) return;
     this.terminals.delete(owner);
     terminal.abort.abort();

@@ -1,1 +1,1 @@
-export {isRasterLink, localImagePath, type LocalImageStatus, referenceName} from './localImage';
+export {isRasterLink, imagePreviewPath, type LocalImageStatus, referenceName} from './localImage';

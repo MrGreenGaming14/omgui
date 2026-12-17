@@ -63,6 +63,8 @@ function failed(status: number): Error {
 
 export function createWebConnection(env: WebEnv, protocol: WebProtocol) {
   const connection = createStore<WebConnection>({phase: 'checking', workspace: false});
+  const harnesses = new Set<() => void>();
+  const harnessesChanged = () => { for (const listener of harnesses) listener(); };
   const sessionChanges = new Set<(message: SessionChangesMessage) => void>();
   let source: WebEvents | undefined;
   let generation = 0;
@@ -242,11 +244,13 @@ export function createWebConnection(env: WebEnv, protocol: WebProtocol) {
       update({phase: 'connected', code: undefined, workspace: true});
       env.workspaceChanged();
       if (!resync) return;
+      harnessesChanged();
       offset = latest + 2;
       void rpc(protocol.snapshot, []).then(message => {
         if (current()) for (const listener of sessionChanges) listener(message as SessionChangesMessage);
       }, () => {});
     });
+    on('harnesses', harnessesChanged);
     on('workspace', () => env.workspaceChanged());
     for (const phase of ['denied', 'revoked'] as const) {
       on(phase, () => {
@@ -267,6 +271,10 @@ export function createWebConnection(env: WebEnv, protocol: WebProtocol) {
   return {
     connection,
     sessionChanges,
+    onHarnessesChanged(listener: () => void) {
+      harnesses.add(listener);
+      return () => { harnesses.delete(listener); };
+    },
     rpc,
     revalidate,
     pair,

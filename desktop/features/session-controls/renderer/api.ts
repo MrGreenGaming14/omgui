@@ -1,2 +1,3 @@
 export {modelErrorText} from './modelError';
-export {setLaunchModelChoice, type ComposerControlAccess} from './SessionControls';
+export {applyModelChoice, type ComposerControlAccess, type SessionControlsProps} from './SessionControls';
+export {invalidateModelCatalog} from './sessionCatalog';

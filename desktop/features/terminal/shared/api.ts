@@ -1,1 +1,1 @@
-export {assertTerminalCommand, type TerminalSnapshot} from './projectTerminal';
+export {assertTerminalCommand} from './projectTerminal';

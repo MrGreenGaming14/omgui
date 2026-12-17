@@ -8,7 +8,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {ProjectTerminalHost} from './projectTerminal';
 
 const linux = process.platform === 'linux';
-const owner = 5;
+const owner = {};
 const harbor = 'harbor-chat';
 const ferry = 'ferry-chat';
 const allow = async () => true;
@@ -138,13 +138,14 @@ if (linux) test('window loss cancels root lookup before the native confirmation 
 if (linux) test('terminal capabilities cannot be read, fed, or closed by another window, chat, or handle', async t => {
   const {host, roots} = await fixture(t);
   await host.start({owner, session: harbor, handle: 'first', resolveRoot: () => roots.harbor, confirm: allow});
-  const wrong: [number, string, string][] = [[owner + 1, harbor, 'first'], [owner, ferry, 'first'], [owner, harbor, 'another']];
+  const other = {};
+  const wrong: [object, string, string][] = [[other, harbor, 'first'], [owner, ferry, 'first'], [owner, harbor, 'another']];
   for (const args of wrong) {
     assert.throws(() => host.read(...args), /not open/);
     await assert.rejects(host.submit(...args, 'echo unauthorized-command'), /not open/);
     host.stop(...args);
   }
-  host.closeWindow(owner + 1);
+  host.closeWindow(other);
   for (const newline of ['\n', '\r', '\r\n', '\u2028', '\u2029', '\0']) {
     await assert.rejects(host.submit(owner, harbor, 'first', `echo pasted-command${newline}echo second-command`), /Run one line/);
   }

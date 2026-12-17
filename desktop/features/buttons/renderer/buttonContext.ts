@@ -1,5 +1,5 @@
 import type {ProfileButtonContext} from '../../profiles/shared/api';
-import {shownTileIds, type LayoutState} from '../../tiling/shared/api';
+import type {Tile} from '../../tiling/shared/api';
 
 interface ButtonContextInput {
   session: string | null;
@@ -7,7 +7,7 @@ interface ButtonContextInput {
   project: string | null;
   profile: string;
   theme: string;
-  layout: LayoutState | undefined;
+  tiles: readonly Tile[];
   draft: string;
 }
 
@@ -19,7 +19,7 @@ export function buildButtonContext(input: ButtonContextInput): ProfileButtonCont
     cwd: '',
     profile: input.profile,
     theme: input.theme,
-    tiles: shownTileIds(input.layout),
+    tiles: input.tiles,
     draft: input.draft,
   };
 }

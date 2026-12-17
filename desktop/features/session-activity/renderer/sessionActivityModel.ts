@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {errorMessage} from '../../../app/shared/errorMessage';
 import type {
   ActivityTone,
@@ -12,7 +12,7 @@ import type {
   SessionActivitySnapshot,
   SessionTreeRow,
 } from '../shared/sessionActivity';
-import {sessionStateChanged, useSessionChanges, useActivityReads} from '../../sessions/renderer/api';
+import {sessionStateChanged, useSessionChanges} from '../../sessions/renderer/api';
 
 export const AGENT_TAIL_LINES = 200;
 const FEED_REFRESH_MS = 200;
@@ -28,15 +28,18 @@ type ChangeScope<T> = 'all' | 'selected'
 export function useSessionSnapshot<T>(
   sessionId: string | null,
   shown: boolean,
-  load: (sessionId: string) => Promise<T>,
+  load: ((sessionId: string) => Promise<T>) & {invalidate?: (id: string) => void},
   scope: ChangeScope<T>,
   pollInterval?: (snapshot: T | undefined) => number | undefined,
 ) {
   const subscribe = useSessionChanges();
-  const [current, setCurrent] = useState<SnapshotState<T>>({});
+  const [current, setCurrent] = useState<SnapshotState<T> & {id?: string}>({});
   const requestRef = useRef<(() => void) | undefined>(undefined);
   const updateVersion = useRef(0);
-  const refresh = useCallback(() => requestRef.current?.(), []);
+  const refresh = useCallback(() => {
+    if (sessionId) load.invalidate?.(sessionId);
+    requestRef.current?.();
+  }, [load, sessionId]);
   const updateSnapshot = useCallback((update: (snapshot: T) => T) => {
     updateVersion.current++;
     setCurrent(prev => prev.snapshot === undefined ? prev : {...prev, snapshot: update(prev.snapshot)});
@@ -73,11 +76,11 @@ export function useSessionSnapshot<T>(
         const next = await load(id);
         if (active && version === updateVersion.current) {
           snapshot = next;
-          setCurrent({snapshot: next});
+          setCurrent({id, snapshot: next});
         }
       } catch (error) {
         if (active && version === updateVersion.current) {
-          setCurrent(prev => ({...prev, error: errorMessage(error)}));
+          setCurrent(prev => ({id, snapshot: prev.id === id ? prev.snapshot : undefined, error: errorMessage(error)}));
         }
       } finally {
         running = false;
@@ -91,6 +94,7 @@ export function useSessionSnapshot<T>(
 
     requestRef.current = request;
     const unsubscribe = subscribe(changes => {
+      load.invalidate?.(id);
       if (typeof scope === 'function' && !sessionStateChanged(changes, id)
         && !scope(running ? undefined : snapshot, changes.changed, changes.removed)) return;
       if (queued || feedScheduled) return;
@@ -111,7 +115,7 @@ export function useSessionSnapshot<T>(
     };
   }, [subscribe, sessionId, shown, load, scope, pollInterval]);
 
-  return {current, refresh, updateSnapshot};
+  return {current: current.id === sessionId ? current : {}, refresh, updateSnapshot};
 }
 
 function affectsAgents(
@@ -128,20 +132,50 @@ function pollDelegatedPresence(snapshot: SessionActivitySnapshot | undefined): n
   if (snapshot?.agents.some(agent => agent.childSessionId && agent.presence !== 'asleep')) return 2_500;
 }
 
-export function useSessionActivity(sessionId: string | null, shown: boolean, includeChildState = true) {
-  const feed = useActivityReads();
-  const {current, refresh} = useSessionSnapshot(sessionId, shown, feed.activity,
-    includeChildState ? affectsAgents : 'selected', includeChildState ? pollDelegatedPresence : undefined);
-  const refreshActivity = useCallback(() => {
-    if (sessionId) feed.invalidateActivity(sessionId);
-    refresh();
-  }, [feed, refresh, sessionId]);
-  return {current, refresh: refreshActivity};
+export function createActivityRead(load: (id: string) => Promise<SessionActivitySnapshot>) {
+  const pending = new Map<string, Promise<SessionActivitySnapshot>>();
+  function read(id: string) {
+    const existing = pending.get(id);
+    if (existing) return existing;
+    const request = load(id).finally(() => {
+      if (pending.get(id) === request) pending.delete(id);
+    });
+    pending.set(id, request);
+    return request;
+  }
+  read.invalidate = (id: string) => pending.delete(id);
+  return read;
 }
 
-export function useDelegatedAgents({session, visible}: {session: string | null; visible: boolean}) {
+const readActivity = createActivityRead(id => window.omgui.sessionActivity(id));
+
+export function localActivitySession(session: string | null) {
+  return session?.startsWith('peer:') ? null : session;
+}
+
+export function useSessionActivity(sessionId: string | null, shown: boolean, includeChildState = true) {
+  const {current, refresh} = useSessionSnapshot(localActivitySession(sessionId), shown, readActivity,
+    includeChildState ? affectsAgents : 'selected', includeChildState ? pollDelegatedPresence : undefined);
+  return {current, refresh};
+}
+
+export type DelegatedChild = Pick<AgentItem, 'nodeId' | 'title' | 'harness' | 'summary' | 'waitingForInput' |
+  'statusLabel' | 'canStop' | 'running' | 'output'> & {childSessionId: string; delegatedAccess: string};
+
+export function delegatedChildren(agents: readonly AgentItem[]): DelegatedChild[] {
+  return agents.filter((agent): agent is AgentItem & DelegatedChild => Boolean(agent.childSessionId && agent.delegatedAccess))
+    .sort((a, b) => a.nodeId - b.nodeId);
+}
+
+export function useDelegatedChildren({session, visible}: {session: string | null; visible: boolean}) {
   const {current, refresh} = useSessionActivity(session, visible, false);
-  return {agents: current.snapshot?.agents, refresh};
+  const {snapshot} = current;
+  const children = useMemo(() => snapshot && delegatedChildren(snapshot.agents), [snapshot]);
+  async function stop(nodeId: number) {
+    await window.omgui.sessionJobStop(snapshot!.sessionId, nodeId);
+    refresh();
+  }
+  return {children, stop, error: current.error};
 }
 
 export function usePanelNavigationGuard() {

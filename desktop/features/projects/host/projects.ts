@@ -1,11 +1,11 @@
 import type {BrowserWindow} from 'electron';
 import {randomBytes} from 'node:crypto';
-import {parseNoteProject} from '../../notes/shared/api';
+import {parseProjectName} from '../../../app/shared/projectName';
 import {parseProjectOverview, parseProjectSummaries, projectsRequests} from '../shared/projects';
 import type {DesktopHandle} from '../../../app/host/api';
-import type {SessionStartNative} from '../../sessions/host/api';
 
-export interface ProjectsNative extends Pick<SessionStartNative, 'projectSessionFolder'> {
+export interface ProjectsNative {
+  projectSessionFolder(dataDir: string, project: string): Promise<{folder?: string | null; available: boolean}>;
   listProjects(dataDir: string): Promise<string>;
   projectOverview(dataDir: string, project: string): Promise<string>;
   createProject(dataDir: string, name: string, folder: string, instructions: string): Promise<string>;
@@ -64,7 +64,7 @@ export function registerProjects(
     if (!entry || entry.window !== window) {
       throw new Error('The selected project folder expired. Choose the folder again.');
     }
-    return parseNoteProject(await native.createProject(dataDir, input.name, entry.folder, input.instructions));
+    return parseProjectName(await native.createProject(dataDir, input.name, entry.folder, input.instructions));
   });
   handle(projectsRequests.setProjectFolder, async (window, project) => {
     const cwd = await chooseFolder(window);

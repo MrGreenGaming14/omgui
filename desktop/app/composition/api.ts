@@ -8,12 +8,14 @@ import type {WebAccessApi} from '../../features/web/shared/wiring';
 import type {Tile} from '../../features/tiling/shared/api';
 import type {
   DeliveryOutcome, HarnessChoice, PromptFile, SendOutcome, SessionChanges, SessionRow, SessionStartResult,
-  TileEvent, TileNode, Transcript, UserTileCatalog, UserTileInput,
+  Transcript,
 } from '../shared/api';
 import type {FeatureApi} from './features';
 
 declare module '../shared/api' {
   interface OmguiApi extends FeatureApi {
+    readonly host: 'desktop' | 'web';
+    onHarnessesChanged(listener: () => void): () => void;
     readonly webAccess?: WebAccessApi;
     readonly fastRefresh?: {enabled: boolean; toggle(): Promise<void>};
     listSessions(): Promise<SessionRow[]>;
@@ -45,11 +47,6 @@ declare module '../shared/api' {
     loadLayout(): Promise<unknown>;
     saveLayout(state: unknown): Promise<void>;
     authorizeTileWindow(tile: Tile): string | null;
-    userTiles(revision: string | null): Promise<UserTileCatalog | null>;
-    userTilePreview(source: string, sessionRead: boolean): Promise<TileNode>;
-    saveUserTile(definition: UserTileInput): Promise<void>;
-    grantUserTile(id: string, allow: boolean): Promise<void>;
-    runUserTile(instance: string, session: string | null, event: TileEvent | null, revision: string): Promise<TileNode>;
     probeSessionImage(id: string, destination: string): Promise<LocalImageStatus>;
     readSessionImage(id: string, destination: string): Promise<InspectedImage | null>;
     listNoteProjects(): Promise<string[]>;

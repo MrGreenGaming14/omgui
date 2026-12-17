@@ -1,7 +1,7 @@
 import {useSyncExternalStore} from 'react';
 import {applyTheme} from './applyTheme';
 import {createThemeStore} from './themeStore';
-import {thoughtStreamMode} from './thoughtStream';
+import {thoughtStreamMode, thoughtStreams} from './thoughtStream';
 import type {ThemeSnapshot} from '../shared/theme';
 
 let schemeQuery: MediaQueryList | undefined;
@@ -35,8 +35,8 @@ function onVisibilityChange() {
   if (!document.hidden) wake();
 }
 
-export function watchThemeUpdates(events: EventTarget, hasWebAccess: boolean, onWorkspace: () => void, poll: () => void) {
-  if (!hasWebAccess) {
+export function watchThemeUpdates(events: EventTarget, desktop: boolean, onWorkspace: () => void, poll: () => void) {
+  if (!desktop) {
     events.addEventListener('omgui-workspace-changed', onWorkspace);
     return () => events.removeEventListener('omgui-workspace-changed', onWorkspace);
   }
@@ -49,7 +49,7 @@ export function attachTheme(root: HTMLElement) {
   if (painted) applyTheme(painted, root);
   if (roots.size === 1) {
     wake();
-    stopUpdates = watchThemeUpdates(window, Boolean(window.omgui.webAccess), workspaceChanged, () => {
+    stopUpdates = watchThemeUpdates(window, window.omgui.host === 'desktop', workspaceChanged, () => {
       for (const root of roots) {
         if (!root.ownerDocument.hidden) { void store.refresh(); break; }
       }
@@ -80,9 +80,9 @@ export function activeThemeId(): string {
 
 export const editTheme = store.edit;
 
-const readThoughtStream = () => thoughtStreamMode(store.getSnapshot().snapshot?.values);
+const readThoughtStream = () => thoughtStreams[thoughtStreamMode(store.getSnapshot().snapshot?.values)];
 
-export function useThoughtStreamMode() {
+export function useThoughtStream() {
   return useSyncExternalStore(store.subscribe, readThoughtStream);
 }
 

@@ -1,5 +1,5 @@
 import {
-  importedPolicyViolation, isShellStep,
+  previewButtonStep,
   isValidControlId, isValidProfileSlug, type ButtonAction, type PreparedButton, type ProfileButton, type ProfileOrigin,
 } from '../../profiles/shared/api';
 import {builtinShortcutFor, isPaneShortcut, parseShortcut, sameShortcut, type KeyChord, type LayoutShortcutId} from '../../../ui/keymap';
@@ -7,9 +7,6 @@ import {resolveTileId, type Tile} from '../../tiling/shared/api';
 import type {NavigationCommand} from '../../sessions/renderer/api';
 import type {SessionActionResult} from '../../composer/renderer/api';
 
-const UNARY_STEP_KINDS = [
-  'prompt', 'insert', 'shell', 'open', 'close', 'focus', 'theme', 'profile', 'notify', 'copy',
-] as const satisfies readonly Exclude<ButtonAction['kind'], 'command' | 'set'>[];
 const THEME_OVERRIDE_KEY_RE = /^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$/;
 const MAX_THEME_OVERRIDE_VALUE_BYTES = 4096;
 
@@ -51,26 +48,6 @@ export interface RendererActionHost {
   interruptSession(): Promise<SessionActionResult>;
   focusComposer(): void;
   runShell(index: number): Promise<string | null>;
-}
-
-export function parseButtonStep(rawStep: string): ButtonAction | string {
-  const trimmed = rawStep.trim();
-  if (!trimmed) return 'Step is empty.';
-  const colon = trimmed.indexOf(':');
-  if (colon >= 0) {
-    const prefix = trimmed.slice(0, colon).trim();
-    const rest = trimmed.slice(colon + 1).trim();
-    const kind = UNARY_STEP_KINDS.find(name => name === prefix);
-    if (kind) return {kind, value: rest};
-    if (prefix === 'set') {
-      const eq = rest.indexOf('=');
-      const key = eq >= 0 ? rest.slice(0, eq).trim() : '';
-      if (eq >= 0 && key) return {kind: 'set', key, value: rest.slice(eq + 1).trim()};
-      return 'Malformed `set:` step (expected `set: key=value`).';
-    }
-  }
-  if (trimmed.startsWith('button.')) return 'Nested `button.*` references are not allowed.';
-  return {kind: 'command', value: trimmed};
 }
 
 const commandDestinations: Readonly<Record<string, string>> = {
@@ -194,17 +171,16 @@ function mapAction(action: ButtonAction, index: number): Effect | string {
 }
 
 export function mapButtonStep(step: string | ButtonAction, index: number, origin: ProfileOrigin): Step {
-  const action = typeof step === 'string' ? parseButtonStep(step) : step;
+  const action = typeof step === 'string' ? previewButtonStep(step, origin) : step;
   if (typeof action === 'string') return {reason: action};
   if (action.kind === 'prompt' && !action.value.trim()) {
     return typeof step === 'string' ? {reason: 'Prompt step text is empty.'} : emptyStep;
   }
-  const shell = isShellStep(action);
-  if (action.kind === 'shell' && !shell) return emptyStep;
+  const shell = action.kind === 'shell';
+  if (shell && !action.value.trim()) return emptyStep;
   const run = mapAction(action, index);
   if (typeof run === 'string') return {reason: run};
-  const reason = origin === 'imported' && importedPolicyViolation(action);
-  return reason ? {reason} : {run, shell};
+  return {run, shell};
 }
 
 function checkSteps(steps: readonly (string | ButtonAction)[], origin: ProfileOrigin, actions?: Effect[]) {

@@ -103,6 +103,19 @@ async function connected(statuses: Status[] = [], rpc?: Rpc) {
   return page;
 }
 
+test('harness edits notify connected browsers until they unsubscribe', async () => {
+  const page = await connected();
+  let changes = 0;
+  const stop = page.web.onHarnessesChanged(() => { changes++; });
+  page.stream().emit('workspace');
+  assert.equal(changes, 0);
+  page.stream().emit('harnesses');
+  assert.equal(changes, 1);
+  stop();
+  page.stream().emit('harnesses');
+  assert.equal(changes, 1);
+});
+
 test('workspace stays mounted but reports disconnection until approval resumes', async () => {
   const page = await connected(['approved']);
   const WebConnected = createContext(false);

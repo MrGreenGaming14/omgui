@@ -3,13 +3,31 @@ import {test} from 'node:test';
 import {setImmediate} from 'node:timers/promises';
 import type {SessionControlState} from '../shared/sessionControls';
 import {modelErrorText} from './modelError';
+import {createControlChanges} from './controlChanges';
 import {buildModelControlPlan} from './modelIdentity';
-import {createCatalogWatches, createSessionCatalogWatch, mergeSessionCatalog} from './sessionCatalog';
+import {createCatalogWatches, createSessionCatalogWatch, invalidateModelCatalog, mergeSessionCatalog} from './sessionCatalog';
+
+test('model changes lock only the affected session and refresh its catalog for every mounted picker', async () => {
+  const changes = createControlChanges(async id => id === 'a' ? setImmediate('Effective after resume') : null);
+  const updates: string[] = [];
+  const watch = (picker: string) => changes.watch('a', (changing, catalog) => {
+    updates.push(`${picker}:${changing ? 'busy' : catalog ? 'catalog' : 'state'}`);
+  });
+  const close = watch('composer');
+  const result = changes.apply('a', {kind: 'role', value: 'review'});
+  const detach = watch('second');
+  await assert.rejects(changes.apply('a', {kind: 'model', value: 'other'}), /already changing/);
+  await changes.apply('b', {kind: 'model', value: 'other'});
+  assert.equal(await result, 'Effective after resume');
+  assert.deepEqual(updates, ['composer:busy', 'second:busy', 'composer:catalog', 'second:catalog']);
+  close();
+  detach();
+});
 
 test('only project drafts reload for local model settings changes', async t => {
   t.mock.timers.enable({apis: ['setInterval']});
   let local = 'initial';
-  const watch = createCatalogWatches(new EventTarget(), async project => project === '/repo' ? local : 'global');
+  const watch = createCatalogWatches(async project => project === '/repo' ? local : 'global');
   const changes: string[] = [];
   const page = {hidden: false};
   const draft = watch(null, '/repo')(page, () => changes.push('draft'));
@@ -28,10 +46,9 @@ test('only project drafts reload for local model settings changes', async t => {
 
 test('chat pickers share visible stamp checks and reload only on change or explicit refresh', async t => {
   t.mock.timers.enable({apis: ['setInterval']});
-  const events = new EventTarget();
   let stamp = 'original';
   let reads = 0;
-  const watch = createSessionCatalogWatch(events, async () => { reads++; return stamp; });
+  const watch = createSessionCatalogWatch(async () => { reads++; return stamp; });
   const changes: string[] = [];
   const detach = watch({hidden: true}, () => changes.push('draft'));
   const close = watch({hidden: false}, () => changes.push('live'));
@@ -45,25 +62,24 @@ test('chat pickers share visible stamp checks and reload only on change or expli
   stamp = 'external';
   await poll();
   assert.deepEqual(changes.splice(0), ['draft', 'live']);
-  events.dispatchEvent(new Event('omgui:modelsRefresh'));
+  invalidateModelCatalog();
   assert.deepEqual(changes.splice(0), ['draft', 'live']);
   close();
   await poll();
   assert.equal(reads, 3, 'no visible chat');
   detach();
-  events.dispatchEvent(new Event('omgui:modelsRefresh'));
+  invalidateModelCatalog();
   assert.deepEqual(changes, []);
 });
 
 test('a completed save wins over an earlier outstanding stamp and does not cause a second reload', async t => {
   t.mock.timers.enable({apis: ['setInterval']});
-  const events = new EventTarget();
   let stamp = 'stale';
-  const watch = createSessionCatalogWatch(events, async () => stamp);
+  const watch = createSessionCatalogWatch(async () => stamp);
   const updates: string[] = [];
   const close = watch({hidden: false}, error => updates.push(error));
   stamp = 'saved';
-  events.dispatchEvent(new CustomEvent('omgui:modelsRefresh', {detail: stamp}));
+  invalidateModelCatalog(stamp);
   await setImmediate();
   t.mock.timers.tick(1_500);
   await setImmediate();
@@ -78,7 +94,7 @@ test('a completed save wins over an earlier outstanding stamp and does not cause
 test('a broken stamp source reports once and resumes even when corrected to the original version', async t => {
   t.mock.timers.enable({apis: ['setInterval']});
   let broken = false;
-  const watch = createSessionCatalogWatch(new EventTarget(), async () => {
+  const watch = createSessionCatalogWatch(async () => {
     if (broken) throw new Error('Cannot locate omp model settings');
     return 'same';
   });
@@ -134,10 +150,9 @@ test('model validation errors retain field or YAML location, never the IPC wrapp
 
 test('a project watch ignores global saved revisions and keeps its own stamp baseline', async t => {
   t.mock.timers.enable({apis: ['setInterval']});
-  const events = new EventTarget();
   let globalStamp = 'g1';
   let projectStamp = 'p1';
-  const watch = createCatalogWatches(events, async project => project ? projectStamp : globalStamp);
+  const watch = createCatalogWatches(async project => project ? projectStamp : globalStamp);
   const globalWatch = watch(null, null);
   const projectWatch = watch(null, '/repo');
   const globalChanges: string[] = [];
@@ -148,7 +163,7 @@ test('a project watch ignores global saved revisions and keeps its own stamp bas
   assert.deepEqual(globalChanges.splice(0), ['']);
   assert.deepEqual(projectChanges.splice(0), ['']);
   globalStamp = 'g2';
-  events.dispatchEvent(new CustomEvent('omgui:modelsRefresh', {detail: 'g2'}));
+  invalidateModelCatalog('g2');
   await setImmediate();
   assert.deepEqual(globalChanges.splice(0), ['']);
   assert.deepEqual(projectChanges.splice(0), ['']);
@@ -161,7 +176,7 @@ test('a project watch ignores global saved revisions and keeps its own stamp bas
   await setImmediate();
   assert.deepEqual(projectChanges.splice(0), ['']);
   projectStamp = 'p3';
-  events.dispatchEvent(new Event('omgui:modelsRefresh'));
+  invalidateModelCatalog();
   await setImmediate();
   assert.deepEqual(projectChanges.splice(0), ['']);
   t.mock.timers.tick(1_500);
@@ -173,10 +188,9 @@ test('a project watch ignores global saved revisions and keeps its own stamp bas
 
 test('a project refresh discards an earlier project stamp read', async t => {
   t.mock.timers.enable({apis: ['setInterval']});
-  const events = new EventTarget();
   let resolveStamp: (value: string) => void = () => {};
   let pending = true;
-  const watch = createSessionCatalogWatch(events, () => {
+  const watch = createSessionCatalogWatch(() => {
     if (pending) {
       pending = false;
       return new Promise<string>(resolve => { resolveStamp = resolve; });
@@ -187,7 +201,7 @@ test('a project refresh discards an earlier project stamp read', async t => {
   const close = watch({hidden: false}, error => changes.push(error));
   await setImmediate();
   assert.deepEqual(changes, [], 'initial stamp read is still pending');
-  events.dispatchEvent(new CustomEvent('omgui:modelsRefresh', {detail: 'global-save'}));
+  invalidateModelCatalog('global-save');
   resolveStamp('stale');
   await setImmediate();
   assert.deepEqual(changes, [''], 'the refresh establishes the fresh baseline before reading the catalog');
@@ -199,9 +213,8 @@ test('a project refresh discards an earlier project stamp read', async t => {
 
 test('a project watch clears an error and retries its stamp on explicit refresh', async t => {
   t.mock.timers.enable({apis: ['setInterval']});
-  const events = new EventTarget();
   let broken = true;
-  const watch = createSessionCatalogWatch(events, async () => {
+  const watch = createSessionCatalogWatch(async () => {
     if (broken) throw new Error('Cannot locate omp model settings');
     return 'p1';
   }, {projectScoped: true});
@@ -210,7 +223,7 @@ test('a project watch clears an error and retries its stamp on explicit refresh'
   await setImmediate();
   assert.deepEqual(updates, ['Cannot watch model settings. Cannot locate omp model settings']);
   broken = false;
-  events.dispatchEvent(new Event('omgui:modelsRefresh'));
+  invalidateModelCatalog();
   await setImmediate();
   assert.deepEqual(updates, ['Cannot watch model settings. Cannot locate omp model settings', '']);
   t.mock.timers.tick(1_500);
@@ -222,9 +235,8 @@ test('a project watch clears an error and retries its stamp on explicit refresh'
 
 test('a project refresh establishes its baseline before reading the catalog', async t => {
   t.mock.timers.enable({apis: ['setInterval']});
-  const events = new EventTarget();
   let projectStamp = 'p1';
-  const watch = createSessionCatalogWatch(events, async () => projectStamp, {projectScoped: true});
+  const watch = createSessionCatalogWatch(async () => projectStamp, {projectScoped: true});
   const changes: string[] = [];
   let initial = true;
   const close = watch({hidden: false}, error => {
@@ -234,7 +246,7 @@ test('a project refresh establishes its baseline before reading the catalog', as
   });
   await setImmediate();
   assert.deepEqual(changes.splice(0), ['']);
-  events.dispatchEvent(new Event('omgui:modelsRefresh'));
+  invalidateModelCatalog();
   await setImmediate();
   assert.deepEqual(changes.splice(0), ['']);
   t.mock.timers.tick(1_500);

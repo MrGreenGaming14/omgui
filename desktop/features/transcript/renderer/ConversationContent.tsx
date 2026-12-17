@@ -1,5 +1,6 @@
-import {useSlots} from '../../../app/shared/slots';
 // Copyright (c) Meta Platforms, Inc. and affiliates.
+
+import {useSlots} from '../../../app/shared/slots';
 
 import {createContext, isValidElement, memo, type ReactNode, type SVGProps, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
@@ -12,10 +13,10 @@ import {createMarkdownFenceTransform, createMarkdownPlugin, type MarkdownExtensi
 import {Text} from '@astryxdesign/core/Text';
 import Temml from 'temml';
 import type {TranscriptActivity} from '../../../app/shared/api';
-import {isRasterLink, localImagePath, type LocalImageStatus, referenceName} from '../../images/shared/api';
+import {isRasterLink, imagePreviewPath, type LocalImageStatus, referenceName} from '../../images/shared/api';
 import {parseTranscriptFileLink} from '../../files/shared/api';
 import {groupPreviews, isSettledPreview, mayGroupPreviews, type PreviewItem} from '../../images/renderer/api';
-import {surfaceTarget} from '../../surfaces/renderer/api';
+import {surfaceTarget} from '../../surfaces/shared/api';
 import {filePreviewLineCounts} from '../../tools/renderer/api';
 import {createTranscriptFootnotes} from './transcriptFootnoteModel';
 import {jamNoticeLabel} from './transcriptModel';
@@ -42,7 +43,7 @@ function ImageReference({session, target, description}: {session: string; target
   const {SurfaceReference, ImageInspector} = useSlots();
   const name = referenceName(target) || description || 'Unnamed image';
   const label = description && description !== name ? `${name} — ${description}` : name;
-  const path = localImagePath(target, navigator.platform.startsWith('Win'));
+  const path = imagePreviewPath(target);
   const blocked = path === 'unsupported' || path === 'disallowed';
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{attempt: number; status: LocalImageStatus}>();
@@ -186,7 +187,7 @@ type Gallery = MarkdownExtensionNode<'surfaces', 'gallery', PreviewItem[], 'bloc
 const galleries = [createMarkdownPlugin<'surfaces', Gallery>({
   name: 'surfaces', apiVersion: 1,
   transform(document) {
-    const children = groupPreviews(document.children, navigator.platform.startsWith('Win'),
+    const children = groupPreviews(document.children,
       (data): Gallery => ({type: 'extension', plugin: 'surfaces', name: 'gallery', display: 'block', data}));
     return children ? {...document, children} : document;
   },
@@ -296,13 +297,12 @@ function StreamingMarkdown({text, sessionId}: {text: string; sessionId?: string}
   const sections = useMemo(() => {
     parseMarkdownIncremental(completeLines, parser, {math: true, sourceRanges: true});
     const settled = parser.settledBlocks;
-    const windows = navigator.platform.startsWith('Win');
     const parts: ReactNode[] = [];
     let start = 0;
     for (let i = 1; i < settled.length; i++) {
       const end = settled[i].range?.start;
       if (end === undefined || end - start < 1024) continue;
-      if (isSettledPreview(settled[i - 1], windows) && isSettledPreview(settled[i], windows)) continue;
+      if (isSettledPreview(settled[i - 1]) && isSettledPreview(settled[i])) continue;
       parts.push(<MarkdownSection key={start} text={completeLines.slice(start, end)} />);
       start = end;
     }

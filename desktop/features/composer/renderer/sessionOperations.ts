@@ -5,7 +5,7 @@ import {outgoingMessage, type Outgoing} from './outgoing';
 import {hasDraftContent, sendDraft, type Draft} from './promptDraft';
 
 type SessionKey = string | null;
-export type QueuedAction = 'edit' | 'cancel';
+type QueuedAction = 'edit' | 'cancel';
 export type SessionActionResult = true | string;
 type Feedback = {message: string; failed?: boolean};
 type Submission = {receipt: string; draft: Draft; withdrawal?: {action: QueuedAction; navigation: number}};
@@ -27,7 +27,10 @@ export function explain(message: string, error: unknown) {
 export function createSessionOperations({api, drafts, transcripts, navigation, focusEditor, invalidateHistory}: {
   api: Pick<OmguiApi, 'send' | 'awaitDelivery' | 'withdrawQueuedMessage' | 'interrupt' | 'reconnectSession'>;
   drafts: Pick<DraftStore, 'take' | 'restore' | 'setError'>;
-  transcripts: {getSnapshot(): {id: string | null; data?: Pick<Transcript, 'messages'>}};
+  transcripts: {
+    getSnapshot(): {id: string | null; data?: Pick<Transcript, 'messages'>};
+    refetch(id: string, block?: boolean): void;
+  };
   navigation: {current: number};
   focusEditor(): void;
   invalidateHistory(): void;
@@ -39,6 +42,7 @@ export function createSessionOperations({api, drafts, transcripts, navigation, f
     const next = {...get(id), ...patch};
     if (revise) next.revision = (next.revision ?? 0) + 1;
     operations.set(id, next);
+    if (id && (revise || patch.send)) transcripts.refetch(id, revise);
     for (const listener of listeners) listener();
   }
 

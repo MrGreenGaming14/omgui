@@ -11,3 +11,8 @@ export type DesktopHandle = <Name extends keyof Invocations, Args extends unknow
   request: Request<Args, Name>,
   run: (window: BrowserWindow, ...args: Args) => ReturnType<Invocations[NoInfer<Name>]>,
 ) => void;
+
+export type ClientHandle = <Name extends keyof AsyncApi, Args extends unknown[]>(
+  request: Request<Args, Name>,
+  run: (owner: object, ...args: Args) => ReturnType<AsyncApi[NoInfer<Name>]>,
+) => void;

@@ -1,2 +1,2 @@
 export {type SurfaceReferenceItem, turnSurfaceReferences} from './surfaceReferenceModel';
-export {surfaceTarget} from './surfaceTarget';
+export type {SurfaceGalleryProps, SurfaceReferenceProps} from './SurfacePreviews';

@@ -9,8 +9,6 @@ import {errorMessage} from '../../../app/shared/errorMessage';
 import {harnessStatusPresentation, toneClassName} from './sessionActivityModel';
 import './sessionActivity.css';
 
-const DEFAULT_HARNESS_CHANGED_EVENT = 'omgui-default-harness-changed';
-
 export function HarnessesPanel({shown}: {shown: boolean}) {
   const [overview, setOverview] = useState<HarnessesOverview>();
   const [loading, setLoading] = useState(false);
@@ -41,7 +39,6 @@ export function HarnessesPanel({shown}: {shown: boolean}) {
     try {
       const next = await window.omgui.harnessesSetDefault(id);
       setOverview(next);
-      window.dispatchEvent(new CustomEvent(DEFAULT_HARNESS_CHANGED_EVENT, {detail: next.defaultId}));
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -57,7 +54,6 @@ export function HarnessesPanel({shown}: {shown: boolean}) {
         ? await window.omgui.harnessesChooseExecutable(id)
         : await window.omgui.harnessesResetExecutable(id);
       setOverview(next);
-      window.dispatchEvent(new CustomEvent(DEFAULT_HARNESS_CHANGED_EVENT, {detail: next.defaultId}));
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {

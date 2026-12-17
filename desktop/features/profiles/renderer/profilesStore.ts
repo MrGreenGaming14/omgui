@@ -1,6 +1,7 @@
 import {errorMessage} from '../../../app/shared/errorMessage';
 import {useEffect, useState, useSyncExternalStore} from 'react';
-import type {ProfileLayout, ProfilesSnapshot} from '../shared/profiles';
+import {BAR_PLACE_LABELS} from './profilesModel';
+import type {BarEditInput, CreateProfileInput, ProfileBar, ProfileButton, ProfileLayout, ProfilesSnapshot, SaveButtonInput} from '../shared/profiles';
 
 type ProfilesState = {snapshot?: ProfilesSnapshot; error?: string; loading: boolean; busy: boolean};
 
@@ -90,7 +91,7 @@ export async function activateProfile(slug: string, currentLayout: () => Profile
   return next;
 }
 
-export function useProfileEditor() {
+export function useProfileManagement() {
   const state = useProfiles();
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
@@ -99,15 +100,61 @@ export function useProfileEditor() {
     void profilesStore().refresh();
   }, []);
 
-  async function mutate(work: () => Promise<string | undefined>) {
+  async function mutate(work: (commit: ProfilesStore['set']) => Promise<string | undefined>) {
     setError(undefined);
     setNotice(undefined);
     try {
-      setNotice(await profilesStore().edit(work, state.snapshot?.activeSlug));
+      const store = profilesStore();
+      setNotice(await store.edit(() => work(store.set), state.snapshot?.activeSlug));
     } catch (cause) {
       setError(errorMessage(cause));
     }
   }
 
-  return {...state, commit: profilesStore().set, refresh: refreshProfiles, error: error ?? state.error, notice, setError, mutate};
+  function createProfile(input: CreateProfileInput, created: (slug: string) => void | Promise<void>) {
+    return mutate(async commit => {
+      const result = await window.omgui.profilesCreate(input);
+      commit(result.snapshot);
+      await created(result.createdSlug);
+      return `Created profile ${result.createdSlug}${input.chatFirstPreview ? ' — select Switch to try it' : ''}.`;
+    });
+  }
+
+  return {...state, refresh: refreshProfiles, error: error ?? state.error, notice, setError, mutate, createProfile};
+}
+
+export function useProfileEditor() {
+  const {mutate, ...state} = useProfileManagement();
+
+  function saveButton(input: SaveButtonInput, saved: (button: ProfileButton, bars: ProfileBar[]) => void) {
+    return mutate(async commit => {
+      const next = await window.omgui.profilesSaveButton(input);
+      commit(next);
+      const button = next.active?.buttons.find(candidate => candidate.id === input.button.id);
+      if (button && next.active) saved(button, next.active.bars);
+      return `Saved button “${input.button.label}”.`;
+    });
+  }
+
+  function deleteButton(id: string, deleted: () => void) {
+    return mutate(async commit => {
+      commit(await window.omgui.profilesDeleteButton(id));
+      deleted();
+      return `Deleted button “${id}”.`;
+    });
+  }
+
+  function editBar(input: BarEditInput, edited?: () => void) {
+    return mutate(async commit => {
+      commit(await window.omgui.profilesSaveBar(input));
+      edited?.();
+      switch (input.kind) {
+        case 'add': return `Added bar “${input.id}”.`;
+        case 'move': return `Moved bar “${input.id}” to ${BAR_PLACE_LABELS[input.place]}.`;
+        case 'remove': return `Removed bar “${input.id}”.`;
+      }
+    });
+  }
+
+  return {...state, saveButton, deleteButton, editBar};
 }

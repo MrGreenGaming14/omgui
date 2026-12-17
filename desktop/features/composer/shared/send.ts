@@ -3,7 +3,8 @@ import {
   hasPngSignature, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES,
   validatePromptFileName,
 } from '../../../app/shared/attachments';
-import {hasExactKeys, isNodeId} from '../../../app/shared/ipc';
+import {isNodeId} from '../../../app/shared/ipc';
+import {hasExactKeys} from '../../../app/shared/validation';
 import {parseSessionId} from '../../../app/shared/sessionId';
 
 const MAX_MESSAGE_LENGTH = 65_536;

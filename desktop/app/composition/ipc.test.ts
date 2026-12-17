@@ -1,8 +1,9 @@
+import {parseTileNode, parseUserTileReview, parseUserTiles} from '../../features/user-tiles/shared/wiring';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  assertRendererSender, MAX_LAYOUT_BYTES, parseStoredLayout, parseTileNode,
-  bridgeRequests, parseUserTileReview, parseUserTiles, requests, tileWindowPolicy,
+  assertRendererSender, MAX_LAYOUT_BYTES, parseStoredLayout,
+  bridgeRequests, requests, tileWindowPolicy,
 } from './ipc';
 
 const expectedURL = 'file:///app/desktop/dist/renderer/index.html';

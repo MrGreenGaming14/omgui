@@ -1,1 +1,1 @@
-export type {ProjectAction} from './ProjectActionDialog';
+export type {ProjectAction, ProjectActionDialogProps} from './ProjectActionDialog';

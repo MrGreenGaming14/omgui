@@ -1,5 +1,5 @@
-import {useSlots} from '../../../app/shared/slots';
-import {memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject} from 'react';
+import {useSlots, type RendererSlots} from '../../../app/shared/slots';
+import {memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ComponentProps} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {ChatComposer} from '@astryxdesign/core/Chat';
 import {useMediaQuery} from '@astryxdesign/core/hooks';
@@ -8,12 +8,12 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {Token} from '@astryxdesign/core/Token';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
-import type {HarnessChoice, Transcript} from '../../../app/shared/api';
+import type {Transcript} from '../../../app/shared/api';
 import type {BusySendMode} from '../../preferences/shared/api';
 import {describePromptFileType, formatFileSize} from '../shared/promptFiles';
 import type {ComposerControlAccess} from '../../session-controls/renderer/api';
 import {ComposerIcon} from '../../../ui/ComposerIcons';
-import type {MobileActions} from '../../navigation/renderer/api';
+import {useComposer, useConversationStatus} from './composerContext';
 import {AttachFiles} from './AttachImages';
 import {
   commandSuggestions, completionInsertion, draftModelCommand, draftModelCommands, draftModelSelection,
@@ -25,10 +25,8 @@ import {ComposerStatus, Elapsed, WorkingIndicator} from './ComposerStatus';
 import {useComposerSuggestions, type ComposerSuggestion} from './ComposerSuggestions';
 import {ComposerTextarea} from './ComposerTextarea';
 import {type DraftScope, harnessIsReady} from './draftLaunch';
-import {type DraftStore} from './draftStore';
 import {AttachedImagePreview, PastedImage} from './PastedImage';
 import {changeDraftText, hasDraftContent, type Draft, activeImages, addFiles, isPngFile, pasteImages, removeFile, removeImage, unavailableOmpSessionCommand} from './promptDraft';
-import type {VoiceSignal} from './glowPainter';
 import {usePaneSlot} from '../../../ui/usePaneSlot';
 import {FileChipIcon} from '../../../ui/FileChipIcon';
 import {harnessNames} from '../../../ui/harnessNames';
@@ -68,63 +66,47 @@ const SessionTodos = memo(function SessionTodos({todos}: {todos: Transcript['tod
   );
 });
 
-export interface ComposerOptions {
-  id: string | null;
-  project?: string | null;
-  openRules: () => void;
-  commandSearch: ReactNode;
-  onControlAccess?: (access: ComposerControlAccess | undefined) => void;
-  harness?: string | null;
-  drafts: Pick<DraftStore, 'subscribe' | 'getSnapshot' | 'setError'>;
-  updateDraft: (session: string | null, draft: Draft) => void;
-  reconnecting: boolean;
-  newSession: {
-    harness: string;
-    harnesses: HarnessChoice[] | null;
-    scope: DraftScope;
-    starting: boolean;
-    start: (sendDraft: boolean) => void;
-    workspaceRevision?: number;
-  };
-  mobileActions?: MobileActions;
-  composerControls?: ReactNode;
-  busyMessageMode: BusySendMode;
-  send: (mode?: BusySendMode, turn?: string) => void;
-  sendBlocked: (reason?: string) => void;
-  interrupt: () => void;
-  reconnect: () => Promise<boolean>;
-}
+type ComposerProps = ComponentProps<RendererSlots['Composer']>;
 
-type ComposerProps = {
-  options: ComposerOptions;
-  todos?: Transcript['todos'];
-  branch?: string;
-  commands?: Transcript['commands'];
-  voice: ReactNode;
-  voiceTrigger: ReactNode;
-  voiceLabel?: string;
-  startedAt?: number;
-  outputRate: () => number | undefined;
-  stream?: string;
-  signal: VoiceSignal | null;
-  canStart: boolean;
-  onModelReady: (ready: boolean) => void;
-  sendBlock?: string;
-  feedback?: {message: string; failed?: boolean};
-  sending: boolean;
-  working: boolean;
-  activeTurn?: string;
-  canInterrupt: boolean;
-  canEscapeInterrupt: boolean;
-  phase?: 'starting' | 'working' | 'waiting' | 'interrupting';
-  transcript?: Transcript;
-  rotateWords: boolean;
-  recovery: ReactNode;
-  editor: RefObject<HTMLTextAreaElement | null>;
-};
-
-export function Composer({options, todos, branch, commands, voice, voiceTrigger, voiceLabel, startedAt, outputRate, stream, signal, editor, working, activeTurn, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, phase, transcript, rotateWords, recovery}: ComposerProps) {
+export function Composer({read, voice, voiceTrigger, voiceLabel, outputRate, signal, editor, rotateWords}: ComposerProps) {
   const {MobileChanges, SessionControls} = useSlots();
+  const options = useComposer();
+  const {id, project, harness, drafts, updateDraft, newSession, operations, operation} = options;
+  const {data, error: readFailed, revalidating} = read;
+  const {needsDecision, needsInput} = useConversationStatus(read);
+  const {readiness, onModelReady} = newSession;
+  const canStart = readiness.ready;
+  const working = data?.working ?? false;
+  const sending = operation?.send ?? false;
+  const reconnecting = operation?.reconnect ?? false;
+  const feedback = operation?.deliveryFailure ?? operation?.sendFeedback;
+  const sendBlock = id
+    ? reconnecting ? 'Wait for the session to reconnect before sending.'
+      : data?.disconnect ? 'Reconnect this session before sending.'
+      : readFailed ? 'The conversation is unavailable. Wait for it to reload and try again.'
+      : !data || revalidating ? 'The conversation is still loading. Try again when it is ready.'
+      : needsInput ? needsDecision ? 'Answer the pending decision before sending.' : 'The session is waiting for your input.'
+      : operation?.interrupt ? 'The session is interrupting. Try again once it stops.' : undefined
+    : readiness.block;
+  const canInterrupt = working && !revalidating && !readFailed && !operation?.interrupt;
+  const canEscapeInterrupt = canInterrupt && !needsInput && !sending;
+  const phase = operation?.interrupt ? 'interrupting' : !id && newSession.starting ? 'starting'
+    : readFailed || data?.disconnect ? undefined : needsInput ? 'waiting' : working ? 'working' : undefined;
+  const startedAt = phase === 'working' ? read.startedAt : undefined;
+  const transcript = readFailed ? undefined : data;
+  const commands = transcript?.commands;
+  const {todos, branch, stream, activeTurn} = data ?? {};
+  const sendBlocked = (reason?: string) => operations.blocked(id, reason);
+  const send = (mode?: BusySendMode, turn?: string) => { if (id) void operations.send(id, drafts.getSnapshot(id).draft, mode, turn); };
+  const reconnect = useCallback(async () => Boolean(id && await operations.control(id, 'reconnect') === true), [id, operations]);
+  const interrupt = useCallback(() => { if (id) void operations.control(id, 'interrupt'); }, [id, operations]);
+  const recovery = data?.disconnect && <HStack gap={2} vAlign="center">
+    <Text role="alert" type="supporting" className="action-error">
+      Session disconnected: {data.disconnect} Check the transcript before resending.
+    </Text>
+    <Button label={reconnecting ? 'Reconnecting…' : 'Reconnect'} variant="secondary" size="sm"
+      isDisabled={reconnecting || sending} onClick={reconnect} />
+  </HStack>;
   const simpleWorking = !rotateWords && phase === 'working' && !transcript?.composerActivity && startedAt !== undefined;
   const status = simpleWorking
     ? <HStack gap={0} className="composer-status" data-phase="working">
@@ -132,7 +114,6 @@ export function Composer({options, todos, branch, commands, voice, voiceTrigger,
         <Elapsed key={startedAt} startedAt={startedAt} />
       </HStack>
     : <ComposerStatus phase={phase} rotateWords={rotateWords} canInterrupt={canEscapeInterrupt} transcript={transcript} />;
-  const {id, project, harness, drafts, updateDraft, newSession, send, interrupt} = options;
   const isNonlocal = Boolean(id?.startsWith('peer:'));
   const draftSession = useRef(id);
   draftSession.current = id;
@@ -248,7 +229,7 @@ export function Composer({options, todos, branch, commands, voice, voiceTrigger,
 
   const mode = options.busyMessageMode;
   const alternate = mode === 'queue' ? 'steer' : 'queue';
-  const touchEditor = useMediaQuery('(pointer: coarse)') && !!options.mobileActions;
+  const touchEditor = useMediaQuery('(pointer: coarse)') && options.mobile;
   const busyHelp = `${touchEditor ? 'Tap' : 'Enter to'} ${mode}; Ctrl+Enter to ${alternate}. Steer adds to this turn when supported; Queue sends after it ends.`;
   const sendLabel = !working ? 'Send' : mode === 'queue' ? 'Queue' : 'Steer';
   const placeholder = voiceLabel ?? (working ? `${sendLabel} a message…` : promptHarness ? `Ask ${promptHarness} anything…` : 'Ask anything…');
@@ -264,7 +245,7 @@ export function Composer({options, todos, branch, commands, voice, voiceTrigger,
     editor.current?.focus({preventScroll: true});
     const command = harness === 'omp' && !isNonlocal && unavailableOmpSessionCommand(getSnapshot().draft.text);
     if (command) {
-      options.sendBlocked(`${command} is not available in the desktop composer.`);
+      sendBlocked(`${command} is not available in the desktop composer.`);
       return;
     }
     const snapshot = getSnapshot().draft;
@@ -274,13 +255,13 @@ export function Composer({options, todos, branch, commands, voice, voiceTrigger,
         models: applicableControls.state.models, roles: applicableControls.state.roles, efforts: applicableControls.efforts,
       });
       if (!applicableControls || !pick || images.length || attachedFiles.length) {
-        options.sendBlocked('Choose a listed model, model role or effort, and run this command without attachments.');
+        sendBlocked('Choose a listed model, model role or effort, and run this command without attachments.');
       } else {
         void applicableControls.select(pick.kind, pick.value, pick.modelEffort).then(applied => {
           if (!applied) {
-            options.sendBlocked('The model selection is not available yet.');
+            sendBlocked('The model selection is not available yet.');
           } else if (draftSession.current === id && getSnapshot().draft === snapshot) {
-            options.sendBlocked();
+            sendBlocked();
             updateDraft(id, changeDraftText(snapshot, ''));
             setCompletion(null);
           }
@@ -291,7 +272,7 @@ export function Composer({options, todos, branch, commands, voice, voiceTrigger,
     const blocked = sendBlock ?? (!id && !canStart ? 'Choose a model for the new session first.' : undefined);
     if (blocked) {
       if (!id) setDraftBlock({scope: newSession.scope, message: `Message not sent. ${blocked} Your draft is unchanged.`});
-      else options.sendBlocked(blocked);
+      else sendBlocked(blocked);
       return;
     }
     if (!id) {
@@ -300,7 +281,7 @@ export function Composer({options, todos, branch, commands, voice, voiceTrigger,
     }
     const delivery = working ? (override ? alternate : mode) : undefined;
     if (delivery === 'steer' && !activeTurn) {
-      options.sendBlocked('Steer is unavailable for this turn. Use Queue to send after it ends.');
+      sendBlocked('Steer is unavailable for this turn. Use Queue to send after it ends.');
       return;
     }
     send(delivery, delivery === 'steer' ? activeTurn : undefined);
@@ -400,8 +381,8 @@ export function Composer({options, todos, branch, commands, voice, voiceTrigger,
         <HStack ref={chatSettings.attach} gap={0} className="session-settings-slot" />
         <HStack gap={1} vAlign="center" className="composer-tools">
           {voiceLabel && stop}
-          {!options.mobileActions && <Button label="Rules" tooltip="Inspect instruction sources and rule settings" size="sm" variant="ghost" onClick={options.openRules} />}
-          {options.mobileActions && id && project && !isNonlocal
+          {!options.mobile && <Button label="Rules" tooltip="Inspect instruction sources and rule settings" size="sm" variant="ghost" onClick={options.openRules} />}
+          {options.mobile && id && project && !isNonlocal
             ? <MobileChanges key={id} session={id} project={project} branch={branch} />
             : options.commandSearch}
         </HStack>
@@ -489,8 +470,8 @@ export function Composer({options, todos, branch, commands, voice, voiceTrigger,
             <SessionControls
               session={id} harness={id ? harness ?? null : draftHarnessReady ? newSession.harness || null : null}
               project={project ?? null} onControlAccess={publishControls}
-              workspaceRevision={id ? undefined : newSession.workspaceRevision}
-              resume={id ? options.reconnect : undefined} resuming={options.reconnecting} sending={sending}
+              workspaceRevision={id ? undefined : newSession.scope.workspaceRevision}
+              resume={id ? reconnect : undefined} resuming={reconnecting} sending={sending}
               onModelReady={onModelReady}
               settingsHost={chatSettings.host} />
             {options.composerControls}

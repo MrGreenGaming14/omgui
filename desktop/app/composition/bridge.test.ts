@@ -131,10 +131,10 @@ test('project tools reject paths, extra arguments and implicit shell actions bef
   const invoke = mock.fn(async () => {});
   const api = createOmguiBridge({invoke, sendSync: () => assert.fail()}, () => active);
   const handle = '00000000-0000-4000-8000-000000000001';
-  await assert.rejects(api.terminalStart('harbor', handle), /user gesture/);
+  await assert.rejects(api.terminalStart('harbor', handle, 'Orchard'), /user gesture/);
   await assert.rejects(api.terminalSubmit('harbor', handle, 'pwd'), /user gesture/);
   active = true;
-  await assert.rejects(api.terminalStart('harbor', '../bad'));
+  await assert.rejects(api.terminalStart('harbor', '../bad', 'Orchard'));
   await assert.rejects(api.terminalSubmit('harbor', handle, 'one\ntwo'));
   await assert.rejects(api.projectDiff('/tmp', 'Alpha'));
   await assert.rejects(Reflect.apply(api.projectDiff, null, ['harbor', 'Alpha', '/tmp']));
@@ -142,9 +142,9 @@ test('project tools reject paths, extra arguments and implicit shell actions bef
   await assert.rejects(api.readProjectFile('harbor', [], undefined));
   await assert.rejects(api.listProjectFiles('harbor', ['..'], 'Alpha'));
   await assert.rejects(Reflect.apply(api.listProjectFiles, null, ['harbor', [], 'Alpha', '/tmp']));
-  await assert.rejects(api.searchProjectFiles('/tmp', 'calc.py'));
-  await assert.rejects(api.searchProjectFiles('harbor', 'src/../calc.py'));
-  await assert.rejects(Reflect.apply(api.searchProjectFiles, null, ['harbor', 'calc.py', '/tmp']));
+  await assert.rejects(api.searchProjectFiles('/tmp', 'calc.py', 'Orchard'));
+  await assert.rejects(api.searchProjectFiles('harbor', 'src/../calc.py', 'Orchard'));
+  await assert.rejects(Reflect.apply(api.searchProjectFiles, null, ['harbor', 'calc.py']));
   assert.equal(invoke.mock.callCount(), 0);
 });
 
@@ -438,7 +438,7 @@ test('a native gesture in a detached popup waives activation only for its own ti
   assert.equal(borrowed, 'surfacesOpenUrl', 'main refused to lend this gesture');
 
   borrowed = undefined;
-  await assert.rejects(api.terminalStart('harbor', '00000000-0000-4000-8000-000000000001'), /user gesture/);
+  await assert.rejects(api.terminalStart('harbor', '00000000-0000-4000-8000-000000000001', 'Orchard'), /user gesture/);
   assert.equal(borrowed, undefined, 'actions outside the detached tile allow list never ask for a borrowed gesture');
 
   active = true;

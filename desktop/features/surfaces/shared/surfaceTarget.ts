@@ -1,13 +1,10 @@
+import {isRasterLink} from '../../images/shared/api';
 import {SURFACE_DOCUMENT_EXTENSIONS, SURFACE_HTML_EXTENSIONS, type SurfacePreviewTarget} from './surfaces';
 
 const formats = new Set<string>([...SURFACE_DOCUMENT_EXTENSIONS, ...SURFACE_HTML_EXTENSIONS]);
 const ephemeralSurface = /^surface:\/\/(?:browser\/tab\d+|docs\/\d+)$/u;
 
-interface SurfaceTargetOptions {
-  readonly isRasterLink: (href: string) => boolean;
-}
-
-export function resolveSurfaceTarget(href: string, {isRasterLink}: SurfaceTargetOptions): SurfacePreviewTarget | undefined {
+export function surfaceTarget(href: string): SurfacePreviewTarget | undefined {
   if (/^surface:\/\/[^/]+\/.+/u.test(href)) {
     return ephemeralSurface.test(href) ? undefined : {kind: 'surface', value: href};
   }

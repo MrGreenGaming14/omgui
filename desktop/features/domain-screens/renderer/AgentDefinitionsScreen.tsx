@@ -5,6 +5,8 @@ import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {AgentChange, AgentDraft, AgentRef} from '../shared/domainScreens';
 import type {PreferencesProject} from '../../preferences/shared/api';
+import {chooseProjectFolder} from '../../preferences/renderer/api';
+import type {AgentDefinitionsScreenProps} from './api';
 import {Feedback, ModelSelectors, ResourceStatus, Screen, splitSelectors} from './domainScreenControls';
 
 const blank: AgentDraft = {name: '', description: '', model: [], thinking: '', tools: [], spawns: [], body: ''};
@@ -24,7 +26,7 @@ function Checks({legend, choices, values, onChange}: {legend: string; choices: s
   </fieldset>;
 }
 
-export function AgentDefinitionsScreen({session, embedded}: {session: string | null; embedded?: boolean}) {
+export function AgentDefinitionsScreen({session, embedded}: AgentDefinitionsScreenProps) {
   const actions = useRef<HTMLElement>(null);
   const [project, setProject] = useState<PreferencesProject | null>(null);
   const [picking, setPicking] = useState(false);
@@ -34,7 +36,7 @@ export function AgentDefinitionsScreen({session, embedded}: {session: string | n
     setPicking(true);
     setError(undefined);
     try {
-      const answer = await window.omgui.preferencesChooseProject();
+      const answer = await chooseProjectFolder();
       if (answer) setProject(answer);
     } catch (cause) { setError(String(cause)); }
     finally { setPicking(false); }
@@ -42,7 +44,7 @@ export function AgentDefinitionsScreen({session, embedded}: {session: string | n
   return <Screen title="Agent Definitions" embedded={embedded}>
     <Text type="supporting">Edit structured omp agent definitions for new sessions. Running sessions keep the definitions they already loaded.</Text>
     <VStack ref={actions} className="preferences-actions" gap={2}>
-      {window.omgui.webAccess && <Button label={project ? 'Change project folder…' : 'Choose project folder…'} variant="secondary" size="sm" isDisabled={picking} onClick={() => void chooseProject()} />}
+      {window.omgui.host === 'desktop' && <Button label={project ? 'Change project folder…' : 'Choose project folder…'} variant="secondary" size="sm" isDisabled={picking} onClick={() => void chooseProject()} />}
       {(project || session && scope === 'session') && <Button label="Show user agents only" size="sm" variant="ghost" isDisabled={picking}
         onClick={() => {setProject(null); setScope('user');}} />}
       {session && (project || scope === 'user') && <Button label="Use current session project" size="sm" variant="ghost" isDisabled={picking}

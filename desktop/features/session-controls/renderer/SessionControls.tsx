@@ -13,6 +13,7 @@ import type {SessionChatMode, SessionControlSelection, SessionControlState, Sess
 import {ComposerIcon} from '../../../ui/ComposerIcons';
 import {isOmpModelId, ompDraftReadiness} from './draftModel';
 import {modelErrorText} from './modelError';
+import {controlChanges} from './controlChanges';
 import {buildModelControlPlan} from './modelIdentity';
 import {modelMark} from './ModelMarks';
 import {createCatalogWatches, mergeSessionCatalog, type CatalogWatches} from './sessionCatalog';
@@ -48,7 +49,16 @@ function setDraftChoices(key: string, next: SessionLaunchChoices) {
   for (const listener of draftListeners) listener();
 }
 
-export function setLaunchModelChoice(harness: string, kind: 'model' | 'role', value?: string, project: string | null = null, effort?: string) {
+type ModelTarget = {session: string | null; harness: string; project: string | null};
+type ModelChoice = {kind: 'model' | 'role'; value: string};
+
+export async function applyModelChoice(target: ModelTarget, choice: ModelChoice): Promise<string | undefined> {
+  if (target.session) return controlChanges.apply(target.session, choice);
+  setDraftModel(target, choice);
+}
+
+function setDraftModel({harness, project}: Pick<ModelTarget, 'harness' | 'project'>,
+  {kind, value, effort}: {kind: ModelChoice['kind']; value?: string; effort?: string}) {
   const key = draftKey(harness, project);
   const next = {...draftChoices.get(key)};
   if (value === undefined) delete next[kind];
@@ -176,7 +186,7 @@ export interface ComposerControlAccess {
   select: (kind: ControlKind, value: string, modelEffort?: string) => Promise<boolean>;
 }
 
-interface ControlsProps {
+export interface SessionControlsProps {
   session: string | null;
   harness: string | null;
   project?: string | null;
@@ -189,14 +199,14 @@ interface ControlsProps {
   settingsHost: HTMLElement;
 }
 
-export function SessionControls(props: ControlsProps) {
+export function SessionControls(props: SessionControlsProps) {
   const {session, harness, project} = props;
   if (session?.startsWith('peer:') || (!session && !harness)) return null;
   return <Controls key={JSON.stringify([session, harness, session ? null : project, props.workspaceRevision])} {...props} />;
 }
 
 function Controls({session, harness, project = null, workspaceRevision, onControlAccess, onModelReady,
-  resume, resuming, sending, settingsHost}: ControlsProps) {
+  resume, resuming, sending, settingsHost}: SessionControlsProps) {
   const subscribeSession = useSessionChanges();
   const mobile = useMobileWeb();
   const draft = useSyncExternalStore(subscribe, () => harness && !session ? sessionLaunchChoices(harness, project) : undefined);
@@ -212,6 +222,17 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
   const epoch = useRef(0);
   const refreshControls = useRef<(catalog: boolean) => Promise<void>>(undefined);
   const lastRead = useRef<SessionControlState>(undefined);
+  useLayoutEffect(() => {
+    if (!session) return;
+    return controlChanges.watch(session, (active, catalog) => {
+      mutating.current = active;
+      setChanging(active);
+      if (active) {
+        epoch.current++;
+        setActionMessage(undefined);
+      } else void refreshControls.current?.(catalog);
+    });
+  }, [session]);
   const isOmp = (harness ?? state?.harness) === 'omp';
   const waiting = loading && (!isOmp || !state);
   const readiness = !session ? ompDraftReadiness(harness, state, draft, loading, catalogFailed)
@@ -293,7 +314,7 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
     };
     refreshControls.current = read;
     const catalogWatch = isOmp
-      ? (catalogWatches ??= createCatalogWatches(window, async folder => window.omgui.modelsSettingsStamp(folder)))(session, project)
+      ? (catalogWatches ??= createCatalogWatches(async folder => window.omgui.modelsSettingsStamp(folder)))(session, project)
       : undefined;
     const unwatchCatalog = catalogWatch?.(settingsHost.ownerDocument, error => {
       setWatchError(error);
@@ -336,21 +357,13 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
 
   const applySelection = useCallback(async (id: string, selection: SessionControlSelection) => {
     if (mutating.current) return false;
-    mutating.current = true;
-    epoch.current++;
-    setChanging(true);
-    setActionMessage(undefined);
     try {
-      const warning = await window.omgui.sessionControlsSet(id, selection);
+      const warning = await controlChanges.apply(id, selection);
       if (warning) setActionMessage({text: warning, error: false});
       return true;
     } catch (error) {
       setActionMessage({text: isOmp ? modelErrorText(error) : errorText(error), error: true});
       return false;
-    } finally {
-      mutating.current = false;
-      setChanging(false);
-      void refreshControls.current?.(selection.kind !== 'effort' && selection.kind !== 'mode');
     }
   }, [isOmp]);
 
@@ -363,7 +376,7 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
       if (!harness) return false;
       if (kind === 'model' || kind === 'role') {
         if (modelEffort !== undefined && !state?.models.some(row => row.id === value && row.efforts.includes(modelEffort))) return false;
-        setLaunchModelChoice(harness, kind, value === emptyChoice ? undefined : value, project, modelEffort);
+        setDraftModel({harness, project}, {kind, value: value === emptyChoice ? undefined : value, effort: modelEffort});
         return true;
       }
       if (kind === 'permission' && state?.planRequiresAsk && mode === 'plan' &&

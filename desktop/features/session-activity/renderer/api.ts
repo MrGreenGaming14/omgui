@@ -1,1 +1,1 @@
-export {useDelegatedAgents} from './sessionActivityModel';
+export {useDelegatedChildren, type DelegatedChild} from './sessionActivityModel';

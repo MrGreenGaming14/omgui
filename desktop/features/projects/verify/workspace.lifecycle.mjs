@@ -3,7 +3,7 @@ import {join} from 'node:path';
 import {ready, tileUI, focusButtonByKeyboard} from '../../../../tooling/driver/ui.mjs';
 import {protocolFrames} from '../../../../tooling/driver/fixtures/journal.mjs';
 import {protocolLog} from '../../../../tooling/driver/fixtures/codex.mjs';
-import {interceptSessionConsent} from '../../user-tiles/verify/api.ts';
+import {interceptMessageBoxes} from '../../../../tooling/driver/message-boxes.mjs';
 import {exerciseProjectWorkspace, projectReplacement, seedProjectWorktrees} from './project-workspace.mjs';
 
 export const platforms = ['linux', 'win32'];
@@ -18,8 +18,10 @@ export async function verify({fixture, open, env, root}) {
 }
 
 export async function run({window, root, electron: {dialog}}) {
-  const consent = interceptSessionConsent(dialog);
-  await ready(window);
-  return exerciseProjectWorkspace(window, dialog, consent, {...tileUI, focusButtonByKeyboard, protocolFrames},
-    root, process.argv.includes('--project-workspace-restart'));
+  const consent = interceptMessageBoxes(dialog);
+  try {
+    await ready(window);
+    return await exerciseProjectWorkspace(window, dialog, consent, {...tileUI, focusButtonByKeyboard, protocolFrames},
+      root, process.argv.includes('--project-workspace-restart'));
+  } finally { consent.restore(); }
 }

@@ -1,3 +1,3 @@
 import './theme.css';
-export {attachTheme, useThoughtStreamMode} from './liveTheme';
-export {visibleActivity, type ThoughtStreamMode} from './thoughtStream';
+export {attachTheme, useThoughtStream} from './liveTheme';
+export type {ThoughtStreamPolicy} from './thoughtStream';

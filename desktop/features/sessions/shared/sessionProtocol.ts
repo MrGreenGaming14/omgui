@@ -1,5 +1,6 @@
 import type {HarnessChoice, SessionChanges, SessionRow, TranscriptDelta} from '../../../app/shared/api';
-import {hasExactKeys, isHarnessId, isNodeId, parseStream} from '../../../app/shared/ipc';
+import {isHarnessId, isNodeId} from '../../../app/shared/ipc';
+import {hasExactKeys, parseStream} from '../../../app/shared/validation';
 import {parseSessionId} from '../../../app/shared/sessionId';
 
 function parseDelta(value: unknown): TranscriptDelta {

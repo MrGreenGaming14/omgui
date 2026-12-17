@@ -12,7 +12,7 @@ import {
 } from './accountsModel';
 import './accounts.css';
 
-const stores = new WeakMap<AccountsApi, AccountsStore>();
+let sharedStore: AccountsStore | undefined;
 
 function LoginPrompt({prompt, api, sessionId}: {
   prompt: AccountLoginPrompt; api: AccountsApi; sessionId: string;
@@ -213,7 +213,7 @@ function ProviderRow({entry, flow, store}: {
             {statusLabel}
           </Text>
         </HStack>
-        {window.omgui.webAccess && (signInLabel !== null || removalLabel !== null) && (
+        {window.omgui.host === 'desktop' && (signInLabel !== null || removalLabel !== null) && (
           <HStack gap={2} align="center" wrap="wrap">
             {signInLabel !== null && (
               <Button label={signInLabel} size="sm" variant="secondary" isDisabled={blocked}
@@ -232,17 +232,8 @@ function ProviderRow({entry, flow, store}: {
   );
 }
 
-function accountsStore(api: AccountsApi) {
-  let store = stores.get(api);
-  if (!store) {
-    store = new AccountsStore(api);
-    stores.set(api, store);
-  }
-  return store;
-}
-
-export function AccountsPanel({api = window.omgui}: {api?: AccountsApi}) {
-  const store = accountsStore(api);
+export function AccountsPanel() {
+  const store = sharedStore ??= new AccountsStore(window.omgui);
   const state = useSyncExternalStore(store.subscribe, store.getState);
   const {error: loadError, flows} = state;
   const loading = state.loading === 'initial';
@@ -261,7 +252,7 @@ export function AccountsPanel({api = window.omgui}: {api?: AccountsApi}) {
           onClick={() => void store.refresh()}
         />
       </HStack>
-      {!window.omgui.webAccess && <Text as="p" type="supporting">Manage sign-in on the desktop computer.</Text>}
+      {window.omgui.host !== 'desktop' && <Text as="p" type="supporting">Manage sign-in on the desktop computer.</Text>}
 
       {loading && state.providers.length === 0 ? (
         <Text as="p" role="status" color="secondary">Reading sign in status…</Text>

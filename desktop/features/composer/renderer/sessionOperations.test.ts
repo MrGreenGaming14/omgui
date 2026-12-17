@@ -34,9 +34,11 @@ function delivery() {
     async interrupt() { throw new Error('offline'); },
     async reconnectSession() { throw new Error('offline'); },
   };
-  const store = createSessionOperations({api, drafts, navigation, transcripts: {getSnapshot: () => ({id: null})},
+  const refreshes = new Set<string>();
+  const store = createSessionOperations({api, drafts, navigation,
+    transcripts: {getSnapshot: () => ({id: null}), refetch: id => refreshes.add(id)},
     focusEditor: () => calls.push('focus'), invalidateHistory: () => calls.push('refresh')});
-  return {api, store, drafts, submitted, calls, navigation, receipt, queued: queued.promise};
+  return {api, store, drafts, submitted, calls, navigation, receipt, refreshes, queued: queued.promise};
 }
 
 test('a deleted session drains its receipt without restoring a late rejected draft', async () => {
@@ -51,16 +53,18 @@ test('a deleted session drains its receipt without restoring a late rejected dra
 });
 
 test('editing a queued message restores once and never focuses a different session', async () => {
-  const {store, submitted, drafts, calls, navigation, receipt, queued} = delivery();
+  const {store, submitted, drafts, calls, navigation, receipt, refreshes, queued} = delivery();
   const sending = store.send('a', submitted);
   assert.match(String(await store.send('a', submitted)), /in progress/);
   await queued;
   await store.withdrawQueued('a', 'row', 'edit');
   await store.withdrawQueued('a', 'row', 'cancel');
   navigation.current++;
+  refreshes.clear();
   receipt.resolve({state: 'withdrawn'});
   assert.match(String(await sending), /withdrawn/);
   assert.deepEqual(calls, ['send', 'a:ticket', 'refresh', 'withdraw a:ticket', 'refresh']);
+  assert.ok(refreshes.has('a'));
   assert.equal(drafts.getSnapshot('a').draft.text, 'first');
   assert.equal(store.get('a')?.queued, undefined);
   assert.deepEqual(store.get('a')?.outgoing, []);

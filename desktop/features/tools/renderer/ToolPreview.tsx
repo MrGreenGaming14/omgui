@@ -274,9 +274,11 @@ function ToolViewport({label, live, children}: {label: string; live: boolean; ch
 
 const previewLabels = {command: 'Command', edit: 'Changes', write: 'File content', text: 'Tool output'};
 
-export const ToolPreview = memo(function ToolPreview(props: (TranscriptActivityPreview | {kind: 'text'; output: string}) & {
+export type ToolPreviewProps = (TranscriptActivityPreview | {kind: 'text'; output: string}) & {
   live: boolean; animateInitially: boolean;
-}) {
+};
+
+export const ToolPreview = memo(function ToolPreview(props: ToolPreviewProps) {
   const label = previewLabels[props.kind];
   return <ToolViewport label={label} live={props.live}>
     {props.kind === 'text' ? <PlainOutput output={props.output} /> : <StructuredPreview {...props} label={label} />}

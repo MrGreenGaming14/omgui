@@ -19,7 +19,7 @@ function imageBlob({bytes, format}: InspectedImage) {
   return new Blob([new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)], {type: mediaTypes[format]});
 }
 
-type ChatImageProps = {name: string} & (
+export type ChatImageProps = {name: string} & (
   | {file: File; session?: never; imageKey?: never}
   | {file?: never; session: string; imageKey: string}
 );
@@ -127,9 +127,11 @@ function Pixels({alt, request, retry, setUnavailable}: {
   </VStack>;
 }
 
-export function ImageInspector({label, alt, load, preview = false}: {
+export type ImageInspectorProps = {
   label: string; alt: string; load: LoadImage; preview?: boolean;
-}) {
+};
+
+export function ImageInspector({label, alt, load, preview = false}: ImageInspectorProps) {
   const [request, setRequest] = useState<ImageRequest | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const [unavailable, setUnavailable] = useState(false);

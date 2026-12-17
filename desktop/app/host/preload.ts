@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import {bridgeRequests, SOURCE_RENDERER_ARG, SOURCE_RENDERER_CHANNEL} from '../composition/ipc';
+import {bridgeRequests, HARNESSES_CHANGED_CHANNEL, SOURCE_RENDERER_ARG, SOURCE_RENDERER_CHANNEL} from '../composition/ipc';
 import type { OmguiApi } from '../shared/api';
 import type {WebAccessApi, WebState} from '../../features/web/shared/wiring';
 import { createFastRefreshBridge, createNotesCloseBridge, createOmguiBridge, createSessionChangesBridge, shouldExposeOmguiBridge } from '../composition/bridge';
@@ -29,6 +29,12 @@ if (authorized) {
   };
   const api: OmguiApi = {
     ...bridge,
+    host: 'desktop',
+    onHarnessesChanged(listener) {
+      const handler = () => listener();
+      ipcRenderer.on(HARNESSES_CHANGED_CHANNEL, handler);
+      return () => { ipcRenderer.removeListener(HARNESSES_CHANGED_CHANNEL, handler); };
+    },
     webAccess,
     ...(source && {fastRefresh: createFastRefreshBridge(ipcRenderer, window.location.protocol === 'http:', hasUserActivation)}),
     watchSessionChanges: createSessionChangesBridge(ipcRenderer),

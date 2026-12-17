@@ -13,7 +13,7 @@ export const projectChoice = createStore<ProjectChoice | null>(null);
 const LAYOUT_KEY = 'omgui:web:layout';
 type NotesCloseAnswer = Parameters<OmguiApi['answerNotesClose']>[1];
 
-interface WebActions extends Pick<IpcRegistry, 'bridgeRequests' | 'requests'> {
+interface WebActions extends IpcRegistry {
   allowsDetachedGesture(tile: string, action: string): boolean;
   answerNotesClose(id: number, answer: NotesCloseAnswer): void;
 }

@@ -1,4 +1,4 @@
-import {useSlots} from '../../../app/shared/slots';
+import {useSlots, type MobileActions} from '../../../app/shared/slots';
 import {createContext, useContext, useState, type ReactNode, type RefObject} from 'react';
 import {BottomSheet} from '@astryxdesign/core/BottomSheet';
 import {Button} from '@astryxdesign/core/Button';
@@ -8,7 +8,6 @@ import {List, ListItem} from '@astryxdesign/core/List';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {SessionRow} from '../../../app/shared/api';
 import {sessionTitle} from '../../sessions/renderer/api';
-import type {SidebarPage} from './Sidebar';
 import {FolderIcon} from '../../../ui/SidebarIcons';
 
 export const WebConnected = createContext(false);
@@ -22,13 +21,6 @@ export function MobileHost({project}: {project?: string}) {
       {project && `${project} · `}{host}{!connected ? ' · Reconnecting…' : !project && ' · Connected'}
     </Text>
   </HStack>;
-}
-
-export interface MobileActions {
-  openPage: (page: SidebarPage) => void;
-  manageTiles: () => void;
-  openCommands: () => void;
-  openRules: () => void;
 }
 
 export function SheetTitle({title, close}: {title: string; close: () => void}) {

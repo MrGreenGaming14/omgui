@@ -1,5 +1,5 @@
-import type {TileEvent} from '../../../app/shared/api';
-import {fitsUtf8} from '../../../app/shared/ipc';
+import type {TileEvent} from './api';
+import {fitsUtf8} from '../../../app/shared/validation';
 
 export const MAX_TILE_EVENT_BYTES = 16_384;
 

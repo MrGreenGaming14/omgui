@@ -4,7 +4,8 @@ import {join} from 'node:path';
 import {ready, tileUI, click, clickButton, expectPage, hover, press, type, screenshot, selectSession, typeMessage, viewport} from '../../../../tooling/driver/ui.mjs';
 import {protocolFrames} from '../../../../tooling/driver/fixtures/journal.mjs';
 import {exerciseTiling} from '../../tiling/verify/api.ts';
-import {exerciseUserTiles, interceptSessionConsent, recover, restore} from '../../user-tiles/verify/api.ts';
+import {exerciseUserTiles, recover, restore} from '../../user-tiles/verify/api.ts';
+import {interceptMessageBoxes} from '../../../../tooling/driver/message-boxes.mjs';
 import {activityTurn, approvalId, approvalTurn, queuedSurvey, interruptTurn, orchard, station} from '../../../../tooling/driver/fixtures/codex.mjs';
 
 export const verify = recover;
@@ -231,8 +232,8 @@ async function exercise(window, BrowserWindow, consent) {
 }
 
 export async function run({window, root, electron: {BrowserWindow, dialog}}) {
-  const consent = interceptSessionConsent(dialog);
-  return restore(window, root, consent, async () => {
-    return exercise(window, BrowserWindow, consent);
-  });
+  const consent = interceptMessageBoxes(dialog);
+  try {
+    return await restore(window, root, consent, () => exercise(window, BrowserWindow, consent));
+  } finally { consent.restore(); }
 }

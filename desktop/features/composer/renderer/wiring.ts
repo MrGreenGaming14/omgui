@@ -1,10 +1,9 @@
 export {Composer} from './Composer';
+export {ComposerContext} from './composerContext';
 export {Elapsed} from './ComposerStatus';
-export {
-  applyHarnessProbe, draftHarness, draftLaunchReadiness, draftModelReady, recordDraftModelReady,
-  type DraftModelReady,
-} from './draftLaunch';
+export {NewSessionControls} from './NewSessionControls';
+export {PendingMessage} from './PendingMessage';
+export {useDraftLaunch} from './useDraftLaunch';
 export {createDraftStore} from './draftStore';
-export {outgoingMessage} from './outgoing';
-export {changeDraftText, emptyDraft, hasDraftContent} from './promptDraft';
-export {createSessionOperations, explain} from './sessionOperations';
+export {changeDraftText, emptyDraft, type Draft} from './promptDraft';
+export {createSessionOperations} from './sessionOperations';

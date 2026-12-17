@@ -33,6 +33,8 @@ const changesIpc: ChangesIpc = {
 
 const api: OmguiApi = {
   ...createOmguiBridge({invoke, sendSync}, () => navigator.userActivation.isActive, detachedGesture),
+  host: 'web',
+  onHarnessesChanged: web.onHarnessesChanged,
   watchSessionChanges: createSessionChangesBridge(changesIpc),
   onNotesCloseRequested: notes.subscribe,
 };

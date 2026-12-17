@@ -5,7 +5,7 @@ import {List, ListItem} from '@astryxdesign/core/List';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode} from 'react';
-import {MAX_USER_TILE_SOURCE_BYTES, type TileEvent, type TileNode, type UserTileDef} from '../../../app/shared/api';
+import {MAX_USER_TILE_SOURCE_BYTES, type TileEvent, type TileNode, type UserTileDef} from '../shared/api';
 import type {UserTileInstance} from '../../tiling/shared/api';
 import {fitsTileEventBudget} from '../shared/tileEvent';
 import './userTile.css';

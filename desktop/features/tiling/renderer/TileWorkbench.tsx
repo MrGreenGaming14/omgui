@@ -6,7 +6,7 @@ import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {Icon, type IconName} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
-import type {UnavailableUserTile, UserTileDef} from '../../../app/shared/api';
+import type {OmguiApi} from '../../../app/shared/api';
 import {DetachedTile, useDetachedTiles} from './detach';
 import {appendMount} from '../../../ui/resizeOwners';
 import {formatShortcut, KEYMAP, matchShortcut, zoomDirection, type LayoutShortcutId, type WorkspaceShortcutId} from '../../../ui/keymap';
@@ -16,7 +16,7 @@ import {
   type BuiltinTile, type LayoutState, type Pane, type Split, type Tile, type Tree, type UserTileInstance,
 } from '../shared/layout';
 import {TILE_CATALOG, type TileIcon} from './catalog';
-import {adjacentPaneInDirection, reducer, revealTileAction, type LayoutAction, type LayoutSnapshot, type PaneDirection} from './model';
+import {adjacentPaneInDirection, reducer, revealTileAction, visibleTiles, type LayoutAction, type LayoutSnapshot, type PaneDirection} from './model';
 import {useLayout} from './useLayout';
 import {bindZoomKeys, zoomTile} from './tileZoom';
 import './tiling.css';
@@ -39,6 +39,8 @@ type AuthorControls = {
   open: (initial?: TileAuthorStart) => void;
   retry: () => void;
 };
+type TileCatalog = NonNullable<Awaited<ReturnType<OmguiApi['userTiles']>>>;
+type UserTileDef = TileCatalog['definitions'][number];
 type TileChoice = {key: string; label: string; icon: GlyphName; value: Tile | UserTileDef};
 
 function makeTile(choice: TileChoice): Tile {
@@ -466,6 +468,7 @@ export interface TileWorkbenchCommands {
   resetLayout(): void;
   runLayoutCommand(command: LayoutShortcutId): void;
   applyLayout(next: LayoutState): void;
+  readonly visible: ReadonlySet<Tile>;
   readonly snapshot: LayoutSnapshot | undefined;
 }
 
@@ -476,7 +479,7 @@ type WorkbenchProps = {
   tiles: TileRenderers;
   renderUserTile: (instance: UserTileInstance, definition: UserTileDef) => ReactNode;
   definitions: readonly UserTileDef[];
-  unavailable: readonly UnavailableUserTile[];
+  unavailable: Readonly<TileCatalog['unavailable']>;
   author: AuthorControls;
   compact: boolean;
   initialSessionReady: boolean;
@@ -572,15 +575,8 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
     return {key: tile, label: titleFor(tile), icon: isBuiltinTile(tile) ? TILE_CATALOG[tile].icon : 'script', value: tile};
   }, [titleFor]);
   const maximized = allPanes.find(pane => pane.id === layout?.maximized);
-  const visible = useMemo(() => {
-    const active = new Set(windows.keys());
-    if (root) {
-      if (compact) active.add('chat');
-      else if (maximized) active.add(maximized.active);
-      else for (const pane of allPanes) active.add(pane.active);
-    }
-    return active;
-  }, [allPanes, compact, maximized, root, windows]);
+  const visible = useMemo(() => visibleTiles(allPanes, maximized, compact, windows.keys()),
+    [allPanes, compact, maximized, windows]);
 
   const focus = layout?.focus;
   const locked = layout?.locked ?? false;
@@ -613,7 +609,7 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
     if (editor && !initialSessionReady) return;
 
     startupFocus.current = 'settled';
-    if (compact && !window.omgui.webAccess) return;
+    if (compact && window.omgui.host === 'web') return;
     if (editor) editor.focus({preventScroll: true});
     else if (!compact) document.getElementById(tabId(tile))?.focus();
   }, [allPanes, compact, dialogOpen, initialSessionReady, layout, maximized]);
@@ -893,10 +889,10 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
         setDetachError(undefined);
         replaceLayout(next);
       },
-      snapshot,
+      snapshot, visible,
     };
     return () => { commandsRef.current = null; };
-  }, [allPanes, canClose, closeAll, commandsRef, dialogOpen, dispatch, handleLayoutCommand, layout, locked, redock, replaceLayout, resetFrom, showWindow, snapshot, windows]);
+  }, [allPanes, canClose, closeAll, commandsRef, dialogOpen, dispatch, handleLayoutCommand, layout, locked, redock, replaceLayout, resetFrom, showWindow, snapshot, visible, windows]);
 
   if (!layout) return <section className="tile-workbench" ref={workbench} aria-label="Tile workspace" aria-busy="true" />;
 

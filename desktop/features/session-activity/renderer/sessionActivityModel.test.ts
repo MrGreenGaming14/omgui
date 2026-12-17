@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {setImmediate} from 'node:timers/promises';
 import type {AgentItem, BackgroundJobItem, BtwRecord, SessionTreeRow} from '../shared/sessionActivity';
 import {
   agentCountsByPresence,
   btwUnavailableMessage,
   canAskBtw,
   chooseInitialAgentPresence,
+  createActivityRead,
+  delegatedChildren,
+  localActivitySession,
   filterAgentsByPresence,
   formatDurationMs,
   formatTimelineDuration,
@@ -39,6 +43,46 @@ function makeAgent(nodeId: number, presence: AgentItem['presence'], overrides: P
     ...overrides,
   };
 }
+
+test('peer chats have no local activity target and only delegated children appear in node order', () => {
+  assert.equal(localActivitySession('peer:remote:chat'), null);
+  assert.equal(localActivitySession('local-chat'), 'local-chat');
+  const agents = [
+    makeAgent(4, 'live', {childSessionId: 'four', delegatedAccess: 'read'}),
+    makeAgent(1, 'idle', {childSessionId: 'one'}),
+    makeAgent(3, 'asleep', {childSessionId: 'three', delegatedAccess: 'write'}),
+    makeAgent(2, 'live', {delegatedAccess: 'read'}),
+  ];
+  assert.deepEqual(delegatedChildren(agents).map(child => child.childSessionId), ['three', 'four']);
+});
+
+test('panels share in-flight reads until invalidation and stale responses cannot evict the new read', async () => {
+  let reads = 0;
+  const read = createActivityRead(async sessionId => {
+    const nowMs = ++reads;
+    if (nowMs === 2) await setImmediate();
+    return {sessionId, nowMs, agents: [], jobs: [], waitBlocked: false};
+  });
+  const first = read('a');
+  const shared = read('a');
+  read.invalidate('a');
+  const next = read('a');
+  await first;
+  const results = await Promise.all([first, shared, next, read('a'), read('b')]);
+  assert.deepEqual(results.map(snapshot => snapshot.nowMs), [1, 1, 2, 2, 3]);
+  assert.equal((await read('a')).nowMs, 4);
+});
+
+test('a failed activity read does not prevent retrying the same chat', async () => {
+  let offline = true;
+  const read = createActivityRead(async sessionId => {
+    if (offline) throw new Error('offline');
+    return {sessionId, nowMs: 0, agents: [], jobs: [], waitBlocked: false};
+  });
+  await assert.rejects(read('a'), /offline/);
+  offline = false;
+  assert.equal((await read('a')).sessionId, 'a');
+});
 
 test('agent presence grouping and initial tab selection follow live -> idle -> asleep', () => {
   const agents = [

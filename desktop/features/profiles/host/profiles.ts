@@ -134,15 +134,6 @@ export function registerProfiles(
       release(planId);
       throw new Error('The button run no longer belongs to this window.');
     }
-    if (lease.prepared.origin === 'imported') {
-      for (const action of lease.prepared.actions) {
-        const violation = importedPolicyViolation(action);
-        if (violation) {
-          release(planId);
-          throw new Error(violation);
-        }
-      }
-    }
     return lease;
   }
 
@@ -181,6 +172,15 @@ export function registerProfiles(
     const prepared = parsePreparedButton(
       JSON.parse(await native.profilesPrepareButton(dataDir, slug, id, JSON.stringify(context))),
     );
+    if (prepared.origin === 'imported') {
+      for (const action of prepared.actions) {
+        const violation = importedPolicyViolation(action);
+        if (violation) {
+          release(prepared.id);
+          throw new Error(violation);
+        }
+      }
+    }
     if (prepared.shellCwd === null && prepared.actions.some(isShellStep)) {
       release(prepared.id);
       throw new Error('The button run did not provide a safe shell folder.');

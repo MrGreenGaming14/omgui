@@ -5,7 +5,7 @@ import {waitFor, clickButton, clickTab, evaluate, expectPage, press, type, choos
 import {protocolFrames} from '../../../../tooling/driver/fixtures/journal.mjs';
 import {selectOrchard, prepareOrchard} from './orchard.mjs';
 import {protocolLog} from '../../../../tooling/driver/fixtures/codex.mjs';
-import {interceptSessionConsent} from '../../user-tiles/verify/api.ts';
+import {interceptMessageBoxes} from '../../../../tooling/driver/message-boxes.mjs';
 
 async function exerciseProjectToolKeys(window, consent) {
   const contents = window.webContents;
@@ -64,7 +64,9 @@ export async function verify({fixture, journal, open, env, root}) {
 }
 
 export async function run({window, electron: {dialog}}) {
-  const consent = interceptSessionConsent(dialog);
-  await selectOrchard(window);
-  return exerciseProjectToolKeys(window, consent);
+  const consent = interceptMessageBoxes(dialog);
+  try {
+    await selectOrchard(window);
+    return await exerciseProjectToolKeys(window, consent);
+  } finally { consent.restore(); }
 }

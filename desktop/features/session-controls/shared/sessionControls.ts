@@ -1,5 +1,5 @@
 import {parseSessionId} from '../../../app/shared/sessionId';
-import {parseNoteProject} from '../../notes/shared/api';
+import {parseProjectName} from '../../../app/shared/projectName';
 import {requestsFor} from '../../../app/shared/request';
 
 export type SessionChatMode = 'normal' | 'plan';
@@ -90,7 +90,7 @@ const readRequest = {
         (session === null ? harness === null : project !== null)) {
       throw new TypeError('Invalid session controls target');
     }
-    return [session === null ? null : parseSessionId(session), harness, catalog, project === null ? null : parseNoteProject(project)];
+    return [session === null ? null : parseSessionId(session), harness, catalog, project === null ? null : parseProjectName(project)];
   },
 };
 

@@ -15,6 +15,11 @@ const baseRow: SessionRow = {
   updated: 0,
 };
 
+test('unrelated session shortcuts never select the first visible chat', () => {
+  const sections = sessionSections(groupSessions([baseRow], [], null), false, new Map(), null);
+  assert.equal(Reflect.apply(sessionDestination, null, [sections, null, 'session.interrupt']), undefined);
+});
+
 test('next session steps forward across pinned, open projects, and recents and wraps', () => {
   const pin = {...baseRow, id: 'pin', title: 'Pinned'};
   const shown = {...baseRow, id: 'shown', title: 'Shown', project: 'A'};

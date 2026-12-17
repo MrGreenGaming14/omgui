@@ -90,7 +90,7 @@ interface ButtonsPanelProps {
 }
 
 export function ButtonsPanel({run}: ButtonsPanelProps) {
-  const {snapshot, error, loading, busy, notice, setError, mutate, commit, refresh} = useProfileEditor();
+  const {snapshot, error, loading, busy, notice, setError, saveButton, deleteButton: removeButton, editBar, refresh} = useProfileEditor();
   const [drafts, setDrafts] = useState(() => new Map<string, ButtonDraft>());
   const [barId, setBarId] = useState('');
   const [barPlace, setBarPlace] = useState<ProfilePlace>('topbar');
@@ -134,20 +134,10 @@ export function ButtonsPanel({run}: ButtonsPanelProps) {
       script: draft.sourceKind === 'script' ? draft.script : null,
       file: draft.sourceKind === 'file' ? draft.file.trim() : null,
     };
-    void mutate(async () => {
-      const next = await window.omgui.profilesSaveButton({previousId: draft.previousId, button, bars: draft.bars});
-      commit(next);
-      const saved = next.active?.buttons.find(candidate => candidate.id === button.id);
-      if (saved && next.active) setDraft(createDraft(saved, next.active.bars));
-      return `Saved button “${button.label}”.`;
-    });
+    void saveButton({previousId: draft.previousId, button, bars: draft.bars}, (saved, bars) => setDraft(createDraft(saved, bars)));
   };
 
-  const deleteButton = (id: string) => void mutate(async () => {
-    commit(await window.omgui.profilesDeleteButton(id));
-    setDraft(undefined);
-    return `Deleted button “${id}”.`;
-  });
+  const deleteButton = (id: string) => void removeButton(id, () => setDraft(undefined));
 
   const addBar = (id: string, place: ProfilePlace) => {
     if (!isValidControlId(id)) {
@@ -158,22 +148,15 @@ export function ButtonsPanel({run}: ButtonsPanelProps) {
       setError('A bar already has that ID.');
       return;
     }
-    void mutate(async () => {
-      commit(await window.omgui.profilesSaveBar({kind: 'add', id, place}));
+    void editBar({kind: 'add', id, place}, () => {
       if (id === barId.trim()) setBarId('');
-      return `Added bar “${id}”.`;
     });
   };
 
-  const moveBar = (id: string, place: ProfilePlace) => void mutate(async () => {
-    commit(await window.omgui.profilesSaveBar({kind: 'move', id, place}));
-    return `Moved bar “${id}” to ${BAR_PLACE_LABELS[place]}.`;
-  });
+  const moveBar = (id: string, place: ProfilePlace) => void editBar({kind: 'move', id, place});
 
-  const removeBar = (id: string) => void mutate(async () => {
-    commit(await window.omgui.profilesSaveBar({kind: 'remove', id}));
+  const removeBar = (id: string) => void editBar({kind: 'remove', id}, () => {
     setDraft(current => ({...current, bars: current.bars.filter(bar => bar !== id)}));
-    return `Removed bar “${id}”.`;
   });
 
   const edit = (change: Partial<ButtonDraft>) => setDraft(current => ({...current, ...change}));

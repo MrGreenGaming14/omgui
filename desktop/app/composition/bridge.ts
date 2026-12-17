@@ -2,12 +2,10 @@ import type { IpcRenderer, IpcRendererEvent } from 'electron';
 import type { OmguiApi } from '../shared/api';
 import {DETACHED_GESTURE_ACTIONS} from '../../features/tiling/shared/wiring';
 import type {AsyncApi, SessionChangesMessage} from '../shared/ipc';
-import {features} from './features';
 import {
   bridgeRequests, isNotesCloseId, NOTES_CLOSE_CHANNEL, RENDERER_URL_ARG, requests, SESSION_CHANGES_CHANNEL,
 } from './ipc';
 
-const operations = {...requests, ...features};
 type GestureReasons = Partial<Record<keyof AsyncApi, string>>;
 const workload = 'Controlling a workload requires a user gesture.';
 const surface = 'Opening or closing a surface requires a user gesture.';
@@ -26,6 +24,7 @@ const activationRequired: GestureReasons = {
   processManagerRequestStop: workload, processManagerConfirmStop: workload,
   importSession: 'Importing a session requires a user gesture.',
   exportSession: 'Exporting a session requires a user gesture.',
+  preferencesChooseProject: 'Choosing a project folder requires a user gesture.',
   chooseProjectFolder: 'Choosing a project folder requires a user gesture.',
   setProjectFolder: 'Changing a project folder requires a user gesture.',
   deleteSession: 'Deleting a session requires a user gesture.',
@@ -89,7 +88,7 @@ export function createOmguiBridge(
   ipc: Pick<IpcRenderer, 'invoke' | 'sendSync'>,
   hasUserActivation: () => boolean,
   detachedGesture: (action: string) => boolean = () => false,
-): Omit<OmguiApi, 'watchSessionChanges' | 'onNotesCloseRequested'> {
+): Omit<OmguiApi, 'host' | 'onHarnessesChanged' | 'watchSessionChanges' | 'onNotesCloseRequested'> {
   function hasGesture(action: string): boolean {
     if (hasUserActivation()) return true;
     if (!DETACHED_GESTURE_ACTIONS.has(action)) return false;
@@ -101,15 +100,15 @@ export function createOmguiBridge(
   }
 
   const api = {} as AsyncApi;
-  for (const name of Object.keys(operations) as (keyof AsyncApi)[]) {
-    const request = operations[name];
+  for (const name of Object.keys(requests) as (keyof AsyncApi)[]) {
+    const request = requests[name];
     const activation = activationRequired[name];
     const gesture = gestureRequired[name];
     api[name] = async (...args: unknown[]) => {
       if (activation && !hasUserActivation()) throw new Error(activation);
       if (gesture && !hasGesture(name)) throw new Error(gesture);
       if (name === 'jamLibrary' || name === 'jamAction') {
-        const parsed = operations[name].parse(args);
+        const parsed = requests[name].parse(args);
         const {kind} = parsed[1];
         if (kind === 'review' && !hasGesture('jamReview')) {
           throw new Error('Reviewing a Jam program requires a user gesture.');

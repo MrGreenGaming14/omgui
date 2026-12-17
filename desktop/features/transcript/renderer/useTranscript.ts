@@ -1,40 +1,46 @@
-import {createContext, useContext, useLayoutEffect, useState, useSyncExternalStore} from 'react';
+import {createContext, createElement, useContext, useLayoutEffect, useState, useSyncExternalStore, type ReactNode} from 'react';
 import {useTranscriptChanges} from '../../sessions/renderer/api';
 import {createTranscriptStore, type TranscriptRead, type TranscriptStore} from './transcriptModel';
 
-export const SelectedTranscript = createContext<TranscriptStore | null>(null);
+const Selection = createContext<TranscriptStore | null>(null);
+
+function useSelection(store: TranscriptStore, id: string | null) {
+  const subscribe = useTranscriptChanges();
+  useLayoutEffect(() => {
+    const unsubscribe = subscribe(store.invalidate);
+    return () => {
+      unsubscribe();
+      store.select(null);
+    };
+  }, [subscribe, store]);
+  useLayoutEffect(() => { store.select(id); }, [id, store]);
+}
+
+export function SelectedTranscript({store, id, children}: {store: TranscriptStore; id: string | null; children: ReactNode}) {
+  useSelection(store, id);
+  return createElement(Selection, {value: store}, children);
+}
 
 export function useLiveTranscript() {
-  const store = useContext(SelectedTranscript)!;
+  const store = useContext(Selection)!;
   return useSyncExternalStore(store.subscribe, store.getSnapshot);
 }
 
 export function useDelegatedTranscript(id: string) {
   const [store] = useState(() => createTranscriptStore(session => window.omgui.transcript(session)));
-  return useTranscript(store, id, 0, false);
+  useSelection(store, id);
+  const selected = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  return {read: currentRead(store, selected, id), retry: store.refresh};
 }
 
-export function useSelectedTranscript({id, revision, sending, layoutOnly}: {
-  id: string | null; revision: number; sending: boolean; layoutOnly: boolean;
-}) {
-  const store = useContext(SelectedTranscript)!;
-  const {read, retry} = useTranscript(store, id, revision, sending, layoutOnly ? store.getLayoutSnapshot : store.getSnapshot);
-  return {read, retry, outputRate: store.getOutputRate};
+export function useSelectedTranscript(id: string | null) {
+  const store = useContext(Selection)!;
+  const selected = useSyncExternalStore(store.subscribe, store.getLayoutSnapshot);
+  return {read: currentRead(store, selected, id), retry: store.refresh, outputRate: store.getOutputRate};
 }
 
-function useTranscript(store: TranscriptStore, id: string | null, revision: number, sending: boolean,
-  snapshot = store.getSnapshot) {
-  const subscribe = useTranscriptChanges();
-  const selected = useSyncExternalStore(store.subscribe, snapshot);
-  useLayoutEffect(() => {
-    const unsubscribe = subscribe(store.invalidate);
-    return () => {
-      unsubscribe();
-      store.select(null, 0, false);
-    };
-  }, [subscribe, store]);
-  useLayoutEffect(() => { store.select(id, revision, sending); }, [id, revision, sending, store]);
-  const cached = selected.id === id ? undefined : store.getCached(id, revision);
-  const read: TranscriptRead = selected.id === id ? selected : cached ? {...cached, revalidating: true} : {id};
-  return {read, retry: store.refresh};
+function currentRead(store: TranscriptStore, selected: TranscriptRead, id: string | null): TranscriptRead {
+  if (selected.id === id) return selected;
+  const cached = store.getCached(id);
+  return cached ? {...cached, revalidating: true} : {id};
 }

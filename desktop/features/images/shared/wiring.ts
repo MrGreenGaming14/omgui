@@ -1,1 +1,1 @@
-export type {InspectedImage} from './localImage';
+export {localImagePath, type InspectedImage} from './localImage';

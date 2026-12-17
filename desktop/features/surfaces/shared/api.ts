@@ -1,1 +1,1 @@
-export {resolveSurfaceTarget} from './surfaceTarget';
+export {surfaceTarget} from './surfaceTarget';

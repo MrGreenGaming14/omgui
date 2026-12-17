@@ -32,7 +32,7 @@ interface DraftReadinessInput {
   harnessCheck?: DraftHarnessCheck;
 }
 
-export interface DraftReadiness {
+interface DraftReadiness {
   cliReady: boolean;
   ready: boolean;
   block?: string;

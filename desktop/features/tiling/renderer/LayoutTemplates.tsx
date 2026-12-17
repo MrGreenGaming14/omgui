@@ -47,22 +47,19 @@ export function LayoutTemplates({initialName, switchProfile, onClose}: {
   switchProfile: (slug: string) => Promise<void>;
   onClose: () => void;
 }) {
-  const {snapshot, error, busy, mutate, commit} = useProfileEditor();
+  const {snapshot, error, busy, createProfile} = useProfileEditor();
   const [name, setName] = useState(initialName);
   const [created, setCreated] = useState<string>();
 
   function open(template: typeof templates[number]) {
     if (!snapshot?.active || created) return;
-    void mutate(async () => {
-      const result = await window.omgui.profilesCreate({
-        name: name.trim() || template.name, sourceSlug: snapshot.activeSlug, chatFirstPreview: false,
-        layout: {main: template.main, hidden: [], windows: []},
-      });
-      commit(result.snapshot);
-      setCreated(result.createdSlug);
-      await switchProfile(result.createdSlug);
+    void createProfile({
+      name: name.trim() || template.name, sourceSlug: snapshot.activeSlug, chatFirstPreview: false,
+      layout: {main: template.main, hidden: [], windows: []},
+    }, async slug => {
+      setCreated(slug);
+      await switchProfile(slug);
       onClose();
-      return undefined;
     });
   }
 

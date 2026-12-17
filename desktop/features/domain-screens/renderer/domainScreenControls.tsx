@@ -3,7 +3,7 @@ import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {ModelCatalog} from '../shared/domainScreens';
-import {setLaunchModelChoice} from '../../session-controls/renderer/api';
+import {applyModelChoice} from '../../session-controls/renderer/api';
 
 export type SessionTarget = {session: string | null; harness: string | null; project?: string | null};
 let queuedCatalog: Promise<ModelCatalog> | undefined;
@@ -44,13 +44,8 @@ export function useApplyModel({session, harness, project}: SessionTarget) {
       setError(undefined);
       setNotice(undefined);
       try {
-        if (session) {
-          const warning = await window.omgui.sessionControlsSet(session, {kind, value});
-          setNotice(warning ?? `Selected ${value} for the current session.`);
-        } else {
-          setLaunchModelChoice(harness, kind, value, project);
-          setNotice(`Selected ${value} for the next omp session.`);
-        }
+        const warning = await applyModelChoice({session, harness, project: project ?? null}, {kind, value});
+        setNotice(warning ?? (session ? `Selected ${value} for the current session.` : `Selected ${value} for the next omp session.`));
       } catch (cause) { setError(String(cause)); }
       finally { setBusy(false); }
     },

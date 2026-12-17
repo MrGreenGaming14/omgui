@@ -3,7 +3,23 @@ import type {
   TranscriptActivityPreview,
 } from '../../../app/shared/api';
 import {MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, validatePromptFileName} from '../../../app/shared/attachments';
-import {isNodeId, parseFullOutputId, parseSentImageKey, parseStream} from '../../../app/shared/ipc';
+import {isNodeId} from '../../../app/shared/ipc';
+import {parseSessionId} from '../../../app/shared/sessionId';
+import {parseStream} from '../../../app/shared/validation';
+
+export function parseSentImageKey(value: unknown): string {
+  if (typeof value !== 'string' || value.length !== 25 || !/^[A-Za-z0-9]{24}[1-8]$/.test(value)) {
+    throw new TypeError('Invalid sent image key');
+  }
+  return value;
+}
+
+export function parseFullOutputId(value: unknown): [sessionId: string, callId: string] {
+  if (typeof value !== 'string' || value.length > 149) throw new TypeError('Invalid full output reference');
+  const colon = value.indexOf(':');
+  if (colon < 1 || !isNodeId(value.slice(colon + 1))) throw new TypeError('Invalid full output reference');
+  return [parseSessionId(value.slice(0, colon)), value];
+}
 
 export function parseFullOutputRef(value: unknown): FullOutputRef {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new TypeError('Invalid full output reference');

@@ -1,2 +1,1 @@
-export {shownTileIds} from './shownTileIds';
-export {resolveTileId, type LayoutState, type Tile, type UserTileInstance} from './layout';
+export {resolveTileId, isUserTileDefinitionId, parseUserTileInstance, type Tile, type UserTileInstance} from './layout';
