@@ -38,7 +38,7 @@ pub fn is_transient(e: &std::io::Error) -> bool {
     if e.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_PIPE_BUSY as i32) {
         return true;
     }
-    e.kind() == std::io::ErrorKind::NotFound
+    e.kind() == std::io::ErrorKind::NotFound || (cfg!(unix) && e.kind() == std::io::ErrorKind::ConnectionRefused)
 }
 
 pub async fn connect_retry(
