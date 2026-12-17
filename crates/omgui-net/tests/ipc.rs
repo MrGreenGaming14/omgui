@@ -64,6 +64,28 @@ fn wait_dir_gone(dir: &Path, timeout: Duration) {
     wait_until(|| !dir.exists(), &format!("endpoint directory still present: {}", dir.display()), timeout);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn connects_when_the_socket_exists_before_the_daemon_listens() {
+    use tokio::net::UnixListener;
+
+    let endpoint = pipe::new_endpoint();
+    let dir = Path::new(&endpoint).parent().unwrap();
+    std::fs::create_dir(dir).unwrap();
+    drop(UnixListener::bind(&endpoint).unwrap());
+    let mut listener = None;
+    let mut client = pipe::connect_retry(&endpoint, Duration::from_secs(5), || {
+        std::fs::remove_file(&endpoint).unwrap();
+        listener = Some(UnixListener::bind(&endpoint).unwrap());
+        None
+    }).await.unwrap();
+    std::fs::remove_file(&endpoint).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    let (mut server, _) = listener.unwrap().accept().await.unwrap();
+    server.write_u8(1).await.unwrap();
+    assert_eq!(client.read_u8().await.unwrap(), 1);
+}
+
 async fn expect_bad_auth(endpoint: &str, tag: u8, key: &[u8]) {
     let mut conn = pipe::connect_retry(endpoint, Duration::from_secs(5), || None).await.expect("connect");
     let mut auth = Vec::with_capacity(1 + key.len());
