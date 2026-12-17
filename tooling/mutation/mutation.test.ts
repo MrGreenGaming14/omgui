@@ -15,7 +15,7 @@ import type {Mutant} from './discover.ts';
 import {mutate} from './index.ts';
 import type {Progress} from './index.ts';
 import {precompilePlan, runtimeArchive} from './precompile.ts';
-import {canReuse, fitsBaseline, orderMutants, rustDocPackages} from './run.ts';
+import {canReuse, fitsBaseline, orderMutants, rustDocPackages, rustSuite} from './run.ts';
 
 const input = 'desktop/app/compare.ts';
 const unit = 'desktop/app/compare.test.ts';
@@ -364,6 +364,22 @@ test('Cargo rebuilds the restored baseline after a killed mutant even when build
     cwd: join(root, 'repo'), env: {...process.env, CARGO_TARGET_DIR: target}, encoding: 'utf8',
   });
   assert.equal(baseline.status, 0, baseline.stderr + baseline.stdout);
+});
+
+test('a library mutation runs only its own package, not every consumer', t => {
+  const library = 'crates/library/src/lib.rs';
+  const {root} = repository(t, {
+    'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n',
+    'crates/library/Cargo.toml': '[package]\nname="library"\nversion="0.1.0"\nedition="2021"\n',
+    [library]: 'pub fn one() -> u8 { 1 }\n',
+    'crates/consumer/Cargo.toml': '[package]\nname="consumer"\nversion="0.1.0"\nedition="2021"\n[dependencies]\nlibrary={path="../library"}\n',
+    'crates/consumer/src/lib.rs': 'pub fn two() -> u8 { library::one() + 1 }\n',
+  });
+  const lock = spawnSync('cargo', ['generate-lockfile', '--offline'], {cwd: root});
+  assert.equal(lock.status, 0, lock.stderr.toString());
+  const paths = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {cwd: root, encoding: 'utf8'}).stdout.split('\0').filter(Boolean);
+  const cargo = cargoWorkspace(root, paths);
+  assert.deepEqual(rustSuite(cargo, library).checks, ['library']);
 });
 
 test('cargo test classifies a lint failure and an abort without touching the workspace target', async t => {

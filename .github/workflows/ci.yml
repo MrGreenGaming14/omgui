@@ -770,6 +770,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_TARGET_DIR: target
+      CARGO_BUILD_BUILD_DIR: target
       BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
       CI_INPUT_KEY: ${{ needs.setup.outputs.mutation_key }}
       OMGUI_NO_SYSTEM_NOTIFICATIONS: '1'
