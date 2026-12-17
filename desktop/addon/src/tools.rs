@@ -1230,11 +1230,10 @@ pub(crate) async fn tools_plugin_run(data_dir: String, id: u32) -> Result<String
     }
     let config = (preview.action().harness == AGY).then(|| load_config(lease.data_dir())).transpose()?;
     drop(lease);
-    if let Some(config) = config {
-        if harness::agy_executable(&program(&config, AGY)).as_deref() != Ok(preview.program()) {
+    if let Some(config) = config
+        && harness::agy_executable(&program(&config, AGY)).as_deref() != Ok(preview.program()) {
             return Err(Error::from_reason("The Antigravity executable changed. Plan the action again."));
         }
-    }
     let outcome = harness::run(preview).await;
     let project_only = matches!(outcome.action.scope.as_deref(), Some("project" | "local"));
     runtime.listings.locked().retain(|((harness, _, folder), _)| *harness != outcome.action.harness || project_only && folder != &cwd);

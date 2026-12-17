@@ -3,7 +3,7 @@ export interface PendingPlan<T> {
   expiresAt: number;
 }
 
-export const PLANS_PER_WINDOW = 8;
+const PLANS_PER_WINDOW = 8;
 
 export function prunePlans<T>(plans: Map<number, PendingPlan<T>>, now: number): number[] {
   const expired: number[] = [];
@@ -33,7 +33,7 @@ export function cancelPlan<T>(plans: Map<number, PendingPlan<T>>, id: number, no
   return plan.expiresAt > now;
 }
 
-export type Claim<T> = {status: 'ready'; value: T} | {status: 'declined'} | {status: 'stale'};
+type Claim<T> = {status: 'ready'; value: T} | {status: 'declined'} | {status: 'stale'};
 
 export async function claimPlan<T>(
   plans: Map<number, PendingPlan<T>>, id: number, now: number, ask: (value: T) => Promise<boolean>,

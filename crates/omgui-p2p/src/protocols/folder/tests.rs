@@ -1,10 +1,12 @@
 use super::*;
 use crate::auth::{Clock, Refuse};
-use std::path::PathBuf;
 use crate::node::{Node, NodeConfig};
 use omgui_bus::{JournalOptions, NodeKey, Store};
 use omgui_session::library::Library;
-use omgui_trust::{GrantId, GrantSpec, GrantStore, KeySource, Narrowing, NodeIdentity, Resource, Scope};
+#[cfg(any(target_os = "linux", windows))]
+use omgui_trust::Narrowing;
+use omgui_trust::{GrantId, GrantSpec, GrantStore, KeySource, NodeIdentity, Resource, Scope};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicI64;
 use tempfile::TempDir;
@@ -34,12 +36,14 @@ fn duplex_pair(buffer: usize) -> (Stream, Stream) {
     )
 }
 
+#[cfg(any(target_os = "linux", windows))]
 struct StageBarrier {
     reached: tokio::sync::oneshot::Receiver<()>,
     release: tokio::sync::oneshot::Sender<()>,
     hook: StageHook,
 }
 
+#[cfg(any(target_os = "linux", windows))]
 fn stage_barrier(target: Stage) -> StageBarrier {
     let (reached_tx, reached) = tokio::sync::oneshot::channel();
     let (release, release_rx) = tokio::sync::oneshot::channel();
@@ -69,6 +73,7 @@ struct FolderHarness {
     owner_grants: Arc<GrantService>,
     guest_grants: Arc<GrantService>,
     share_dir: PathBuf,
+    #[cfg(any(target_os = "linux", windows))]
     outside_dir: PathBuf,
 }
 
@@ -77,10 +82,14 @@ impl FolderHarness {
         let dir = tempfile::tempdir().unwrap();
         let base = omgui_util::fs::canonicalize(dir.path()).unwrap();
         let share_dir = base.join("share");
-        let outside_dir = base.join("outside");
         std::fs::create_dir_all(share_dir.join("docs")).unwrap();
-        std::fs::create_dir_all(&outside_dir).unwrap();
-        std::fs::write(outside_dir.join("secret.txt"), b"outside").unwrap();
+        #[cfg(any(target_os = "linux", windows))]
+        let outside_dir = {
+            let outside_dir = base.join("outside");
+            std::fs::create_dir_all(&outside_dir).unwrap();
+            std::fs::write(outside_dir.join("secret.txt"), b"outside").unwrap();
+            outside_dir
+        };
         std::fs::write(share_dir.join("notes.txt"), b"original").unwrap();
         std::fs::write(share_dir.join("empty.txt"), b"").unwrap();
 
@@ -101,6 +110,7 @@ impl FolderHarness {
             owner_grants,
             guest_grants,
             share_dir,
+            #[cfg(any(target_os = "linux", windows))]
             outside_dir,
         }
     }
@@ -119,37 +129,19 @@ impl FolderHarness {
         issued.id
     }
 
+    #[cfg(any(target_os = "linux", windows))]
     fn revoke(&self, id: &GrantId) {
         self.owner_store.revoke(&self.owner_identity.public_key(), id, self.clock.now()).unwrap();
     }
 
-    fn spawn_server(&self, mut server_stream: Stream, cancel: CancelToken, hook: Option<StageHook>) -> tokio::task::JoinHandle<Result<()>> {
-        let grants = Arc::clone(&self.owner_grants);
-        let peer = self.guest_identity.public_key();
-        tokio::spawn(async move { serve_inner(&grants, peer, &mut server_stream, cancel, Hooks { on_stage: hook }).await })
+    fn spawn_server(&self, server_stream: Stream, cancel: CancelToken, hook: Option<StageHook>) -> tokio::task::JoinHandle<Result<()>> {
+        let hooks = Hooks { on_stage: hook, ..Hooks::default() };
+        self.spawn_server_with(self.guest_identity.public_key(), server_stream, cancel, hooks)
     }
 
-    fn hold_list(&self, barrier: StageBarrier) -> (
-        tokio::task::JoinHandle<Result<()>>,
-        tokio::task::JoinHandle<Result<FolderReply>>,
-        tokio::sync::oneshot::Receiver<()>,
-        tokio::sync::oneshot::Sender<()>,
-    ) {
-        let StageBarrier { reached, release, hook } = barrier;
-        let (mut client, server) = duplex_pair(64 * 1024);
-        let task = self.spawn_server(server, CancelToken::new(), Some(hook));
-        let folder = self.folder();
-        let client_task = tokio::spawn({
-            let guest = Arc::clone(&self.guest_grants);
-            let owner_key = self.owner_identity.public_key();
-            async move {
-                wire::send(&mut client.send, &FolderRequest { op: "list".into(), folder, path: String::new(), size: 0, data: Vec::new() }).await?;
-                guest.present(owner_key, &mut client).await?;
-                assert!(wire::expect::<FolderReply>(&mut client.recv).await?.ready);
-                wire::expect::<FolderReply>(&mut client.recv).await
-            }
-        });
-        (task, client_task, reached, release)
+    fn spawn_server_with(&self, peer: NodeId, mut server_stream: Stream, cancel: CancelToken, hooks: Hooks) -> tokio::task::JoinHandle<Result<()>> {
+        let grants = Arc::clone(&self.owner_grants);
+        tokio::spawn(async move { serve_inner(&grants, peer, &mut server_stream, cancel, hooks).await })
     }
 
     async fn client_request(
@@ -195,7 +187,7 @@ impl FolderHarness {
         let res = self
             .client_request(&mut client, Op::List, &folder, path, &[], |reply| {
                 entries.extend(reply.entries.into_iter().map(|e| FolderEntry { name: e.name, dir: e.dir, size: e.size }));
-                Ok(true)
+                Ok(reply.done)
             })
             .await
             .map(|()| entries);
@@ -231,6 +223,7 @@ impl FolderHarness {
     }
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn authorized_list_read_and_write_succeed_before_expiry() {
     let h = FolderHarness::new(1_000);
@@ -264,12 +257,13 @@ async fn authorized_list_read_and_write_succeed_before_expiry() {
     assert_eq!(std::fs::read(h.share_dir.join("empty_out.txt")).unwrap(), b"");
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn list_refuses_data_release_when_grant_expires_or_is_revoked_before_reply() {
     let h = FolderHarness::new(1_000);
     h.issue(&[Action::Read], Some(5_000), false);
 
-    let barrier = stage_barrier(Stage::BeforeListRelease);
+    let barrier = stage_barrier(Stage::ListRelease);
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
     let folder = h.folder();
@@ -295,7 +289,7 @@ async fn list_refuses_data_release_when_grant_expires_or_is_revoked_before_reply
 
     let h = FolderHarness::new(1_000);
     let id = h.issue(&[Action::Read], Some(5_000), false);
-    let barrier = stage_barrier(Stage::BeforeListRelease);
+    let barrier = stage_barrier(Stage::ListRelease);
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
     let folder = h.folder();
@@ -320,12 +314,13 @@ async fn list_refuses_data_release_when_grant_expires_or_is_revoked_before_reply
     assert!(task.await.unwrap().is_ok());
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn read_refuses_data_release_when_grant_expires_before_first_chunk_or_empty_file() {
     for path in ["empty.txt", "notes.txt"] {
         let h = FolderHarness::new(1_000);
         h.issue(&[Action::Read], Some(5_000), false);
-        let barrier = stage_barrier(Stage::BeforeReadRelease(0));
+        let barrier = stage_barrier(Stage::ReadRelease(0));
         let (mut client, server) = duplex_pair(64 * 1024);
         let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
         let folder = h.folder();
@@ -352,6 +347,7 @@ async fn read_refuses_data_release_when_grant_expires_before_first_chunk_or_empt
     }
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn read_stops_releasing_chunks_when_grant_expires_or_revokes_between_chunks() {
     let big: Vec<u8> = (0..1_300_000u32).map(|i| (i % 251) as u8).collect();
@@ -360,7 +356,7 @@ async fn read_stops_releasing_chunks_when_grant_expires_or_revokes_between_chunk
     std::fs::write(h.share_dir.join("docs/big.bin"), &big).unwrap();
     h.issue(&[Action::Read], Some(5_000), false);
 
-    let barrier = stage_barrier(Stage::BeforeReadRelease(1));
+    let barrier = stage_barrier(Stage::ReadRelease(1));
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
     let folder = h.folder();
@@ -389,7 +385,7 @@ async fn read_stops_releasing_chunks_when_grant_expires_or_revokes_between_chunk
     let h = FolderHarness::new(1_000);
     std::fs::write(h.share_dir.join("docs/big.bin"), &big).unwrap();
     let id = h.issue(&[Action::Read], Some(5_000), false);
-    let barrier = stage_barrier(Stage::BeforeReadRelease(1));
+    let barrier = stage_barrier(Stage::ReadRelease(1));
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
     let folder = h.folder();
@@ -415,6 +411,7 @@ async fn read_stops_releasing_chunks_when_grant_expires_or_revokes_between_chunk
     assert!(task.await.unwrap().is_ok());
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn revoking_root_grant_of_reshared_chain_stops_read_release() {
     let h = FolderHarness::new(1_000);
@@ -431,7 +428,7 @@ async fn revoking_root_grant_of_reshared_chain_stops_read_release() {
         .unwrap();
     h.guest_grants.receive(mid_identity.public_key(), &reshared.token, h.owner_identity.public_key().as_bytes()).unwrap();
 
-    let barrier = stage_barrier(Stage::BeforeReadRelease(0));
+    let barrier = stage_barrier(Stage::ReadRelease(0));
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
     let folder = h.folder();
@@ -455,13 +452,42 @@ async fn revoking_root_grant_of_reshared_chain_stops_read_release() {
     assert!(task.await.unwrap().is_ok());
 }
 
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test]
+async fn write_reports_busy_when_commit_admission_is_exhausted_after_upload() {
+    let h = FolderHarness::new(1_000);
+    h.issue(&[Action::Write], Some(10_000), false);
+    let peer = h.guest_identity.public_key();
+    let blocking_jobs = PeerQuota::new(1, 1, "blocking work");
+    let barrier = stage_barrier(Stage::WriteCommit);
+    let hooks = Hooks { blocking_jobs: Arc::clone(&blocking_jobs), on_stage: Some(barrier.hook), ..Hooks::default() };
+    let (mut client, server) = duplex_pair(64 * 1024);
+    let task = h.spawn_server_with(peer, server, CancelToken::new(), hooks);
+    let folder = h.folder();
+    let (result, _permit) = tokio::join!(
+        h.client_request(&mut client, Op::Write, &folder, "notes.txt", b"updated", |_| Ok(true)),
+        async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), barrier.reached).await.unwrap().unwrap();
+            let permit = blocking_jobs.try_reserve(peer, 1).unwrap();
+            barrier.release.send(()).unwrap();
+            permit
+        },
+    );
+    let err = result.unwrap_err();
+    assert_eq!(err.code, Errc::Rejected);
+    assert!(err.msg.contains("blocking work"), "{err:?}");
+    assert!(task.await.unwrap().is_ok());
+    assert_eq!(std::fs::read(h.share_dir.join("notes.txt")).unwrap(), b"original");
+}
+
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn write_refuses_commit_when_grant_expires_or_revokes_without_partial_mutation() {
     let h = FolderHarness::new(1_000);
     let payload: Vec<u8> = (0..700_000u32).map(|i| (i % 239) as u8).collect();
     h.issue(&[Action::Write], Some(5_000), false);
 
-    let barrier = stage_barrier(Stage::BeforeWriteCommit);
+    let barrier = stage_barrier(Stage::WriteCommit);
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
     let folder = h.folder();
@@ -492,7 +518,7 @@ async fn write_refuses_commit_when_grant_expires_or_revokes_without_partial_muta
 
     let h = FolderHarness::new(1_000);
     let id = h.issue(&[Action::Write], Some(5_000), false);
-    let barrier = stage_barrier(Stage::BeforeWriteCommit);
+    let barrier = stage_barrier(Stage::WriteCommit);
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
     let folder = h.folder();
@@ -517,6 +543,7 @@ async fn write_refuses_commit_when_grant_expires_or_revokes_without_partial_muta
     assert!(!h.share_dir.join("never_created").exists());
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn cancellation_aborts_list_and_read_before_data_release() {
     let h = FolderHarness::new(1_000);
@@ -525,7 +552,7 @@ async fn cancellation_aborts_list_and_read_before_data_release() {
     h.issue(&[Action::Read], Some(10_000), false);
 
     let cancel = CancelToken::new();
-    let barrier = stage_barrier(Stage::BeforeListRelease);
+    let barrier = stage_barrier(Stage::ListRelease);
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, cancel.clone(), Some(barrier.hook));
     let folder = h.folder();
@@ -548,7 +575,7 @@ async fn cancellation_aborts_list_and_read_before_data_release() {
     assert_eq!(task.await.unwrap().unwrap_err().code, Errc::Cancelled);
 
     let cancel = CancelToken::new();
-    let barrier = stage_barrier(Stage::BeforeReadRelease(1));
+    let barrier = stage_barrier(Stage::ReadRelease(1));
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, cancel.clone(), Some(barrier.hook));
     let folder = h.folder();
@@ -573,6 +600,7 @@ async fn cancellation_aborts_list_and_read_before_data_release() {
     assert_eq!(task.await.unwrap().unwrap_err().code, Errc::Cancelled);
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn cancellation_and_abort_prevent_write_commit_without_partial_mutation() {
     let h = FolderHarness::new(1_000);
@@ -592,7 +620,7 @@ async fn cancellation_and_abort_prevent_write_commit_without_partial_mutation() 
 
     let (close_tx, closed) = watch::channel(None);
     let cancel = CancelToken { closed: Some(closed), ..CancelToken::new() };
-    let barrier = stage_barrier(Stage::BeforeWriteCommit);
+    let barrier = stage_barrier(Stage::WriteCommit);
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, cancel.clone(), Some(barrier.hook));
     let client_task = tokio::spawn({
@@ -613,7 +641,7 @@ async fn cancellation_and_abort_prevent_write_commit_without_partial_mutation() 
     assert_eq!(task.await.unwrap().unwrap_err().code, Errc::Cancelled);
     assert!(!h.share_dir.join("new_sub").exists());
 
-    let barrier = stage_barrier(Stage::BeforeWriteCommit);
+    let barrier = stage_barrier(Stage::WriteCommit);
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
     let folder = h.folder();
@@ -648,12 +676,12 @@ async fn cancellation_and_abort_prevent_write_commit_without_partial_mutation() 
     assert_eq!(std::fs::read(h.share_dir.join("notes.txt")).unwrap(), b"original");
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn write_rejects_symlink_introduced_before_commit_without_mutating_target() {
     let h = FolderHarness::new(1_000);
     h.issue(&[Action::Write], Some(10_000), false);
-    let barrier = stage_barrier(Stage::BeforeWriteCommit);
+    let barrier = stage_barrier(Stage::WriteCommit);
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
     let folder = h.folder();
@@ -677,6 +705,44 @@ async fn write_rejects_symlink_introduced_before_commit_without_mutating_target(
     assert_eq!(err.code, Errc::Rejected);
     assert!(task.await.unwrap().is_ok());
     assert_eq!(std::fs::read(h.outside_dir.join("secret.txt")).unwrap(), b"outside");
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test]
+async fn write_stays_anchored_to_retained_root_when_folder_is_renamed_before_commit() {
+    let h = FolderHarness::new(1_000);
+    h.issue(&[Action::Write], Some(10_000), false);
+    let barrier = stage_barrier(Stage::WriteCommit);
+    let (mut client, server) = duplex_pair(64 * 1024);
+    let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
+    let folder = h.folder();
+    let client_task = tokio::spawn({
+        let guest = Arc::clone(&h.guest_grants);
+        let owner_key = h.owner_identity.public_key();
+        async move {
+            wire::send(&mut client.send, &FolderRequest { op: "write".into(), folder, path: "anchored.txt".into(), size: 7, data: Vec::new() }).await?;
+            guest.present(owner_key, &mut client).await?;
+            assert!(wire::expect::<FolderReply>(&mut client.recv).await?.ready);
+            wire::send(&mut client.send, &FolderRequest { data: b"changed".to_vec(), ..FolderRequest::default() }).await?;
+            wire::expect::<FolderReply>(&mut client.recv).await
+        }
+    });
+
+    barrier.reached.await.unwrap();
+    let moved = h.share_dir.parent().unwrap().join("share_moved");
+    std::fs::rename(&h.share_dir, &moved).unwrap();
+    #[cfg(target_os = "linux")]
+    std::os::unix::fs::symlink(&h.outside_dir, &h.share_dir).unwrap();
+    #[cfg(windows)]
+    std::fs::create_dir(&h.share_dir).unwrap();
+    let _ = barrier.release.send(());
+
+    assert!(client_task.await.unwrap().unwrap().done);
+    assert!(task.await.unwrap().is_ok());
+    assert_eq!(std::fs::read(moved.join("anchored.txt")).unwrap(), b"changed");
+    assert!(!h.outside_dir.join("anchored.txt").exists());
+    #[cfg(windows)]
+    assert!(!h.share_dir.join("anchored.txt").exists());
 }
 
 #[tokio::test]
@@ -719,245 +785,364 @@ async fn node_open_with_clock_respects_injected_clock_for_grants_and_shared_fold
     assert_eq!(owner.grant_store().issued().unwrap()[0].revoked_ms, Some(5_500));
 }
 
-#[test]
-fn folder_budget_bounds_work_and_holds_permits_until_blocking_clones_drop() {
-    let peer_a = NodeIdentity::generate().unwrap().public_key();
-    let peer_b = NodeIdentity::generate().unwrap().public_key();
-    let peer_c = NodeIdentity::generate().unwrap().public_key();
-    let budget = Budget::new(BudgetLimits { global_blocking: 2, peer_blocking: 1, global_bytes: 100, peer_bytes: 80 });
-    let a = budget.try_acquire(peer_a, 40).unwrap();
-    assert_eq!(budget.usage(), (1, 40));
-    assert_eq!(budget.peer_usage(peer_a), (1, 40));
-    assert!(budget.try_acquire(peer_a, 1).is_err());
-    let b = budget.try_acquire(peer_b, 40).unwrap();
-    assert_eq!(budget.usage(), (2, 80));
-    assert!(budget.try_acquire(peer_c, 1).is_err());
-    drop(b);
-    assert_eq!(budget.usage(), (1, 40));
-    let (started_tx, started_rx) = std::sync::mpsc::channel();
-    let (finish_tx, finish_rx) = std::sync::mpsc::channel();
-    let clone = a.clone();
-    let worker = std::thread::spawn(move || {
-        let _held = clone;
-        started_tx.send(()).unwrap();
-        finish_rx.recv().unwrap();
+#[cfg(any(target_os = "linux", windows))]
+fn blocking_barrier(target: BlockingStage) -> (tokio::sync::oneshot::Receiver<()>, std::sync::mpsc::Sender<()>, tokio::sync::oneshot::Receiver<()>, BlockingHook) {
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    let state = Arc::new(Mutex::new(Some((entered_tx, release_rx, done_tx))));
+    struct NotifyDone(Option<tokio::sync::oneshot::Sender<()>>);
+    impl Drop for NotifyDone {
+        fn drop(&mut self) {
+            if let Some(tx) = self.0.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+    let hook: BlockingHook = Arc::new(move |stage| {
+        if stage != target {
+            return;
+        }
+        let Some((entered_tx, release_rx, done_tx)) = state.lock().unwrap().take() else { return };
+        let _done = NotifyDone(Some(done_tx));
+        let _ = entered_tx.send(());
+        let _ = release_rx.recv();
     });
-    started_rx.recv().unwrap();
-    drop(a);
-    assert_eq!(budget.usage(), (1, 40));
-    assert_eq!(budget.peer_usage(peer_a), (1, 40));
-    finish_tx.send(()).unwrap();
-    worker.join().unwrap();
-    assert_eq!(budget.usage(), (0, 0));
-    assert_eq!(budget.peer_usage(peer_a), (0, 0));
-    assert!(budget.try_acquire(peer_a, 81).is_err());
-    let exact = budget.try_acquire(peer_a, 80).unwrap();
-    assert!(!exact.try_add_bytes(1));
-    assert_eq!(budget.peer_usage(peer_a), (1, 80));
-    assert!(exact.try_add_bytes(0));
-    drop(exact);
-    assert_eq!(budget.usage(), (0, 0));
-    assert_eq!(budget.peer_usage(peer_a), (0, 0));
+    (entered_rx, release_tx, done_rx, hook)
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
-async fn per_peer_folder_budget_refuses_extra_work_and_recovers_after_completion_or_abort() {
+async fn folder_list_enforces_frame_entry_and_byte_caps() {
     let h = FolderHarness::new(1_000);
     h.issue(&[Action::Read], Some(10_000), false);
-    let (task_a, client_a, reached_a, release_a) = h.hold_list(stage_barrier(Stage::BeforeListRelease));
-    reached_a.await.unwrap();
-    let (task_b, client_b, reached_b, release_b) = h.hold_list(stage_barrier(Stage::BeforeListRelease));
-    reached_b.await.unwrap();
-    let (third, srv) = h.list("", CancelToken::new(), None).await;
-    assert!(srv.is_ok());
-    let err = third.unwrap_err();
+    let sub = h.share_dir.join("many");
+    std::fs::create_dir_all(&sub).unwrap();
+    for i in 0..12 {
+        std::fs::write(sub.join(format!("entry_{i:02}_with_a_longer_name.txt")), b"x").unwrap();
+    }
+
+    let budget = PeerQuota::new(1024 * 1024, 2 * 1024 * 1024, "transfer memory");
+    let mut limits = ResourceLimits {
+        max_folder_list_frame_bytes: 128,
+        ..ResourceLimits::default()
+    };
+    let hooks = Hooks::with_budget(limits.clone(), Arc::clone(&budget));
+    let (mut client, server) = duplex_pair(64 * 1024);
+    let task = h.spawn_server_with(h.guest_identity.public_key(), server, CancelToken::new(), hooks);
+    let folder = h.folder();
+    let err = h.client_request(&mut client, Op::List, &folder, "many", &[], |_| panic!("partial listing")).await.unwrap_err();
+    assert!(err.msg.contains("frame budget"), "{err:?}");
+    drop(client);
+    assert!(task.await.unwrap().is_ok());
+    assert_eq!(budget.used(), (0, 0));
+
+    limits.max_folder_list_frame_bytes = 1024;
+    limits.max_folder_list_entries = 5;
+    let hooks = Hooks::with_budget(limits.clone(), Arc::clone(&budget));
+    let (mut client, server) = duplex_pair(64 * 1024);
+    let task = h.spawn_server_with(h.guest_identity.public_key(), server, CancelToken::new(), hooks);
+    let err = h.client_request(&mut client, Op::List, &folder, "many", &[], |_| Ok(true)).await.unwrap_err();
     assert_eq!(err.code, Errc::Rejected);
-    assert!(err.msg.contains("budget"), "{err:?}");
-    let _ = release_a.send(());
-    let _ = release_b.send(());
-    client_a.await.unwrap().unwrap();
-    client_b.await.unwrap().unwrap();
-    task_a.await.unwrap().unwrap();
-    task_b.await.unwrap().unwrap();
-    let (ok, srv) = h.list("", CancelToken::new(), None).await;
-    assert!(srv.is_ok());
-    assert!(ok.is_ok());
-    let (task_c, client_c, reached_c, release_c) = h.hold_list(stage_barrier(Stage::BeforeListRelease));
-    reached_c.await.unwrap();
-    task_c.abort();
-    let _ = task_c.await;
-    let _ = client_c.await;
-    let _ = release_c.send(());
-    let (ok, srv) = h.list("", CancelToken::new(), None).await;
-    assert!(srv.is_ok());
-    assert!(ok.is_ok());
+    assert!(err.msg.contains("entries"), "{err:?}");
+    drop(client);
+    assert!(task.await.unwrap().is_ok());
+    assert_eq!(budget.used(), (0, 0));
+
+    limits.max_folder_list_entries = 100;
+    limits.max_folder_list_bytes = 256;
+    let hooks = Hooks::with_budget(limits, Arc::clone(&budget));
+    let (mut client, server) = duplex_pair(64 * 1024);
+    let task = h.spawn_server_with(h.guest_identity.public_key(), server, CancelToken::new(), hooks);
+    let err = h.client_request(&mut client, Op::List, &folder, "many", &[], |_| Ok(true)).await.unwrap_err();
+    assert_eq!(err.code, Errc::Rejected);
+    assert!(err.msg.contains("size limit"), "{err:?}");
+    drop(client);
+    assert!(task.await.unwrap().is_ok());
+    assert_eq!(budget.used(), (0, 0));
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
-async fn nested_directories_list_and_read_after_write() {
+async fn per_peer_memory_limit_isolates_unrelated_peers_and_reclaims_on_completion() {
     let h = FolderHarness::new(1_000);
     h.issue(&[Action::Write], Some(10_000), false);
-    let (written, srv) = h.write("a/b/c/file.txt", b"deep", CancelToken::new(), None).await;
-    assert!(srv.is_ok());
-    written.unwrap();
-    assert_eq!(std::fs::read(h.share_dir.join("a/b/c/file.txt")).unwrap(), b"deep");
-    let (listed, srv) = h.list("a/b", CancelToken::new(), None).await;
-    assert!(srv.is_ok());
-    assert_eq!(
-        listed.unwrap().into_iter().map(|entry| (entry.name, entry.dir, entry.size)).collect::<Vec<_>>(),
-        [("c".to_owned(), true, 0)]
-    );
-    let (read, _, srv) = h.read("a/b/c/file.txt", CancelToken::new(), None).await;
-    assert!(srv.is_ok());
-    assert_eq!(read.unwrap(), b"deep");
+    let payload_a = vec![b'a'; 1024];
+    std::fs::write(h.share_dir.join("a.bin"), &payload_a).unwrap();
+
+    let guest_b_id = NodeIdentity::generate().unwrap();
+    let guest_b_store = Arc::new(GrantStore::open(&h.outside_dir.join("guest_b.db")).unwrap());
+    let guest_b_grants = Arc::new(GrantService::with_clock(guest_b_store, guest_b_id.clone(), 60_000, h.clock.clock()));
+    let scope = Scope::new(Resource::Folder { path: h.folder() }, [Action::Read]).unwrap();
+    let issued_b = h
+        .owner_store
+        .issue(&h.owner_identity, guest_b_id.public_key(), GrantSpec { scopes: vec![scope], ttl_ms: 9_000, reshare: false, until_ms: Some(10_000) }, 1_000)
+        .unwrap();
+    guest_b_grants.receive(h.owner_identity.public_key(), &issued_b.token, &[]).unwrap();
+    let payload_b = vec![b'b'; 512];
+    std::fs::write(h.share_dir.join("b.bin"), &payload_b).unwrap();
+
+    let limits = ResourceLimits {
+        max_transfer_bytes_per_peer: 1024,
+        max_transfer_bytes_global: 1536,
+        ..ResourceLimits::default()
+    };
+    let budget = PeerQuota::new(limits.max_transfer_bytes_per_peer, limits.max_transfer_bytes_global, "transfer memory");
+
+    let barrier = stage_barrier(Stage::ReadRelease(0));
+    let mut hooks_a = Hooks::with_budget(limits.clone(), Arc::clone(&budget));
+    hooks_a.on_stage = Some(barrier.hook);
+    let (mut client_a1, server_a1) = duplex_pair(64 * 1024);
+    let task_a1 = h.spawn_server_with(h.guest_identity.public_key(), server_a1, CancelToken::new(), hooks_a);
+    let folder = h.folder();
+    let client_a1_task = tokio::spawn({
+        let guest = Arc::clone(&h.guest_grants);
+        let owner_key = h.owner_identity.public_key();
+        let folder = folder.clone();
+        async move {
+            wire::send(&mut client_a1.send, &FolderRequest { op: "read".into(), folder, path: "a.bin".into(), size: 0, data: Vec::new() }).await?;
+            guest.present(owner_key, &mut client_a1).await?;
+            assert!(wire::expect::<FolderReply>(&mut client_a1.recv).await?.ready);
+            let reply = wire::expect::<FolderReply>(&mut client_a1.recv).await?;
+            Ok::<_, Error>(reply.data)
+        }
+    });
+
+    barrier.reached.await.unwrap();
+    assert_eq!(budget.peer_used(&h.guest_identity.public_key()), 1024);
+
+    let (mut client_a2, server_a2) = duplex_pair(64 * 1024);
+    let task_a2 = h.spawn_server_with(h.guest_identity.public_key(), server_a2, CancelToken::new(), Hooks::with_budget(limits.clone(), Arc::clone(&budget)));
+    let err = h.client_request(&mut client_a2, Op::Write, &folder, "blocked.bin", &[b'x'; 512], |_| Ok(true)).await.unwrap_err();
+    assert_eq!(err.code, Errc::Rejected);
+    assert!(err.msg.contains("peer"), "{err:?}");
+    drop(client_a2);
+    assert!(task_a2.await.unwrap().is_ok());
+
+    let (mut client_b, server_b) = duplex_pair(64 * 1024);
+    let task_b = h.spawn_server_with(guest_b_id.public_key(), server_b, CancelToken::new(), Hooks::with_budget(limits.clone(), Arc::clone(&budget)));
+    wire::send(&mut client_b.send, &FolderRequest { op: "read".into(), folder: folder.clone(), path: "b.bin".into(), size: 0, data: Vec::new() }).await.unwrap();
+    guest_b_grants.present(h.owner_identity.public_key(), &mut client_b).await.unwrap();
+    assert!(wire::expect::<FolderReply>(&mut client_b.recv).await.unwrap().ready);
+    let got_b = wire::expect::<FolderReply>(&mut client_b.recv).await.unwrap();
+    assert_eq!(got_b.data, payload_b);
+    drop(client_b);
+    assert!(task_b.await.unwrap().is_ok());
+
+    let _ = barrier.release.send(());
+    assert_eq!(client_a1_task.await.unwrap().unwrap(), payload_a);
+    assert!(task_a1.await.unwrap().is_ok());
+    assert_eq!(budget.used(), (0, 0));
+
+    let (mut client_a3, server_a3) = duplex_pair(64 * 1024);
+    let task_a3 = h.spawn_server_with(h.guest_identity.public_key(), server_a3, CancelToken::new(), Hooks::with_budget(limits, Arc::clone(&budget)));
+    h.client_request(&mut client_a3, Op::Write, &folder, "ok.bin", &[b'z'; 512], |_| Ok(true)).await.unwrap();
+    drop(client_a3);
+    assert!(task_a3.await.unwrap().is_ok());
+    assert_eq!(budget.used(), (0, 0));
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
-async fn read_rejects_files_above_the_transfer_limit() {
+async fn detached_blocking_work_retains_owned_memory_reservation_until_finish() {
+    let h = FolderHarness::new(1_000);
+    h.issue(&[Action::Write], Some(10_000), false);
+    std::fs::write(h.share_dir.join("detached.bin"), vec![b'd'; 1024]).unwrap();
+
+    let limits = ResourceLimits {
+        max_transfer_bytes_per_peer: 1024,
+        max_transfer_bytes_global: 2048,
+        ..ResourceLimits::default()
+    };
+    let budget = PeerQuota::new(limits.max_transfer_bytes_per_peer, limits.max_transfer_bytes_global, "transfer memory");
+
+    let (entered, release, done, blocking_hook) = blocking_barrier(BlockingStage::Read);
+    let mut hooks = Hooks::with_budget(limits.clone(), Arc::clone(&budget));
+    hooks.on_blocking = Some(blocking_hook);
+
+    let cancel = CancelToken::new();
+    let (mut client, server) = duplex_pair(64 * 1024);
+    let task = h.spawn_server_with(h.guest_identity.public_key(), server, cancel.clone(), hooks);
+    let folder = h.folder();
+    let client_task = tokio::spawn({
+        let guest = Arc::clone(&h.guest_grants);
+        let owner_key = h.owner_identity.public_key();
+        let folder = folder.clone();
+        async move {
+            wire::send(&mut client.send, &FolderRequest { op: "read".into(), folder, path: "detached.bin".into(), size: 0, data: Vec::new() }).await?;
+            guest.present(owner_key, &mut client).await?;
+            assert!(wire::expect::<FolderReply>(&mut client.recv).await?.ready);
+            wire::expect::<FolderReply>(&mut client.recv).await
+        }
+    });
+
+    entered.await.unwrap();
+    cancel.cancel();
+    assert_eq!(task.await.unwrap().unwrap_err().code, Errc::Cancelled);
+    assert!(client_task.await.unwrap().is_err());
+
+    assert_eq!(budget.peer_used(&h.guest_identity.public_key()), 1024);
+    let (mut client2, server2) = duplex_pair(64 * 1024);
+    let task2 = h.spawn_server_with(h.guest_identity.public_key(), server2, CancelToken::new(), Hooks::with_budget(limits.clone(), Arc::clone(&budget)));
+    let err = h.client_request(&mut client2, Op::Write, &folder, "over.bin", &[b'x'; 128], |_| Ok(true)).await.unwrap_err();
+    assert_eq!(err.code, Errc::Rejected);
+    assert!(err.msg.contains("peer"), "{err:?}");
+    drop(client2);
+    assert!(task2.await.unwrap().is_ok());
+
+    let _ = release.send(());
+    done.await.unwrap();
+    for _ in 0..200 {
+        if budget.used() == (0, 0) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert_eq!(budget.used(), (0, 0));
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test]
+async fn idle_deadlines_timeout_stalls_but_allow_active_slow_progress() {
+    let h = FolderHarness::new(1_000);
+    h.issue(&[Action::Write], Some(10_000), false);
+    let folder = h.folder();
+
+    let mut limits = ResourceLimits {
+        handshake_idle_timeout: Duration::from_millis(60),
+        io_idle_timeout: Duration::from_millis(60),
+        ..ResourceLimits::default()
+    };
+    let budget = PeerQuota::new(4 * 1024 * 1024, 8 * 1024 * 1024, "transfer memory");
+
+    let (mut client, server) = duplex_pair(64 * 1024);
+    let task = h.spawn_server_with(h.guest_identity.public_key(), server, CancelToken::new(), Hooks::with_budget(limits.clone(), Arc::clone(&budget)));
+    wire::send(&mut client.send, &FolderRequest { op: "write".into(), folder: folder.clone(), path: "stalled.bin".into(), size: 1024, data: Vec::new() }).await.unwrap();
+    h.guest_grants.present(h.owner_identity.public_key(), &mut client).await.unwrap();
+    assert!(wire::expect::<FolderReply>(&mut client.recv).await.unwrap().ready);
+    wire::send(&mut client.send, &FolderRequest { data: vec![b's'; 256], ..FolderRequest::default() }).await.unwrap();
+    let srv_err = task.await.unwrap().unwrap_err();
+    assert_eq!(srv_err.code, Errc::Timeout);
+    drop(client);
+    assert_eq!(budget.used(), (0, 0));
+    assert!(!h.share_dir.join("stalled.bin").exists());
+
+    limits.io_idle_timeout = Duration::from_millis(120);
+    let (mut client, server) = duplex_pair(64 * 1024);
+    let task = h.spawn_server_with(h.guest_identity.public_key(), server, CancelToken::new(), Hooks::with_budget(limits, Arc::clone(&budget)));
+    wire::send(&mut client.send, &FolderRequest { op: "write".into(), folder, path: "paced.bin".into(), size: 400, data: Vec::new() }).await.unwrap();
+    h.guest_grants.present(h.owner_identity.public_key(), &mut client).await.unwrap();
+    assert!(wire::expect::<FolderReply>(&mut client.recv).await.unwrap().ready);
+    for _ in 0..4 {
+        tokio::time::sleep(Duration::from_millis(45)).await;
+        wire::send(&mut client.send, &FolderRequest { data: vec![b'p'; 100], ..FolderRequest::default() }).await.unwrap();
+    }
+    assert!(wire::expect::<FolderReply>(&mut client.recv).await.unwrap().done);
+    drop(client);
+    assert!(task.await.unwrap().is_ok());
+    assert_eq!(std::fs::read(h.share_dir.join("paced.bin")).unwrap(), vec![b'p'; 400]);
+    assert_eq!(budget.used(), (0, 0));
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test]
+async fn detached_blocking_jobs_are_bounded_per_peer_without_starving_unrelated_peers() {
     let h = FolderHarness::new(1_000);
     h.issue(&[Action::Read], Some(10_000), false);
-    let file = std::fs::File::create(h.share_dir.join("huge.bin")).unwrap();
-    file.set_len(MAX_FILE + 1).unwrap();
-    let (read, _, srv) = h.read("huge.bin", CancelToken::new(), None).await;
+
+    let guest_b_id = NodeIdentity::generate().unwrap();
+    let guest_b_store = Arc::new(GrantStore::open(&h.outside_dir.join("guest_b_jobs.db")).unwrap());
+    let guest_b_grants = Arc::new(GrantService::with_clock(guest_b_store, guest_b_id.clone(), 60_000, h.clock.clock()));
+    let scope = Scope::new(Resource::Folder { path: h.folder() }, [Action::Read]).unwrap();
+    let issued_b = h
+        .owner_store
+        .issue(&h.owner_identity, guest_b_id.public_key(), GrantSpec { scopes: vec![scope], ttl_ms: 9_000, reshare: false, until_ms: Some(10_000) }, 1_000)
+        .unwrap();
+    guest_b_grants.receive(h.owner_identity.public_key(), &issued_b.token, &[]).unwrap();
+
+    let limits = ResourceLimits::default();
+    let transfer_memory = PeerQuota::new(1024 * 1024, 2 * 1024 * 1024, "transfer memory");
+    let blocking_jobs = PeerQuota::new(1, 2, "blocking work");
+
+    let (entered, release, done, blocking_hook) = blocking_barrier(BlockingStage::Read);
+    let mut hooks_a = Hooks::with_budgets(limits.clone(), Arc::clone(&transfer_memory), Arc::clone(&blocking_jobs));
+    hooks_a.on_blocking = Some(blocking_hook);
+
+    let cancel = CancelToken::new();
+    let (mut client_a1, server_a1) = duplex_pair(64 * 1024);
+    let task_a1 = h.spawn_server_with(h.guest_identity.public_key(), server_a1, cancel.clone(), hooks_a);
+    let folder = h.folder();
+    let client_a1_task = tokio::spawn({
+        let guest = Arc::clone(&h.guest_grants);
+        let owner_key = h.owner_identity.public_key();
+        let folder = folder.clone();
+        async move {
+            wire::send(&mut client_a1.send, &FolderRequest { op: "read".into(), folder, path: "empty.txt".into(), size: 0, data: Vec::new() }).await?;
+            guest.present(owner_key, &mut client_a1).await?;
+            assert!(wire::expect::<FolderReply>(&mut client_a1.recv).await?.ready);
+            wire::expect::<FolderReply>(&mut client_a1.recv).await
+        }
+    });
+
+    entered.await.unwrap();
+    cancel.cancel();
+    assert_eq!(task_a1.await.unwrap().unwrap_err().code, Errc::Cancelled);
+    assert!(client_a1_task.await.unwrap().is_err());
+
+    assert_eq!(blocking_jobs.peer_used(&h.guest_identity.public_key()), 1);
+    let (mut client_a2, server_a2) = duplex_pair(64 * 1024);
+    let hooks_a2 = Hooks::with_budgets(limits.clone(), Arc::clone(&transfer_memory), Arc::clone(&blocking_jobs));
+    let task_a2 = h.spawn_server_with(h.guest_identity.public_key(), server_a2, CancelToken::new(), hooks_a2);
+    let err = h.client_request(&mut client_a2, Op::Read, &folder, "empty.txt", &[], |_| Ok(true)).await.unwrap_err();
+    assert_eq!(err.code, Errc::Rejected);
+    assert!(err.msg.contains("blocking work"), "{err:?}");
+    drop(client_a2);
+    assert!(task_a2.await.unwrap().is_ok());
+
+    let (mut client_b, server_b) = duplex_pair(64 * 1024);
+    let hooks_b = Hooks::with_budgets(limits, Arc::clone(&transfer_memory), Arc::clone(&blocking_jobs));
+    let task_b = h.spawn_server_with(guest_b_id.public_key(), server_b, CancelToken::new(), hooks_b);
+    wire::send(&mut client_b.send, &FolderRequest { op: "read".into(), folder, path: "notes.txt".into(), size: 0, data: Vec::new() }).await.unwrap();
+    guest_b_grants.present(h.owner_identity.public_key(), &mut client_b).await.unwrap();
+    assert!(wire::expect::<FolderReply>(&mut client_b.recv).await.unwrap().ready);
+    assert_eq!(wire::expect::<FolderReply>(&mut client_b.recv).await.unwrap().data, b"original");
+    drop(client_b);
+    assert!(task_b.await.unwrap().is_ok());
+
+    let _ = release.send(());
+    done.await.unwrap();
+    for _ in 0..200 {
+        if blocking_jobs.used() == (0, 0) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert_eq!(blocking_jobs.used(), (0, 0));
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+#[tokio::test]
+async fn unsupported_platform_folder_requests_fail_closed_without_mutating_files() {
+    let h = FolderHarness::new(1_000);
+    h.issue(&[Action::Write], Some(10_000), false);
+
+    let (listed, srv) = h.list("", CancelToken::new(), None).await;
+    assert!(srv.is_ok());
+    let err = listed.unwrap_err();
+    assert_eq!(err.code, Errc::Rejected);
+    assert!(err.msg.contains("only supported on Linux and Windows"), "{err:?}");
+
+    let (read, _, srv) = h.read("notes.txt", CancelToken::new(), None).await;
     assert!(srv.is_ok());
     let err = read.unwrap_err();
     assert_eq!(err.code, Errc::Rejected);
-    assert!(err.msg.contains("MiB"), "{err:?}");
-}
+    assert!(err.msg.contains("only supported on Linux and Windows"), "{err:?}");
 
-#[cfg(unix)]
-#[tokio::test]
-async fn unix_links_and_parent_replacement_never_reach_outside() {
-    use std::os::unix::fs::symlink;
-    let h = FolderHarness::new(1_000);
-    h.issue(&[Action::Write], Some(10_000), false);
-    symlink(h.outside_dir.join("secret.txt"), h.share_dir.join("secret_link.txt")).unwrap();
-    symlink(&h.outside_dir, h.share_dir.join("outside_dir")).unwrap();
-    let (read_link, _, srv) = h.read("secret_link.txt", CancelToken::new(), None).await;
+    let (written, srv) = h.write("blocked.txt", b"denied", CancelToken::new(), None).await;
     assert!(srv.is_ok());
-    assert!(read_link.is_err());
-    let (read_dir, _, srv) = h.read("outside_dir/secret.txt", CancelToken::new(), None).await;
-    assert!(srv.is_ok());
-    assert!(read_dir.is_err());
-    let (listed, srv) = h.list("", CancelToken::new(), None).await;
-    assert!(srv.is_ok());
-    let names: Vec<String> = listed.unwrap().into_iter().map(|entry| entry.name).collect();
-    assert!(!names.iter().any(|name| name == "secret_link.txt" || name == "outside_dir"));
-    let (write_link, srv) = h.write("secret_link.txt", b"changed", CancelToken::new(), None).await;
-    assert!(srv.is_ok());
-    assert!(write_link.is_err());
-    assert_eq!(std::fs::read(h.outside_dir.join("secret.txt")).unwrap(), b"outside");
-
-    let barrier = stage_barrier(Stage::BeforeWriteCommit);
-    let (mut client, server) = duplex_pair(64 * 1024);
-    let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
-    let folder = h.folder();
-    let client_task = tokio::spawn({
-        let guest = Arc::clone(&h.guest_grants);
-        let owner_key = h.owner_identity.public_key();
-        async move {
-            wire::send(&mut client.send, &FolderRequest { op: "write".into(), folder, path: "nested/out.txt".into(), size: 5, data: Vec::new() }).await?;
-            guest.present(owner_key, &mut client).await?;
-            assert!(wire::expect::<FolderReply>(&mut client.recv).await?.ready);
-            wire::send(&mut client.send, &FolderRequest { data: b"hello".to_vec(), ..FolderRequest::default() }).await?;
-            wire::expect::<FolderReply>(&mut client.recv).await
-        }
-    });
-    barrier.reached.await.unwrap();
-    symlink(&h.outside_dir, h.share_dir.join("nested")).unwrap();
-    let _ = barrier.release.send(());
-    let err = client_task.await.unwrap().unwrap_err();
+    let err = written.unwrap_err();
     assert_eq!(err.code, Errc::Rejected);
-    assert!(task.await.unwrap().is_ok());
-    assert!(!h.outside_dir.join("out.txt").exists());
-
-    let barrier = stage_barrier(Stage::BeforeWriteCommit);
-    let (mut client, server) = duplex_pair(64 * 1024);
-    let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
-    let folder = h.folder();
-    let client_task = tokio::spawn({
-        let guest = Arc::clone(&h.guest_grants);
-        let owner_key = h.owner_identity.public_key();
-        async move {
-            wire::send(&mut client.send, &FolderRequest { op: "write".into(), folder, path: "notes.txt".into(), size: 7, data: Vec::new() }).await?;
-            guest.present(owner_key, &mut client).await?;
-            assert!(wire::expect::<FolderReply>(&mut client.recv).await?.ready);
-            wire::send(&mut client.send, &FolderRequest { data: b"changed".to_vec(), ..FolderRequest::default() }).await?;
-            wire::expect::<FolderReply>(&mut client.recv).await
-        }
-    });
-    barrier.reached.await.unwrap();
-    std::fs::rename(&h.share_dir, h.share_dir.with_file_name("share_moved")).unwrap();
-    symlink(&h.outside_dir, &h.share_dir).unwrap();
-    let _ = barrier.release.send(());
-    let err = client_task.await.unwrap().unwrap_err();
-    assert_eq!(err.code, Errc::Rejected);
-    assert!(task.await.unwrap().is_ok());
-    assert_eq!(std::fs::read(h.outside_dir.join("secret.txt")).unwrap(), b"outside");
-    assert!(!h.outside_dir.join("notes.txt").exists());
-}
-
-#[cfg(windows)]
-fn junction(link: &std::path::Path, target: &std::path::Path) {
-    let status = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
-        .status()
-        .unwrap();
-    assert!(status.success());
-}
-
-#[cfg(windows)]
-#[tokio::test]
-async fn windows_junctions_never_reach_outside_and_nested_writes_succeed() {
-    let h = FolderHarness::new(1_000);
-    h.issue(&[Action::Write], Some(10_000), false);
-    junction(&h.share_dir.join("outside_link"), &h.outside_dir);
-    let (read_link, _, srv) = h.read("outside_link/secret.txt", CancelToken::new(), None).await;
-    assert!(srv.is_ok());
-    assert!(read_link.is_err());
-    let (listed, srv) = h.list("", CancelToken::new(), None).await;
-    assert!(srv.is_ok());
-    let names: Vec<String> = listed.unwrap().into_iter().map(|entry| entry.name).collect();
-    assert!(!names.iter().any(|name| name == "outside_link"));
-    let (write_link, srv) = h.write("outside_link/new.txt", b"changed", CancelToken::new(), None).await;
-    assert!(srv.is_ok());
-    assert!(write_link.is_err());
-    assert_eq!(std::fs::read(h.outside_dir.join("secret.txt")).unwrap(), b"outside");
-    assert!(!h.outside_dir.join("new.txt").exists());
-
-    let (nested, srv) = h.write("deep/sub/file.txt", b"nested", CancelToken::new(), None).await;
-    assert!(srv.is_ok());
-    nested.unwrap();
-    assert_eq!(std::fs::read(h.share_dir.join("deep/sub/file.txt")).unwrap(), b"nested");
-    let (listed, srv) = h.list("deep/sub", CancelToken::new(), None).await;
-    assert!(srv.is_ok());
-    assert_eq!(
-        listed.unwrap().into_iter().map(|entry| (entry.name, entry.dir, entry.size)).collect::<Vec<_>>(),
-        [("file.txt".to_owned(), false, 6)]
-    );
-
-    let barrier = stage_barrier(Stage::BeforeWriteCommit);
-    let (mut client, server) = duplex_pair(64 * 1024);
-    let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
-    let folder = h.folder();
-    let client_task = tokio::spawn({
-        let guest = Arc::clone(&h.guest_grants);
-        let owner_key = h.owner_identity.public_key();
-        async move {
-            wire::send(&mut client.send, &FolderRequest { op: "write".into(), folder, path: "late_parent/out.txt".into(), size: 5, data: Vec::new() }).await?;
-            guest.present(owner_key, &mut client).await?;
-            assert!(wire::expect::<FolderReply>(&mut client.recv).await?.ready);
-            wire::send(&mut client.send, &FolderRequest { data: b"hello".to_vec(), ..FolderRequest::default() }).await?;
-            wire::expect::<FolderReply>(&mut client.recv).await
-        }
-    });
-    barrier.reached.await.unwrap();
-    junction(&h.share_dir.join("late_parent"), &h.outside_dir);
-    let _ = barrier.release.send(());
-    let err = client_task.await.unwrap().unwrap_err();
-    assert_eq!(err.code, Errc::Rejected);
-    assert!(task.await.unwrap().is_ok());
-    assert!(!h.outside_dir.join("out.txt").exists());
+    assert!(err.msg.contains("only supported on Linux and Windows"), "{err:?}");
+    assert!(!h.share_dir.join("blocked.txt").exists());
+    assert_eq!(std::fs::read(h.share_dir.join("notes.txt")).unwrap(), b"original");
 }

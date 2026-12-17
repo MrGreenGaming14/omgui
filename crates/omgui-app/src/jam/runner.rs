@@ -292,7 +292,7 @@ fn effective(app: &Runtime, root: &str, overrides: &omgui_settings::app::JamOver
     }).unwrap_or_default();
     let mut jam = config.jam;
     if let Some(project) = project {
-        let settings = FileSettingsStore::in_data_dir(&app.handle.data_dir()).load(&project).map_err(|e| e.to_string())?;
+        let settings = FileSettingsStore::in_data_dir(app.handle.data_dir()).load(&project).map_err(|e| e.to_string())?;
         if !settings.jam.is_empty() { jam = jam.with(&settings.jam); }
     }
     if !overrides.is_empty() { jam = jam.with(overrides); }

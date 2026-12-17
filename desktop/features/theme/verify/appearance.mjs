@@ -25,69 +25,68 @@ function chatPaint({visible}, reply, scale, narrowerThan) {
 }
 
 export async function exerciseAppearance(contents, chat, relaunch, ui) {
-  const {clickButton, evaluate, expectPage, mouseClick, pressKey, screenshot, typeMessage} = ui;
+  const {click, clickButton, evaluate, expectPage, press, screenshot, type, typeMessage} = ui;
   const openAppearance = async (size = '200') => {
     await clickButton(contents, 'Settings', 'nav');
-    await clickButton(contents, 'Appearance', 'settings');
-    await expectField('Text size', size);
+    await clickButton(contents, 'Appearance', 'settings', fieldValue('Text size', size));
   };
-  const expectField = (label, value) => expectPage(contents, `${label} is ${JSON.stringify(value)}`,
-    ({ready, settingsField}, label, value) => {
-      const field = settingsField(label);
-      return ready(field) && field.value === value;
-    }, label, value);
+  const fieldMatches = ({ready, settingsField}, label, value) => {
+    const field = settingsField(label);
+    return ready(field) && field.value === value;
+  };
+  const fieldValue = (label, value) => ({until: fieldMatches, untilArgs: [label, value]});
+  const expectField = (label, value) => expectPage(contents, `${label} is ${JSON.stringify(value)}`, fieldMatches, label, value);
   const focusField = async label => {
     const tabStops = await expectPage(contents, `the ${label} field`, ({ready, settings, settingsField}, label) =>
       ready(settingsField(label)) && settings.querySelectorAll('input, select, button, a[href], [tabindex]').length, label);
     for (let index = 0; index <= tabStops; index++) {
       if (await evaluate(contents, ({settingsField}, label) => document.activeElement === settingsField(label), label)) return;
-      pressKey(contents, 'Tab');
-      await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(resolve))');
+      await press(contents, 'Tab', {in: () => document.activeElement});
     }
     assert.fail(`Could not reach the ${label} field with Tab`);
   };
   const selectTheme = async theme => {
-    mouseClick(contents, await expectPage(contents, 'theme selector', ({point, settingsField}) => point(settingsField('Theme'))));
-    mouseClick(contents, await expectPage(contents, `the ${theme} option`, ({point}, theme) =>
-      point([...document.querySelectorAll('[role="option"]')].find(option => option.textContent.trim() === theme)), theme));
-    await expectTheme(theme);
+    await click(contents, 'theme selector', ({settingsField}) => settingsField('Theme'));
+    await click(contents, `the ${theme} option`, (_, theme) =>
+      [...document.querySelectorAll('[role="option"]')].find(option => option.textContent.trim() === theme),
+      {args: [theme], until: selectedTheme});
   };
-  const expectTheme = theme => expectPage(contents, `current Theme is ${theme}`,
-    ({settingsField}, theme) => settingsField('Theme')?.innerText.trim() === theme, theme);
-  const closed = () => expectPage(contents, 'Settings closed in the original conversation',
-    ({settings, headingIs, hasMessage}, title, reply) => !settings && headingIs(title) && hasMessage(reply), chat.prompt, chat.reply);
+  const selectedTheme = ({settingsField}, theme) => settingsField('Theme')?.innerText.trim() === theme;
+  const expectTheme = theme => expectPage(contents, `current Theme is ${theme}`, selectedTheme, theme);
+  const closed = {until: ({settings, headingIs, hasMessage}, title, reply) => !settings && headingIs(title) && hasMessage(reply),
+    untilArgs: [chat.prompt, chat.reply]};
   const paint = (scale, narrowerThan) => expectPage(contents, narrowerThan == null
     ? 'measurable reply and message editor at the expected scale'
     : `the reading column to narrow below ${narrowerThan}px`, chatPaint, chat.reply, scale, narrowerThan);
   const expectDraft = async () => assert.equal((await paint()).draft, draft, 'The unsent draft must stay in the same conversation');
   const editLength = async value => {
     await focusField('Chat line length');
-    pressKey(contents, 'A', ['control']);
-    await expectPage(contents, 'the entire line length selected', ({settingsField}) => {
-      const field = settingsField('Chat line length');
-      return field.selectionStart === 0 && field.selectionEnd === field.value.length;
+    const length = ({settingsField}) => settingsField('Chat line length');
+    await press(contents, 'A', {in: length, modifiers: ['control'],
+      until: ({settingsField}) => {
+        const field = settingsField('Chat line length');
+        return field.selectionStart === 0 && field.selectionEnd === field.value.length;
+      },
     });
-    await contents.insertText(value);
-    await expectField('Chat line length', value);
+    await type(contents, 'Chat line length', length, value, fieldValue('Chat line length', value));
   };
   const unapplied = () => expectPage(contents, 'an unapplied notice associated with Chat line length', ({settingsField}) => {
     const field = settingsField('Chat line length');
     return (field?.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean)
       .some(id => /unapplied/i.test(document.getElementById(id)?.textContent));
   });
-  const prompt = (canApply, keyboard = false) => expectPage(contents,
-    `the unapplied line length prompt with three choices${keyboard ? ' and keyboard focus' : ''}`,
-    ({button, ready, visible}, canApply, keyboard) => {
+  const prompt = (canApply, keyboard = false) => ({
+    until: ({button, ready, visible}, canApply, keyboard) => {
       const dialog = document.querySelector('dialog:modal[aria-label="Apply chat line length?"]');
       if (!visible(dialog) || !/line length/i.test(dialog.innerText)) return false;
       const apply = button('Apply', dialog);
       return visible(apply) && ready(apply) === canApply &&
         ready(button('Discard', dialog)) && ready(button('Continue editing', dialog)) &&
         (!keyboard || (document.hasFocus() && dialog.contains(document.activeElement)));
-    }, canApply, keyboard);
-  const noPrompt = () => expectPage(contents, 'only the original Settings dialog is open', ({settings}) =>
-    settings && document.querySelectorAll('dialog[open]').length === 1);
-  const close = () => clickButton(contents, 'Close', 'settings');
+    }, untilArgs: [canApply, keyboard],
+  });
+  const noPrompt = {until: ({settings}) => settings && document.querySelectorAll('dialog[open]').length === 1};
+  const close = (options = closed) => clickButton(contents, 'Close', 'settings', options);
 
   if (relaunch) {
     await openAppearance();
@@ -96,13 +95,11 @@ export async function exerciseAppearance(contents, chat, relaunch, ui) {
     await expectTheme('Dark');
     const enlarged = await paint(2);
     await screenshot(contents, 'appearance-relaunch');
-    await clickButton(contents, 'Reset text size', 'settings');
-    await expectField('Text size', '100');
+    await clickButton(contents, 'Reset text size', 'settings', fieldValue('Text size', '100'));
     await expectField('Chat line length', '32');
     await expectField('Reduce motion', 'true');
     await expectTheme('Dark');
     await close();
-    await closed();
     const reset = await paint(1);
     assert.equal(reset.replySize * 2, enlarged.replySize, 'Reset must restore normal reply glyphs');
     assert.equal(reset.inputSize * 2, enlarged.inputSize, 'Reset must restore normal composer glyphs');
@@ -112,10 +109,10 @@ export async function exerciseAppearance(contents, chat, relaunch, ui) {
 
     await openAppearance('100');
     await editLength('480');
-    await clickButton(contents, 'Apply line length', 'settings');
-    await expectPage(contents, '480 characters applied', ({settings}) => settings.innerText.includes('Chat line length applied: 480'));
+    await clickButton(contents, 'Apply line length', 'settings', {
+      until: ({settings}) => settings.innerText.includes('Chat line length applied: 480'),
+    });
     await close();
-    await closed();
     await expectPage(contents, 'the wider transcript and composer share both edges without overflow',
       ({composer, transcript}, previousWidth) => {
         const chat = transcript.getBoundingClientRect();
@@ -130,13 +127,11 @@ export async function exerciseAppearance(contents, chat, relaunch, ui) {
   await openAppearance('100');
   await contents.executeJavaScript('document.fonts.ready.then(() => true)');
   await close();
-  await closed();
   const baseline = await paint();
   await screenshot(contents, 'appearance-100');
   await openAppearance('100');
   await focusField('Text size');
-  pressKey(contents, 'End');
-  await expectField('Text size', '200');
+  await press(contents, 'End', {in: ({settingsField}) => settingsField('Text size'), ...fieldValue('Text size', '200')});
   const enlarged = await paint();
   assert.equal(enlarged.replySize, baseline.replySize * 2, 'Open reply glyphs must grow');
   assert.equal(enlarged.inputSize, baseline.inputSize * 2, 'The open draft font must grow');
@@ -145,7 +140,6 @@ export async function exerciseAppearance(contents, chat, relaunch, ui) {
   assert.equal(enlarged.inputWidth, baseline.inputWidth, 'Growing glyphs must not narrow the composer');
   assert.equal(enlarged.draft, draft);
   await close();
-  await closed();
   await expectDraft();
   await screenshot(contents, 'appearance-200');
 
@@ -155,35 +149,26 @@ export async function exerciseAppearance(contents, chat, relaunch, ui) {
   await editLength('32');
   await unapplied();
   await focusField('Reduce motion');
-  pressKey(contents, 'Down');
-  await expectField('Reduce motion', 'true');
+  await press(contents, 'Down', {in: ({settingsField}) => settingsField('Reduce motion'), ...fieldValue('Reduce motion', 'true')});
   await expectPage(contents, 'setting-specific motion feedback', ({settings}) =>
     /reduce motion (?:setting )?saved/i.test(settings?.innerText) && !/\bSetting saved\./.test(settings?.innerText));
   await unapplied();
   assert.equal((await paint()).column, beforeWidth.column, 'An unapplied number must not change the transcript width');
   await screenshot(contents, 'appearance-width-unapplied');
-  await close();
-  await prompt(true);
+  await close(prompt(true));
   await screenshot(contents, 'appearance-width-confirm');
-  await clickButton(contents, 'Continue editing');
-  await noPrompt();
+  await clickButton(contents, 'Continue editing', undefined, noPrompt);
   await expectField('Chat line length', '32');
   await unapplied();
 
-  mouseClick(contents, await expectPage(contents, 'a point outside the Settings dialog', ({settings}) => {
-    const rect = settings?.getBoundingClientRect();
-    return rect?.left > 8 ? {x: Math.floor(rect.left / 2), y: Math.floor(innerHeight / 2)} : null;
-  }));
-  await prompt(true);
-  await clickButton(contents, 'Continue editing');
-  await noPrompt();
+  await click(contents, 'a point outside the Settings dialog', ({settings, point}) =>
+    point(settings, rect => rect.left > 8 ? {x: Math.floor(rect.left / 2), y: Math.floor(innerHeight / 2)} : null), prompt(true));
+  await clickButton(contents, 'Continue editing', undefined, noPrompt);
 
   await expectPage(contents, 'Continue editing restores focus to Chat line length', ({settingsField}) =>
     document.activeElement === settingsField('Chat line length'));
-  pressKey(contents, 'Escape');
-  await prompt(true);
-  await clickButton(contents, 'Discard');
-  await closed();
+  await press(contents, 'Escape', {in: ({settingsField}) => settingsField('Chat line length'), ...prompt(true)});
+  await clickButton(contents, 'Discard', undefined, closed);
   await expectDraft();
   assert.equal((await paint()).column, beforeWidth.column, 'Discard must retain the earlier width');
 
@@ -191,16 +176,13 @@ export async function exerciseAppearance(contents, chat, relaunch, ui) {
   await expectField('Chat line length', '');
   await expectField('Reduce motion', 'true');
   await editLength('19');
-  await clickButton(contents, 'General', 'settings');
-  await prompt(false, true);
-  pressKey(contents, 'Escape');
-  await noPrompt();
+  await clickButton(contents, 'General', 'settings', prompt(false, true));
+  await press(contents, 'Escape', {in: () => document.querySelector('dialog:modal[aria-label="Apply chat line length?"]')
+    ?.contains(document.activeElement) && document.activeElement, ...noPrompt});
   await expectField('Chat line length', '19');
   await editLength('32');
-  await close();
-  await prompt(true);
-  await clickButton(contents, 'Apply');
-  await closed();
+  await close(prompt(true));
+  await clickButton(contents, 'Apply', undefined, closed);
   await expectDraft();
   const applied = await paint(2, beforeWidth.column);
   assert.ok(applied.column < beforeWidth.column, 'Applying 32 must narrow the reading column');
@@ -211,6 +193,5 @@ export async function exerciseAppearance(contents, chat, relaunch, ui) {
   await expectField('Reduce motion', 'true');
   await expectTheme('Dark');
   await close();
-  await closed();
   await expectDraft();
 }

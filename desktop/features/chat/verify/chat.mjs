@@ -29,7 +29,7 @@ export async function seedChat(native, data, root, waitFor) {
   }
 }
 
-function historyState({button, main, transcript}, {anchor, watchRows, stopWatching} = {}) {
+function historyState({button, main, point, transcript}, {anchor, watchRows, stopWatching, target, count, near, tail, live} = {}) {
   const scroller = transcript?.closest('.chat-layout');
   if (!scroller?.clientHeight) return null;
   const composer = main.querySelector('.composer-area');
@@ -75,43 +75,55 @@ function historyState({button, main, transcript}, {anchor, watchRows, stopWatchi
   }
 
   const bounds = readingBounds();
+  const {clientHeight: height, scrollHeight, scrollTop: top} = scroller;
+  const max = scrollHeight - height;
+  const gutter = bounds.right - bounds.left - scroller.clientWidth;
+  const thumbHeight = height * height / scrollHeight;
+  if (target === 'wheel') return point(scroller, () => {
+    const box = readingBounds();
+    return {x: box.left + scroller.clientWidth / 2, y: box.top + (box.bottom - box.top) / 3};
+  });
+  if (target === 'thumb') return point(scroller, () => {
+    const box = readingBounds();
+    const height = scroller.clientHeight;
+    const thumbHeight = height * height / scroller.scrollHeight;
+    const gutter = box.right - box.left - scroller.clientWidth;
+    return gutter >= 3 && scroller.scrollHeight > height && {
+      x: Math.floor(box.right - gutter / 2),
+      y: box.top + (height - thumbHeight) * scroller.scrollTop / (scroller.scrollHeight - height) + thumbHeight / 2,
+    };
+  });
   const rows = messages();
+  if (count !== undefined) return rows.length === count && (near === undefined || Math.abs(top - near) <= 2);
   const last = rows.at(-1);
   const lastLine = last?.lastElementChild ?? last;
   const latest = lastLine?.getBoundingClientRect();
   const focused = document.activeElement === transcript;
   const activeEarlier = Boolean(earlier && document.activeElement === earlier);
-  let focusPoint;
-  for (const row of rows) {
-    if (!inView(row, bounds)) continue;
-    const rect = row.getBoundingClientRect();
-    const x = Math.round((rect.left + rect.right) / 2);
-    const y = Math.round((Math.max(rect.top, bounds.top) + Math.min(rect.bottom, bounds.bottom)) / 2);
-    if (row.contains(document.elementFromPoint(x, y))) {
-      focusPoint = {x, y};
-      break;
+  if (target === 'message') {
+    for (const row of rows) {
+      if (!inView(row, bounds)) continue;
+      const hit = point(row, rect => {
+        const box = readingBounds();
+        return {x: (rect.left + rect.right) / 2, y: (Math.max(rect.top, box.top) + Math.min(rect.bottom, box.bottom)) / 2};
+      });
+      if (hit) return focused ? 'focused' : hit;
     }
+    return null;
   }
-  const {clientHeight: height, scrollHeight, scrollTop: top} = scroller;
-  const max = scrollHeight - height;
-  const gutter = bounds.right - bounds.left - scroller.clientWidth;
-  const thumbHeight = height * height / scrollHeight;
   const probe = globalThis.chatSmokeScroll;
   const state = {
-    count: rows.length, top, max, height, gutter, focused, activeEarlier, earlier: Boolean(earlier), focusPoint,
+    count: rows.length, top, max, height, gutter, focused, activeEarlier, earlier: Boolean(earlier),
     busy: transcript.getAttribute('aria-busy') === 'true',
     first: text(rows[0]), last: text(last),
     latestVisible: Boolean(latest && latest.top >= bounds.top - 1 && latest.bottom <= bounds.bottom + 1),
     anchor: position(anchor === undefined ? rows.find(row => inView(row, bounds)) : rows.find(row => text(row) === anchor), bounds),
-    point: {x: Math.round((bounds.left + bounds.right - gutter) / 2), y: Math.round(bounds.top + (bounds.bottom - bounds.top) / 3)},
-    thumb: max > 0 && gutter >= 3 ? {
-      x: Math.floor(bounds.right - gutter / 2),
-      y: Math.round(bounds.top + (height - thumbHeight) * top / max + thumbHeight / 2),
-      travel: height - thumbHeight,
-    } : null,
+    travel: max > 0 && gutter >= 3 ? height - thumbHeight : null,
     before: probe?.before, wheels: probe?.wheels,
   };
   if (stopWatching) probe?.stop();
+  if (tail && (max - top > 2 || !state.latestVisible)) return false;
+  if (live && !(state.busy && state.last?.includes(live.first) && max > live.previous)) return false;
   return state;
 }
 
@@ -205,7 +217,7 @@ function compactState({button, composer, main, ready, transcript}, {reply, draft
   return {
     viewport: [innerWidth, innerHeight], latest, toolbar: toolbarReady, valueMatches: composer.value === draft,
     send: screen(rect(send)) && (draft ? ready(send) && hit(send) : !ready(send)),
-    editor: hit(composer), editorPoint: center(editor), editorTop: composer.scrollTop,
+    editor: hit(composer), editorTop: composer.scrollTop,
     overflow: composer.scrollHeight - composer.clientHeight, editorGutter,
     transcriptHeight: replyBottom - replyTop, toolbarHeight: toolbarRect?.height, editorHeight: editor.height,
     scroll: [scroller.scrollTop, scroller.scrollHeight - scroller.clientHeight],
@@ -216,8 +228,10 @@ function compactState({button, composer, main, ready, transcript}, {reply, draft
   };
 }
 
-export async function exerciseChat(window, {clickButton, evaluate, expectPage, mouseClick, pressKey, screenshot, traceScrollReversal, typeMessage, waitFor}) {
+export async function exerciseChat(window, {click, clickButton, drag, evaluate, expectPage, press, screenshot, traceScrollReversal, typeMessage, waitFor, wheel}) {
   const {webContents: contents} = window;
+  const editor = ({composer}) => composer;
+  const log = ({transcript}) => transcript;
   const cdp = contents.debugger;
   const frames = () => evaluate(contents, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))));
   const capture = async variant => {
@@ -239,8 +253,7 @@ export async function exerciseChat(window, {clickButton, evaluate, expectPage, m
     const active = ({button, hasMessage, headingIs, nav}, title, latest) =>
       headingIs(title) && hasMessage(latest) && button(title, nav)?.getAttribute('aria-current') === 'true';
     if (!await evaluate(contents, active, title, latest)) {
-      await clickButton(contents, title, 'nav');
-      await expectPage(contents, `${title} with its journaled reply selected`, active, title, latest);
+      await clickButton(contents, title, 'nav', {until: active, untilArgs: [title, latest]});
     }
   }
   const freshTail = () => readHistory('only the latest 32 journal rows at the live edge', state =>
@@ -250,10 +263,11 @@ export async function exerciseChat(window, {clickButton, evaluate, expectPage, m
     contents.reload();
     await loaded;
   }
-  const wheel = ({x, y}, deltaY, deltaX = 0) => cdp.sendCommand('Input.dispatchMouseEvent', {type: 'mouseWheel', x, y, deltaX, deltaY});
+  const rowsLoaded = count => ({until: historyState, untilArgs: [{count}]});
+  const scroll = (deltaY, options, deltaX = 0) => wheel(contents, 'the transcript', historyState,
+    {deltaY, deltaX}, {args: [{target: 'wheel'}], ...options});
 
   async function afterPrepend(label, oldCount, count, before) {
-    await readHistory(`${label} to add ${count - oldCount} earlier journal rows`, state => state.count === count);
     await frames();
     const observation = await sample();
     const anchor = before ?? observation.before;
@@ -272,34 +286,34 @@ export async function exerciseChat(window, {clickButton, evaluate, expectPage, m
     const tail = await sample();
     const target = Math.floor(tail.height / 2) + (precision ? 8 : 64);
     assert.ok(tail.top > target, `Need scrollbar travel before ${label}: ${JSON.stringify(tail)}`);
-    await wheel(tail.point, target - tail.top);
-    const edge = await readHistory(`approach the history edge before ${label} without prepending`, state =>
-      state.count === tail.count && Math.abs(state.top - target) <= 2);
-    await sample({watchRows: edge.count});
+    await scroll(target - tail.top, {until: historyState, untilArgs: [{count: tail.count, near: target}]});
+    await sample({watchRows: tail.count});
     if (precision) {
       for (let step = 0; step < 6; step++) {
-        await wheel(edge.point, -3.25, 0.375);
-        await frames();
-        if ((await sample()).count !== edge.count) break;
+        await scroll(-3.25, undefined, 0.375);
+        if ((await sample()).count !== tail.count) break;
       }
+      await readHistory(`${label} to add ${count - tail.count} earlier journal rows`, state => state.count === count);
     } else {
-      await wheel(edge.point, -112);
+      await scroll(-112, rowsLoaded(count));
     }
-    const after = await afterPrepend(label, edge.count, count);
+    const after = await afterPrepend(label, tail.count, count);
     assert.ok(after.wheels?.some(([x, y, mode, trusted]) => trusted && mode === 0 &&
       (precision ? x > 0 && y < 0 && Math.abs(y % 1) > 0 : y === -112)), `${label} did not deliver the expected trusted wheel input`);
     return after;
   }
 
   async function focusTranscript() {
-    const state = await readHistory('a clickable message in the scrollport', state => state.focusPoint);
-    if (!state.focused) mouseClick(contents, state.focusPoint);
+    const target = await expectPage(contents, 'a clickable message in the scrollport', historyState, {target: 'message'});
+    if (target !== 'focused') await click(contents, 'a message in the scrollport', historyState, {
+      args: [{target: 'message'}], until: ({transcript}) => document.activeElement === transcript,
+    });
     return readHistory('keyboard focus on the transcript', state => state.focused);
   }
   async function tabToEarlier() {
     const before = await focusTranscript();
-    pressKey(contents, 'Tab');
-    await readHistory('Tab to focus Show earlier messages', state => state.activeEarlier);
+    await press(contents, 'Tab', {in: log, until: ({button, transcript}) =>
+      document.activeElement === button('Show earlier messages', transcript)});
     await frames();
     const state = await sample();
     assert.ok(state.activeEarlier && state.top < 1 && state.count === before.count,
@@ -310,7 +324,8 @@ export async function exerciseChat(window, {clickButton, evaluate, expectPage, m
   async function inputAtTop(label, count, input) {
     const state = await tabToEarlier();
     assert.ok(state.anchor, `${label} needs a visible row at the top`);
-    await input(state);
+    if (input === 'wheel') await scroll(-84, rowsLoaded(count));
+    else await press(contents, input, {in: ({button, transcript}) => button('Show earlier messages', transcript), ...rowsLoaded(count)});
     return afterPrepend(label, state.count, count, state.anchor);
   }
 
@@ -330,9 +345,8 @@ export async function exerciseChat(window, {clickButton, evaluate, expectPage, m
           state.scroll[1] - state.scroll[0] <= 1;
       }, () => `${name} draft at ${width}×${height} should leave the last reply and every control usable: ${JSON.stringify(state)}`);
       if (draft === longDraft) {
-        await wheel(state.editorPoint, state.editorTop > state.overflow / 2 ? -120 : 120);
-        await expectPage(contents, 'real wheel input to scroll inside the textarea',
-          ({composer}, top) => Math.abs(composer.scrollTop - top) > 4, state.editorTop);
+        await wheel(contents, 'inside the textarea', editor, {deltaY: state.editorTop > state.overflow / 2 ? -120 : 120},
+          {until: ({composer}, top) => Math.abs(composer.scrollTop - top) > 4, untilArgs: [state.editorTop]});
         state = await evaluate(contents, compactState, options);
         assert.ok(state.latest && state.toolbar && state.send && state.valueMatches, 'Scrolling the editor must not lose the reply, controls or draft');
       }
@@ -346,13 +360,10 @@ export async function exerciseChat(window, {clickButton, evaluate, expectPage, m
     for (const [name, draft] of [['empty', ''], ['short', shortDraft], ['long', longDraft]]) {
       await resize(480, 620);
       if (draft) {
-        const editor = await expectPage(contents, 'the reachable compact editor', ({composer, point}) => point(composer));
-        mouseClick(contents, editor);
-        await expectPage(contents, 'the focused composer before editing', ({composer}) => document.activeElement === composer);
-        pressKey(contents, 'A', ['control']);
-        await expectPage(contents, 'selection of the previous draft before replacing it', ({composer}) =>
-          composer.selectionStart === 0 && composer.selectionEnd === composer.value.length);
-        await contents.insertText(draft);
+        await click(contents, 'the compact editor', editor, {until: ({composer}) => document.activeElement === composer});
+        await press(contents, 'A', {in: editor, modifiers: ['control'], until: ({composer}) =>
+          composer.selectionStart === 0 && composer.selectionEnd === composer.value.length});
+        await typeMessage(contents, draft);
       }
       await verify(name, draft, 480, 620);
       await resize(360, 280);
@@ -385,37 +396,30 @@ export async function exerciseChat(window, {clickButton, evaluate, expectPage, m
     metrics.push({input: 'session restore', rows: restored.count, drift: Math.abs(restored.anchor.y - saved.anchor.y)});
     await wheelAtEdge('precision wheel', true, 96);
 
-    const drag = await readHistory('a real vertical scrollbar thumb with upward travel', state => state.thumb && state.top > state.height / 2);
-    const {x, y, travel} = drag.thumb;
-    const to = Math.round(y - (drag.top - drag.height / 4) * travel / drag.max);
-    await sample({watchRows: drag.count});
-    contents.sendInputEvent({type: 'mouseMove', x, y});
-    contents.sendInputEvent({type: 'mouseDown', x, y, button: 'left', clickCount: 1});
-    await frames();
-    contents.sendInputEvent({type: 'mouseMove', x, y: to, modifiers: ['leftButtonDown']});
-    await frames();
-    contents.sendInputEvent({type: 'mouseUp', x, y: to, button: 'left', clickCount: 1});
+    const thumb = await readHistory('a real vertical scrollbar thumb with upward travel', state => state.travel && state.top > state.height / 2);
+    const y = Math.round((thumb.height / 4 - thumb.top) * thumb.travel / thumb.max);
+    await sample({watchRows: thumb.count});
+    await drag(contents, 'the vertical scrollbar thumb', historyState, {x: 0, y}, {args: [{target: 'thumb'}], ...rowsLoaded(128)});
     await afterPrepend('scrollbar thumb drag', 96, 128);
 
     await reload();
     await freshTail();
-    await inputAtTop('PageUp', 64, () => pressKey(contents, 'PageUp'));
-    await inputAtTop('ArrowUp', 96, () => pressKey(contents, 'Up'));
-    await inputAtTop('wheel at the top', 128, state => wheel(state.point, -84));
-    await inputAtTop('wheel at the top again', totalRows, state => wheel(state.point, -84));
+    await inputAtTop('PageUp', 64, 'PageUp');
+    await inputAtTop('ArrowUp', 96, 'Up');
+    await inputAtTop('wheel at the top', 128, 'wheel');
+    await inputAtTop('wheel at the top again', totalRows, 'wheel');
 
     await reload();
     await freshTail();
-    await inputAtTop('Tab then Enter', 64, () => pressKey(contents, 'Enter'));
-    await inputAtTop('Tab then Space', 96, () => pressKey(contents, 'Space'));
+    await inputAtTop('Tab then Enter', 64, 'Enter');
+    await inputAtTop('Tab then Space', 96, 'Space');
     await select(compactChat.prompt, compactChat.reply);
     await evaluate(contents, holdRestoreObserver);
     try {
       await select(historyTitle, initialLatest);
       await expectPage(contents, 'the incoming chat waiting for its reading-position restore', () => Boolean(globalThis.chatSmokeRestore?.held));
       await focusTranscript();
-      pressKey(contents, 'Home');
-      await frames();
+      await press(contents, 'Home', {in: log});
       assert.equal((await sample()).count, 96, 'Home must wait while the reading restore is pending');
     } finally {
       await evaluate(contents, () => globalThis.chatSmokeRestore?.release());
@@ -425,14 +429,12 @@ export async function exerciseChat(window, {clickButton, evaluate, expectPage, m
     metrics.push({input: 'Home during restore', rows: [96, home.count], top: home.top});
     await capture('chat-home');
 
-    mouseClick(contents, await expectPage(contents, 'the jump-to-latest control to be clickable', ({main, point}) =>
-      point(main.querySelector('.astryx-chat-layout-scroll-button button'))));
-    const beforeLive = await readHistory('the live edge on explicit return to latest', atTail);
-    mouseClick(contents, await expectPage(contents, 'the live chat composer', ({composer, point}) => point(composer)));
+    const beforeLive = await click(contents, 'the jump-to-latest control', ({main}) =>
+      main.querySelector('.astryx-chat-layout-scroll-button button'), {until: historyState, untilArgs: [{tail: true}]});
+    await click(contents, 'the live chat composer', editor);
     await typeMessage(contents, liveChat.prompt);
-    pressKey(contents, 'Enter');
-    const firstLive = await readHistory('the first streamed text in the follow viewport', state =>
-      state.busy && state.last?.includes(liveChat.first) && state.max > beforeLive.max && atTail(state));
+    const firstLive = await press(contents, 'Enter', {in: editor, until: historyState,
+      untilArgs: [{tail: true, live: {first: liveChat.first, previous: beforeLive.max}}]});
     await writeFile(join(process.env.OMGUI_SMOKE_ROOT, liveChat.release), '');
     const grownLive = await readHistory('the same streaming reply to follow as its height grows', state =>
       state.busy && state.last?.includes(liveChat.latest) && state.max > firstLive.max && atTail(state));
@@ -447,8 +449,8 @@ export async function exerciseChat(window, {clickButton, evaluate, expectPage, m
       contents.setZoomFactor(0.25);
       await expectPage(contents, 'the zoomed-out viewport', () => innerHeight > 2500);
       await evaluate(contents, observeFirstPage, liveChat.latest);
-      pressKey(contents, '1', ['control']);
-      const initial = await expectPage(contents, 'measure the first 32 rows before filling a tall scrollport', () => globalThis.chatSmokeFirstPage);
+      const initial = await press(contents, '1', {in: () => document.activeElement, modifiers: ['control'],
+        until: () => globalThis.chatSmokeFirstPage});
       assert.equal(initial.top, 0);
       assert.ok(initial.extent <= initial.height, `The initial page must really have no scroll range: ${JSON.stringify(initial)}`);
       const filled = await readHistory('auto-fill older messages while keeping the live edge', state =>

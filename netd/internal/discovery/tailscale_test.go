@@ -10,9 +10,43 @@ import (
 	"time"
 )
 
+const mixedStatus = `{"Peer":{"a":{"DNSName":"Host.Example.ts.net.","Online":true},"b":{"DNSName":"bad name.ts.net"},"c":{"HostName":"x"},"d":{"DNSName":"off.ts.net","Online":false}}}`
+
+var validStatuses = []string{
+	`{"Peer":{}}`,
+	`{"Peer":{"a":{}}}`,
+	`{"Peer":{"a":{"DNSName":"x.ts.net"}}}`,
+}
+
+var invalidStatuses = []string{
+	``,
+	`nope`,
+	`{}`,
+	`{"Peer":null}`,
+	`{"Peer":[]}`,
+	`{"Peer":42}`,
+}
+
+func FuzzParseStatus(f *testing.F) {
+	f.Add([]byte(mixedStatus))
+	for _, status := range slices.Concat(validStatuses, invalidStatuses) {
+		f.Add([]byte(status))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		names, err := parseStatus(data)
+		if err != nil {
+			return
+		}
+		for i, name := range names {
+			if normalized, ok := dnsName(name); !ok || normalized != name || i > 0 && names[i-1] >= name {
+				t.Fatalf("expected sorted, unique, normalized names: %q", names)
+			}
+		}
+	})
+}
+
 func TestParseStatusDefensive(t *testing.T) {
-	const blob = `{"Peer":{"a":{"DNSName":"Host.Example.ts.net.","Online":true},"b":{"DNSName":"bad name.ts.net"},"c":{"HostName":"x"},"d":{"DNSName":"off.ts.net","Online":false}}}`
-	names, err := parseStatus([]byte(blob))
+	names, err := parseStatus([]byte(mixedStatus))
 	if err != nil {
 		t.Fatalf("parseStatus: %v", err)
 	}
@@ -20,26 +54,13 @@ func TestParseStatusDefensive(t *testing.T) {
 		t.Fatalf("names = %v", names)
 	}
 
-	valid := []string{
-		`{"Peer":{}}`,
-		`{"Peer":{"a":{}}}`,
-		`{"Peer":{"a":{"DNSName":"x.ts.net"}}}`,
-	}
-	for _, c := range valid {
+	for _, c := range validStatuses {
 		if _, err := parseStatus([]byte(c)); err != nil {
 			t.Fatalf("parseStatus(%s): %v", c, err)
 		}
 	}
 
-	invalid := []string{
-		``,
-		`nope`,
-		`{}`,
-		`{"Peer":null}`,
-		`{"Peer":[]}`,
-		`{"Peer":42}`,
-	}
-	for _, c := range invalid {
+	for _, c := range invalidStatuses {
 		if _, err := parseStatus([]byte(c)); err == nil {
 			t.Fatalf("parseStatus(%q): expected error", c)
 		}

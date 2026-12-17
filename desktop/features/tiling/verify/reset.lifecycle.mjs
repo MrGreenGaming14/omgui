@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile, writeFile} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
-import {ready, readyWorkbench, chooseByKeyboard, clickButton, clickTab, evaluate, expectPage, pressKey, screenshot, resizeBetween} from '../../../../tooling/driver/ui.mjs';
+import {ready, readyWorkbench, chooseByKeyboard, clickButton, clickTab, evaluate, expectPage, press, screenshot, resizeBetween} from '../../../../tooling/driver/ui.mjs';
 
 function resetReplayGeometry({nav, paneRect, visible}, customized) {
   const workbench = document.querySelector('.tile-workbench[data-compact="false"]');
@@ -95,9 +95,10 @@ async function exerciseWorkbenchReset(window, phase) {
     assert.deepEqual(await custom(), customized, 'Cancel must preserve the panes, tabs, selection and divider');
 
     await openReset();
-    pressKey(contents, 'B', ['control']);
+    const cancel = ({button, resetDialog}) => button('Cancel', resetDialog);
+    await press(contents, 'B', {in: cancel, modifiers: ['control']});
     await expectDialog();
-    pressKey(contents, 'Escape');
+    await press(contents, 'Escape', {in: cancel});
     await expectDismissal();
     await expectArrangeFocus();
     assert.deepEqual(await custom(), customized, 'Escape must preserve the panes, tabs, selection and divider');

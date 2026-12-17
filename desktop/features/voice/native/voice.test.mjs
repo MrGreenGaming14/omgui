@@ -6,6 +6,8 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 
+export const platforms = ['linux', 'darwin'];
+
 const {shutdown, startSession, transcript, voiceAvailable, voiceStart, voiceStatus, voiceMute, voiceStop} =
   createRequire(import.meta.url)('../../../native/omgui_app.node');
 
@@ -96,8 +98,7 @@ async function collect(read, delivered, accepts) {
 
 const token = number => number.toString(16).padStart(32, '0');
 
-test('live voice uses the local OMP binding, fences overlapping captures and does not journal speech',
-  {skip: process.platform === 'win32', timeout: 10_000}, async () => {
+test('live voice uses the local OMP binding, fences overlapping captures and does not journal speech', {timeout: 10_000}, async () => {
     const root = await mkdtemp(join(tmpdir(), 'omgui-voice-'));
     let dataDir, oldDir, history, refusing;
     try {

@@ -5,10 +5,12 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {childRun, desktop, installFixture, isolate, script} from './isolation.mjs';
 import {protocolLog} from './fixtures/codex.mjs';
 import {protocolFrames} from './fixtures/journal.mjs';
+import {measurements} from './metric.mjs';
+import {scenarioResults} from './scenario-results.mjs';
 
 const paths = process.argv.slice(2);
 assert.ok(paths.length && paths.every(path => /^desktop\/features\/[\w-]+\/verify\/[\w-]+\.(runtime|lifecycle)\.mjs$/.test(path)),
-  'Use omgui-dev verify <feature>.<behavior>');
+  'Use node tooling/omgui-dev.mjs verify <feature>.<behavior>');
 const files = paths.map(path => resolve(desktop, '..', path));
 const modules = await Promise.all(files.map(file => import(pathToFileURL(file))));
 const [check] = modules;
@@ -51,21 +53,36 @@ async function verify({root, env, electron}) {
   assert.ok(launches, 'Scenario did not exercise Electron');
 }
 
-const instance = await isolate();
-try {
-  await verify(instance);
-  for (const check of paths) console.log(JSON.stringify({check, status: 'passed'}));
-} catch (error) {
-  console.error(error);
-  const active = check.group && await readFile(join(instance.root, 'current-check'), 'utf8').catch(cause => {
-    if (cause.code !== 'ENOENT') throw cause;
-  });
-  for (const [index, check] of paths.entries()) {
-    const skipped = active !== undefined && index > Number(active);
-    console.log(JSON.stringify({check, status: skipped ? 'skipped' : 'failed',
-      message: skipped ? 'Earlier check failed in this group' : error.message}));
+async function outcomes(instance) {
+  try {
+    await verify(instance);
+    return paths.map(check => ({check, status: 'passed'}));
+  } catch (error) {
+    console.error(error);
+    const active = check.group && await readFile(join(instance.root, 'current-check'), 'utf8').catch(cause => {
+      if (cause.code !== 'ENOENT') throw cause;
+    });
+    return scenarioResults(paths, active, error.message);
   }
-  process.exitCode = 1;
+}
+
+const instance = await isolate();
+let results;
+try {
+  results = await outcomes(instance);
+  for (const [index, result] of results.entries()) measurements(instance.root, files[index], result);
 } finally {
-  await rm(instance.root, {recursive: true, force: true});
+  try {
+    await rm(instance.root, {recursive: true, force: true});
+  } catch (error) {
+    console.error(error);
+    for (const result of results ?? []) {
+      result.status = 'failed';
+      result.message = [result.message, `Teardown failed: ${error.message}`].filter(Boolean).join('; ');
+    }
+  }
+}
+for (const result of results) {
+  if (result.status === 'failed') process.exitCode = 1;
+  console.log(JSON.stringify(result));
 }

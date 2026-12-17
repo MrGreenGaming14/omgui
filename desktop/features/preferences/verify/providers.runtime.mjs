@@ -1,18 +1,11 @@
 import assert from 'node:assert/strict';
-import {once} from 'node:events';
 import {join} from 'node:path';
-import {renderer} from '../../../../tooling/driver/isolation.mjs';
-import {clickAndType, clickButton, expectPage, screenshot} from '../../../../tooling/driver/ui.mjs';
+import {clickAndType, clickButton, expectPage, ready, screenshot} from '../../../../tooling/driver/ui.mjs';
 
 async function exerciseSandboxProviders(window, dialog) {
-  const {webContents: contents} = window;
-  await once(contents, 'did-finish-load');
-  assert.equal(contents.getURL(), renderer.href);
-  window.setContentSize(1280, 800);
-  window.focus();
-  contents.focus();
-  await clickButton(contents, 'Add tile', {pane: 'chat'});
-  await clickButton(contents, 'Sandbox', 'menu');
+  const contents = await ready(window);
+  await clickButton(contents, 'Add tile', {pane: 'chat'}, {until: ({menu}) => Boolean(menu)});
+  await clickButton(contents, 'Sandbox', 'menu', {until: () => Boolean(document.querySelector('[aria-label="Sandbox"]'))});
   const snapshot = () => contents.executeJavaScript('window.omgui.sandboxSnapshot(false)');
   const before = await snapshot();
   assert.equal(before.isolationBackend, 'git worktree', 'the isolated PATH has no ovnfs');
@@ -40,19 +33,16 @@ async function exerciseSandboxProviders(window, dialog) {
     return {response, checkboxChecked: false};
   };
   try {
-    await clickButton(contents, 'Save sandbox settings');
-    await expectPage(contents, 'the rejected sandbox save', () => document.body.innerText.includes('Sandbox settings were not saved.'));
+    await clickButton(contents, 'Save sandbox settings', undefined, {until: () => document.body.innerText.includes('Sandbox settings were not saved.')});
     assert.equal((await snapshot()).settings.vmDisk, '', 'a declined dialog must not persist a guest path');
     accept = true;
-    await clickButton(contents, 'Save sandbox settings');
-    await expectPage(contents, 'the confirmed sandbox save', () => document.body.innerText.includes('Sandbox settings saved.'));
+    await clickButton(contents, 'Save sandbox settings', undefined, {until: () => document.body.innerText.includes('Sandbox settings saved.')});
   } finally {
     dialog.showMessageBox = original;
   }
   assert.equal(reviews.length, 2);
   assert.equal((await snapshot()).settings.vmDisk, disk);
-  await clickButton(contents, 'Check again');
-  await expectPage(contents, 'the completed provider recheck', () => document.body.innerText.includes('Sandbox status checked.'));
+  await clickButton(contents, 'Check again', undefined, {until: () => document.body.innerText.includes('Sandbox status checked.')});
   const after = await snapshot();
   assert.equal(after.settings.vmDisk, disk);
   assert.equal(after.statuses.find(row => row.kind === 'vm')?.availability, 'unavailable');

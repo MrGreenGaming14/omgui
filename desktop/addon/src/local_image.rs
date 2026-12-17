@@ -78,7 +78,7 @@ mod platform {
 
 pub(crate) fn open_scoped_file(root: &Path, relative: &Path) -> io::Result<File> {
     #[cfg(windows)]
-    return platform::open_for_history(root, relative);
+    { platform::open_for_history(root, relative) }
     #[cfg(not(windows))]
     platform::open(root, relative)
 }
@@ -263,6 +263,7 @@ fn read(root: Option<&Path>, target: &Path) -> Option<(Vec<u8>, Format, Dimensio
     Some((bytes, format, size))
 }
 
+#[cfg(not(test))]
 pub(crate) async fn session_document(data_dir: String, id: String, target: String) -> Result<Option<(std::path::PathBuf, Vec<u8>)>> {
     with_local_image(data_dir, id, target, |root, target| {
         let root = root?;
@@ -286,6 +287,7 @@ pub(crate) async fn session_document(data_dir: String, id: String, target: Strin
     }).await
 }
 
+#[cfg(not(test))]
 pub(crate) async fn session_path(data_dir: String, id: String, target: String) -> Result<Option<std::path::PathBuf>> {
     with_local_image(data_dir, id, target, |root, target| Some(root?.join(relative_target(root?, target).ok()?))).await
 }

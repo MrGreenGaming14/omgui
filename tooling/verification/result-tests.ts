@@ -1,13 +1,15 @@
-import {resolve} from 'node:path';
+import {globSync, mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
 import {run} from 'node:test';
 import type {TestEvent} from 'node:test/reporters';
 import {inspect} from 'node:util';
+import {measurements} from '../driver/metric.mjs';
 
 type Summary = Extract<TestEvent, {type: 'test:summary'}>['data'];
 
 interface FileResult {
   file: string;
-  summary?: Summary;
   skippedSuite: boolean;
   failure?: string;
   output: string;
@@ -16,6 +18,10 @@ interface FileResult {
 const [tier, verbosity, ...paths] = process.argv.slice(2);
 if (tier === 'unit') delete process.env.TSX_TSCONFIG_PATH;
 if (tier === 'native') process.env.OMGUI_NODE_KEY_STORE = 'file';
+if (tier === 'tooling') {
+  process.env.TSX_TSCONFIG_PATH = resolve('../tooling/tsconfig.json');
+  for (const path of globSync('tooling/**/*.test.ts', {cwd: '..'})) paths.push(path.replaceAll('\\', '/'));
+}
 const files = new Map<string, FileResult>();
 for (const file of paths) files.set(resolve('..', file), {file, skippedSuite: false, output: ''});
 
@@ -23,29 +29,35 @@ function log(file: FileResult, text: string) {
   file.output = (file.output + text).slice(-16_384);
 }
 
+const directory = mkdtempSync(join(tmpdir(), 'omgui-metrics-'));
+process.env.OMGUI_METRIC_DIR = directory;
+process.on('exit', () => rmSync(directory, {recursive: true, force: true}));
 const stream = run({
   concurrency: true,
   files: [...files.keys()],
-  execArgv: tier === 'unit' ? ['--import', 'tsx'] : [],
+  execArgv: tier === 'native' ? [] : ['--import', 'tsx'],
 });
 for await (const event of stream as AsyncIterable<TestEvent>) {
   if (!event.data || !('file' in event.data) || !event.data.file) continue;
   const file = files.get(event.data.file);
   switch (event.type) {
     case 'test:summary':
-      if (file) file.summary = event.data;
+      if (file) {
+        publish(event.data.file, file, event.data);
+        files.delete(event.data.file);
+      }
       break;
     case 'test:stdout':
     case 'test:stderr':
       if (file) log(file, event.data.message);
       break;
     case 'test:pass':
-      if (file && event.data.details.type === 'suite' && (event.data.skip !== undefined || event.data.todo !== undefined)) {
-        file.skippedSuite = true;
-      }
-      break;
     case 'test:fail': {
-      if (event.data.skip !== undefined || event.data.todo !== undefined) break;
+      if (event.data.skip !== undefined || event.data.todo !== undefined) {
+        if (file && event.data.details.type === 'suite') file.skippedSuite = true;
+        break;
+      }
+      if (event.type === 'test:pass') break;
       const {name, details: {error}} = event.data;
       const cause = error.cause ?? error;
       const diagnostic = `${name}\n${inspect(cause, {depth: 3, colors: false})}\n`;
@@ -60,27 +72,30 @@ for await (const event of stream as AsyncIterable<TestEvent>) {
   }
 }
 
-for (const {file, summary, skippedSuite, failure, output} of files.values()) {
+for (const [path, file] of files) publish(path, file);
+
+function publish(path: string, {file, skippedSuite, failure, output}: FileResult, summary?: Summary) {
   const counts = summary?.counts;
-  let status: 'failed' | 'passed' | 'skipped';
+  let status: 'failed' | 'passed';
   let message: string | undefined;
   if (failure || summary?.success === false) {
     status = 'failed';
     message = failure ?? 'Node reported a test failure';
-  } else if (counts?.passed) {
-    status = 'passed';
   } else if (counts?.skipped || counts?.todo || skippedSuite) {
-    status = 'skipped';
-    message = 'All test cases were skipped or marked todo';
+    status = 'failed';
+    message = 'Test cases or suites were skipped or marked todo';
+  } else if (counts?.passed && counts.passed === counts.tests) {
+    status = 'passed';
   } else {
     status = 'failed';
     message = 'No test cases ran';
   }
-  if (status === 'failed') process.exitCode = 1;
+  const result = {status, message};
+  measurements(directory, path, result);
+  if (result.status === 'failed') process.exitCode = 1;
   process.stdout.write(JSON.stringify({
     check: file,
-    status,
-    message,
+    ...result,
     durationMs: summary?.duration_ms,
     tests: counts && {
       total: counts.tests,
@@ -90,6 +105,6 @@ for (const {file, summary, skippedSuite, failure, output} of files.values()) {
       todo: counts.todo,
       cancelled: counts.cancelled,
     },
-    output: output && (status === 'failed' || verbosity === 'verbose') ? output.trimEnd() : undefined,
+    output: output && (result.status === 'failed' || verbosity === 'verbose') ? output.trimEnd() : undefined,
   }) + '\n');
 }

@@ -8,7 +8,9 @@ The app is in active development and ships as **nightly prereleases** — there 
 
 ## Download
 
-Get the latest build from the [releases page](https://github.com/MrGreenGaming14/omp-gui/releases).
+Get the latest build from the [releases page](https://github.com/Security-Society-at-LSU/omgui/releases).
+
+The repository moved from `MrGreenGaming14/omgui` to `Security-Society-at-LSU/omgui` on December 17, 2026. Builds published before the move can't verify newer releases, so in-app updates fail on them. Download and install a current build from the releases page once; later builds update in the app again.
 
 Each release provides one archive per platform:
 
@@ -54,7 +56,7 @@ Check the archive's SHA-256 against its sidecar and verify the signed provenance
 
 ```sh
 sha256sum -c omgui-linux-x64.tar.gz.sha256
-gh attestation verify omgui-linux-x64.tar.gz --bundle omgui-linux-x64.tar.gz.sigstore.json --repo MrGreenGaming14/omgui --signer-workflow MrGreenGaming14/omgui/.github/workflows/nightly.yml --source-ref refs/heads/main
+gh attestation verify omgui-linux-x64.tar.gz --bundle omgui-linux-x64.tar.gz.sigstore.json --repo Security-Society-at-LSU/omgui --signer-workflow Security-Society-at-LSU/omgui/.github/workflows/nightly.yml --source-ref refs/heads/main
 ```
 
 Use `omgui-windows-x64.tar.gz` and its matching sidecars on Windows. The updater checks the installed files against the authenticated archive before switching builds or handing off startup. Keep the installation private to your account. Both platforms use an unpacked `resources/app` directory for compatibility with older updaters and the native addon. Electron's embedded ASAR integrity check is available on Windows but not Linux and does not protect this directory. A manual launch from a modified installation is not a verified update.
@@ -65,4 +67,4 @@ Use `omgui-windows-x64.tar.gz` and its matching sidecars on Windows. The updater
 - [User guide](docs/user-guide.md) — chats, files, terminals, tiles, themes, profiles, and settings
 - [Contributing](docs/contributing.md)
 - [Release runbook](docs/release-runbook.md)
-- [GitHub Wiki](https://github.com/MrGreenGaming14/omp-gui/wiki) — quick links and FAQ.
+- [GitHub Wiki](https://github.com/Security-Society-at-LSU/omgui/wiki) — quick links and FAQ.

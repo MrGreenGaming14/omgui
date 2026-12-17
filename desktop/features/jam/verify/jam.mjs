@@ -3,7 +3,7 @@ import {access, mkdir, readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 
 export async function exerciseJam(window, {
-  clickButton, clickTab, expectPage, focusButtonByKeyboard, mouseClick, pressKey, screenshot,
+  click, clickButton, clickTab, focusButtonByKeyboard, press, screenshot, type,
 }) {
   const contents = window.webContents;
   const cwd = join(process.env.OMGUI_SMOKE_ROOT, 'orchard');
@@ -25,61 +25,68 @@ to = 'receipt'
   const edited = original.replace("on = 'pass'", "on = 'fail'");
   await mkdir(dir, {recursive: true});
   await writeFile(join(dir, 'route.toml'), original);
-  const click = title => clickButton(contents, title);
-  const pointAt = async (selector, title) => mouseClick(contents, await expectPage(contents, title,
-    ({point, visible}, selector) => point([...document.querySelectorAll(selector)].find(visible)), selector));
+  const buttonClick = (title, options) => clickButton(contents, title, undefined, options);
   async function open(name, source) {
-    await click('Saved jams');
-    mouseClick(contents, await expectPage(contents, 'project graph chooser', ({point, visible}) =>
-      point([...document.querySelectorAll('label')].find(el => visible(el) && el.textContent.trim() === 'Project graph')?.control)));
-    mouseClick(contents, await expectPage(contents, `saved graph ${name}`, ({point, visible}, name) =>
-      point([...document.querySelectorAll('[role="option"]')].find(el => visible(el) && el.innerText.trim() === name)), name));
-    await click('Open');
-    await expectPage(contents, `read-only ${name} preview`, (_, source) =>
-      [...document.querySelectorAll('textarea')].some(el => el.readOnly && el.value === source), source);
+    await buttonClick('Saved jams');
+    await click(contents, 'project graph chooser', ({visible}) =>
+      [...document.querySelectorAll('label')].find(el => visible(el) && el.textContent.trim() === 'Project graph')?.control);
+    await click(contents, `saved graph ${name}`, ({visible}, name) =>
+      [...document.querySelectorAll('[role="option"]')].find(el => visible(el) && el.innerText.trim() === name), {args: [name]});
+    await buttonClick('Open', {
+      until: (_, source) =>
+        [...document.querySelectorAll('textarea')].some(el => el.readOnly && el.value === source),
+      untilArgs: [source],
+    });
   }
   async function run() {
-    await click('Run');
-    await click('Start run');
-    await expectPage(contents, 'a held program', ({button, ready}) => ready(button('Approve and run')));
+    await buttonClick('Run');
+    await buttonClick('Start run', {
+      until: ({button, ready}) => ready(button('Approve and run')),
+    });
     await assert.rejects(access(marker), {code: 'ENOENT'});
   }
   await clickButton(contents, 'Add tile', {pane: 'chat'});
   await clickButton(contents, 'Jam Graph', 'menu');
   await open('route', original);
-  await click('Edit TOML');
-  await pointAt('textarea:not([readonly])', 'editable graph source');
-  await expectPage(contents, 'focused TOML editor', () => document.activeElement.matches('textarea:not([readonly])'));
-  pressKey(contents, 'A', ['control']);
-  await expectPage(contents, 'selected original source', () => {
+  await buttonClick('Edit TOML');
+  const editor = ({visible}) => [...document.querySelectorAll('textarea:not([readonly])')].find(visible);
+  await click(contents, 'editable graph source', editor, {
+    until: () => document.activeElement.matches('textarea:not([readonly])'),
+  });
+  await press(contents, 'A', {in: editor, modifiers: ['control'], until: () => {
     const field = document.activeElement;
     return field.selectionStart === 0 && field.selectionEnd === field.value.length;
+  }});
+  await type(contents, 'graph source', editor, edited, {until: (_, edited) => document.activeElement.value === edited, untilArgs: [edited]});
+  await press(contents, 'Tab', {in: editor, until: () => document.activeElement.matches('input') &&
+    [...document.activeElement.labels].some(label => label.textContent.trim() === 'Copy name')});
+  await type(contents, 'Copy name', () => [...document.querySelectorAll('label')]
+    .find(label => label.textContent.trim() === 'Copy name')?.control, 'fallback');
+  await buttonClick('Save copy', {
+    until: () => document.body.innerText.includes('Saved “fallback”'),
   });
-  await contents.insertText(edited);
-  await expectPage(contents, 'edited edge', (_, edited) => document.activeElement.value === edited, edited);
-  pressKey(contents, 'Tab');
-  await expectPage(contents, 'keyboard focus in Copy name', () =>
-    document.activeElement.matches('input') && [...document.activeElement.labels].some(label => label.textContent.trim() === 'Copy name'));
-  await contents.insertText('fallback');
-  await click('Save copy');
-  await expectPage(contents, 'saved copy confirmation', () => document.body.innerText.includes('Saved “fallback”'));
   await screenshot(contents, 'jam-copy');
-  await click('Close');
+  await buttonClick('Close');
   await open('route', original);
   assert.equal(await readFile(join(dir, 'route.toml'), 'utf8'), original);
   await run();
-  await clickTab(contents, 'chat');
-  await expectPage(contents, 'exact command and working directory in Chat', ({transcript, button}, cwd) =>
-    button('Deny', transcript) && transcript.innerText.includes(cwd) && transcript.innerText.includes('echo once >> receipt'), cwd);
+  await clickTab(contents, 'chat', {
+    until: ({transcript, button}, cwd) =>
+      button('Deny', transcript) && transcript.innerText.includes(cwd) && transcript.innerText.includes('echo once >> receipt'),
+    untilArgs: [cwd],
+  });
   await clickButton(contents, 'Add tile', {pane: 'chat'});
-  await clickButton(contents, 'Decisions', 'menu');
-  await expectPage(contents, 'the correct program in Decisions', ({button}, cwd) => {
-    const pane = document.querySelector('.standalone-decisions');
-    return button('Deny', pane) && pane.innerText.includes('check_route') && pane.innerText.includes(cwd) &&
-      !pane.innerText.includes('No pending decisions');
-  }, cwd);
-  await click('Deny');
-  await expectPage(contents, 'the denial', () => document.body.innerText.includes('Denied by the user'));
+  await clickButton(contents, 'Decisions', 'menu', {
+    until: ({button}, cwd) => {
+      const pane = document.querySelector('.standalone-decisions');
+      return button('Deny', pane) && pane.innerText.includes('check_route') && pane.innerText.includes(cwd) &&
+        !pane.innerText.includes('No pending decisions');
+    },
+    untilArgs: [cwd],
+  });
+  await buttonClick('Deny', {
+    until: () => document.body.innerText.includes('Denied by the user'),
+  });
   await assert.rejects(access(marker), {code: 'ENOENT'});
   await clickTab(contents, 'jam.graph');
   await open('fallback', edited);
@@ -87,10 +94,11 @@ to = 'receipt'
   await clickTab(contents, 'decisions');
   await focusButtonByKeyboard(contents, 'Approve and run');
   await screenshot(contents, 'jam-review');
-  pressKey(contents, 'Enter');
-  await expectPage(contents, 'exit, mapped outcome and output', () => {
-    const text = document.querySelector('.standalone-decisions')?.innerText;
-    return text?.includes('pass · Exit 0') && text.includes('reviewed') && !text.includes('Approve and run');
+  await press(contents, 'Enter', {in: ({button}) => button('Approve and run'),
+    until: () => {
+      const text = document.querySelector('.standalone-decisions')?.innerText;
+      return text?.includes('pass · Exit 0') && text.includes('reviewed') && !text.includes('Approve and run');
+    },
   });
   assert.equal(await readFile(marker, 'utf8'), 'once\n');
   await screenshot(contents, 'jam-result');

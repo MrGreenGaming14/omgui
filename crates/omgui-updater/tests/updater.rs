@@ -59,7 +59,7 @@ impl Site {
     fn release_named(&self, repo: &str, version: &str, notes: &str, bytes: Vec<u8>, key: &SigningKey, name: &str) {
         let digest = Sha256::digest(&bytes);
         let url = |file: &str| format!("{}/files/{file}", self.base);
-        let asset = json!({"name": name, "browser_download_url": url(&name), "size": bytes.len(), "digest": format!("sha256:{}", hex::encode(&digest))});
+        let asset = json!({"name": name, "browser_download_url": url(name), "size": bytes.len(), "digest": format!("sha256:{}", hex::encode(digest))});
         let sig = json!({"name": format!("{name}.sig"), "browser_download_url": url(&format!("{name}.sig"))});
         let mut files = self.files.lock().unwrap();
         files.insert(format!("/files/{name}.sig"), format!("{}\n", hex::encode(key.sign(&digest).to_bytes())).into_bytes());
@@ -575,6 +575,10 @@ fn catalog_maps_installations_to_harness_ids() {
     assert_eq!(id("omp"), Some(omgui_harness::omp::HARNESS));
     assert_eq!(id("app"), None);
     assert_eq!(id("agy"), Some(omgui_harness::antigravity::HARNESS));
+    let attesters = |product| &products.iter().find(|p| p.id == product).unwrap().attesters;
+    let nightly = omgui_updater::attest::Attester::github_repository(omgui_updater::attest::OMGUI_REPOSITORY_ID, "nightly.yml", "refs/heads/main");
+    assert_eq!(attesters("app").as_slice(), [nightly]);
+    assert!(attesters("omp").is_empty() && attesters("claude").is_empty());
 }
 
 #[tokio::test]

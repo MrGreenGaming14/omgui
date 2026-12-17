@@ -8,6 +8,9 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 
+export const platforms = ['linux', 'darwin'];
+export const manualTests = {realOmp: 'Set OMGUI_TEST_OMP to an OMP executable with usage history support'};
+
 const run = promisify(execFile);
 const addon = fileURLToPath(new URL('../../../native/omgui_app.node', import.meta.url));
 const realOmp = process.env.OMGUI_TEST_OMP;
@@ -60,7 +63,7 @@ function assertHistory(report, recordedAt, resetsAt) {
   assert.ok(!/private-workspace|second-private-account|alice@example/.test(JSON.stringify(report)));
 }
 
-test('native usage distinguishes persisted windows, real zero, unknown values, and command errors', {skip: process.platform === 'win32'}, async t => {
+test('native usage distinguishes persisted windows, real zero, unknown values, and command errors', async t => {
   const {dir, useExecutable, report} = await workspace(t);
   const omp = join(dir, 'omp-fixture');
   await writeFile(omp, `#!/bin/sh
@@ -129,7 +132,7 @@ esac
   assert.deepEqual(failed.providers.find(provider => provider.id === 'native:codex').accounts[0].limits, []);
 });
 
-test('native usage reads real SQLite windows through the installed OMP history CLI', {skip: !realOmp && 'set OMGUI_TEST_OMP to an OMP executable with usage history support'}, async t => {
+if (realOmp) test('native usage reads real SQLite windows through the installed OMP history CLI', async t => {
   const {dir, agent, env, useExecutable, report} = await workspace(t);
   const omp = resolve(realOmp);
   await useExecutable(omp);

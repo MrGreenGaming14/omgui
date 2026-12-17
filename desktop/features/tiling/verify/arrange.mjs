@@ -3,7 +3,7 @@ import {once} from 'node:events';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {appData, renderer} from '../../../../tooling/driver/isolation.mjs';
-import {waitFor, chooseByKeyboard, clickButton, clickTab, expectPage, mouseClick, screenshot, selectSession, typeMessage, resizeBetween, viewport} from '../../../../tooling/driver/ui.mjs';
+import {waitFor, chooseByKeyboard, click, clickButton, clickTab, expectPage, focusWindow, screenshot, selectSession, typeMessage, resizeBetween, viewport} from '../../../../tooling/driver/ui.mjs';
 import {approvalTurn, orchard, station} from '../../../../tooling/driver/fixtures/codex.mjs';
 
 function lockedGeometry({paneFor, paneRect}) {
@@ -33,7 +33,9 @@ export async function exerciseTiling(window, BrowserWindow) {
     await clickButton(contents, tileName, 'menu');
   };
 
-  mouseClick(contents, await expectPage(contents, 'the clickable Message composer', ({composer, point}) => point(composer)));
+  await click(contents, 'the Message composer', ({composer}) => composer, {
+    until: ({composer}) => document.activeElement === composer,
+  });
   await typeMessage(contents, draft);
   await clickButton(contents, 'Add tile', {pane: 'chat'});
   await clickButton(contents, 'Decisions', 'menu');
@@ -85,12 +87,10 @@ export async function exerciseTiling(window, BrowserWindow) {
   await expectPage(contents, 'chat and a dock placeholder without a duplicate Composer',
     ({button, composer, hasMessage, paneFor, ready}, reply) => !composer && hasMessage(reply) &&
       ready(button('Show window', paneFor('composer') ?? null)), reply);
-  detached.focus();
-  detached.webContents.focus();
-  await clickButton(detached.webContents, 'Return to workspace');
+  await focusWindow(detached);
+  await clickButton(detached.webContents, 'Return to workspace', undefined, {closesWindow: true});
   await waitFor(() => detached.isDestroyed(), () => 'Returning Composer did not close its native window');
-  window.focus();
-  contents.focus();
+  await focusWindow(window);
   await expectWork();
 
   await viewport(window, 620, 740, true);

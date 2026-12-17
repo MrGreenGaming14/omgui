@@ -93,7 +93,6 @@ pub(crate) fn mint(issuer: &NodeIdentity, grant: &GrantId, holder: &PublicKey, s
     builder.build(&issuer.biscuit()?).and_then(|b| b.to_vec()).map_err(engine)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn attenuate(parent: &Chain, holder: &NodeIdentity, grant: &GrantId, new_holder: &PublicKey, scopes: Option<&[Scope]>, expires_ms: i64, reshare: bool) -> Result<Vec<u8>> {
     let mut block = BlockBuilder::new().code_with_params(EXPIRY_CHECK, expiry_param(expires_ms), HashMap::new()).map_err(engine)?;
     if let Some(scopes) = scopes {

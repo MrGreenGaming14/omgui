@@ -76,7 +76,9 @@ fn inspect_session(path: &Path, folder: &Path) -> Result<Option<ProjectSession>>
     Ok(Some(ProjectSession { id, path: path.to_path_buf(), title, modified: native::modified_ms(&file.metadata()?) }))
 }
 
-pub(super) fn read_header(file: &File) -> Result<Option<(Option<Map<String, Json>>, Map<String, Json>)>> {
+type SessionHeader = (Option<Map<String, Json>>, Map<String, Json>);
+
+pub(super) fn read_header(file: &File) -> Result<Option<SessionHeader>> {
     let mut reader = BufReader::new(file.take(MAX_PREFIX_BYTES));
     let (mut buf, mut title) = (Vec::new(), None);
     loop {

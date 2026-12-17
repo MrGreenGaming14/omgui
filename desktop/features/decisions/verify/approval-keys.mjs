@@ -6,41 +6,41 @@ import {isDeepStrictEqual} from 'node:util';
 import {approvalForm, approvalQuestion, keyboardApprovals, orchard, station} from '../../../../tooling/driver/fixtures/codex.mjs';
 
 export async function exerciseApprovalKeys(window, {
-  clickButton, evaluate, expectPage, mouseClick, pressKey, protocolFrames, screenshot, selectSession, typeMessage, waitFor,
+  click, clickButton, evaluate, expectPage, focusWindow, press, protocolFrames, screenshot, selectSession, typeMessage, waitFor,
 }) {
   const contents = window.webContents;
   await once(contents, 'did-finish-load');
   window.setContentSize(1280, 800);
-  window.focus();
-  contents.focus();
+  await focusWindow(window);
   await selectSession(contents, orchard, station);
 
-  const focusMessage = async () => mouseClick(contents, await expectPage(contents, 'the Message field',
-    ({composer, point}) => point(composer)));
+  const message = ({composer}) => composer;
+  const focusMessage = () => click(contents, 'the Message field', message, {
+    until: ({composer}) => document.activeElement === composer,
+  });
   async function focusMessageAtLatest() {
     await settle();
     const latest = await evaluate(contents, ({button, main, point}) =>
       point(button('New messages', main) ?? button('Scroll to bottom', main)));
     if (latest) {
-      mouseClick(contents, latest);
-      await expectPage(contents, 'the transcript at its latest decisions', ({button, main}) =>
-        !button('New messages', main) && !button('Scroll to bottom', main));
+      await click(contents, 'the latest decisions', ({button, main}) =>
+        button('New messages', main) ?? button('Scroll to bottom', main), {until: ({button, main}) =>
+        !button('New messages', main) && !button('Scroll to bottom', main)});
     }
     await focusMessage();
   }
   async function clearDraft() {
     await focusMessage();
-    pressKey(contents, 'A', ['control']);
-    pressKey(contents, 'Backspace');
-    await expectPage(contents, 'the test draft has been deliberately cleared', ({composer}) => composer.value === '');
+    await press(contents, 'A', {in: message, modifiers: ['control'], until: ({composer}) =>
+      composer.selectionStart === 0 && composer.selectionEnd === composer.value.length});
+    await press(contents, 'Backspace', {in: message, until: ({composer}) => composer.value === ''});
   }
   async function openApproval(approval, draft, companion = null) {
     await focusMessage();
     await typeMessage(contents, approval.prompt);
-    pressKey(contents, 'Enter');
+    await press(contents, 'Enter', {in: message, until: ({composer, ready}) =>
+      ready(composer) && document.activeElement === composer && composer.value === ''});
     expected.submissions.push({method: 'turn/start', input: [approval.prompt]});
-    await expectPage(contents, 'the empty composer for the running turn', ({composer, ready}) =>
-      ready(composer) && document.activeElement === composer && composer.value === '');
     await typeMessage(contents, draft);
     await writeFile(join(process.env.OMGUI_SMOKE_ROOT, approval.id), '');
     await expectPage(contents, `a live ${approval.command} approval${companion ? ` alongside ${companion}` : ''} without stealing composer focus`,
@@ -51,11 +51,15 @@ export async function exerciseApprovalKeys(window, {
       }, approval.command, draft, companion);
     await expectUnsubmitted('Receiving the pending decisions', draft);
   }
-  function typeDigit(key) {
-    contents.sendInputEvent({type: 'keyDown', keyCode: key});
-    contents.sendInputEvent({type: 'char', keyCode: key});
-    contents.sendInputEvent({type: 'keyUp', keyCode: key});
-  }
+  const typeDigit = (key, target, until, ...untilArgs) =>
+    press(contents, key, {in: target, char: key, until, untilArgs});
+  const hint = ({transcript}) => transcript.querySelector('.approval-shortcut-hint');
+  const textArea = ({transcript}) => transcript.querySelector('textarea:focus');
+  const radio = ({transcript}) => transcript.querySelector('input[type="radio"]:focus');
+  const decisionButton = ({button, transcript}, label) => button(label, transcript);
+  const confirm = (label, until, ...untilArgs) =>
+    press(contents, 'Enter', {in: decisionButton, args: [label], until, untilArgs});
+  const draftFocused = ({composer}, expected) => composer.value === expected && document.activeElement === composer;
 
   const [allow, deny, mixed] = keyboardApprovals;
   const expected = {answers: [], submissions: []};
@@ -125,8 +129,7 @@ export async function exerciseApprovalKeys(window, {
     };
     if (start.lost) await fail('keyboard focus was already outside the document');
     for (let step = 1; step <= limit; step++) {
-      pressKey(contents, 'Tab', backward ? ['shift'] : []);
-      await settle();
+      await press(contents, 'Tab', {in: () => document.activeElement, modifiers: backward ? ['shift'] : []});
       const stop = await focusedStop();
       path.push(stop.path);
       if (stop.lost) await fail(`keyboard focus left the document after ${step} presses`);
@@ -167,124 +170,100 @@ export async function exerciseApprovalKeys(window, {
   const writtenLabel = 'write your own answer';
   const draft = 'Keep this orchard draft';
   await openApproval(allow, draft);
-  typeDigit('3');
-  await expectPage(contents, '3 entered into the still-focused draft', ({composer}, expected) =>
-    composer.value === expected && document.activeElement === composer, `${draft}3`);
+  await typeDigit('3', message, draftFocused, `${draft}3`);
   await expectUnsubmitted('Typing 3 in Message', `${draft}3`);
 
   await tabTo({name: 'hint', description: 'the neutral approval keyboard cue', backward: true}, onApprovalHint);
-  pressKey(contents, 'Enter');
-  await expectUnsubmitted('Enter on the cue without a choice', `${draft}3`);
-  await expectPage(contents, 'the neutral cue still focused with an approval pending', page =>
+  await press(contents, 'Enter', {in: hint, until: page =>
     document.activeElement === page.transcript.querySelector('.approval-shortcut-hint') &&
-      page.ready(page.button('Deny', page.transcript)));
+      page.ready(page.button('Deny', page.transcript))});
+  await expectUnsubmitted('Enter on the cue without a choice', `${draft}3`);
   await screenshot(contents);
-  typeDigit('1');
-  await expectPage(contents, '1 focuses Allow once without submitting', onButton, 'Allow once');
+  await typeDigit('1', hint, onButton, 'Allow once');
   await expectUnsubmitted('Selecting Allow once with 1', `${draft}3`);
   await screenshot(contents, 'allow');
-  pressKey(contents, 'Enter');
+  await confirm('Allow once', ({composer, hasMessage}, value) =>
+    hasMessage('The sample folder was approved.') && composer.value === value, `${draft}3`);
   await expectReply(allow.id, {decision: allow.decision});
-  await expectPage(contents, 'Allow once completes the intended turn and preserves the draft',
-    ({composer, hasMessage}, value) => hasMessage('The sample folder was approved.') && composer.value === value, `${draft}3`);
 
   await clearDraft();
   await openApproval(deny, draft, 'Skip question');
-  pressKey(contents, 'Enter');
-  await expectPage(contents, 'Enter in Message cannot submit while input is pending',
-    ({composer, main}, value) => composer.value === value && document.activeElement === composer &&
-      main.querySelector('.composer-area .action-error')?.innerText.includes('Answer the pending decision'), draft);
+  await press(contents, 'Enter', {in: message, until: ({composer, main}, value) =>
+    composer.value === value && document.activeElement === composer &&
+    main.querySelector('.composer-area .action-error')?.innerText.includes('Answer the pending decision'), untilArgs: [draft]});
   await expectUnsubmitted('Enter in Message while input is pending', draft);
 
-  await clickButton(contents, 'Rules', 'main');
-  await expectPage(contents, 'the open Rules dialog focus is isolated', () =>
-    document.activeElement.closest('dialog[open][aria-label="Configs"]') !== null);
-  typeDigit('3');
-  await expectPage(contents, 'a digit does not leave the Rules dialog', () =>
-    document.activeElement.closest('dialog[open][aria-label="Configs"]') !== null);
+  const rulesFocus = () => document.activeElement.closest('dialog[open][aria-label="Configs"]') && document.activeElement;
+  const inRules = () => document.activeElement.closest('dialog[open][aria-label="Configs"]') !== null;
+  await clickButton(contents, 'Rules', 'main', {until: inRules});
+  await typeDigit('3', rulesFocus, inRules);
   await expectUnsubmitted('Typing 3 in Rules', draft);
-  pressKey(contents, 'Escape');
-  await expectPage(contents, 'Rules dismissed without answering the decision', ({button, ready, transcript}) =>
-    ready(button('Deny', transcript)) && !document.querySelector('dialog[open][aria-label="Configs"]'));
+  await press(contents, 'Escape', {in: rulesFocus, until: ({button, ready, transcript}) =>
+    ready(button('Deny', transcript)) && !document.querySelector('dialog[open][aria-label="Configs"]')});
 
   await focusMessageAtLatest();
   await tabTo({name: 'question-input', description: 'the written question answer', backward: true}, onTextArea, writtenLabel);
-  typeDigit('2');
-  await expectPage(contents, '2 entered in the written question answer', onTextArea, writtenLabel, '2');
+  await typeDigit('2', textArea, onTextArea, writtenLabel, '2');
   await expectUnsubmitted('Typing 2 in the question beside the approval', draft);
   await screenshot(contents, 'question');
 
   await tabTo({name: 'denial-reason', description: 'the denial reason', backward: true}, onTextArea, reasonLabel);
-  typeDigit('1');
-  pressKey(contents, 'Enter');
-  await expectPage(contents, '1 and Enter edit the reason instead of answering', onTextArea, reasonLabel, '1\n');
+  await typeDigit('1', textArea, onTextArea, reasonLabel, '1');
+  await press(contents, 'Enter', {in: textArea, until: onTextArea, untilArgs: [reasonLabel, '1\n']});
   await expectUnsubmitted('Typing 1 and Enter in the denial reason', draft);
 
   await tabTo({name: 'approval-choices', description: 'the approval choices'}, approvalChoices);
-  typeDigit('3');
-  await expectPage(contents, '3 focuses Deny', onButton, 'Deny');
+  await typeDigit('3', ({transcript}) => transcript.querySelector('[data-approval-choices] button:focus'), onButton, 'Deny');
   await expectUnsubmitted('Selecting Deny with 3', draft);
   await screenshot(contents, 'deny');
-  pressKey(contents, 'Enter');
-  await expectReply(deny.id, {decision: deny.decision});
-  await expectPage(contents, 'explicit denial leaves the question and both drafts intact',
+  await confirm('Deny',
     ({button, composer, ready, transcript}, value, label) => {
       const written = [...transcript.querySelectorAll('textarea')].find(input =>
         [...input.labels].some(node => node.textContent.includes(label)));
       return !button('Deny', transcript) && ready(button('Send written answer', transcript)) &&
         written?.value === '2' && composer.value === value;
     }, draft, writtenLabel);
+  await expectReply(deny.id, {decision: deny.decision});
 
   await focusMessageAtLatest();
   await tabTo({name: 'question-submit', description: 'Send written answer', backward: true}, onButton, 'Send written answer');
-  pressKey(contents, 'Enter');
+  await confirm('Send written answer', ({composer, hasMessage}, value) =>
+    hasMessage('The sample question was answered.') && composer.value === value, draft);
   await expectReply(approvalQuestion.id, {answers: {bed: {answers: ['2']}}});
-  await expectPage(contents, 'the written answer completes its own decision without submitting the composer draft',
-    ({composer, hasMessage}, value) => hasMessage('The sample question was answered.') && composer.value === value, draft);
 
   await clearDraft();
   await openApproval(mixed, draft, 'Skip form');
-  pressKey(contents, 'End', ['control']);
-  typeDigit('1');
-  await expectPage(contents, '1 stays text in Message beside the pending approval and form', ({composer}, expected) =>
-    composer.value === expected && document.activeElement === composer, `${draft}1`);
+  await press(contents, 'End', {in: message, modifiers: ['control']});
+  await typeDigit('1', message, draftFocused, `${draft}1`);
   await expectUnsubmitted('Typing 1 in Message beside the approval and form', `${draft}1`);
-  pressKey(contents, 'Backspace');
-  await expectPage(contents, 'the draft restored in Message', ({composer}, value) => composer.value === value, draft);
+  await press(contents, 'Backspace', {in: message, until: ({composer}, value) => composer.value === value, untilArgs: [draft]});
 
   await focusMessageAtLatest();
   await tabTo({name: 'mixed-form', description: 'a choice on the pending form', backward: true}, onFormChoice);
-  pressKey(contents, 'Enter');
-  await expectPage(contents, 'Enter leaves the focused form choice unselected', onFormChoice, null, false);
+  await press(contents, 'Enter', {in: radio, until: onFormChoice, untilArgs: [null, false]});
   await expectUnsubmitted('Enter on an unselected form choice', draft);
-  typeDigit('1');
-  await expectPage(contents, '1 selects East in the form, not Allow once on the approval', onFormChoice, 'East', true);
+  await typeDigit('1', radio, onFormChoice, 'East', true);
   await expectUnsubmitted('Selecting East with 1 while approval is pending', draft);
   await screenshot(contents, 'form');
 
   await focusMessageAtLatest();
   await tabTo({name: 'mixed-hint', description: 'the approval keyboard cue with a pending form', backward: true}, onApprovalHint);
   await screenshot(contents, 'mixed');
-  pressKey(contents, 'Enter');
+  await press(contents, 'Enter', {in: hint, until: ({button, ready, transcript}) =>
+    ready(button('Deny', transcript)) && ready(button('Skip form', transcript))});
   await expectUnsubmitted('Enter on the cue beside the form, without a choice', draft);
-  await expectPage(contents, 'both cards still pending after Enter on the cue', ({button, ready, transcript}) =>
-    ready(button('Deny', transcript)) && ready(button('Skip form', transcript)));
-  typeDigit('1');
-  await expectPage(contents, '1 focuses Allow once on the approval, not on the form', onButton, 'Allow once');
+  await typeDigit('1', hint, onButton, 'Allow once');
   await expectUnsubmitted('Selecting Allow once with 1 while the form is pending', draft);
-  pressKey(contents, 'Enter');
+  await confirm('Allow once', ({button, composer, ready, transcript}, value) =>
+    !button('Deny', transcript) && ready(button('Skip form', transcript)) && composer.value === value, draft);
   await expectReply(mixed.id, {decision: mixed.decision});
-  await expectPage(contents, 'approval resolved with the form still pending and the draft preserved',
-    ({button, composer, ready, transcript}, value) =>
-      !button('Deny', transcript) && ready(button('Skip form', transcript)) && composer.value === value, draft);
 
   await focusMessageAtLatest();
   await tabTo({name: 'remaining-form', description: 'the remaining form choices', backward: true}, onFormChoice);
   await expectPage(contents, 'the selected East answer survived resolving the approval', onFormChoice, 'East', true);
   await tabTo({name: 'form-submit', description: 'Submit form'}, onButton, 'Submit form');
-  pressKey(contents, 'Enter');
-  await expectReply(approvalForm.id, {action: 'accept', content: {bed: 'East'}});
-  await expectPage(contents, 'the form answer finishes the turn without clearing the draft', ({composer, hasMessage}, value) =>
+  await confirm('Submit form', ({composer, hasMessage}, value) =>
     hasMessage('The bed choice was answered.') && composer.value === value, draft);
+  await expectReply(approvalForm.id, {action: 'accept', content: {bed: 'East'}});
   await expectUnsubmitted('Finishing the replay', draft);
 }

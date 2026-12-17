@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -248,5 +249,87 @@ func TestStreamByteData(t *testing.T) {
 	}
 	if !bytes.Equal(gotReply, reply) {
 		t.Fatalf("reply mismatch server -> client: %v", fmt.Sprint(gotReply))
+	}
+}
+
+func TestTokensBoundAndRelease(t *testing.T) {
+	tokens := newTokensWithLimit(time.Second, 2)
+	defer tokens.Close()
+	ts := startTestServerTokens(t, nil, tokens)
+
+	tok1, ch1, err := tokens.Register(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok2, ch2, err := tokens.Register(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := tokens.Register(context.Background()); !errors.Is(err, ErrTokensFull) {
+		t.Fatalf("3rd Register err = %v, want ErrTokensFull", err)
+	}
+
+	if !tokens.Cancel(tok1) {
+		t.Fatal("Cancel(tok1) = false, want true")
+	}
+	if _, ok := <-ch1; ok {
+		t.Fatal("cancelled token channel remained open")
+	}
+
+	tok3, ch3, err := tokens.Register(context.Background())
+	if err != nil {
+		t.Fatalf("Register after Cancel: %v", err)
+	}
+	if _, _, err := tokens.Register(context.Background()); !errors.Is(err, ErrTokensFull) {
+		t.Fatalf("Register at cap after Cancel err = %v, want ErrTokensFull", err)
+	}
+
+	c := rawDataConn(t, ts.addr, tok2)
+	c.Close()
+	select {
+	case sc := <-ch2:
+		sc.Close()
+	case <-time.After(2 * time.Second):
+		t.Fatal("consumed token connection not delivered")
+	}
+
+	tok4, ch4, err := tokens.Register(context.Background())
+	if err != nil {
+		t.Fatalf("Register after consume: %v", err)
+	}
+	_ = tok3
+	_ = tok4
+	_ = ch3
+	_ = ch4
+}
+
+func TestTokenAckFailureClosesWaiter(t *testing.T) {
+	tokens := NewTokens()
+	defer tokens.Close()
+
+	tok, ch, err := tokens.Register(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	client, server := net.Pipe()
+	_ = client.Close()
+	tokens.acceptData(server, tok[:])
+
+	select {
+	case conn, ok := <-ch:
+		if ok {
+			conn.Close()
+			t.Fatal("expected channel close on ack failure")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiter channel did not close on ack failure")
+	}
+
+	tokens.mu.Lock()
+	left := len(tokens.regs)
+	tokens.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("leftover registrations after ack failure: %d", left)
 	}
 }

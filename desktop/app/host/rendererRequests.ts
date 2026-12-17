@@ -2,9 +2,9 @@ import {isAbsolute, relative, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {DETACHED_DOCUMENT_URL, isDetachedDocumentResourceType} from '../../features/tiling/shared/detachedView';
 
-export type RendererContentRole = 'main' | 'detached';
+type RendererContentRole = 'main' | 'detached';
 
-export interface RendererContentRegistry {
+interface RendererContentRegistry {
   classify(webContentsId: number, role: RendererContentRole): void;
   release(webContentsId: number): void;
   role(webContentsId: number | undefined): RendererContentRole | undefined;

@@ -24,7 +24,11 @@ serde_json.workspace = true
 tracing.workspace = true
 data-encoding = "2"
 
-[target.'cfg(unix)'.dependencies]
+[dev-dependencies]
+omgui-harness = { path = "../omgui-harness", default-features = false, features = ["opencode"] }
+tempfile.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -32,12 +36,7 @@ windows-sys = { version = "0.61", features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
     "Win32_Foundation",
-    "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_WindowsProgramming",
 ] }
-
-[dev-dependencies]
-omgui-harness = { path = "../omgui-harness", default-features = false, features = ["opencode"] }
-tempfile.workspace = true

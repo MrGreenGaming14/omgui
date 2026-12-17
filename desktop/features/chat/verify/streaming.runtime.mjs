@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import {once} from 'node:events';
 import {writeFile} from 'node:fs/promises';
-import {join, resolve} from 'node:path';
-import {ready, evaluate, expectPage, pressKey, screenshot, selectSession, typeMessage, traceScrollReversal} from '../../../../tooling/driver/ui.mjs';
+import {join} from 'node:path';
+import {ready, evaluate, expectPage, press, screenshot, selectSession, typeMessage, traceScrollReversal, wheel} from '../../../../tooling/driver/ui.mjs';
 import {assertStopped} from '../../../../tooling/driver/fixtures/journal.mjs';
 import {orchard, station, streamingTurn} from '../../../../tooling/driver/fixtures/codex.mjs';
 
@@ -20,11 +19,8 @@ export function before({ipcMain}) {
 }
 
 async function exerciseStreaming(window, reads) {
-  const contents = window.webContents;
-  await once(contents, 'did-finish-load');
-  window.focus();
-  contents.focus();
-  window.setContentSize(1280, 800);
+  const contents = await ready(window);
+  const editor = ({composer}) => composer;
   await selectSession(contents, orchard, station);
   const atBottom = ({transcript}, after = 0) => {
     const chat = transcript.closest('.chat-layout');
@@ -33,14 +29,14 @@ async function exerciseStreaming(window, reads) {
   await expectPage(contents, 'a scrollable transcript following the latest message', atBottom);
   await typeMessage(contents, streamingTurn.prompt);
   const finishTrace = await traceScrollReversal(contents);
-  pressKey(contents, 'Enter');
   const advance = step => writeFile(join(process.env.OMGUI_SMOKE_ROOT, `stream-${step}`), '');
+  const replyIs = ({button, ready, transcript, visible}, text, working) => {
+    const rows = [...transcript.querySelectorAll('[data-transcript-message]')].filter(visible);
+    return rows.at(-1)?.innerText.trim() === text && (working ? ready(button('Interrupt')) : !button('Interrupt'));
+  };
   const expectReply = (text, working) => expectPage(contents, `exact ${working ? 'partial' : 'final'} reply: ${text}`,
-    ({button, ready, transcript, visible}, text, working) => {
-      const rows = [...transcript.querySelectorAll('[data-transcript-message]')].filter(visible);
-      return rows.at(-1)?.innerText.trim() === text && (working ? ready(button('Interrupt')) : !button('Interrupt'));
-    }, text, working);
-  await expectReply(streamingTurn.prompt, true);
+    replyIs, text, working);
+  await press(contents, 'Enter', {in: editor, until: replyIs, untilArgs: [streamingTurn.prompt, true]});
   await expectPage(contents, 'the sent message at the bottom', atBottom);
   assert.ok(reads() > 0, 'The real transcript IPC must establish the initial view');
   const timings = [];
@@ -62,23 +58,16 @@ async function exerciseStreaming(window, reads) {
   const reversal = await finishTrace();
   assert.ok(reversal <= 1, `Sending scrolled back ${reversal}px before following the reply`);
 
-  await typeMessage(contents, 'A long draft\n'.repeat(12));
-  await expectPage(contents, 'composer growth keeps the last message above the draft', atBottom, latest);
-  pressKey(contents, 'A', ['control']);
-  await expectPage(contents, 'the long draft selected before replacing it', ({composer}) =>
-    composer.selectionStart === 0 && composer.selectionEnd === composer.value.length);
+  await typeMessage(contents, 'A long draft\n'.repeat(12), {until: atBottom, untilArgs: [latest]});
+  await press(contents, 'A', {in: editor, modifiers: ['control'], until: ({composer}) =>
+    composer.selectionStart === 0 && composer.selectionEnd === composer.value.length});
   await typeMessage(contents, orchard.prompt);
   await evaluate(contents, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await expectPage(contents, 'the latest message before scrolling up', atBottom);
-  const point = await evaluate(contents, ({transcript}) => {
-    const {x, y, width, height} = transcript.closest('.chat-layout').getBoundingClientRect();
-    return {x: Math.round(x + width / 2), y: Math.round(y + height / 3)};
-  });
-  contents.sendInputEvent({type: 'mouseWheel', ...point, deltaX: 0, deltaY: Math.ceil(latest * 2)});
-  await expectPage(contents, 'scrolling back to the first message',
-    ({transcript}) => transcript.closest('.chat-layout').scrollTop === 0);
-  pressKey(contents, 'Enter');
-  await expectReply(orchard.reply, false);
+  await wheel(contents, 'the transcript back to the first message', ({point, transcript}) =>
+    point(transcript.closest('.chat-layout'), ({x, y, width, height}) => ({x: x + width / 2, y: y + height / 3})),
+    {deltaY: -Math.ceil(latest * 2)}, {until: ({transcript}) => transcript.closest('.chat-layout').scrollTop === 0});
+  await press(contents, 'Enter', {in: editor, until: replyIs, untilArgs: [orchard.reply, false]});
   assert.equal(await evaluate(contents, ({transcript}) => transcript.closest('.chat-layout').scrollTop),
     0, 'Sending while reading history keeps the reading position');
   console.log(`Streaming passed: gate-to-visible ${timings.join(', ')} ms; no append-only refetches; final reply exact; ` +

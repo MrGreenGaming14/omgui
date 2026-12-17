@@ -14,7 +14,6 @@ const quota = `${alpha}/verify/quota.runtime.mjs`;
 const restart = `${alpha}/verify/restart.lifecycle.mjs`;
 const details = `${beta}/verify/details.runtime.mjs`;
 const native = `${alpha}/native/binding.test.mjs`;
-const policy = '.github/ci/native-exclusions.json';
 const script = 'export async function run() {}';
 const statics = ['repo.lint', 'repo.tooling', 'repo.typecheck'];
 
@@ -40,8 +39,7 @@ test('discovers desktop checks with stable IDs and filters exact targets and pla
     [`${alpha}/renderer/quota.test.ts`]: '',
     [`${alpha}/renderer/config.test.tsx`]: '',
     [`${alpha}/host/config.test.ts`]: '',
-    [native]: '',
-    [policy]: JSON.stringify({win32: [native]}),
+    [native]: "export const platforms = ['linux', 'darwin'];",
     'desktop/addon/test.mjs': '',
     'desktop/app/host/ipc.test.ts': '',
     'desktop/ui/panel.test.tsx': '',
@@ -58,14 +56,10 @@ test('discovers desktop checks with stable IDs and filters exact targets and pla
   assert.deepEqual(select(catalog, {target: 'alpha.quota'}), [
     {id: 'alpha.quota', feature: 'alpha', tier: 'runtime', file: quota, platforms: ['linux'], group: 'session'},
   ]);
+  assert.deepEqual(ids(catalog, {all: true, tiers: ['native'], platform: 'darwin'}), ['addon.test', 'alpha.binding']);
   assert.deepEqual(ids(catalog, {target: 'alpha', platform: 'win32'}), [
     'alpha.config.host', 'alpha.config.renderer', 'alpha.quota.renderer', 'alpha.restart',
   ]);
-  assert.deepEqual(ids(catalog, {target: 'alpha', platform: 'darwin'}), [
-    'alpha.binding', 'alpha.config.host', 'alpha.config.renderer', 'alpha.quota.renderer',
-  ]);
-  assert.deepEqual(select(catalog, {target: 'alpha.binding'})[0].platforms, ['linux', 'darwin']);
-  assert.deepEqual(select(catalog, {target: 'addon.test'})[0].platforms, ['linux', 'win32', 'darwin']);
   assert.deepEqual(ids(catalog, {failed: ['alpha.restart', 'alpha.removed', 'alpha.binding'], tiers: ['lifecycle']}), ['alpha.restart']);
   assert.deepEqual(ids(catalog, {failed: []}), []);
   assert.deepEqual(ids(catalog, {affected: []}), statics);
@@ -131,6 +125,11 @@ test('keeps changed check files and referenced fixtures narrow but includes shar
   assert.deepEqual(ids(catalog, {affected: [driver]}), ['alpha.quota', 'alpha.restart', 'beta.details', ...statics]);
   assert.deepEqual(ids(catalog, {affected: ['tooling/cli/index.ts']}), statics);
   assert.deepEqual(ids(catalog, {affected: [sharedUI]}), ['alpha.quota', 'alpha.restart', 'beta.details', ...statics, 'ui.panel']);
+  const hostImport = fixture(t, {
+    [quota]: script, [details]: script, [`${beta}/host/service.ts`]: '',
+    'desktop/app/host/main.ts': "import '../../features/beta/host/service.ts';",
+  });
+  assert.deepEqual(ids(discover(hostImport), {affected: [`${beta}/host/service.ts`], tiers: ['runtime']}), ['alpha.quota', 'beta.details']);
   const full = ['alpha.binding', 'alpha.quota', 'alpha.restart', 'alpha.unrelated', 'beta.details', ...statics, 'ui.panel'];
   assert.deepEqual(ids(catalog, {affected: ['crates/unowned/src/lib.rs']}), full);
   assert.deepEqual(ids(catalog, {affected: ['desktop/package.json']}), full);
@@ -209,17 +208,14 @@ test('rejects malformed or missing scenario promises during discovery', t => {
     [{[quota]: 'export default async function run() {}'}, /missing.*run/],
     [{[quota]: 'export function run() {}'}, /run must be an async function/],
     [{[quota]: `${script}\nexport const platforms = ['linux', 'linux'];`}, /platforms.*unique/],
+    [{[quota]: `${script}\nexport const platforms = ['darwin'];`}, /platforms.*unique/],
+    [{[restart]: `${script}\nexport const platforms = ['darwin'];`}, /platforms.*unique/],
     [{[quota]: `${script}\nexport const platforms = process.platform === 'linux' ? ['linux'] : ['win32'];`}, /platforms.*literal array/],
     [{[quota]: `${script}\nexport let group = 'account';`}, /group.*exported const/],
     [{[quota]: `${script}\nexport function group() { return 'account'; }`}, /invalid group export/],
     [{[`${alpha}/verify/bad id.runtime.mjs`]: script}, /expected <behavior>/],
     [{[quota]: script, [`${alpha}/verify/quota.lifecycle.mjs`]: script}, /duplicate check id alpha.quota/i],
-    [{[policy]: JSON.stringify({win32: [native]})}, /missing native check/i],
-    [{[native]: '', [policy]: JSON.stringify([native])}, /keyed by platform/],
-    [{[native]: '', [policy]: JSON.stringify({freebsd: [native]})}, /unknown platform "freebsd"/],
-    [{[native]: '', [policy]: JSON.stringify({darwin: [native, native]})}, /invalid darwin native test path/],
-    [{[native]: '', [policy]: JSON.stringify({darwin: [quota]})}, /invalid darwin native test path/],
-    [{[native]: '', [policy]: JSON.stringify({linux: [native], win32: [native], darwin: [native]})}, /excluded on every platform/],
+    [{[native]: "export const platforms = ['windows'];"}, /platforms.*unique/],
   ];
   for (const [files, message] of cases) assert.throws(() => discover(fixture(t, files)), message);
 });

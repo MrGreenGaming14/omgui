@@ -7,8 +7,9 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {promisify} from 'node:util';
 
+export const platforms = ['linux', 'darwin'];
+
 const native = createRequire(import.meta.url)('../../../native/omgui_app.node');
-const unsupported = {skip: process.platform === 'win32'};
 
 async function fixture(t, {failDiscovery = false, emptyDiscovery = false} = {}) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'omgui-domain-screens-')));
@@ -71,7 +72,7 @@ createInterface({input: process.stdin}).on('line', line => {
   return {data, dir, agentDir};
 }
 
-test('catalog resolves roles and model overrides or new endpoints preserve provider credentials', unsupported, async t => {
+test('catalog resolves roles and model overrides or new endpoints preserve provider credentials', async t => {
   const {data, agentDir} = await fixture(t);
   const path = join(agentDir, 'models.yml');
   await writeFile(path, 'providers:\n  test:\n    apiKey: fixture-private-value\n    auth: oauth\n');
@@ -97,7 +98,7 @@ test('catalog resolves roles and model overrides or new endpoints preserve provi
   assert.match(await readFile(path, 'utf8'), /auth: oauth/);
 });
 
-test('provider saves, external updates and manual refresh replace the running catalog', unsupported, async t => {
+test('provider saves, external updates and manual refresh replace the running catalog', async t => {
   const {data, agentDir} = await fixture(t);
   const file = join(agentDir, 'models.yml');
   const selectors = async () => JSON.parse(await native.modelsCatalog(data)).models.map(m => m.selector).sort();
@@ -121,7 +122,7 @@ test('provider saves, external updates and manual refresh replace the running ca
   assert.deepEqual(await selectors(), ['test/small']);
 });
 
-test('custom models persist authentication and reject credentials instead of echoing or saving them', unsupported, async t => {
+test('custom models persist authentication and reject credentials instead of echoing or saving them', async t => {
   const {data, agentDir} = await fixture(t);
   const path = join(agentDir, 'models.yml');
   const read = async () => JSON.parse(await native.modelsSettings(data));
@@ -149,7 +150,7 @@ test('custom models persist authentication and reject credentials instead of ech
   assert.doesNotMatch(await readFile(path, 'utf8'), /apiKey:/);
 });
 
-test('an endpoint edit keeps hidden literal and command credentials private and intact', unsupported, async t => {
+test('an endpoint edit keeps hidden literal and command credentials private and intact', async t => {
   const {data, agentDir} = await fixture(t);
   const path = join(agentDir, 'models.yml');
   const credentials = ['fixture-secret', '!read fixture-secret'];
@@ -169,7 +170,7 @@ test('an endpoint edit keeps hidden literal and command credentials private and 
   assert.equal(contents.match(/api: openai-completions/g)?.length, 2);
 });
 
-test('Remove provider requires the displayed files even when the polling stamp matches', unsupported, async t => {
+test('Remove provider requires the displayed files even when the polling stamp matches', async t => {
   const {data, agentDir} = await fixture(t);
   const other = await fixture(t);
   const models = dir => join(dir, 'models.yml');
@@ -204,7 +205,7 @@ test('Remove provider requires the displayed files even when the polling stamp m
   assert.equal((await read()).revision, JSON.parse(saved).revision);
 });
 
-test('Models checks documents before discovery and only loads available models once through readback', unsupported, async t => {
+test('Models checks documents before discovery and only loads available models once through readback', async t => {
   const {data, agentDir, dir} = await fixture(t);
   const config = join(agentDir, 'config.yml');
   const models = join(agentDir, 'models.yml');
@@ -240,7 +241,7 @@ test('Models checks documents before discovery and only loads available models o
   })), /at least one model must stay enabled/);
 });
 
-test('Preferences edits roles and fallbacks even when Models discovery is unavailable', unsupported, async t => {
+test('Preferences edits roles and fallbacks even when Models discovery is unavailable', async t => {
   const {data, dir, agentDir} = await fixture(t, {failDiscovery: true});
   const path = join(agentDir, 'config.yml');
   const before = {candidates: ['test/small'], fallbacks: ['test/other']};
@@ -270,7 +271,7 @@ test('Preferences edits roles and fallbacks even when Models discovery is unavai
   assert.equal(await read(current.revision), null);
 });
 
-test('a malformed retry policy blocks only its own role and never supplies an empty Save baseline', unsupported, async t => {
+test('a malformed retry policy blocks only its own role and never supplies an empty Save baseline', async t => {
   const {data, dir, agentDir} = await fixture(t);
   const config = join(agentDir, 'config.yml');
   const read = async (known = null) => JSON.parse(await native.preferencesModelRoles(data, known));
@@ -299,7 +300,7 @@ test('a malformed retry policy blocks only its own role and never supplies an em
   await assert.rejects(read(revision), /Read omp config/);
 });
 
-test('only a complete retry at the original config target can be replaced', unsupported, async t => {
+test('only a complete retry at the original config target can be replaced', async t => {
   const {data, dir, agentDir} = await fixture(t);
   const other = await fixture(t);
   const file = join(agentDir, 'config.yml');
@@ -351,7 +352,7 @@ test('only a complete retry at the original config target can be replaced', unsu
   assert.deepEqual(saved.roles.find(row => row.role === 'default').candidates, ['test/other']);
 });
 
-test('Preferences retains the editable fallback after clearing a primary or deleting its workflow', unsupported, async t => {
+test('Preferences retains the editable fallback after clearing a primary or deleting its workflow', async t => {
   const {data, dir, agentDir} = await fixture(t);
   const config = join(agentDir, 'config.yml');
   const role = 'RESEARCH';
@@ -383,7 +384,7 @@ test('Preferences retains the editable fallback after clearing a primary or dele
   assert.equal(await readFile(config, 'utf8'), changed);
 });
 
-test('editing a disabled project agent preserves its unknown front matter and rejects stale edits', unsupported, async t => {
+test('editing a disabled project agent preserves its unknown front matter and rejects stale edits', async t => {
   const {data, dir} = await fixture(t);
   const project = join(dir, 'project');
   const agents = join(project, '.omp', 'agents');
@@ -404,7 +405,7 @@ test('editing a disabled project agent preserves its unknown front matter and re
   await assert.rejects(readFile(join(agents, 'scout.md')), {code: 'ENOENT'});
 });
 
-test('template details and saves require the chosen file and prompt revision, not its namesake', unsupported, async t => {
+test('template details and saves require the chosen file and prompt revision, not its namesake', async t => {
   const {data, dir, agentDir} = await fixture(t);
   const project = join(dir, 'project');
   const local = join(project, '.omp', 'agents', 'scout.md.disabled');
@@ -446,7 +447,7 @@ test('template details and saves require the chosen file and prompt revision, no
   await assert.rejects(read(updated), /Changed on disk/);
 });
 
-test('draft lookup keeps listing problems separate from selected file errors', unsupported, async t => {
+test('draft lookup keeps listing problems separate from selected file errors', async t => {
   const {data, dir, agentDir} = await fixture(t);
   const project = join(dir, 'project');
   const agents = join(project, '.omp', 'agents');
@@ -492,7 +493,7 @@ test('draft lookup keeps listing problems separate from selected file errors', u
   }
 });
 
-test('workflow routing validates both roots without returning prompt bodies or editor revisions', unsupported, async t => {
+test('workflow routing validates both roots without returning prompt bodies or editor revisions', async t => {
   const {data, dir, agentDir} = await fixture(t);
   const project = join(dir, 'project');
   const agents = join(project, '.omp', 'agents');
@@ -517,7 +518,7 @@ test('workflow routing validates both roots without returning prompt bodies or e
   assert.deepEqual(await read(changed.stamp), {agents: [changed.agents[1]], stamp: null});
 });
 
-test('disabling the only enabled namesake invalidates routing, not workflow rules or editor grants', unsupported, async t => {
+test('disabling the only enabled namesake invalidates routing, not workflow rules or editor grants', async t => {
   const {data, dir, agentDir} = await fixture(t);
   const project = join(dir, 'project');
   const local = join(project, '.omp', 'agents', 'scout.md');
@@ -556,7 +557,7 @@ test('disabling the only enabled namesake invalidates routing, not workflow rule
   assert.equal(await readFile(`${local}.disabled`, 'utf8'), body);
 });
 
-test('switching omp to identical workflow files invalidates the draft and pending Delete', unsupported, async t => {
+test('switching omp to identical workflow files invalidates the draft and pending Delete', async t => {
   const {data, agentDir} = await fixture(t);
   const other = await fixture(t);
   const read = async revision => JSON.parse(await native.workflowDefinitions(data, revision));
@@ -587,7 +588,7 @@ test('switching omp to identical workflow files invalidates the draft and pendin
   assert.notEqual((await read(absent.revision)).revision, absent.revision);
 });
 
-test('roles stay independent of a rules outage and workflows recover the missed selector', unsupported, async t => {
+test('roles stay independent of a rules outage and workflows recover the missed selector', async t => {
   const {data, agentDir} = await fixture(t);
   const rules = join(agentDir, 'RULES.md');
   const config = join(agentDir, 'config.yml');
@@ -614,7 +615,7 @@ test('roles stay independent of a rules outage and workflows recover the missed 
   await assert.rejects(native.workflowEdit(data, recovered.revision, JSON.stringify({kind: 'delete', role: 'RESEARCH'})), /Changed on disk/);
 });
 
-test('a config change and undo during workflow load cannot pin the wrong selectors for a notes edit', unsupported, async t => {
+test('a config change and undo during workflow load cannot pin the wrong selectors for a notes edit', async t => {
   const {data, agentDir} = await fixture(t);
   const config = join(agentDir, 'config.yml');
   const original = await readFile(config, 'utf8');
@@ -651,7 +652,7 @@ Original notes.
   assert.equal(await readFile(config, 'utf8'), original);
 });
 
-test('saving managed workflow routing round-trips rules without overwriting unrelated edits', unsupported, async t => {
+test('saving managed workflow routing round-trips rules without overwriting unrelated edits', async t => {
   const {data, agentDir} = await fixture(t);
   const path = join(agentDir, 'RULES.md');
   await writeFile(path, '# Rules\n\nExisting instructions.\n');

@@ -2,7 +2,7 @@ import {sessionStateIds, type SessionChanges} from '../shared/api';
 
 type Notice = {title: string; body: string};
 type DecisionNotice = Notice & {session: string; id: string};
-export type Notifier = (notice: Notice) => void;
+type Notifier = (notice: Notice) => void;
 
 export interface DecisionNoticesNative {
   pendingDecisionNotices(dataDir: string, ids: readonly string[] | null): Promise<string>;

@@ -254,7 +254,7 @@ struct AgentDraft { name: String, description: String, model: Vec<String>, think
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum AgentChange {
-    Save { base: Option<AgentRef>, template: Option<AgentRef>, replace: Option<AgentRef>, draft: AgentDraft },
+    Save { base: Option<AgentRef>, template: Option<AgentRef>, replace: Option<AgentRef>, draft: Box<AgentDraft> },
     Enabled { base: AgentRef, enabled: bool },
     Delete { base: AgentRef },
 }
@@ -304,6 +304,7 @@ pub(crate) async fn agent_definitions(data_dir: String, project: Option<String>)
     blocking(move || encode(agents_json(&dir, project.as_deref().map(Path::new), None)?.0)).await
 }
 
+#[cfg(not(test))]
 #[napi]
 pub(crate) async fn agent_definition_draft(data_dir: String, project: Option<String>, input: String) -> Result<String> {
     let reference: AgentRef = decode(&input)?;
@@ -325,6 +326,7 @@ pub(crate) async fn agent_definition_draft(data_dir: String, project: Option<Str
     }).await
 }
 
+#[cfg(not(test))]
 fn routing_stamp(discovery: &agents::Discovery) -> Option<String> {
     let mut hash = Sha256::new();
     for (path, meta) in discovery.metadata()? {
@@ -344,6 +346,7 @@ fn routing_stamp(discovery: &agents::Discovery) -> Option<String> {
     Some(hex_digest(hash.finalize()))
 }
 
+#[cfg(not(test))]
 #[napi]
 pub(crate) async fn workflow_agents(data_dir: String, project: Option<String>, previous: Option<String>) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
@@ -474,7 +477,7 @@ enum WorkflowRules {
 struct WorkflowInput { role: String, models: Vec<String>, rules: WorkflowRules }
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
-enum WorkflowChange { Save { previous_role: Option<String>, workflow: WorkflowInput }, Delete { role: String } }
+enum WorkflowChange { Save { previous_role: Option<String>, workflow: Box<WorkflowInput> }, Delete { role: String } }
 
 pub(crate) fn file_revision<const N: usize>(files: [&omgui_util::fs::Snapshot; N]) -> String {
     let mut hash = Sha256::new();
@@ -557,7 +560,7 @@ pub(crate) async fn workflow_edit(data_dir: String, revision: String, input: Str
     if revision != file_revision(snapshot.files()) { return Err(stale()); }
     match change {
         WorkflowChange::Save { previous_role, workflow } => {
-            let workflow = workflow_input(workflow, previous_role.as_deref())?;
+            let workflow = workflow_input(*workflow, previous_role.as_deref())?;
             backend.save_workflow(&workflow, previous_role.as_deref(), &snapshot).await
         }
         WorkflowChange::Delete { role } => backend.delete_workflow(&role, &snapshot).await,

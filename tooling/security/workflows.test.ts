@@ -144,7 +144,7 @@ permissions:
   contents: read
 jobs:
   publish:
-    if: github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main'
+    if: github.repository == 'Security-Society-at-LSU/omgui' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
       id-token: write
@@ -161,7 +161,7 @@ permissions:
   contents: read
 jobs:
   publish:
-    if: github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main'
+    if: github.repository == 'Security-Society-at-LSU/omgui' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
       id-token: write

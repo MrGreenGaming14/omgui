@@ -147,13 +147,16 @@ impl RemoteServiceConfig {
     }
 }
 
+type GrantKey = (String, String, bool);
+type PeerAuthority = Arc<dyn Fn(&str, &str, SshAction) -> bool + Send + Sync>;
+
 pub struct RemoteService {
     hosts: HostRegistry,
     connector: Connector,
     audit: Arc<Audit>,
     prompts: Arc<PromptQueue>,
-    grants: Mutex<HashMap<(String, String, bool), (Host, u64)>>,
-    peer_authority: Mutex<Option<Arc<dyn Fn(&str, &str, SshAction) -> bool + Send + Sync>>>,
+    grants: Mutex<HashMap<GrantKey, (Host, u64)>>,
+    peer_authority: Mutex<Option<PeerAuthority>>,
 }
 
 impl RemoteService {

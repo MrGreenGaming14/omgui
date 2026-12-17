@@ -49,20 +49,10 @@ impl UpdaterConfig {
     }
 }
 
-const LEGACY_APP_REPOSITORY: &str = "MrGreenGaming14/omp-gui";
-const CURRENT_APP_REPOSITORY: &str = "MrGreenGaming14/omgui";
-const LEGACY_APP_MAX_VERSION: &str = "0.1.1-nightly.778";
-
-pub(crate) fn attesters_for(p: &Product, version: &Version) -> Vec<Attester> {
-    let legacy = Attester::github_workflow(LEGACY_APP_REPOSITORY, "nightly.yml", "refs/heads/main");
-    let migration = Version::parse(LEGACY_APP_MAX_VERSION).ok().is_some_and(|cutoff| *version <= cutoff);
-    p.attesters.iter().filter(|a| **a != legacy || migration).cloned().collect()
-}
-
 pub fn default_products(app_version: Version) -> Vec<Product> {
     use ProductKind::{App, Harness, Omp};
     let catalog = [
-        (crate::APP, "Oh My GUI", App, "gh:MrGreenGaming14/omgui", Some("omgui-{platform}.tar.gz"), Some("omgui{exe}")),
+        (crate::APP, "Oh My GUI", App, "gh:Security-Society-at-LSU/omgui", Some("omgui-{platform}.tar.gz"), Some("omgui{exe}")),
         ("omp", "omp", Omp, "gh:can1357/oh-my-pi", Some("omp-{platform}{exe}"), None),
         ("claude", "Claude Code", Harness("claude-code".into()), "npm:@anthropic-ai/claude-code", None, None),
         ("codex", "Codex", Harness("codex".into()), "npm:@openai/codex", None, None),
@@ -95,10 +85,7 @@ pub fn default_products(app_version: Version) -> Vec<Product> {
         };
         let platformed = |s: &str| s.replace("{platform}", &platform).replace("{exe}", std::env::consts::EXE_SUFFIX);
         let attesters = match kind {
-            App => vec![
-                Attester::github_workflow(CURRENT_APP_REPOSITORY, "nightly.yml", "refs/heads/main"),
-                Attester::github_workflow(LEGACY_APP_REPOSITORY, "nightly.yml", "refs/heads/main"),
-            ],
+            App => vec![Attester::github_repository(crate::attest::OMGUI_REPOSITORY_ID, "nightly.yml", "refs/heads/main")],
             _ => Vec::new(),
         };
         let (asset, executable) = (asset.map(platformed), executable.map(platformed));
@@ -348,15 +335,14 @@ impl Updater {
         let result = async {
             let p = self.product(id)?;
             let release = self.offered(p).await?.ok_or_else(|| nothing_offered(id))?;
-            let attesters = if let Some(expected) = electron {
+            let trust = if let Some(expected) = electron {
                 if release.version != *expected {
                     return Err(nothing_offered(id));
                 }
-                Some(attesters_for(p, &release.version))
+                Some((self.0.config.trusted_keys.as_slice(), p.attesters.as_slice()))
             } else {
                 None
             };
-            let trust = attesters.as_ref().map(|attesters| (self.0.config.trusted_keys.as_slice(), attesters.as_slice()));
             let staged = stage::stage(&self.0.client, &self.0.config.root, &release, trust).await?;
             if p.kind == ProductKind::App && electron.is_none() {
                 self.verify_staged(id, staged).await;
@@ -379,8 +365,8 @@ impl Updater {
             Ok(product) => product,
             Err(error) => return SignatureStatus::Rejected(error.to_string()),
         };
-        let attesters = attesters_for(product, &version);
-        let status = if keys.is_empty() && product.attesters.is_empty() {
+        let attesters = product.attesters.clone();
+        let status = if keys.is_empty() && attesters.is_empty() {
             SignatureStatus::NothingTrusted
         } else {
             match tokio::task::spawn_blocking(move || stage::verify_proof(&staged, &keys, &attesters)).await.unwrap_or_else(|e| Err(e.into())) {
@@ -638,8 +624,7 @@ impl Updater {
         let staged = self.staged(&p.id, version)?;
         let keys = &self.0.config.trusted_keys;
         if !keys.is_empty() || !p.attesters.is_empty() || p.kind == ProductKind::App {
-            let attesters = attesters_for(p, &staged.manifest.version);
-            stage::verify_proof(&staged, keys, &attesters)?;
+            stage::verify_proof(&staged, keys, &p.attesters)?;
         }
         stage::verify_payload(&staged)?;
         Ok(())

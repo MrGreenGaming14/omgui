@@ -171,7 +171,7 @@ export function checkWorkflow(path: string, doc: unknown, documents: Map<string,
     const jobPath = `${path}#jobs.${name}`;
     const publication = publicationWorkflow && name === 'publish';
     if (publication) {
-      const gate = typeof job.if === 'string' && job.if.includes("github.repository == 'MrGreenGaming14/omgui'") &&
+      const gate = typeof job.if === 'string' && job.if.includes("github.repository == 'Security-Society-at-LSU/omgui'") &&
         job.if.includes("github.ref == 'refs/heads/main'") && !events.includes('pull_request');
       if (!sameObject(job.permissions, publicationPermissions) || !gate) {
         findings.push({

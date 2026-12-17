@@ -1,6 +1,7 @@
 package ipc
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -8,11 +9,55 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+func FuzzReadFrame(f *testing.F) {
+	f.Add([]byte{})
+	f.Add([]byte{0, 0, 0, 0})
+	f.Add(binary.BigEndian.AppendUint32(nil, MaxFrameSize+1))
+	for _, payload := range []string{
+		`{"id":1,"method":"echo","params":"hello"}`,
+		`{"id":1,"result":"hello"}`,
+		`{"id":2,"error":{"code":"PermissionDenied","msg":"deny"}}`,
+		`{"event":"evt","data":{"a":1}}`,
+		`{`,
+	} {
+		f.Add(append(binary.BigEndian.AppendUint32(nil, uint32(len(payload))), payload...))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		first, err := readFrame(bytes.NewReader(data))
+		if err != nil {
+			return
+		}
+		var wire bytes.Buffer
+		if err := writeFrame(&wire, first); err != nil {
+			t.Fatal(err)
+		}
+		second, err := readFrame(&wire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wire.Len() != 0 {
+			t.Fatalf("frame left %d unread bytes", wire.Len())
+		}
+		for _, raw := range []*json.RawMessage{&first.Params, &first.Result, &first.Data} {
+			if *raw != nil {
+				*raw, err = json.Marshal(*raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if !reflect.DeepEqual(first, second) {
+			t.Fatalf("frame round trip: got %+v, want %+v", second, first)
+		}
+	})
+}
 
 type testServer struct {
 	addr     string

@@ -115,47 +115,37 @@ async function serve() {
   }
 }
 
-export async function exerciseComposer(window, {chooseFromPicker, clickButton, evaluate, expectPage, focusButtonByKeyboard, mouseClick, pressKey, screenshot, waitFor}) {
+export async function exerciseComposer(window, {chooseByKeyboard, chooseFromPicker, click, clickButton, evaluate, expectPage, press, screenshot, type, waitFor}) {
   const {webContents: contents} = window;
-  const control = (name, value) => expectPage(contents, `${name}: ${value}`, ({sessionPicker}, name, value) =>
-    sessionPicker(name)?.innerText.includes(value), name, value);
+  const editor = ({composer}) => composer;
+  const controlIs = ({sessionPicker}, name, value) => sessionPicker(name)?.innerText.includes(value);
+  const control = (name, value) => expectPage(contents, `${name}: ${value}`, controlIs, name, value);
   async function chooseControl(name, value) {
-    mouseClick(contents, await expectPage(contents, `the ${name} picker`, ({point, sessionPicker}, name) =>
-      point(sessionPicker(name)), name));
-    mouseClick(contents, await expectPage(contents, `the named ${value} option`, ({point, visible}, value) => {
+    await click(contents, `the ${name} picker`, ({sessionPicker}, name) => sessionPicker(name), {args: [name],
+      until: ({visible}) => [...document.querySelectorAll('[role="option"]')].some(visible)});
+    await click(contents, `the named ${value} option`, ({visible}, value) => {
       const labels = '.astryx-selector-option :is(span, a, button) > span:first-child';
-      return point([...document.querySelectorAll('[role="option"]')].find(row =>
-        visible(row) && [...row.querySelectorAll(labels)].some(label => label.textContent.trim() === value)));
-    }, value));
-    await control(name, value);
+      return [...document.querySelectorAll('[role="option"]')].find(row =>
+        visible(row) && [...row.querySelectorAll(labels)].some(label => label.textContent.trim() === value));
+    }, {args: [value], until: controlIs, untilArgs: [name, value]});
   }
   async function palette(query, label) {
     await clickButton(contents, 'Command palette');
-    await chooseFromPicker(contents, 'commandPalette', query, label);
+    await chooseFromPicker(contents, 'commandPalette', query, label, {until: ({commandPalette}) => !commandPalette});
   }
   async function enterComposer(text) {
-    const target = await expectPage(contents, 'an editable Message composer', ({composer, point, ready}) => {
-      if (!ready(composer)) return null;
-      if (document.activeElement === composer) return {focused: true};
-      const click = point(composer);
-      return click && {click};
-    });
-    if (target.click) mouseClick(contents, target.click);
-    const previous = await expectPage(contents, 'the Message composer to have focus', ({composer}) =>
-      document.activeElement === composer ? {text: composer.value} : null);
-    pressKey(contents, 'A', ['control']);
-    await expectPage(contents, 'Ctrl+A selected the entire previous draft', ({composer}, previous) =>
+    const focusedDraft = ({composer, ready}) => ready(composer) && document.activeElement === composer && {text: composer.value};
+    const previous = await evaluate(contents, focusedDraft) ||
+      await click(contents, 'the Message composer', editor, {until: focusedDraft});
+    await press(contents, 'A', {in: editor, modifiers: ['control'], until: ({composer}, previous) =>
       document.activeElement === composer && composer.value === previous && composer.selectionStart === 0 &&
-      composer.selectionEnd === previous.length, previous.text);
-    if (text) await contents.insertText(text);
-    else pressKey(contents, 'Backspace');
-    await draftIs(text);
+      composer.selectionEnd === previous.length, untilArgs: [previous.text]});
+    if (text) await type(contents, 'the Message composer', editor, text, {until: draftIs, untilArgs: [text]});
+    else await editDraft('Backspace', text);
   }
-  function draftIs(text) {
-    return expectPage(contents, `the focused composer with the caret at the end of ${JSON.stringify(text)}`, ({composer}, text) =>
-      document.activeElement === composer && composer.value === text &&
-      composer.selectionStart === text.length && composer.selectionEnd === text.length, text);
-  }
+  const draftIs = ({composer}, text) => document.activeElement === composer && composer.value === text &&
+    composer.selectionStart === text.length && composer.selectionEnd === text.length;
+  const editDraft = (key, text) => press(contents, key, {in: editor, until: draftIs, untilArgs: [text]});
   async function capture(variant) {
     if (!process.env.OMGUI_SCREENSHOT) return;
     await evaluate(contents, async () => {
@@ -209,9 +199,8 @@ export async function exerciseComposer(window, {chooseFromPicker, clickButton, e
       return visible(fields) && fields.innerText.includes('Plain') && ready(resume) &&
         visible(button('Live voice', composer)) && fields.scrollWidth <= fields.clientWidth;
     });
-    await clickButton(contents, 'Resume session', 'main');
-    await expectPage(contents, 'the reopened session has live controls', ({button, main, ready, sessionPicker}) =>
-      !button('Resume session', main) && ready(sessionPicker('Chat mode')));
+    await clickButton(contents, 'Resume session', 'main', {until: ({button, main, ready, sessionPicker}) =>
+      !button('Resume session', main) && ready(sessionPicker('Chat mode'))});
     await compactToolbar();
     await capture('composer-reopened');
     return;
@@ -225,50 +214,40 @@ export async function exerciseComposer(window, {chooseFromPicker, clickButton, e
   await capture('composer-new');
   await enterComposer('/effort me');
   await hasOption('medium', true);
-  pressKey(contents, 'Tab');
-  await draftIs('/effort medium ');
-  pressKey(contents, 'Enter');
-  await draftIs('');
+  await editDraft('Tab', '/effort medium ');
+  await editDraft('Enter', '');
   await control('Effort', 'Medium');
 
   await palette('projects', 'Open Projects tile');
-  await clickButton(contents, 'Open');
-  await expectPage(contents, 'the saved Orchard project page with its working folder loaded', ({button, ready, visible}, folder) => {
+  await clickButton(contents, 'Open', null, {until: ({button, ready, visible}, folder) => {
     const project = document.querySelector('[aria-label="Project Orchard"]');
     return visible(project) && project.innerText.includes(folder) && ready(button('New chat', project));
-  }, join(process.env.OMGUI_SMOKE_ROOT, 'orchard'));
-  await focusButtonByKeyboard(contents, 'New chat');
-  pressKey(contents, 'Enter');
-  await expectPage(contents, 'the Orchard draft composer is visible', ({composer, main, ready}) =>
-    ready(composer) && main.querySelector('.session-context-project')?.textContent === 'Orchard');
+  }, untilArgs: [join(process.env.OMGUI_SMOKE_ROOT, 'orchard')]});
+  await chooseByKeyboard(contents, 'New chat', null, {until: ({composer, main, ready}) =>
+    ready(composer) && main.querySelector('.session-context-project')?.textContent === 'Orchard'});
   await control('Model', 'Fixture Reasoner');
   await control('Effort', 'High');
   await enterComposer('/role plan');
-  pressKey(contents, 'Tab');
-  await draftIs('/role plan ');
-  pressKey(contents, 'Enter');
-  await draftIs('');
+  await editDraft('Tab', '/role plan ');
+  await editDraft('Enter', '');
   await control('Effort', 'Medium');
   await control('Chat mode', 'Normal');
   await chooseControl('Effort', 'High');
   await chooseControl('Chat mode', 'Plan');
   await chooseControl('Chat mode', 'Normal');
-  await clickButton(contents, 'Rules', 'main');
-  await expectPage(contents, 'the Rules explanation for Orchard, not Model roles', ({visible}) => {
+  await clickButton(contents, 'Rules', 'main', {until: ({visible}) => {
     const rules = document.querySelector('dialog[open] section[aria-label="Rules"]');
     return visible(rules) && rules.textContent.includes('Project: Orchard') && rules.textContent.includes('files omp actually loaded');
-  });
+  }});
   await capture('composer-rules');
-  pressKey(contents, 'Escape');
-  await expectPage(contents, 'the Rules dialog closed and the project composer visible', ({composer, visible}) =>
-    visible(composer) && !document.querySelector('dialog[open][aria-label="Configs"]'));
+  await press(contents, 'Escape', {in: () => document.activeElement.closest('dialog[open]') && document.activeElement,
+    until: ({composer, visible}) => visible(composer) && !document.querySelector('dialog[open][aria-label="Configs"]')});
   await expectPage(contents, 'a compact effort value without a role picker', ({sessionPicker}) =>
     !sessionPicker('Model role') && sessionPicker('Effort')?.innerText.trim() === 'High');
   await compactToolbar(true);
   await capture('composer-project');
-  await clickButton(contents, 'Start session', 'main');
-  await expectPage(contents, 'the live chat before its first prompt', ({button, main, ready}) =>
-    !button('Start session', main) && ready(main.querySelector('[aria-label="Session controls"]')));
+  await clickButton(contents, 'Start session', 'main', {until: ({button, main, ready}) =>
+    !button('Start session', main) && ready(main.querySelector('[aria-label="Session controls"]'))});
   await control('Effort', 'High');
   await compactToolbar();
   await capture('composer-live');
@@ -288,64 +267,53 @@ export async function exerciseComposer(window, {chooseFromPicker, clickButton, e
 
   await enterComposer('/mode');
   await hasOption('/model');
-  pressKey(contents, 'Tab');
-  await draftIs('/model ');
+  await editDraft('Tab', '/model ');
   await hasOption(plain, true);
   await hasOption(reasoner, true);
-  pressKey(contents, 'Tab');
-  const completion = await expectPage(contents, 'the blank argument completes without leaving the composer', ({composer}) =>
-    document.activeElement === composer && /^\/model example\/(plain|reasoner) $/.test(composer.value) && composer.value);
-  await draftIs(completion);
+  const completion = await press(contents, 'Tab', {in: editor, until: ({composer}) =>
+    document.activeElement === composer && /^\/model example\/(plain|reasoner) $/.test(composer.value) && composer.value});
+  await expectPage(contents, 'caret at the end of the completed model', draftIs, completion);
   await enterComposer('/model e');
-  pressKey(contents, 'Backspace');
-  await draftIs('/model ');
+  await editDraft('Backspace', '/model ');
   await hasOption(reasoner, true);
   await capture('composer-completion');
 
   await enterComposer('/role sm');
   await hasOption('smol', true);
-  pressKey(contents, 'Tab');
-  await draftIs('/role smol ');
+  await editDraft('Tab', '/role smol ');
   await enterComposer('/switch example/rea');
   await hasOption(reasoner, true);
-  pressKey(contents, 'Tab');
-  await draftIs(`/switch ${reasoner} `);
+  await editDraft('Tab', `/switch ${reasoner} `);
   await enterComposer('/effort hi');
   await hasOption('high', true);
-  pressKey(contents, 'Tab');
-  await draftIs('/effort high ');
+  await editDraft('Tab', '/effort high ');
 
   await enterComposer(`/model ${reasoner}:med`);
   await hasOption('medium', true);
-  pressKey(contents, 'Tab');
-  await draftIs(`${modelCommand} `);
-  pressKey(contents, 'Enter');
-  await control('Effort', 'Medium');
-  await clickButton(contents, 'Command palette');
-  await expectPage(contents, 'the live effort alternatives with the palette search focused', ({commandPalette}) =>
-    document.activeElement === commandPalette?.querySelector('input'));
-  await contents.insertText('effort');
-  await expectPage(contents, 'the live palette offers Low and High, not only Medium', ({button, commandPalette, ready}) =>
-    ready(button('Effort: Low', commandPalette)) && ready(button('Effort: High', commandPalette)));
+  await editDraft('Tab', `${modelCommand} `);
+  await press(contents, 'Enter', {in: editor, until: controlIs, untilArgs: ['Effort', 'Medium']});
+  const search = ({commandPalette}) => commandPalette?.querySelector('input');
+  await clickButton(contents, 'Command palette', null, {until: ({commandPalette}) =>
+    document.activeElement === commandPalette?.querySelector('input')});
+  await type(contents, 'the palette search', search, 'effort', {until: ({button, commandPalette, ready}) =>
+    ready(button('Effort: Low', commandPalette)) && ready(button('Effort: High', commandPalette))});
   await capture('composer-live-palette');
-  pressKey(contents, 'Down');
-  pressKey(contents, 'Enter');
-  await control('Effort', 'Low');
+  await press(contents, 'Down', {in: search, until: ({button, commandPalette}) =>
+    document.activeElement === button('Effort: Low', commandPalette)});
+  await press(contents, 'Enter', {in: ({button, commandPalette}) => button('Effort: Low', commandPalette),
+    until: controlIs, untilArgs: ['Effort', 'Low']});
   assert.equal((await chatFrames()).findLast(frame => frame.type === 'set_thinking_level')?.level, 'low');
 
   await enterComposer('/role smol');
-  pressKey(contents, 'Tab');
-  await draftIs('/role smol ');
-  pressKey(contents, 'Enter');
-  await control('Model', 'Fixture Plain');
+  await editDraft('Tab', '/role smol ');
+  await press(contents, 'Enter', {in: editor, until: controlIs, untilArgs: ['Model', 'Fixture Plain']});
   const role = (await chatFrames()).findLast(frame => frame.type === 'set_model');
   assert.equal(role?.role, 'smol');
   assert.equal(role?.modelId, 'plain');
   await expectPage(contents, 'the non-reasoning model does not expose stale effort choices', ({ready, sessionPicker}) =>
     !ready(sessionPicker('Effort')));
   await enterComposer(prompt);
-  pressKey(contents, 'Enter');
-  await expectPage(contents, 'the live chat still sends ordinary messages', ({hasMessage}, reply) => hasMessage(reply), reply);
+  await press(contents, 'Enter', {in: editor, until: ({hasMessage}, reply) => hasMessage(reply), untilArgs: [reply]});
   const delivered = await waitFor(async () => {
     const messages = (await chatFrames()).filter(frame => frame.type === 'prompt');
     return messages.length >= 3 && messages.map(frame => frame.message.trimEnd());

@@ -383,7 +383,7 @@ fn apply(workspace: &Path, staging: &Path, base: &Manifest) -> Result<()> {
         }
     }
 
-    for (rel, _) in &returned.files {
+    for rel in returned.files.keys() {
         let (src, dst) = (staging.join(rel), workspace.join(rel));
         if same(&src, &dst) {
             continue;

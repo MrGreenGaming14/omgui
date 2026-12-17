@@ -13,6 +13,7 @@ import {discover, select} from './catalog.ts';
 import type {Catalog, Check} from './catalog.ts';
 import type {ObservationAudit} from './observe.ts';
 import {optimize} from './optimize.ts';
+import {platforms} from './platforms.ts';
 import {saveTimings, timings} from './result-state.ts';
 import type {Timing} from './result-state.ts';
 import type {Result} from './run.ts';
@@ -177,7 +178,7 @@ function observationIds(checks: Check[]) {
 }
 
 async function main() {
-  if (process.platform !== 'linux' && process.platform !== 'win32') throw new Error('Desktop CI requires Linux or Windows');
+  if (!platforms.some(({node}) => node === process.platform)) throw new Error(`Unsupported desktop CI platform: ${process.platform}`);
   const checks = selectRuntimeChecks(discover(root), process.env.RUNTIME_FILES, process.platform);
   const observe = observationIds(checks);
   const history = timings(root);

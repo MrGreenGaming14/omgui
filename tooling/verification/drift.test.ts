@@ -10,7 +10,6 @@ import {drift} from './drift.ts';
 
 const area = 'desktop/features/search';
 const scenario = `${area}/verify/find.runtime.mjs`;
-const registry = '.github/ci/integration-tests.json';
 const policy = '.github/ci/verification-removals.json';
 
 function repository(t: TestContext) {
@@ -88,15 +87,17 @@ test('uses the merge base and gates only platform and still-relevant desktop cov
   assert.deepEqual(justified.justifiedRemovals, approvals);
 });
 
-test('reads CI policy files from the base snapshot with their contents', t => {
+test('does not flag unchanged CI removal reasons from the base snapshot as unused', t => {
   const {root, write, commit} = repository(t);
   write({
-    [scenario]: 'export const platforms = [\'linux\']; export async function run() {}',
-    '.github/ci/native-exclusions.json': '{"linux": []}',
+    [scenario]: 'export async function run() {}',
+    [policy]: JSON.stringify([{
+      key: ['obligation', 'desktop', 'search.find', 'runtime', 'win32'], reason: 'Windows support was retired.',
+    }]),
   });
   commit();
   const diff = drift(root, discover(root), 'HEAD');
-  assert.deepEqual(diff.removedObligations, []);
+  assert.deepEqual(diff.violations, []);
 });
 
 test('reports lost coverage through a move and does not reuse historical justifications', t => {
@@ -120,32 +121,30 @@ test('reports lost coverage through a move and does not reuse historical justifi
   assert.deepEqual(diff.justifiedRemovals, []);
 });
 
-test('discovers Cargo unit and integration targets and traces changes to declared fixture inputs', t => {
+test('discovers Cargo unit and integration targets and traces changes to referenced fixture inputs', t => {
   const {root, write, commit} = repository(t);
   const sample = 'crates/sample';
   const pkg = '[package]\nname = "sample"\nversion = "0.1.0"\nedition = "2021"\n';
   const fixture = `${sample}/fixtures`;
-  const registration = (inputs: string[]) => JSON.stringify([{id: 'sample:live', covers: 'Fixture paths', inputs}]);
   write({
     'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n',
     [`${sample}/Cargo.toml`]: `${pkg}[dependencies]\nshared = {path = "../shared"}\n`,
     [`${sample}/src/lib.rs`]: '',
     [`${sample}/src/bin/worker.rs`]: 'fn main() {}',
-    [`${sample}/tests/live.rs`]: 'const RAW: &[u8] = include_bytes!("../hidden.bin");',
+    [`${sample}/tests/live.rs`]: `const RAW: &[u8] = include_bytes!("../hidden.bin");
+      const FIXTURES: &str = "fixtures/";`,
     [`${sample}/hidden.bin`]: 'data',
     [`${fixture}/covered.json`]: '{}',
     [`${fixture}/uncovered.json`]: '[]',
     'crates/shared/Cargo.toml': '[package]\nname = "shared"\nversion = "0.1.0"\nedition = "2021"\n',
     'crates/shared/src/lib.rs': '',
-    [registry]: registration([`${fixture}/`]),
   });
   const common = commit();
   rmSync(join(root, `${sample}/src/bin/worker.rs`));
   write({
     [`${sample}/Cargo.toml`]: pkg,
     [`${sample}/tests/new.rs`]: '',
-    [`${sample}/tests/live.rs`]: '',
-    [registry]: registration([`${fixture}/covered.json`]),
+    [`${sample}/tests/live.rs`]: 'const FIXTURE: &str = "fixtures/covered.json";',
   });
 
   const diff = drift(root, discover(root), common);

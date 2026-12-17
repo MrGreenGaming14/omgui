@@ -7,14 +7,13 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {tsImport} from 'tsx/esm/api';
 
+export const platforms = ['linux', 'win32'];
 export const verificationInputs = ['desktop/tsconfig.json', 'tooling/tsconfig.json'];
 
 const {readProjectDiff: loadDiff} = await tsImport('../host/projectDiff.ts', import.meta.url);
 
 const isLinux = process.platform === 'linux';
-const supported = isLinux || process.platform === 'win32';
-const noBackend = !supported && 'the Git diff snapshot has a Linux and a Windows backend only';
-const native = supported ? createRequire(import.meta.url)('../../../native/omgui_app.node') : null;
+const native = createRequire(import.meta.url)('../../../native/omgui_app.node');
 const directoryLink = isLinux ? 'dir' : 'junction';
 const readProjectDiff = root => loadDiff(root, native);
 
@@ -44,7 +43,7 @@ async function tracked(project, name = 'schedule.txt') {
   git(project, 'commit', '-qm', 'Schedule');
 }
 
-test('compares HEAD, index and working files separately without changing the checkout', {skip: noBackend}, async t => {
+test('compares HEAD, index and working files separately without changing the checkout', async t => {
   const {project} = await fixture(t);
   const name = 'dock schedule.txt';
   await tracked(project, name);
@@ -69,7 +68,7 @@ test('compares HEAD, index and working files separately without changing the che
   assert.deepEqual(result.untracked, ['new file.txt']);
 });
 
-test('reports rename paths, binary status and a recreated untracked path independently', {skip: noBackend}, async t => {
+test('reports rename paths, binary status and a recreated untracked path independently', async t => {
   const {project} = await fixture(t);
   const previousPath = isLinux ? 'original\tname\n.txt' : 'original name.txt';
   const path = 'new name.txt';
@@ -90,7 +89,7 @@ test('reports rename paths, binary status and a recreated untracked path indepen
   }
 });
 
-test('intent-to-add is unstaged and staged Git pointers need no nested checkout', {skip: noBackend}, async t => {
+test('intent-to-add is unstaged and staged Git pointers need no nested checkout', async t => {
   const {project} = await fixture(t);
   await tracked(project);
   await writeFile(join(project, 'intent.txt'), 'pending\n');
@@ -105,7 +104,7 @@ test('intent-to-add is unstaged and staged Git pointers need no nested checkout'
   assert.deepEqual(untracked, []);
 });
 
-test('case-insensitive checkout matches the tracked name after a casing change', {skip: noBackend || (process.platform !== 'win32' && 'case-insensitive checkouts are exercised on Windows')}, async t => {
+if (process.platform === 'win32') test('case-insensitive checkout matches the tracked name after a casing change', async t => {
   const {project} = await fixture(t);
   await tracked(project);
   git(project, 'config', 'core.ignorecase', 'true');
@@ -113,7 +112,7 @@ test('case-insensitive checkout matches the tracked name after a casing change',
   assert.deepEqual(await readProjectDiff(project), {status: 'clean'});
 });
 
-test('unborn and untracked files do not require a HEAD commit', {skip: noBackend}, async t => {
+test('unborn and untracked files do not require a HEAD commit', async t => {
   const {project} = await fixture(t);
   git(project, 'init', '-q');
   await writeFile(join(project, 'schedule.txt'), 'Dock at 08:15\n');
@@ -131,7 +130,7 @@ test('unborn and untracked files do not require a HEAD commit', {skip: noBackend
   assert.deepEqual(diff.untracked, []);
 });
 
-test('does not discover a parent Git repository or follow a .git file or symlink', {skip: noBackend}, async t => {
+test('does not discover a parent Git repository or follow a .git file or symlink', async t => {
   const {root, project} = await fixture(t);
   await tracked(root);
   assert.deepEqual(await readProjectDiff(project), {status: 'not-repository'});
@@ -143,7 +142,7 @@ test('does not discover a parent Git repository or follow a .git file or symlink
   await assert.rejects(readProjectDiff(project), /without redirects/);
 });
 
-test('does not import outside objects or use an index redirected outside the project', {skip: noBackend || !isLinux}, async t => {
+if (isLinux) test('does not import outside objects or use an index redirected outside the project', async t => {
   const {root, project} = await fixture(t);
   await tracked(project);
   const metadata = join(project, '.git');
@@ -158,7 +157,7 @@ test('does not import outside objects or use an index redirected outside the pro
   await assert.rejects(readProjectDiff(project), /without redirects/);
 });
 
-test('repository config and attributes cannot launch diff, filter, textconv, or fsmonitor helpers', {skip: noBackend || !isLinux}, async t => {
+if (isLinux) test('repository config and attributes cannot launch diff, filter, textconv, or fsmonitor helpers', async t => {
   const {root, project} = await fixture(t);
   await tracked(project);
   const called = join(root, 'called');
@@ -176,7 +175,7 @@ test('repository config and attributes cannot launch diff, filter, textconv, or 
   await assert.rejects(lstat(called), {code: 'ENOENT'});
 });
 
-test('does not follow a worktree symlink to outside file contents', {skip: noBackend || !isLinux}, async t => {
+if (isLinux) test('does not follow a worktree symlink to outside file contents', async t => {
   const {root, project} = await fixture(t);
   await mkdir(join(project, 'nested'));
   await tracked(project, 'nested/schedule.txt');
@@ -192,7 +191,7 @@ test('does not follow a worktree symlink to outside file contents', {skip: noBac
   }
 });
 
-test('does not follow an embedded Git pointer when a tracked file becomes a directory', {skip: noBackend}, async t => {
+test('does not follow an embedded Git pointer when a tracked file becomes a directory', async t => {
   const {root, project} = await fixture(t);
   await tracked(root);
   await tracked(project);
@@ -207,7 +206,7 @@ test('does not follow an embedded Git pointer when a tracked file becomes a dire
   }
 });
 
-test('rejects a symlink substituted for the registered project root', {skip: noBackend}, async t => {
+test('rejects a symlink substituted for the registered project root', async t => {
   const {root, project} = await fixture(t);
   const outside = join(root, 'outside');
   await mkdir(outside);
@@ -217,7 +216,7 @@ test('rejects a symlink substituted for the registered project root', {skip: noB
   await assert.rejects(readProjectDiff(project), /without redirects/);
 });
 
-test('an open project capability is not redirected if its path is replaced', {skip: noBackend || !isLinux}, async t => {
+if (isLinux) test('an open project capability is not redirected if its path is replaced', async t => {
   const {root, project} = await fixture(t);
   const replaced = join(root, 'replaced');
   const outside = join(root, 'outside');

@@ -10,7 +10,7 @@ function check(id: string, tier: Tier, group?: string): Check {
 }
 
 function result(check: Check, durationMs: number, batch?: Result['batch']): Result {
-  return {...check, status: 'passed', executed: true, durationMs, batch,
+  return {...check, status: 'passed', executed: true, durationMs, batch, metrics: [],
     platform: process.platform, stale: false, finishedAt: '2026-01-01T00:00:00.000Z'};
 }
 
