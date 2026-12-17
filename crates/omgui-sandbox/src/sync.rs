@@ -248,9 +248,56 @@ pub async fn copy_out(client: &StubClient, workspace: &Path, base: &Manifest) ->
 
 async fn unpack(workspace: &Path, archive: &[u8], base: &Manifest) -> Result<()> {
     check_archive(archive)?;
+    let unchanged = unchanged_files(workspace, archive)?;
+    let changed = if unchanged.is_empty() { None } else { Some(without(archive, &unchanged)?) };
     let staging = tempfile::Builder::new().prefix(STAGING_PREFIX).tempdir_in(workspace)?;
-    tar(staging.path(), &["-xf", "-", "--no-same-owner"], archive).await?;
-    apply(workspace, staging.path(), base)
+    tar(staging.path(), &["-xf", "-", "--no-same-owner"], changed.as_deref().unwrap_or(archive)).await?;
+    apply(workspace, staging.path(), base, &unchanged)
+}
+
+fn unchanged_files(workspace: &Path, archive: &[u8]) -> Result<HashMap<String, u64>> {
+    let mut unchanged = HashMap::new();
+    for entry in tar::Archive::new(archive).entries()? {
+        let entry = entry?;
+        let rel = member_names(&entry.path_bytes())?.join("/");
+        match entry.header().entry_type() {
+            tar::EntryType::Link => return Ok(HashMap::new()),
+            tar::EntryType::Regular | tar::EntryType::Continuous => {}
+            _ => {
+                unchanged.remove(&rel);
+                continue;
+            }
+        }
+        let start = usize::try_from(entry.raw_file_position()).map_err(|_| invalid("guest archive is too large"))?;
+        let data = usize::try_from(entry.size()).ok().and_then(|size| start.checked_add(size)).and_then(|end| archive.get(start..end))
+            .ok_or_else(|| invalid(format!("guest archive entry {rel} is truncated")))?;
+        if same_contents(data, &workspace.join(&rel)) {
+            unchanged.insert(rel, data.len() as u64);
+        } else {
+            unchanged.remove(&rel);
+        }
+    }
+    Ok(unchanged)
+}
+
+fn without(archive: &[u8], unchanged: &HashMap<String, u64>) -> Result<Vec<u8>> {
+    let mut builder = tar::Builder::new(Vec::new());
+    for entry in tar::Archive::new(archive).entries()? {
+        let mut entry = entry?;
+        let rel = member_names(&entry.path_bytes())?.join("/");
+        let kind = entry.header().entry_type();
+        if rel.is_empty() || matches!(kind, tar::EntryType::Regular | tar::EntryType::Continuous) && unchanged.contains_key(&rel) {
+            continue;
+        }
+        let mut header = entry.header().clone();
+        if kind == tar::EntryType::Symlink {
+            let target = entry.link_name()?.ok_or_else(|| invalid(format!("guest symlink {rel} has no target")))?.into_owned();
+            builder.append_link(&mut header, &rel, target)?;
+        } else {
+            builder.append_data(&mut header, &rel, &mut entry)?;
+        }
+    }
+    Ok(builder.into_inner()?)
 }
 
 fn check_workspace_parents(root: &Path, relative: &str) -> std::io::Result<()> {
@@ -268,17 +315,135 @@ fn check_workspace_parents(root: &Path, relative: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-fn apply(workspace: &Path, staging: &Path, base: &Manifest) -> Result<()> {
-    let returned = manifest(staging, Limits { files: usize::MAX, bytes: u64::MAX })?;
+fn rewrite_dir_prefix(manifest: &mut Manifest, old_dir: &str, new_dir: &str) {
+    let old_prefix = format!("{old_dir}/");
+    manifest.dirs = std::mem::take(&mut manifest.dirs)
+        .into_iter()
+        .map(|dir| {
+            if dir == old_dir {
+                new_dir.to_owned()
+            } else if let Some(rest) = dir.strip_prefix(&old_prefix) {
+                format!("{new_dir}/{rest}")
+            } else {
+                dir
+            }
+        })
+        .collect();
+    manifest.files = std::mem::take(&mut manifest.files)
+        .into_iter()
+        .map(|(file, stamp)| {
+            let file = if let Some(rest) = file.strip_prefix(&old_prefix) {
+                format!("{new_dir}/{rest}")
+            } else {
+                file
+            };
+            (file, stamp)
+        })
+        .collect();
+}
+
+fn reconcile_aliases(workspace: &Path, base: &mut Manifest, returned: &Manifest, problems: &mut Vec<String>) -> HashSet<String> {
+    let mut skip_files = HashSet::new();
+    let mut new_dirs: Vec<&String> = returned.dirs.iter().filter(|dir| !base.dirs.contains(*dir)).collect();
+    new_dirs.sort_by_key(|dir| dir.matches('/').count());
+    for new_dir in new_dirs {
+        let new_lower = new_dir.to_lowercase();
+        let Some(old_dir) = base.dirs.iter().find(|dir| !returned.dirs.contains(*dir) && dir.to_lowercase() == new_lower).cloned() else {
+            continue;
+        };
+        if let Err(error) = check_workspace_parents(workspace, &old_dir) {
+            problems.push(format!("{old_dir}: {error}"));
+            continue;
+        }
+        if let Err(error) = check_workspace_parents(workspace, new_dir) {
+            problems.push(format!("{new_dir}: {error}"));
+            continue;
+        }
+        let (old_path, new_path) = (workspace.join(&old_dir), workspace.join(new_dir));
+        match std::fs::symlink_metadata(&old_path) {
+            Ok(meta) if meta.is_dir() && !crate::isolation::is_link(&meta) => {
+                if let Err(error) = std::fs::rename(&old_path, &new_path) {
+                    problems.push(format!("{new_dir}: {error}"));
+                } else {
+                    rewrite_dir_prefix(base, &old_dir, new_dir);
+                }
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                rewrite_dir_prefix(base, &old_dir, new_dir);
+            }
+            Err(error) => problems.push(format!("{new_dir}: {error}")),
+        }
+    }
+
+    let returned_lower: HashMap<String, &String> = returned
+        .files
+        .keys()
+        .filter(|rel| !base.files.contains_key(*rel))
+        .map(|rel| (rel.to_lowercase(), rel))
+        .collect();
+    let file_aliases: Vec<(String, String, Stamp)> = base
+        .files
+        .iter()
+        .filter(|(rel, _)| !returned.files.contains_key(*rel))
+        .filter_map(|(old_rel, &was)| {
+            returned_lower.get(&old_rel.to_lowercase()).map(|&new_rel| (old_rel.clone(), new_rel.clone(), was))
+        })
+        .collect();
+    for (old_rel, new_rel, was) in file_aliases {
+        if let Err(error) = check_workspace_parents(workspace, &old_rel) {
+            problems.push(format!("{old_rel}: {error}"));
+            skip_files.insert(new_rel);
+            continue;
+        }
+        if let Err(error) = check_workspace_parents(workspace, &new_rel) {
+            problems.push(format!("{new_rel}: {error}"));
+            skip_files.insert(new_rel);
+            continue;
+        }
+        let (old_path, new_path) = (workspace.join(&old_rel), workspace.join(&new_rel));
+        match stamp(&old_path) {
+            Some(now) if now == was => {
+                base.files.remove(&old_rel);
+                if let Err(error) = std::fs::rename(&old_path, &new_path) {
+                    problems.push(format!("{new_rel}: {error}"));
+                    base.files.insert(new_rel, was);
+                } else {
+                    let current = stamp(&new_path).unwrap_or(was);
+                    base.files.insert(new_rel, current);
+                }
+            }
+            _ => {
+                base.files.remove(&old_rel);
+                problems.push(format!("{old_rel} changed on this machine during the run"));
+                skip_files.insert(new_rel);
+            }
+        }
+    }
+    skip_files
+}
+
+fn apply(workspace: &Path, staging: &Path, base: &Manifest, unchanged: &HashMap<String, u64>) -> Result<()> {
+    let mut returned = manifest(staging, Limits { files: usize::MAX, bytes: u64::MAX })?;
+    returned.files.extend(unchanged.iter().map(|(rel, len)| (rel.clone(), Stamp { len: *len, modified: None })));
+    let mut base = base.clone();
     let mut problems: Vec<String> = Vec::new();
+    let skip_files = if cfg!(windows) {
+        reconcile_aliases(workspace, &mut base, &returned, &mut problems)
+    } else {
+        HashSet::new()
+    };
     for rel in returned.files.keys() {
+        if skip_files.contains(rel) {
+            continue;
+        }
         if let Err(error) = check_workspace_parents(workspace, rel) {
             problems.push(format!("{rel}: {error}"));
             continue;
         }
         let (src, dst) = (staging.join(rel), workspace.join(rel));
         let now = stamp(&dst);
-        if same(&src, &dst) {
+        if unchanged.contains_key(rel) || same(&src, &dst) {
             continue;
         }
         if now != base.files.get(rel).copied() {
@@ -338,6 +503,22 @@ fn apply(workspace: &Path, staging: &Path, base: &Manifest) -> Result<()> {
         return Err(Error::new(Errc::Conflict, format!("isolation: these sandbox changes were not applied: {}", problems.join("; "))));
     }
     Ok(())
+}
+
+fn same_contents(data: &[u8], path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
+    if meta.file_type().is_symlink() || meta.len() != data.len() as u64 {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    let mut reader = std::io::BufReader::new(file);
+    let mut buf = [0u8; 64 << 10];
+    for expected in data.chunks(buf.len()) {
+        if reader.read_exact(&mut buf[..expected.len()]).is_err() || buf[..expected.len()] != *expected {
+            return false;
+        }
+    }
+    true
 }
 
 fn same(a: &Path, b: &Path) -> bool {

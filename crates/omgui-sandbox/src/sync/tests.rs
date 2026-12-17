@@ -29,6 +29,43 @@ async fn unpack_keeps_git_and_refuses_escapes() {
     assert!(!root.path().join("new.txt").exists());
 }
 
+#[tokio::test]
+async fn unpack_stages_only_changed_files_and_keeps_unchanged_ones() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("ws");
+    std::fs::create_dir_all(workspace.join("dir")).unwrap();
+    std::fs::write(workspace.join("same.txt"), "a").unwrap();
+    std::fs::write(workspace.join("dir/same.txt"), "b").unwrap();
+    std::fs::write(workspace.join("changed.txt"), "old").unwrap();
+    std::fs::write(workspace.join("deleted.txt"), "x").unwrap();
+    let base = manifest(&workspace, LIMITS).unwrap();
+    let before = std::fs::metadata(workspace.join("same.txt")).unwrap().modified().unwrap();
+    let mut archive = tar::Builder::new(Vec::new());
+    let mut add = |path: &str, data: &[u8]| {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_mode(0o644);
+        header.set_size(data.len() as u64);
+        archive.append_data(&mut header, path, data).unwrap();
+    };
+    add("./same.txt", b"a");
+    add("./dir/same.txt", b"b");
+    add("./changed.txt", b"new");
+    add("./added/new.txt", b"n");
+    let archive = archive.into_inner().unwrap();
+    let unchanged = unchanged_files(&workspace, &archive).unwrap();
+    assert_eq!(unchanged.keys().map(String::as_str).collect::<BTreeSet<_>>(), BTreeSet::from(["dir/same.txt", "same.txt"]));
+    let staged: Vec<String> = tar::Archive::new(without(&archive, &unchanged).unwrap().as_slice()).entries().unwrap()
+        .map(|entry| String::from_utf8(entry.unwrap().path_bytes().into_owned()).unwrap()).collect();
+    assert_eq!(staged, ["changed.txt", "added/new.txt"]);
+    unpack(&workspace, &archive, &base).await.unwrap();
+    assert_eq!(std::fs::metadata(workspace.join("same.txt")).unwrap().modified().unwrap(), before);
+    assert_eq!(std::fs::read_to_string(workspace.join("dir/same.txt")).unwrap(), "b");
+    assert_eq!(std::fs::read_to_string(workspace.join("changed.txt")).unwrap(), "new");
+    assert_eq!(std::fs::read_to_string(workspace.join("added/new.txt")).unwrap(), "n");
+    assert!(!workspace.join("deleted.txt").exists());
+}
+
 #[test]
 fn apply_touches_only_what_the_sandbox_changed() {
     let root = tempfile::tempdir().unwrap();
@@ -50,7 +87,7 @@ fn apply_touches_only_what_the_sandbox_changed() {
     std::fs::write(staging.join("new/added.txt"), "n").unwrap();
 
     let before = std::fs::metadata(workspace.join("same.txt")).unwrap().modified().unwrap();
-    apply(&workspace, &staging, &base).unwrap();
+    apply(&workspace, &staging, &base, &HashMap::new()).unwrap();
     assert_eq!(std::fs::metadata(workspace.join("same.txt")).unwrap().modified().unwrap(), before);
     assert_eq!(std::fs::read_to_string(workspace.join("changed.txt")).unwrap(), "bb");
     assert_eq!(std::fs::read_to_string(workspace.join("new/added.txt")).unwrap(), "n");
@@ -72,7 +109,7 @@ fn copy_back_refuses_a_replaced_workspace_directory() {
     std::fs::remove_dir(workspace.join("nested")).unwrap();
     std::os::unix::fs::symlink(&elsewhere, workspace.join("nested")).unwrap();
     std::fs::write(staging.join("nested/guest.txt"), b"guest content").unwrap();
-    let error = apply(&workspace, &staging, &baseline).unwrap_err();
+    let error = apply(&workspace, &staging, &baseline, &HashMap::new()).unwrap_err();
     assert_eq!(error.code, Errc::Conflict);
     assert!(!elsewhere.join("guest.txt").exists(), "copy-back must not follow the replacement link");
 }
@@ -90,7 +127,7 @@ fn apply_keeps_host_edits_and_reports_them() {
     std::fs::create_dir_all(&staging).unwrap();
     std::fs::write(staging.join("changed.txt"), "sb").unwrap();
 
-    let error = apply(&workspace, &staging, &base).unwrap_err();
+    let error = apply(&workspace, &staging, &base, &HashMap::new()).unwrap_err();
     assert_eq!(error.code, Errc::Conflict);
     assert!(error.to_string().contains("changed.txt changed on this machine during the run"), "{error}");
     assert_eq!(std::fs::read_to_string(workspace.join("changed.txt")).unwrap(), "host!");
@@ -141,4 +178,56 @@ fn names_are_checked() {
     header.set_cksum();
     fifo.append(&header, std::io::empty()).unwrap();
     assert!(check_archive(&fifo.into_inner().unwrap()).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn apply_preserves_case_only_guest_renames_and_contents() {
+    let names = |dir: &Path| {
+        let mut entries: Vec<String> = std::fs::read_dir(dir).unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        entries.sort();
+        entries
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("ws_unchanged");
+    let staging = root.path().join("st_unchanged");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::write(workspace.join("readme.md"), "unchanged").unwrap();
+    let base = manifest(&workspace, LIMITS).unwrap();
+    std::fs::write(staging.join("README.md"), "unchanged").unwrap();
+    apply(&workspace, &staging, &base, &HashMap::new()).unwrap();
+    assert_eq!(names(&workspace), vec!["README.md"]);
+    assert_eq!(std::fs::read_to_string(workspace.join("README.md")).unwrap(), "unchanged");
+
+    let workspace = root.path().join("ws_edited");
+    let staging = root.path().join("st_edited");
+    std::fs::create_dir_all(workspace.join("sub")).unwrap();
+    std::fs::create_dir_all(staging.join("Sub")).unwrap();
+    std::fs::write(workspace.join("notes.txt"), "before").unwrap();
+    std::fs::write(workspace.join("sub/inner.txt"), "inner before").unwrap();
+    let base = manifest(&workspace, LIMITS).unwrap();
+    std::fs::write(staging.join("Notes.txt"), "after").unwrap();
+    std::fs::write(staging.join("Sub/Inner.txt"), "inner after").unwrap();
+    apply(&workspace, &staging, &base, &HashMap::new()).unwrap();
+    assert_eq!(names(&workspace), vec!["Notes.txt", "Sub"]);
+    assert_eq!(names(&workspace.join("Sub")), vec!["Inner.txt"]);
+    assert_eq!(std::fs::read_to_string(workspace.join("Notes.txt")).unwrap(), "after");
+    assert_eq!(std::fs::read_to_string(workspace.join("Sub/Inner.txt")).unwrap(), "inner after");
+
+    let workspace = root.path().join("ws_conflict");
+    let staging = root.path().join("st_conflict");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::write(workspace.join("keep.txt"), "before").unwrap();
+    let base = manifest(&workspace, LIMITS).unwrap();
+    std::fs::write(workspace.join("keep.txt"), "host edit").unwrap();
+    std::fs::write(staging.join("Keep.txt"), "guest edit").unwrap();
+    let error = apply(&workspace, &staging, &base, &HashMap::new()).unwrap_err();
+    assert_eq!(error.code, Errc::Conflict);
+    assert_eq!(names(&workspace), vec!["keep.txt"]);
+    assert_eq!(std::fs::read_to_string(workspace.join("keep.txt")).unwrap(), "host edit");
 }

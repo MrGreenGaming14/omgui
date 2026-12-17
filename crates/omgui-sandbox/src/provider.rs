@@ -347,21 +347,76 @@ fn linux_stub_mount(stub: &Path) -> Result<String> {
     Ok(mount)
 }
 
+fn le_u16(bytes: &[u8]) -> u16 {
+    u16::from_le_bytes([bytes[0], bytes[1]])
+}
+
+fn le_u32(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
+fn le_u64(bytes: &[u8]) -> u64 {
+    u64::from_le_bytes(bytes[..8].try_into().unwrap())
+}
+
+fn valid_elf_segments(file: &mut std::fs::File, header: &[u8; 64], file_len: u64) -> std::io::Result<bool> {
+    use std::io::{ErrorKind, Read, Seek, SeekFrom};
+    if &header[..7] != b"\x7fELF\x02\x01\x01"
+        || !matches!(header[7], 0 | 3)
+        || !matches!(le_u16(&header[16..18]), 2 | 3)
+        || le_u16(&header[18..20]) != 62
+        || le_u32(&header[20..24]) != 1
+        || le_u64(&header[24..32]) == 0
+    {
+        return Ok(false);
+    }
+    let phoff = le_u64(&header[32..40]);
+    let phentsize = le_u16(&header[54..56]);
+    let phnum = le_u16(&header[56..58]);
+    let Some(table_len) = u64::from(phentsize).checked_mul(u64::from(phnum)) else { return Ok(false); };
+    let Some(table_end) = phoff.checked_add(table_len) else { return Ok(false); };
+    if phoff < 64 || phentsize != 56 || phnum == 0 || table_end > file_len {
+        return Ok(false);
+    }
+    let Ok(table_len) = usize::try_from(table_len) else { return Ok(false); };
+    file.seek(SeekFrom::Start(phoff))?;
+    let mut table = vec![0u8; table_len];
+    match file.read_exact(&mut table) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::UnexpectedEof => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    let mut loadable = false;
+    for ph in table.as_chunks::<56>().0 {
+        let p_type = le_u32(&ph[0..4]);
+        if p_type == 3 {
+            return Ok(false);
+        }
+        if p_type == 1 {
+            let p_offset = le_u64(&ph[8..16]);
+            let p_filesz = le_u64(&ph[32..40]);
+            if p_offset.checked_add(p_filesz).is_none_or(|end| end > file_len) {
+                return Ok(false);
+            }
+            loadable = true;
+        }
+    }
+    Ok(loadable)
+}
+
 fn validate_windows_docker_stub(path: &Path) -> Result<()> {
     use std::io::{ErrorKind, Read};
-    let mut header = [0; 64];
+    let mut header = [0u8; 64];
     let mut file = std::fs::File::open(path).with_context(|| format!("Cannot open Linux sandbox stub {}", path.display()))?;
-    match file.read_exact(&mut header) {
-        Ok(()) if &header[..7] == b"\x7fELF\x02\x01\x01"
-            && matches!(header[7], 0 | 3)
-            && matches!(header[16..18], [2 | 3, 0])
-            && header[18..20] == [62, 0]
-            && header[20..24] == [1, 0, 0, 0]
-            && header[24..32] != [0; 8] => return Ok(()),
-        Err(error) if error.kind() != ErrorKind::UnexpectedEof => {
-            return Err(error).with_context(|| format!("Cannot read Linux sandbox stub {}", path.display()));
-        }
-        _ => {}
+    let file_len = file.metadata().with_context(|| format!("Cannot stat Linux sandbox stub {}", path.display()))?.len();
+    let valid_elf = match file.read_exact(&mut header) {
+        Ok(()) => valid_elf_segments(&mut file, &header, file_len),
+        Err(error) if error.kind() == ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error),
+    }
+    .with_context(|| format!("Cannot read Linux sandbox stub {}", path.display()))?;
+    if valid_elf {
+        return Ok(());
     }
     fail(Errc::Unsupported, format!("Linux sandbox stub {} must be an x86-64 Linux ELF executable, not omgui-sandbox-stub.exe; check OMGUI_SANDBOX_STUB_LINUX", path.display()))
 }
@@ -377,14 +432,22 @@ fn docker(program: &Path) -> std::process::Command {
     cmd
 }
 
+const COMMAND_DEADLINE: Duration = Duration::from_secs(5);
+const CREATE_DEADLINE: Duration = Duration::from_secs(30);
+
 async fn bounded_command(command: Command, label: &str) -> Result<String> {
+    command_within(command, label, COMMAND_DEADLINE).await
+}
+
+async fn command_within(command: Command, label: &str, deadline: Duration) -> Result<String> {
     let command = track_tokio(command, Owner::Job(label.to_owned()))?;
-    command_deadline(command, label).await
+    tokio::time::timeout(deadline, run_checked(command)).await
+        .map_err(|_| Error::new(Errc::Io, format!("{label} did not respond within {} s", deadline.as_secs())))?
 }
 
 async fn command_deadline(command: impl Into<omgui_util::workload::Tracked>, label: &str) -> Result<String> {
-    tokio::time::timeout(Duration::from_secs(5), run_checked(command)).await
-        .map_err(|_| Error::new(Errc::Io, format!("{label} did not respond within 5 s")))?
+    tokio::time::timeout(COMMAND_DEADLINE, run_checked(command)).await
+        .map_err(|_| Error::new(Errc::Io, format!("{label} did not respond within {} s", COMMAND_DEADLINE.as_secs())))?
 }
 
 async fn docker_cli(program: &Path, args: &[&str]) -> Result<String> {
@@ -485,14 +548,22 @@ fn docker_rm_request(program: &Path, endpoint: &str, id: &str) -> std::process::
     command
 }
 
-async fn docker_remove(program: &Path, endpoint: &str, id: &str) -> Result<()> {
-    let remove = docker_rm_request(program, endpoint, id);
-    if let Err(error) = command_deadline(Command::from(remove), "Docker container removal").await
-        && !error.msg.contains("No such container")
-        && !error.msg.contains("already in progress")
-    {
-        return Err(error);
+fn is_missing_container(error: &Error) -> bool {
+    let lower = error.msg.to_ascii_lowercase();
+    lower.contains("no such container") || lower.contains("already in progress")
+}
+
+async fn docker_remove_best_effort(program: &Path, endpoint: &str, target: &str) -> Result<()> {
+    let remove = docker_rm_request(program, endpoint, target);
+    match command_deadline(Command::from(remove), "Docker container removal").await {
+        Ok(_) => Ok(()),
+        Err(error) if is_missing_container(&error) => Ok(()),
+        Err(error) => Err(error),
     }
+}
+
+async fn docker_remove(program: &Path, endpoint: &str, id: &str) -> Result<()> {
+    docker_remove_best_effort(program, endpoint, id).await?;
     let filter = format!("id={id}");
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -534,10 +605,20 @@ async fn docker_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     let mut cmd = docker_cmd(&program, &endpoint);
     docker_create(&mut cmd, &m.config, &spec, &linux_stub_mount(&docker_stub(&m)?)?)?;
     tokio::spawn(async move {
-        let created = bounded_command(cmd.into(), "Docker container creation").await?;
+        let created = match command_within(cmd.into(), "Docker container creation", CREATE_DEADLINE).await {
+            Ok(created) => created,
+            Err(error) => {
+                if let Err(cleanup) = docker_remove_best_effort(&program, &endpoint, &spec.name).await {
+                    return Err(Error::new(error.code, format!("{error} (cleanup failed: {cleanup})")));
+                }
+                return Err(error);
+            }
+        };
         let id = created.trim();
         if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            command_deadline(Command::from(docker_rm_request(&program, &endpoint, &spec.name)), "Docker container cleanup").await?;
+            if let Err(cleanup) = docker_remove_best_effort(&program, &endpoint, &spec.name).await {
+                return fail(Errc::Protocol, format!("Docker did not return a container id (cleanup failed: {cleanup})"));
+            }
             return fail(Errc::Protocol, "Docker did not return a container id");
         }
         let mut attach = docker_cmd(&program, &endpoint);

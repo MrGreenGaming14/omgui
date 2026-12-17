@@ -50,26 +50,37 @@ fn windows_docker_stub_uses_the_guest_companion_or_an_explicit_override() {
     assert!(error.msg.contains("absolute path"), "{error}");
 }
 
+fn valid_elf_fixture() -> Vec<u8> {
+    let mut elf = vec![0u8; 120];
+    elf[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    elf[16..18].copy_from_slice(&3u16.to_le_bytes());
+    elf[18..20].copy_from_slice(&62u16.to_le_bytes());
+    elf[20..24].copy_from_slice(&1u32.to_le_bytes());
+    elf[24..32].copy_from_slice(&0x1000u64.to_le_bytes());
+    elf[32..40].copy_from_slice(&64u64.to_le_bytes());
+    elf[54..56].copy_from_slice(&56u16.to_le_bytes());
+    elf[56..58].copy_from_slice(&1u16.to_le_bytes());
+    elf[64..68].copy_from_slice(&1u32.to_le_bytes());
+    elf[72..80].copy_from_slice(&0u64.to_le_bytes());
+    elf[96..104].copy_from_slice(&120u64.to_le_bytes());
+    elf
+}
+
 #[test]
 fn windows_docker_stub_rejects_pe_wrong_elf_and_truncation() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(LINUX_STUB);
-    let mut elf = [0; 64];
-    elf[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
-    elf[16] = 3;
-    elf[18] = 62;
-    elf[20] = 1;
-    elf[25] = 1;
-    std::fs::write(&path, elf).unwrap();
+    let elf = valid_elf_fixture();
+    std::fs::write(&path, &elf).unwrap();
     validate_windows_docker_stub(&path).unwrap();
 
     let mut pe = [0; 64];
     pe[..2].copy_from_slice(b"MZ");
-    let mut arm = elf;
+    let mut arm = elf.clone();
     arm[18] = 183;
-    let mut relocatable = elf;
+    let mut relocatable = elf.clone();
     relocatable[16] = 1;
-    let mut foreign_abi = elf;
+    let mut foreign_abi = elf.clone();
     foreign_abi[7] = 9;
     for bad in [&pe[..], &arm, &relocatable, &foreign_abi, &elf[..24]] {
         std::fs::write(&path, bad).unwrap();
@@ -162,4 +173,31 @@ fn docker_create_uses_a_local_image_override_without_pulling() {
     docker_create(&mut cmd, &SandboxSettings::default(), &spec, "stub-mount").unwrap();
     assert_eq!(arg_value(&cmd, "--"), Some("prepared-image:custom"));
     assert!(cmd.get_args().any(|arg| arg == std::ffi::OsStr::new("--pull=never")));
+}
+
+#[test]
+fn windows_docker_stub_rejects_header_only_and_invalid_segments() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(LINUX_STUB);
+    let valid = valid_elf_fixture();
+    let mut header_only = valid[..64].to_vec();
+    header_only[32..40].copy_from_slice(&0u64.to_le_bytes());
+    header_only[54..58].copy_from_slice(&[0; 4]);
+
+    let phdr_past_eof = valid[..100].to_vec();
+    let mut bad_phentsize = valid.clone();
+    bad_phentsize[54..56].copy_from_slice(&32u16.to_le_bytes());
+    let mut interp = valid.clone();
+    interp[64..68].copy_from_slice(&3u32.to_le_bytes());
+    let mut no_load = valid.clone();
+    no_load[64..68].copy_from_slice(&0u32.to_le_bytes());
+    let mut load_past_eof = valid.clone();
+    load_past_eof[96..104].copy_from_slice(&121u64.to_le_bytes());
+
+    for bad in [&header_only, &phdr_past_eof, &bad_phentsize, &interp, &no_load, &load_past_eof] {
+        std::fs::write(&path, bad).unwrap();
+        let error = validate_windows_docker_stub(&path).unwrap_err();
+        assert_eq!(error.code, Errc::Unsupported);
+        assert!(error.msg.contains("x86-64 Linux ELF executable"), "{error}");
+    }
 }
