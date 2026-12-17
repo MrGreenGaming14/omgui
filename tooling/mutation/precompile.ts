@@ -14,8 +14,7 @@ export interface RuntimeArchive {
 }
 
 export interface PrecompilePlan {
-  checks: string[];
-  packages: string[];
+  suites: string[][];
   stub: boolean;
   netd: boolean;
 }
@@ -47,15 +46,15 @@ export function runtimeArchive(
 }
 
 export function precompilePlan(cargo: Workspace, files: Iterable<string>, runtime: RuntimeArchive = {}): PrecompilePlan {
-  const selected = new Set<string>();
+  const suites = new Map<string, string[]>();
   const stubDeps = cargo.packages.has(stubPackage) ? cargo.closure([stubPackage], false) : new Set<string>();
   let needStub = false;
   let affectsStub = false;
   let needNetd = false;
   for (const file of files) {
     if (language(file) !== 'rust') continue;
-    const {job, checks} = rustSuite(cargo, file);
-    for (const name of checks) selected.add(name);
+    const {job, packages} = rustSuite(cargo, file);
+    suites.set(packages.join(' '), packages);
     needStub ||= job.stub;
     needNetd ||= job.netd;
     if (job.stub) {
@@ -63,14 +62,8 @@ export function precompilePlan(cargo: Workspace, files: Iterable<string>, runtim
       if (owner !== undefined && stubDeps.has(owner)) affectsStub = true;
     }
   }
-  const checks = [...selected].sort();
-  const packages = checks.flatMap(name => ['-p', name]);
-  if (checks.length && cargo.packages.has('omgui-ci-features') && !selected.has('omgui-ci-features')) {
-    packages.push('-p', 'omgui-ci-features');
-  }
   return {
-    checks,
-    packages,
+    suites: [...suites.values()],
     stub: needStub && (!runtime.stub || affectsStub),
     netd: needNetd && !runtime.netd,
   };
@@ -84,8 +77,8 @@ function precompile(root: string, baseRef: string) {
   const target = resolve(root, process.env.OMGUI_MUTATION_TARGET || process.env.CARGO_TARGET_DIR || 'target');
   const plan = precompilePlan(cargo, changed, runtimeArchive(process.env.OMGUI_MUTATION_RUNTIME, target, changed));
   const options = {cwd: root, stdio: 'inherit', env: {...process.env, CARGO_TARGET_DIR: target}} as const;
-  if (plan.packages.length) {
-    execFileSync('cargo', ['test', '--locked', '--profile', 'ci', '--no-run', ...plan.packages], options);
+  for (const packages of plan.suites) {
+    execFileSync('cargo', ['test', '--locked', '--profile', 'ci', '--no-run', ...packages], options);
   }
   if (plan.stub) execFileSync('cargo', ['build', '--locked', '--profile', 'ci', '-p', stubPackage], options);
   if (plan.netd) {

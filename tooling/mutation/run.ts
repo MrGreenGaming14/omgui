@@ -116,6 +116,13 @@ export function fitsBaseline(report: FileReport, reports: Map<string, FileReport
   return true;
 }
 
+export function replaceSource(path: string, source: Buffer | string) {
+  const previous = lstatSync(path);
+  if (typeof source === 'string') copyFileSync(source, path);
+  else writeFileSync(path, source);
+  utimesSync(path, previous.atime, new Date(Math.max(previous.mtimeMs, Date.now()) + 1000));
+}
+
 function sandbox(root: string, work: string, paths: string[]) {
   const dirs = new Set<string>();
   for (const path of paths) {
@@ -357,12 +364,12 @@ export function exercise(root: string, work: string, paths: string[], files: Map
       const before = Date.now();
       const unmeasured = Boolean(suite.unmeasuredMutant) && !baseline[2];
       const limit = unmeasured ? until : before + Math.max(3 * baseline[2], baseline[2] + 5_000);
-      writeFileSync(path, Buffer.concat([source.subarray(0, start), Buffer.from(replacement), source.subarray(end)]));
+      replaceSource(path, Buffer.concat([source.subarray(0, start), Buffer.from(replacement), source.subarray(end)]));
       state.active.phase = limit < until ? 'mutant' : 'tail';
       state.active.deadline = Math.min(limit, until);
       process.send!(state);
       status = suite.run(false);
-      writeFileSync(path, source);
+      replaceSource(path, source);
       const runMs = Date.now() - before;
       if (unmeasured && status === 'survived') baseline[2] = Math.max(1, runMs);
       report.costMs = Math.max(report.costMs, suite.costMs, runMs);

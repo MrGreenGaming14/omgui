@@ -1,10 +1,11 @@
 import {fork, spawnSync} from 'node:child_process';
 import {once} from 'node:events';
-import {copyFileSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {policy} from './discover.ts';
+import {replaceSource} from './run.ts';
 
 export interface Budget {prMs: number; fileMs: number; prCount: number; fileCount: number}
 export interface Attempt {key: string; file: string; line: number}
@@ -104,7 +105,7 @@ export async function mutate(root: string, base: string, budget: Budget = limits
       const exhausted = new Set(results.filter(row => row.status === 'timeout' || row.status === 'truncated').map(row => row.file));
       if (Date.now() >= deadline || files.reduce((sum, row) => sum + row.viable, 0) >= budget.prCount) break;
       if (!files.some(row => row !== file && !exhausted.has(row.file) && row.sampled < row.total && row.viable < budget.fileCount && row.elapsedMs < budget.fileMs)) break;
-      copyFileSync(join(root, attempt.file), join(scratch, 'repo', attempt.file));
+      replaceSource(join(scratch, 'repo', attempt.file), join(root, attempt.file));
       writeFileSync(join(scratch, 'resume.json'), JSON.stringify(state));
     }
     const {mergeBase, total, files, results, violations} = state;
