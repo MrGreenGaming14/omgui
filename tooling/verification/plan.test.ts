@@ -239,7 +239,8 @@ test('full runs schedule every desktop check for its declared platform and the R
     assert.equal(result.lint, true);
     assert.equal(result.theme, true);
     assert.equal(result.formal, true);
-    assert.deepEqual(result.go, platforms.map(({os}) => os));
+    assert.deepEqual(result.go, Object.values(runners));
+    assert.deepEqual(Object.keys(result.rust), Object.values(runners));
     for (const {os} of platforms) assert.equal(result.rust[os].packages, 'all');
     assert.deepEqual(result.desktop.map(row => [row.platform, row.typecheck, row.units, row.unit_files, row.bundle, row.native, row.runtime_files]),
       platforms.map(({platform}) => [platform, true, true, [], true, 'full', scenarios(platform)]));

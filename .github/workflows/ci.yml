@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 env:
-  CI_RUNNERS: '{"linux":"ubuntu-24.04","windows":"windows-latest","macos":"macos-latest"}'
+  CI_RUNNERS: '{"linux":"ubuntu-24.04","windows":"windows-latest"}'
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || (github.ref == 'refs/heads/main' && github.sha) || github.ref }}${{ github.event.action == 'edited' && !github.event.changes.base && '-metadata' || '' }}

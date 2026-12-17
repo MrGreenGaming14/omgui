@@ -47,6 +47,14 @@ class JobReuse(unittest.TestCase):
                     rust={LINUX: linux_rust, WINDOWS: windows_rust, MACOS: linux_rust},
                     desktop=[linux_desktop, windows_desktop, macos_desktop],
                     jobs={name: {'key': key} for name, key in keys.items()})
+        active = plan | dict(go=[LINUX, WINDOWS], rust={LINUX: linux_rust, WINDOWS: windows_rust},
+                             desktop=[linux_desktop, windows_desktop])
+        scheduled, decisions = reuse.schedule(active, [])
+        self.assertIsNone(scheduled['macos'])
+        self.assertEqual(scheduled['go_os'], [LINUX, WINDOWS])
+        self.assertEqual(scheduled['rust_os'], [LINUX, WINDOWS])
+        self.assertEqual([row['os'] for row in scheduled['desktop']], [LINUX, WINDOWS])
+        self.assertFalse(any(MACOS in job for job, _, _, _ in decisions))
         linux = f'backend / Rust backend ({LINUX}) / '
         windows = f'backend / Rust backend ({WINDOWS}) / '
         receipt = {

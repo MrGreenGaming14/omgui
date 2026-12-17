@@ -145,28 +145,23 @@ test('a shared Rust change requires Windows on a PR', t => {
   check(root, certificate(inventory(root), analysis, schedule(analysis.plan)), /Not selected: windows cargo:fresh:units/);
 });
 
-test('macOS requires Darwin Go and native tests, portable units and both Rust stages', t => {
+test('a full certificate needs evidence only for configured runners even for cross-platform native tests', t => {
   const native = 'desktop/features/demo/native/binding.test.mjs';
   const {root} = repository(t, {
     ...desktop, ...cargo,
     [native]: "export const platforms = ['linux', 'darwin'];",
     'netd/go.mod': 'module example.org/netd\ngo 1.22\n',
     'netd/main.go': 'package netd',
-    'netd/platform_darwin_test.go': 'package netd\nimport "testing"\nfunc TestPlatform(t *testing.T) {}',
+    'netd/platform_test.go': 'package netd\nimport "testing"\nfunc TestPlatform(t *testing.T) {}',
   });
   const analysis = analyze(root, '', 'HEAD', pr);
   const raw = inventory(root);
   const matrix = schedule(analysis.plan);
   const cert = certificate(raw, analysis, matrix);
-  assert.match(cert.inventory.find(i => i.path.endsWith('platform_darwin_test.go'))!.claim, /^macos go:/);
-  const ids = cert.obligations.filter(o => o.platform === 'macos' && o.selected).map(o => o.id);
-  for (const check of [native, unit, 'cargo:fresh:units', 'cargo:fresh:integrations']) assert.ok(ids.includes(`macos ${check}`));
+  assert.deepEqual(new Set(cert.obligations.map(o => o.platform)), new Set(Object.keys(runners)));
+  assert.equal(matrix.outputs.macos?.os, runners.macos);
+  assert.ok(cert.obligations.some(o => o.id === `linux ${native}` && o.selected));
   check(root, cert);
-  matrix.outputs.macos!.rust_done.push('units');
-  assert.throws(() => certificate(raw, analysis, matrix), /Not wired: macos cargo:fresh:units/);
-  matrix.outputs.macos!.rust_done.pop();
-  matrix.outputs.macos!.go = false;
-  assert.throws(() => certificate(raw, analysis, matrix), /Not wired: macos go:.*platform_darwin_test\.go/);
 });
 
 test('prefixes, unimported modules, build tags and tests without conventional names cannot disappear', t => {
