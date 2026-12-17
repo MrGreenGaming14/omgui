@@ -469,7 +469,8 @@ pub fn unused(n: u8) -> bool { n == 1 }
     if let Some(log) = std::env::var_os("MUTATION_TEST_LOG") {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(log).unwrap();
-        writeln!(f, "{}", std::env::var("NEXTEST").unwrap_or_default()).unwrap();
+        let runner = if std::env::var_os("NEXTEST").is_some() { "nextest" } else { "cargo" };
+        writeln!(f, "{runner}").unwrap();
     }
     assert!(equal(1));
 }`,
@@ -485,6 +486,7 @@ pub fn unused(n: u8) -> bool { n == 1 }
     if (originalLog === undefined) delete process.env.MUTATION_TEST_LOG;
     else process.env.MUTATION_TEST_LOG = originalLog;
   });
+  const expectedRunner = spawnSync('cargo', ['nextest', '--version']).status === 0 ? 'nextest' : 'cargo';
   process.env.OMGUI_MUTATION_RUNTIME = archive;
   process.env.MUTATION_TEST_LOG = log;
   writeFileSync(join(archive, 'plan.json'), JSON.stringify({packages: 'all', netd: false, stub: false}));
@@ -493,7 +495,7 @@ pub fn unused(n: u8) -> bool { n == 1 }
   assert.ok(allReport.results.some(row => row.status === 'survived'));
   const allRuns = readFileSync(log, 'utf8').trim().split('\n');
   assert.equal(allRuns.length, allReport.results.length);
-  assert.ok(allRuns.every(line => line === '1'));
+  assert.ok(allRuns.every(line => line === expectedRunner));
   writeFileSync(log, '');
   writeFileSync(join(archive, 'plan.json'), JSON.stringify({packages: ['alpha', 'beta'], netd: false, stub: false}));
   const subsetReport = await mutate(root, base, {prCount: 12, fileCount: 12, prMs: 60000, fileMs: 45000});
@@ -501,12 +503,13 @@ pub fn unused(n: u8) -> bool { n == 1 }
   assert.ok(subsetReport.results.some(row => row.status === 'survived'));
   const subsetRuns = readFileSync(log, 'utf8').trim().split('\n');
   assert.equal(subsetRuns.length, subsetReport.results.length);
-  assert.ok(subsetRuns.every(line => line === '1'));
+  assert.ok(subsetRuns.every(line => line === expectedRunner));
   writeFileSync(log, '');
   writeFileSync(join(archive, 'plan.json'), JSON.stringify({packages: ['beta'], netd: false, stub: false}));
   const uncoveredReport = await mutate(root, base, {prCount: 12, fileCount: 12, prMs: 60000, fileMs: 45000});
   const uncoveredRuns = readFileSync(log, 'utf8').trim().split('\n');
   assert.equal(uncoveredRuns.length, uncoveredReport.results.length + 1);
+  assert.ok(uncoveredRuns.every(line => line === expectedRunner));
 });
 
 test('precompilePlan collapses changed Rust crates into one invocation and tracks stub/netd/runtimeArchive', t => {
