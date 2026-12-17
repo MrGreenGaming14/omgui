@@ -127,9 +127,11 @@ fn frame(seq: u64, width: u32, height: u32, data: Bytes) -> Arc<Frame> {
     Arc::new(Frame { seq, captured_us: 0, input_seq: 0, width, height, region: Rect { x: 0, y: 0, width, height }, encoding: Encoding::Png, keyframe: true, data })
 }
 
+type Live = (broadcast::Sender<Arc<Frame>>, Arc<Frame>);
+
 struct PeerView {
     info: SurfaceInfo,
-    current: Mutex<Option<(broadcast::Sender<Arc<Frame>>, Arc<Frame>)>>,
+    current: Mutex<Option<Live>>,
 }
 
 #[async_trait::async_trait]

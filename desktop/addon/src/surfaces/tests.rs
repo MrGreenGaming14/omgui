@@ -229,6 +229,16 @@ async fn unavailable_browser_and_invalid_desktop_requests_leave_the_tile_unchang
     }).await;
 }
 
+#[tokio::test]
+async fn a_gone_docker_confirmation_cancels_quietly_but_cannot_be_allowed() {
+    with_workspace(async |dir| {
+        tile_workspace(dir);
+        surfaces_finish_input(dir.into(), "expired".into(), false).await.unwrap();
+        let allowed = surfaces_finish_input(dir.into(), "expired".into(), true).await.unwrap_err();
+        assert!(allowed.reason.contains("no longer waiting"));
+    }).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn documents_are_scoped_to_their_session_and_reload_from_disk() {
     with_workspace(async |dir| {
