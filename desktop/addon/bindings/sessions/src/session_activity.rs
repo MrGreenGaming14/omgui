@@ -4,9 +4,10 @@ use std::sync::Arc;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_app::session_activity::{attr_of, job_kind, job_label, transcript_ref};
-use omgui_contracts_base::activity_timeline::TimelineUpdate;
+use omgui_contracts_harness::activity_timeline::TimelineUpdate;
 use omgui_contracts_harness::{Availability, AvailabilityStatus, Feature};
-use omgui_core::{Dom, JobKind, MemorySink, NodeId, attr};
+use omgui_core::{Dom, JobKind, MemorySink, attr};
+use omgui_core_api::NodeId;
 use omgui_harness::registry::{HARNESSES, Harness, HarnessEnv, find};
 use omgui_settings::app::ConfigStore;
 use serde::Serialize;
@@ -607,7 +608,7 @@ mod tests {
         let app = Lease::acquire(data_dir.clone()).await.unwrap().open_history().unwrap();
         let journal = app.library().create("shared").unwrap();
         let w = omgui_core::DomWriter::new(&*journal.writer).at(1);
-        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, "shared".into()), (attr::HARNESS, "omp".into()),
             (attr::NODE, "local".into()), (attr::CREATED, omgui_core::Value::Int(1)),
         ], "").unwrap();
@@ -630,7 +631,7 @@ mod tests {
         let app = Lease::acquire(data_dir.clone()).await.unwrap().open_history().unwrap();
         let journal = app.library().create("source").unwrap();
         let w = omgui_core::DomWriter::new(&*journal.writer).at(10);
-        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, "source".into()), (attr::HARNESS, "codex".into()),
             (attr::NODE, "local".into()), (attr::CREATED, omgui_core::Value::Int(1)),
         ], "").unwrap();
@@ -704,7 +705,7 @@ mod tests {
         let root = dom
             .commit(
                 Draft::insert(
-                    NodeId::DOCUMENT,
+                    omgui_core_api::DOCUMENT,
                     ElementKind::Session,
                     [
                         (attr::ID, omgui_core::Value::from("child")),

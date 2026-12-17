@@ -10,6 +10,7 @@ omgui-bus-api = { path = "../omgui-bus-api" }
 omgui-util.workspace = true
 omgui-util-api.workspace = true
 omgui-core.workspace = true
+omgui-core-api.workspace = true
 tokio.workspace = true
 prost.workspace = true
 crc32fast = "1.5"

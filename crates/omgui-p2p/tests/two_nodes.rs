@@ -1,6 +1,7 @@
 use futures::FutureExt;
 use omgui_bus::SessionWriter;
-use omgui_core::{Dom, Draft, ElementKind, NodeId as DomNodeId, PatchSink, Value, attr};
+use omgui_core::{Dom, Draft, ElementKind, PatchSink, Value, attr};
+use omgui_core_api::NodeId as DomNodeId;
 use omgui_util::time::now_ms;
 use omgui_p2p::{AddedProtocol, DriveOutcome, Endpoint, GrantDirection, Node, NodeConfig, NodeEvent, NearbySource, Stream, TransportKind};
 use omgui_trust::{Action, GrantId, NodeIdentity, Resource, Scope};
@@ -33,7 +34,7 @@ fn seed(writer: &SessionWriter, id: &str, node: &Node, title: &str, prompt: &str
         (attr::TITLE, Value::from(title)),
         (attr::PROJECT, Value::from("/home/owner/secret-project")),
     ];
-    let root = writer.commit_at(Draft::insert(DomNodeId::DOCUMENT, ElementKind::Session, attrs, ""), ts).unwrap();
+    let root = writer.commit_at(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, ""), ts).unwrap();
     let turn = writer.commit_at(Draft::insert(root.node, ElementKind::Turn, std::iter::empty::<(&str, Value)>(), ""), ts).unwrap();
     writer.commit_at(Draft::insert(turn.node, ElementKind::Message, [(attr::ROLE, Value::from("user"))], prompt), ts).unwrap();
     turn.node

@@ -1,5 +1,5 @@
 use biscuit_auth::builder::{Term, int, string};
-use omgui_core::{Dom, ElementKind, NodeId, attr};
+use omgui_core_api::NodeId;
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Result};
 use serde::{Deserialize, Serialize};
@@ -165,21 +165,6 @@ pub struct SessionFacts {
     pub id: String,
     pub created_ms: i64,
     pub project: Option<String>,
-}
-
-impl SessionFacts {
-    pub fn from_dom(dom: &Dom) -> Option<Self> {
-        let root = dom.root()?;
-        let project = root.str_attr(attr::PROJECT).map(str::to_owned);
-        Some(Self { id: root.str_attr(attr::ID)?.to_owned(), created_ms: root.int_attr(attr::CREATED)?, project })
-    }
-}
-
-pub fn turn_of(dom: &Dom, node: NodeId) -> Option<NodeId> {
-    if dom.get(node)?.kind == ElementKind::Turn {
-        return Some(node);
-    }
-    dom.ancestors(node).find(|n| n.kind == ElementKind::Turn).map(|n| n.id)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -3,7 +3,8 @@ use omgui_contracts_harness::{Adapter, Answer, Capabilities, HarnessSession, Pro
 use omgui_contracts_base::tools::{CallCtx, ToolSpec, call};
 use omgui_bus::{Authorize, Persist, SessionId, SessionWriter, WriterConfig};
 use omgui_bus_api::NodeKey;
-use omgui_core::{Dom, Draft, ElementKind, NodeId, Patch, PatchSink, SessionMode, Value, attr};
+use omgui_core::{Dom, Draft, ElementKind, Patch, PatchSink, SessionMode, Value, attr};
+use omgui_core_api::NodeId;
 use omgui_sandbox::isolation::{apply_patch, patch_files};
 use omgui_sandbox::proto::ExecRequest;
 use omgui_sandbox::{Admission, Approvals, Machine, OpenJournal, Sandbox, SandboxEvent, SandboxKind, SandboxService, SandboxSpec, SandboxTaskResult, StubClient};
@@ -158,7 +159,7 @@ impl HarnessSession for Session {
             return self.call().await;
         }
         let session_attrs = [(attr::ID, Value::Str(self.id.clone())), (attr::HARNESS, Value::Str("scripted".into())), (attr::NODE, Value::Str("host".into())), (attr::CREATED, Value::Int(0))];
-        let session = self.sink.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, session_attrs, "")).unwrap();
+        let session = self.sink.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, session_attrs, "")).unwrap();
         let attrs = [(attr::KIND, Value::Str("approval".into())), (attr::STATUS, Value::Str("waiting".into()))];
         self.sink.commit(Draft::insert(session.node, ElementKind::Decision, attrs, "Allow tool: sandbox_write")).unwrap();
         Ok(())

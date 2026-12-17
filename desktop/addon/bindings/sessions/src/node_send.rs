@@ -31,7 +31,7 @@ fn send(env: Env, data_dir: String, id: String, text: String, images: Option<Arr
             Some("steer") => {
                 let turn = turn.as_deref().map(str::parse::<u64>).transpose()
                     .map_err(|_| Error::new(Status::InvalidArg, "The steering turn must be a journal node ID"))?;
-                Some(PromptMode::Steer { turn: turn.map(omgui_core::NodeId) })
+                Some(PromptMode::Steer { turn: turn.map(omgui_core_api::NodeId) })
             }
             Some("queue") => Some(PromptMode::Queue),
             Some(_) => return Err(Error::new(Status::InvalidArg, "Message delivery must be 'steer' or 'queue'")),

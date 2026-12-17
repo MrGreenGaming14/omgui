@@ -11,7 +11,8 @@ use omgui_contracts_harness::{Adapter, Answer, Capabilities, ContextDelivery, De
 use omgui_contracts_account::McpTransport;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::{self, CallCtx, ToolSpec};
-use omgui_core::{Dom, DomWriter, ElementKind, MessageStatus, NodeId, PatchSink, Role, SCHEMA_VERSION, SessionMode, attr};
+use omgui_core::{Dom, DomWriter, ElementKind, MessageStatus, PatchSink, Role, SCHEMA_VERSION, SessionMode, attr};
+use omgui_core_api::NodeId;
 use omgui_core_api::DecisionKind;
 use omgui_util::LockExt;
 use omgui_util::error::fail;

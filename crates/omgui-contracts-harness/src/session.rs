@@ -1,5 +1,6 @@
 use omgui_core::schema::{ElementKind, attr};
-use omgui_core::{Dom, NodeId, Op, Patch};
+use omgui_core::{Dom, Op, Patch};
+use omgui_core_api::NodeId;
 
 pub const FILE_PART_PLACEHOLDER: &str = r#"{"type":"file"}"#;
 
@@ -120,7 +121,7 @@ pub fn turn_prompt(dom: &Dom, turn: NodeId) -> Option<String> {
 
 pub fn prompt_line(text: &str) -> Option<String> {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with(ROLE_NOTE))?;
-    Some(omgui_util::text::ellipsize(line, DERIVED_TITLE_CHARS))
+    Some(line.char_indices().nth(DERIVED_TITLE_CHARS).map_or_else(|| line.to_owned(), |(cut, _)| format!("{}…", line[..cut].trim_end())))
 }
 
 #[cfg(test)]

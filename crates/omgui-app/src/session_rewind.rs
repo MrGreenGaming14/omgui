@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use omgui_contracts_harness::{DeliveryError, Feature, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionState, VerifiedRewindCheckpoint};
-use omgui_core::{Dom, MemorySink, Node, NodeId, PatchSink, attr};
+use omgui_core::{Dom, MemorySink, Node, PatchSink, attr};
+use omgui_core_api::NodeId;
 use omgui_session::{library::Live, plan, rewind::{self, Recovery, RewindDraft}};
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Result};

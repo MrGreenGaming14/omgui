@@ -1101,7 +1101,7 @@ mod tests {
         let w = DomWriter::new(&sink).at(1);
         let root = w
             .insert(
-                omgui_core::NodeId::DOCUMENT,
+                omgui_core_api::DOCUMENT,
                 ElementKind::Session,
                 [
                     (attr::ID, Attr::from("s-dom")),

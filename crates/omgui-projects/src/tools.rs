@@ -1,8 +1,9 @@
 use crate::sessions::{LiveSessions, blocking, is_excluded, not_found, session_project};
-use omgui_contracts_base::session::shared_text;
+use omgui_contracts_harness::session::shared_text;
 use omgui_core::schema::is_shared_field;
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
-use omgui_core::{Dom, ElementKind, Node, NodeId, Value, attr};
+use omgui_core::{Dom, ElementKind, Node, Value, attr};
+use omgui_core_api::NodeId;
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Result};
 use omgui_util::text::clip;
@@ -114,7 +115,7 @@ fn search(sessions: &LiveSessions, caller: &str, args: SearchArgs) -> Result<Too
                 let mut path: Vec<String> = dom.ancestors(node.id).map(label).collect();
                 path.reverse();
                 let path = path.join(" > ");
-                let title = title.get_or_insert_with(|| omgui_contracts_base::session::title(&dom));
+                let title = title.get_or_insert_with(|| omgui_contracts_harness::session::title(&dom));
                 hits.push(json!({"session": info.id, "session_title": title, "node": node.id.0, "element": node.kind.as_str(), "snippet": snippet, "path": path}));
             }
         }

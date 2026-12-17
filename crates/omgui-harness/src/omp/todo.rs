@@ -1,5 +1,6 @@
 use omgui_contracts_harness::{OmpRewindTodo, omp_root_todos};
-use omgui_core::{Dom, DomWriter, ElementKind, NodeId, TodoState, Value, attr};
+use omgui_core::{Dom, DomWriter, ElementKind, TodoState, Value, attr};
+use omgui_core_api::NodeId;
 use omgui_util_api::error::Result;
 use serde_json::{Map, Value as Json};
 

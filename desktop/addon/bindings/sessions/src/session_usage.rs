@@ -99,7 +99,8 @@ pub(crate) async fn session_usage(data_dir: String, id: String) -> Result<String
 
 #[cfg(test)]
 mod tests {
-    use omgui_core::{NodeId, Value};
+    use omgui_core::Value;
+    use omgui_core_api::NodeId;
 
     use super::*;
 

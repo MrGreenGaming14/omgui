@@ -1,6 +1,7 @@
 use crate::library::Live;
 use omgui_contracts_harness::{OMP_REWIND_TODOS_ATTR, OmpRewindTodo, RewindBinding, RewindReceipt, omp_root_todos};
-use omgui_core::{Dom, Draft, ElementKind, Node, NodeId, Op, PatchSink, Value, attr};
+use omgui_core::{Dom, Draft, ElementKind, Node, Op, PatchSink, Value, attr};
+use omgui_core_api::NodeId;
 use omgui_util::LockExt;
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Result};

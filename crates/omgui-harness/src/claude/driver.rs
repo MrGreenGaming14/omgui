@@ -8,7 +8,8 @@ use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, Conte
 use omgui_contracts_account::McpTransport;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::{self, CallCtx, ToolSpec};
-use omgui_core::{Dom, DomWriter, Draft, ElementKind, JobStatus, MemorySink, MessageStatus, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, Value as V, attr};
+use omgui_core::{Dom, DomWriter, Draft, ElementKind, JobStatus, MemorySink, MessageStatus, PatchSink, SCHEMA_VERSION, SessionMode, Value as V, attr};
+use omgui_core_api::NodeId;
 use omgui_core_api::DecisionKind;
 use omgui_util::LockExt;
 use omgui_util::error::fail;

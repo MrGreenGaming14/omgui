@@ -1,5 +1,6 @@
 use super::*;
-use omgui_core::{Draft, NodeId, Value};
+use omgui_core::{Draft, Value};
+use omgui_core_api::NodeId;
 
 fn insert(dom: &mut Dom, parent: NodeId, kind: ElementKind, attrs: Vec<(&str, Value)>, text: &str) -> NodeId {
     dom.commit(Draft::insert(parent, kind, attrs, text), 1).expect("insert").node
@@ -12,7 +13,7 @@ fn base_attrs() -> Vec<(&'static str, Value)> {
 #[test]
 fn untitled_session_takes_first_prompt_line_and_waiting_decision() {
     let mut dom = Dom::new();
-    let root = insert(&mut dom, NodeId::DOCUMENT, ElementKind::Session, base_attrs(), "");
+    let root = insert(&mut dom, omgui_core_api::DOCUMENT, ElementKind::Session, base_attrs(), "");
     let turn = insert(&mut dom, root, ElementKind::Turn, vec![(attr::STATUS, Value::from("waiting")), (attr::STARTED, Value::Int(500))], "");
     let user = vec![(attr::ROLE, Value::from("user")), (attr::STATUS, Value::from("done"))];
     dom.commit(Draft::insert(turn, ElementKind::Message, user, "\n  Fix the flaky deploy test  \nmore detail"), 510).unwrap();
@@ -38,7 +39,7 @@ fn derived_title_cuts_on_a_char_boundary_and_skips_the_role_note() {
 #[test]
 fn progress_sets_do_not_change_the_session_summary() {
     let mut dom = Dom::new();
-    let root = insert(&mut dom, NodeId::DOCUMENT, ElementKind::Session, base_attrs(), "");
+    let root = insert(&mut dom, omgui_core_api::DOCUMENT, ElementKind::Session, base_attrs(), "");
     let job = insert(&mut dom, root, ElementKind::Job, vec![(attr::KIND, "subagent".into())], "");
     let usage = insert(&mut dom, job, ElementKind::Usage, vec![], "");
     let summary = SessionSummary::from_dom(&dom).unwrap();
@@ -61,7 +62,7 @@ fn progress_sets_do_not_change_the_session_summary() {
 #[test]
 fn summary_inputs_are_not_neutral_progress() {
     let mut dom = Dom::new();
-    let root = insert(&mut dom, NodeId::DOCUMENT, ElementKind::Session, base_attrs(), "");
+    let root = insert(&mut dom, omgui_core_api::DOCUMENT, ElementKind::Session, base_attrs(), "");
     let turn = insert(&mut dom, root, ElementKind::Turn, vec![], "");
     let prompt = insert(&mut dom, turn, ElementKind::Message, vec![(attr::ROLE, "user".into())], "");
     let decision = insert(&mut dom, turn, ElementKind::Decision,

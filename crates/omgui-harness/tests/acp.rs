@@ -1,5 +1,5 @@
 use omgui_contracts_harness::{Adapter, Answer, ModelSelection, ModelSwitch, Prompt, SessionConfig};
-use omgui_core::{DomWriter, ElementKind as K, MemorySink, NodeId, attr};
+use omgui_core::{DomWriter, ElementKind as K, MemorySink, attr};
 use omgui_core_api::answer;
 use omgui_harness::acp::DIALECT;
 use omgui_harness::kit::{Dialect, EngineAdapter, Probe};
@@ -308,7 +308,7 @@ async fn resume_loads_the_stored_session_without_a_new_one_or_a_prompt() {
             (attr::ID, "app-7".into()), (attr::HARNESS, "acp".into()), (attr::NODE, "owner".into()),
             (attr::CREATED, 1_i64.into()), (attr::SCHEMA, 1_i64.into()), (attr::NATIVE_ID, "native-1".into()),
         ];
-        DomWriter::new(&*sink).insert(NodeId::DOCUMENT, K::Session, attrs, "").unwrap();
+        DomWriter::new(&*sink).insert(omgui_core_api::DOCUMENT, K::Session, attrs, "").unwrap();
         let config = SessionConfig { session_id: "app-7".into(), cwd: dir.path().to_owned(), ..Default::default() };
         let session = adapter.resume(config, &sink.dom(), Arc::new(WatchSink::default())).await;
         let sent = fake.received();

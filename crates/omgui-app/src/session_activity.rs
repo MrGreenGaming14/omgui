@@ -1,20 +1,21 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub use omgui_contracts_base::agent_run::transcript_ref;
-pub use omgui_contracts_base::session_activity::{MAX_FULL_OUTPUT_BYTES, agent_title, attr_of, full_output_ref, job_kind, job_label, omp_bash_result, omp_bash_spill};
-use omgui_contracts_base::session::{SessionSummary, turn_prompt};
-use omgui_contracts_base::session_activity::{
+pub use omgui_contracts_harness::agent_run::transcript_ref;
+pub use omgui_contracts_harness::session_activity::{MAX_FULL_OUTPUT_BYTES, agent_title, attr_of, full_output_ref, job_kind, job_label, omp_bash_result, omp_bash_spill};
+use omgui_contracts_harness::session::{SessionSummary, turn_prompt};
+use omgui_contracts_harness::session_activity::{
     ChildSessionState, SessionActivitySnapshot, can_stop_job, job_detached,
     project_session_activity,
 };
-use omgui_contracts_base::session_tree::{
+use omgui_contracts_harness::session_tree::{
     SessionTreeSnapshot, TreeSessionInfo, TreeTurn, collect_family_ids, project_session_tree,
 };
 use omgui_contracts_harness::{
     BtwRecord, Feature, HarnessSession, SessionConfig, SessionEvent, SessionState,
 };
-use omgui_core::{Dom, JobKind, NodeId, attr};
+use omgui_core::{Dom, JobKind, attr};
+use omgui_core_api::NodeId;
 use omgui_session::rewind;
 use omgui_util::{LockExt, time::now_ms};
 use omgui_util::error::fail;
@@ -627,7 +628,7 @@ mod tests {
     }
 
     fn session_root(id: &str, title: &str) -> Draft {
-        Draft::insert(NodeId::DOCUMENT, omgui_core::ElementKind::Session, [
+        Draft::insert(omgui_core_api::DOCUMENT, omgui_core::ElementKind::Session, [
             (attr::ID, omgui_core::Value::from(id)),
             (attr::TITLE, title.into()),
             (attr::NODE, "test-node".into()),
@@ -761,7 +762,7 @@ mod tests {
 
     #[test]
     fn cold_tree_keeps_fork_points_and_legacy_delegation_during_external_writes() {
-        use omgui_contracts_base::session_tree::SessionTreeRowKind;
+        use omgui_contracts_harness::session_tree::SessionTreeRowKind;
         use omgui_core::ElementKind;
 
         let dir = tempfile::tempdir().unwrap();

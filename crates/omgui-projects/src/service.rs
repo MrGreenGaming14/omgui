@@ -30,7 +30,7 @@ pub struct ProjectSummary {
 
 fn session_row(info: &ProjectMember, dom: &Dom) -> SessionRow {
     let (id, created, last_active) = (info.id.clone(), info.created, info.last_active);
-    let title = omgui_contracts_base::session::title(dom);
+    let title = omgui_contracts_harness::session::title(dom);
     let harness = dom.root().and_then(|r| r.str_attr(attr::HARNESS)).map(str::to_owned);
     let turns = dom.children_of_kind(info.root, ElementKind::Turn).count();
     let (digest_state, digest_model, digest) = match digest_of(dom) {

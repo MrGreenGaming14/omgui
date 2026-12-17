@@ -1,5 +1,6 @@
 use crate::agent_run::{Activity, RunDetails, RunResult, RunRetry, RunTool, transcript_ref};
-use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, Node, NodeId, attr};
+use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, Node, attr};
+use omgui_core_api::NodeId;
 use omgui_core::schema::native_attr::OMP_FULL_OUTPUT;
 use serde::{Deserialize, Serialize};
 

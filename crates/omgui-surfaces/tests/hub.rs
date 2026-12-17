@@ -1,4 +1,5 @@
-use omgui_contracts_base::surface::{Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, SurfaceMode};
+use omgui_contracts_base::surface::{Encoding, Frame, Input, InputEvent, Modifiers, MouseButton};
+use omgui_core_api::SurfaceMode;
 use omgui_contracts_base::tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec, call};
 use omgui_mcp::{Manager, ServerSpec, Status, allow_all};
 use omgui_surfaces::docs::Fonts;

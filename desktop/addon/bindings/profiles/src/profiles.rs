@@ -1162,7 +1162,7 @@ mod tests {
     fn insert_session(app: &Application, id: &str, attrs: omgui_core::Attrs) {
         let writer = app.library().create(id).unwrap().writer;
         writer
-            .commit_if_revision(0, omgui_core::Draft::insert(omgui_core::NodeId::DOCUMENT, ElementKind::Session, attrs, ""))
+            .commit_if_revision(0, omgui_core::Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, ""))
             .unwrap();
     }
 
@@ -1180,7 +1180,7 @@ mod tests {
         let writer = app.library().create("imported").unwrap().writer;
         writer
             .commit_if_revision(0, omgui_core::Draft::insert(
-                omgui_core::NodeId::DOCUMENT,
+                omgui_core_api::DOCUMENT,
                 ElementKind::Session,
                 root_attrs("native-id", "", &cwd),
                 "",

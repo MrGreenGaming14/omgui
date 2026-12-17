@@ -1,13 +1,14 @@
 use super::{HARNESS, canonical, str_at};
 use crate::kit::rpc::id_key;
 use crate::kit::{EndEvent, TurnLedger, insert_root};
-use omgui_contracts_base::activity_timeline::{USAGE_MODE, UsageMode};
+use omgui_contracts_harness::activity_timeline::{USAGE_MODE, UsageMode};
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::schema::TEXT;
 use omgui_core::{
-    CallStatus, DecisionStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, NodeId, Role,
+    CallStatus, DecisionStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, Role,
     TextUpdate, TodoState, TurnStatus, Value, attr, is_harness_root_todo,
 };
+use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
 use omgui_util::time::now_ms;
 use omgui_util::error::fail;

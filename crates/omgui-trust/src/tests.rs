@@ -6,7 +6,7 @@ use crate::token::token_scopes;
 use Action::*;
 use futures::executor::block_on;
 use data_encoding::BASE32_NOPAD;
-use omgui_core::NodeId;
+use omgui_core_api::NodeId;
 use omgui_util_api::error::{Errc, Error, Result};
 
 const NOW: i64 = 1_800_000_000_000;

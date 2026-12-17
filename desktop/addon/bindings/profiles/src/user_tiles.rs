@@ -275,7 +275,7 @@ impl Write for ViewBytes {
 mod tests {
     use super::*;
     use omgui_node_runtime::test_host::{install_local, response, with_workspace};
-    use omgui_core::{DomWriter, NodeId, TurnStatus, Value as Attr};
+    use omgui_core::{DomWriter, TurnStatus, Value as Attr};
 
     const INSTANCE: &str = "user:memo:00000000-0000-4000-8000-000000000001";
     const SOURCE: &str = r#"
@@ -343,7 +343,7 @@ mod tests {
             let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
             let writer = app.library().create("chat").unwrap().writer;
             let w = DomWriter::new(&*writer).at(1);
-            let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
                 (attr::ID, Attr::from("chat")), (attr::HARNESS, "omp".into()),
                 (attr::NODE, app.node().into()), (attr::CREATED, 1i64.into()),
             ], "").unwrap();

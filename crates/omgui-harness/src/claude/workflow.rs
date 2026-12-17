@@ -1,6 +1,7 @@
 use crate::kit::insert_root;
 use omgui_contracts_harness::{SessionConfig, SubagentTranscript};
-use omgui_core::{DomWriter, ElementKind, JobKind, JobStatus, MemorySink, MessageStatus, Node, NodeId, Role, TurnStatus, Value as V, attr};
+use omgui_core::{DomWriter, ElementKind, JobKind, JobStatus, MemorySink, MessageStatus, Node, Role, TurnStatus, Value as V, attr};
+use omgui_core_api::NodeId;
 use omgui_util_api::error::Result;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -91,7 +92,7 @@ struct Member {
 
 impl Default for Member {
     fn default() -> Self {
-        Self { node: NodeId::DOCUMENT, title: String::new(), attempt: 1, state: JobStatus::Running, shown: JobStatus::Running,
+        Self { node: omgui_core_api::DOCUMENT, title: String::new(), attempt: 1, state: JobStatus::Running, shown: JobStatus::Running,
             started: None, agent: None, prompt: String::new(), result: String::new() }
     }
 }

@@ -296,12 +296,12 @@ pub(crate) async fn session_path(data_dir: String, id: String, target: String) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omgui_core::{Draft, ElementKind, NodeId};
+    use omgui_core::{Draft, ElementKind};
 
     #[test]
     fn journal_root_requires_local_identity_and_the_requested_session() {
         let mut dom = Dom::new();
-        let root = dom.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session,
+        let root = dom.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session,
             [(attr::ID, omgui_core::Value::from("session-a")), (attr::NODE, "owner".into()),
                 (attr::HARNESS, "codex".into()), (attr::CREATED, 1i64.into())], ""), 1).unwrap().node;
         assert_eq!(local_root(&dom, "session-a", "owner"), None);
@@ -334,7 +334,7 @@ mod tests {
             fs::write(&image, PNG).unwrap();
             for (id, node) in [("mine", app.node()), ("remote", "other-owner")] {
                 let session = app.library().create(id).unwrap();
-                session.writer.commit_at(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+                session.writer.commit_at(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
                     (attr::ID, omgui_core::Value::from(id)), (attr::NODE, node.into()),
                     (attr::HARNESS, "codex".into()), (attr::CREATED, 1i64.into()),
                     (attr::CWD, project.to_str().unwrap().into()),

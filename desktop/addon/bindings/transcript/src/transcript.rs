@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
-use omgui_core::{CallStatus, DecisionStatus, Dom, ElementKind, JobKind, JobStatus, MessageStatus, Node, NodeId, Role, TodoState, TurnStatus, attr, current_todos};
+use omgui_core::{CallStatus, DecisionStatus, Dom, ElementKind, JobKind, JobStatus, MessageStatus, Node, Role, TodoState, TurnStatus, attr, current_todos};
+use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
 use omgui_core::schema::native_attr;
 use omgui_contracts_harness::DraftAttachments;
@@ -746,7 +747,7 @@ mod tests {
     fn distinguishes_irc_by_source_not_by_message_text() {
         let sink = MemorySink::new();
         let w = DomWriter::new(&sink).at(1);
-        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();
         let text = "[pool Team → Team-1]\n\n[Team#1] Inspect the project";
@@ -767,7 +768,7 @@ mod tests {
     fn root_jobs_take_their_place_inside_a_long_running_turn() {
         let sink = MemorySink::new();
         let at = |ts| DomWriter::new(&sink).at(ts);
-        let root = at(1).insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = at(1).insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();
         let turn = at(2).insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "").unwrap();
@@ -785,7 +786,7 @@ mod tests {
     fn exposes_reported_harness_failures_but_not_unrelated_extensions() {
         let sink = MemorySink::new();
         let w = DomWriter::new(&sink).at(1);
-        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, Attr::from("local")), (attr::HARNESS, "codex".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();
         let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Error)], "").unwrap();
@@ -801,7 +802,7 @@ mod tests {
     fn activity_chat_anchor_names_each_recorded_compaction_summary() {
         let sink = MemorySink::new();
         let w = DomWriter::new(&sink).at(1);
-        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();
         let first = w.insert(root, ElementKind::Compaction, std::iter::empty::<(&str, Attr)>(), "First summary").unwrap();
@@ -824,7 +825,7 @@ mod tests {
     fn projects_journal_order_and_in_place_stream_updates() {
         let sink = MemorySink::new();
         let w = DomWriter::new(&sink).at(1);
-        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();
         let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "").unwrap();
@@ -872,7 +873,7 @@ mod tests {
     fn activity_summary_uses_journal_status_and_timing_not_payload_text() {
         let sink = MemorySink::new();
         let w = DomWriter::new(&sink).at(1);
-        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();
         let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "").unwrap();
@@ -900,7 +901,7 @@ mod tests {
     fn omp_task_batch_labels_the_call_and_keeps_same_type_jobs_separate() {
         let sink = MemorySink::new();
         let w = DomWriter::new(&sink).at(1);
-        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();
         let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done)], "").unwrap();
@@ -929,7 +930,7 @@ mod tests {
 
     fn omp_preview_fixture() -> (MemorySink, Mapper) {
         let sink = MemorySink::new();
-        let root = DomWriter::new(&sink).at(1).insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = DomWriter::new(&sink).at(1).insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();
         (sink, Mapper::new(root))
@@ -992,7 +993,7 @@ mod tests {
     fn acp_commands_fixture(harness: &str) -> (MemorySink, NodeId) {
         let sink = MemorySink::new();
         let writer = DomWriter::new(&sink);
-        let root = writer.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = writer.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, Attr::from("local")), (attr::HARNESS, harness.into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();
         (sink, root)
@@ -1222,7 +1223,7 @@ mod tests {
     fn omp2_cancelled_command_without_start_time_keeps_recorded_output() {
         let sink = MemorySink::new();
         let w = DomWriter::new(&sink).at(1);
-        let session = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let session = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, Attr::from("local")), (attr::HARNESS, "omp2".into()),
             (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();
@@ -1347,7 +1348,7 @@ mod tests {
     fn projects_current_todos_in_dom_order() {
         let sink = MemorySink::new();
         let w = DomWriter::new(&sink).at(1);
-        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, Attr::from("local")), (attr::HARNESS, "claude-code".into()),
             (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();
@@ -1387,7 +1388,7 @@ mod tests {
     fn composer_activity_tracks_active_turn_signals_without_reusing_history() {
         let sink = MemorySink::new();
         let w = DomWriter::new(&sink).at(1);
-        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();
         let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "").unwrap();
@@ -1426,7 +1427,7 @@ mod tests {
     fn root_retry_is_visible_until_the_harness_settles_it() {
         let sink = MemorySink::new();
         let w = DomWriter::new(&sink).at(1);
-        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();
         let retry = w.insert(root, ElementKind::Message, [
@@ -1446,7 +1447,7 @@ mod tests {
     fn historical_images_keep_their_labels_without_exposing_paths() {
         let sink = MemorySink::new();
         let w = DomWriter::new(&sink).at(1);
-        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();
         let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done)], "").unwrap();
@@ -1536,7 +1537,7 @@ mod tests {
     fn preview_carries_only_the_tail_of_a_journal() {
         let sink = MemorySink::new();
         let w = DomWriter::new(&sink).at(1);
-        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();
         let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "").unwrap();

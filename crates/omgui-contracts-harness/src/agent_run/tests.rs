@@ -1,9 +1,9 @@
 use super::*;
-use omgui_core::{Draft, ElementKind, NodeId, Value};
+use omgui_core::{Draft, ElementKind, Value};
 
 fn job(attrs: impl IntoIterator<Item = (&'static str, Value)>) -> Node {
     let mut dom = omgui_core::Dom::new();
-    let root = dom.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session,
+    let root = dom.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session,
         [(attr::ID, "s".into()), (attr::NODE, "owner".into()), (attr::HARNESS, "omp".into()), (attr::CREATED, Value::Int(1))], ""), 1).unwrap().node;
     let turn = dom.commit(Draft::insert(root, ElementKind::Turn, omgui_core::Attrs::new(), ""), 1).unwrap().node;
     let patch = dom.commit(Draft::insert(turn, ElementKind::Job, attrs, ""), 1).unwrap();

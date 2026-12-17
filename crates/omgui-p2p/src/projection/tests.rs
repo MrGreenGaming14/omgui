@@ -15,7 +15,7 @@ fn job_call_references_follow_visible_node_numbers() {
     use ElementKind as K;
     let mut source = Dom::new();
     let attrs = [(attr::ID, "s".into()), (attr::NODE, "owner".into()), (attr::HARNESS, "omp".into()), (attr::CREATED, Value::Int(1))];
-    let root = source.commit(Draft::insert(NodeId::DOCUMENT, K::Session, attrs, ""), 1).unwrap().node;
+    let root = source.commit(Draft::insert(omgui_core_api::DOCUMENT, K::Session, attrs, ""), 1).unwrap().node;
     let turn = source.commit(Draft::insert(root, K::Turn, Attrs::new(), ""), 1).unwrap().node;
     let mut add_call = || source.commit(Draft::insert(turn, K::Call, [(attr::TOOL, "bash")], ""), 1).unwrap().node;
     let hidden = add_call();
@@ -45,7 +45,7 @@ fn peer_forks_keep_todo_series_through_seed_live_updates_and_rewind() {
     use omgui_core::ElementKind as K;
     let mut source = Dom::new();
     let attrs = [(attr::ID, "s".into()), (attr::NODE, "owner".into()), (attr::HARNESS, "claude-code".into()), (attr::CREATED, Value::Int(1))];
-    let root = source.commit(Draft::insert(NodeId::DOCUMENT, K::Session, attrs, ""), 1).unwrap().node;
+    let root = source.commit(Draft::insert(omgui_core_api::DOCUMENT, K::Session, attrs, ""), 1).unwrap().node;
     let hidden = source.commit(Draft::insert(root, K::Todo, [(attr::ID, "private-task")], "private"), 2).unwrap().node;
     let a = source.commit(Draft::insert(root, K::Turn, [(attr::STATUS, "done")], ""), 3).unwrap().node;
     let first = source.commit(Draft::insert(a, K::Todo, [(attr::TODO_SERIES, "series"), (attr::STATE, "pending")], "First"), 4).unwrap().node;
@@ -107,7 +107,7 @@ fn legacy_native_file_parts_and_checkpoints_are_private_on_seed_updates_and_rece
     use omgui_core::schema::native_attr;
     let mut source = Dom::new();
     let attrs = [(attr::ID, "s".into()), (attr::NODE, "owner".into()), (attr::HARNESS, "opencode".into()), (attr::CREATED, Value::Int(1))];
-    let root = source.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, ""), 1).unwrap();
+    let root = source.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, ""), 1).unwrap();
     let private = r#"{"type":"file","url":"file:///owner/private-item"}"#;
     let file = source.commit(Draft::insert(root.node, ElementKind::Ext, [(attr::HARNESS,"opencode"), (attr::TYPE,"part"), ("x-part","private-part")], private), 2).unwrap();
     let message = source.commit(Draft::insert(root.node, ElementKind::Ext, [
@@ -123,7 +123,7 @@ fn legacy_native_file_parts_and_checkpoints_are_private_on_seed_updates_and_rece
         assert!(!format!("{patch:?}").contains("private-"));
         view.apply(&Patch::try_from(patch).unwrap()).unwrap();
     }
-    assert_eq!(view.get(file.node).unwrap().text, omgui_contracts_base::session::FILE_PART_PLACEHOLDER);
+    assert_eq!(view.get(file.node).unwrap().text, omgui_contracts_harness::session::FILE_PART_PLACEHOLDER);
     view.apply(&accepted(&mut projection, &update, &|_, _, _| true).unwrap()).unwrap();
     assert!(accepted(&mut projection, &lineage, &|_, _, _| true).is_none());
     let mut replica = Dom::new();
@@ -144,7 +144,7 @@ fn local_attachments_stay_out_of_seed_and_live_patches_and_older_peer_replicas()
     use omgui_core::schema::native_attr;
     let mut source = Dom::new();
     let root_attrs = [(attr::ID, "s".into()), (attr::NODE, "owner".into()), (attr::HARNESS, "omp".into()), (attr::CREATED, Value::Int(1))];
-    let root = source.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, root_attrs, ""), 1).unwrap();
+    let root = source.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, root_attrs, ""), 1).unwrap();
     let files = DraftAttachments { mentions: vec!["notes.md".into()], images: [(1, "fixture.png".into())].into(), files: vec!["report.pdf".into()] };
     let prompt = Prompt { text: "@notes.md [Image #1]".into(), editor_files: files.clone(), sent_images: vec!["private-key".into()], ..Default::default() };
     let message = || prompt.journal_message(root.node, [(attr::ROLE, "user"), ("x-shared", "tag")]).unwrap();
@@ -179,10 +179,10 @@ fn local_attachments_stay_out_of_seed_and_live_patches_and_older_peer_replicas()
 }
 #[test]
 fn legacy_omp_subagent_session_paths_stay_private_while_delegated_links_survive() {
-    use omgui_contracts_base::agent_run::{Activity, RunDetails, RunTool};
+    use omgui_contracts_harness::agent_run::{Activity, RunDetails, RunTool};
     let mut source = Dom::new();
     let root_attrs = [(attr::ID, "s".into()), (attr::NODE, "owner".into()), (attr::HARNESS, "omp".into()), (attr::CREATED, Value::Int(1))];
-    let root = source.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, root_attrs, ""), 1).unwrap().node;
+    let root = source.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, root_attrs, ""), 1).unwrap().node;
     let turn = source.commit(Draft::insert(root, ElementKind::Turn, Attrs::new(), ""), 1).unwrap().node;
     let private_path = "file:///owner/.omp/sessions/private-run.jsonl";
     let details = RunDetails { activity: Some(Activity::RunningTool), current_tool: Some(RunTool { name: "bash".into(), preview: Some("file:///owner/private-preview".into()), ..Default::default() }), ..Default::default() };

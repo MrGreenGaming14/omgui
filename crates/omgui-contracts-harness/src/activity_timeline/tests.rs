@@ -9,7 +9,7 @@ fn insert(dom: &mut Dom, parent: NodeId, kind: E, attrs: impl IntoAttrs, text: &
 
 fn session(harness: &str) -> (Dom, NodeId) {
     let mut dom = Dom::new();
-    let root = insert(&mut dom, NodeId::DOCUMENT, E::Session, [
+    let root = insert(&mut dom, omgui_core_api::DOCUMENT, E::Session, [
         (attr::ID, Value::from("local")), (attr::HARNESS, harness.into()), (attr::NODE, "fixture".into()),
         (attr::CREATED, 1_i64.into()),
     ], "");

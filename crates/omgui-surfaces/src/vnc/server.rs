@@ -1,6 +1,7 @@
 use crate::not_found;
 use crate::vnc::RfbSurface;
-use omgui_contracts_base::surface::{Surface, SurfaceInfo, SurfaceMode, SurfaceUri};
+use omgui_contracts_base::surface::{Surface, SurfaceInfo, SurfaceUri};
+use omgui_core_api::SurfaceMode;
 use omgui_util::LockExt;
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Result};

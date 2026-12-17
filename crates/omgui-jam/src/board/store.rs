@@ -1,7 +1,8 @@
 use super::{AutoState, Board, CONTENT_MAX, Event, MAIN, TITLE_MAX, USER, add_mentions, field, label_byte, mentions, number, strings};
 use omgui_bus::{Authorize, Journal, JournalOptions, Listing, SessionId, SessionWriter, Store, WriterConfig};
 use omgui_bus_api::NodeKey;
-use omgui_core::{Dom, Draft, ElementKind as K, Node, NodeId, Value, attr};
+use omgui_core::{Dom, Draft, ElementKind as K, Node, Value, attr};
+use omgui_core_api::NodeId;
 use omgui_settings_api::JamOverrides;
 use omgui_util::LockExt;
 use omgui_util::error::{Context, fail};
@@ -131,7 +132,7 @@ impl Boards {
             let id = board.writer.with_dom(Dom::next_id);
             let now = now_ms();
             let mut drafts = vec![
-                Draft::insert(NodeId::DOCUMENT, K::Board,
+                Draft::insert(omgui_core_api::DOCUMENT, K::Board,
                     [(attr::ID, Value::from(root)), (attr::CREATED, now.into()), (attr::PERMISSIONS, permissions.into())], ""),
                 new_member(id, USER, USER, now),
                 Draft::insert(id, K::Channel, [(attr::NAME, Value::from(MAIN)), (attr::CREATED, now.into())], ""),

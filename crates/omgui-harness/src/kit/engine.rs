@@ -3,7 +3,8 @@ use super::rpc::{self, Framing, Inbound, RpcError, StdioRpc, Writer};
 use async_trait::async_trait;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Adapter, Answer, Availability, AvailabilityStatus, Capabilities, DeliveryError, HarnessModel, HarnessSession, LaunchReviewFile, ModelSelection, Prompt, SessionConfig, SessionState, refuse_sandbox_launch, unsupported};
-use omgui_core::{Dom, DomWriter, ElementKind, MemorySink, NodeId, PatchSink, SessionMode, attr};
+use omgui_core::{Dom, DomWriter, ElementKind, MemorySink, PatchSink, SessionMode, attr};
+use omgui_core_api::NodeId;
 use omgui_util::LockExt;
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Error, Result};
@@ -442,7 +443,7 @@ impl<M: Send + 'static> Adapter for EngineAdapter<M> {
     async fn availability(&self) -> Availability {
         let found = match self.dialect.probe {
             Probe::Handshake => Availability::ready(omgui_util::exec::which(&self.program), None),
-            Probe::Version | Probe::Session => Availability::probe(&self.program, &["--version"]).await,
+            Probe::Version | Probe::Session => super::probe::probe(&self.program, &["--version"]).await,
         };
         if !found.is_ready() || matches!(self.dialect.probe, Probe::Version) {
             return found;

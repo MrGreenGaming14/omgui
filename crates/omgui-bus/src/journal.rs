@@ -1,6 +1,7 @@
 use crate::bus::Persist;
 use crate::proto;
-use omgui_core::{Dom, Draft, NodeId, Patch, Value, attr};
+use omgui_core::{Dom, Draft, Patch, Value, attr};
+use omgui_core_api::NodeId;
 use omgui_util::time::now_ms;
 use omgui_util::LockExt;
 use omgui_util::error::{Context, fail};
@@ -836,7 +837,7 @@ impl Inner {
         for patch in Patches::new(&self.path, offset, self.end, seq + 1)? {
             let patch = patch?;
             match patch.op {
-                omgui_core::Op::Insert { parent: NodeId::DOCUMENT, attrs, .. } => {
+                omgui_core::Op::Insert { parent: omgui_core_api::DOCUMENT, attrs, .. } => {
                     root = Some(patch.node);
                     lineage = SessionLineage::default();
                     set_lineage(&mut lineage, attr::PARENT_SESSION, attrs.get(attr::PARENT_SESSION));

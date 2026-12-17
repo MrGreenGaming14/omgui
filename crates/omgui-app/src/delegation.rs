@@ -26,7 +26,8 @@ use omgui_contracts_harness::{Feature, LaunchReviewFile, Prompt, SessionConfig, 
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec, supports_session_subagent};
 pub use omgui_contracts_base::tools::interop_tool;
 use omgui_core::schema::native_attr;
-use omgui_core::{CallStatus, Dom, Draft, ElementKind, JobKind, JobStatus, MessageKind, Node, NodeId, PatchSink, Role, TurnStatus, Value, attr};
+use omgui_core::{CallStatus, Dom, Draft, ElementKind, JobKind, JobStatus, MessageKind, Node, PatchSink, Role, TurnStatus, Value, attr};
+use omgui_core_api::NodeId;
 use omgui_mcp::HttpHost;
 use omgui_settings::app::InteropSettings;
 use omgui_settings::models::selector::{Selector, THINKING_LEVELS};

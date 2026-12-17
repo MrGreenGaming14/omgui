@@ -151,7 +151,7 @@ async fn turn_ids_cannot_be_used_as_job_handles_or_malformed_branch_points() {
         assert_eq!(response(session_tree(dir.into(), id.clone()).await), tree);
 
         let writer = app.library().live(&id).unwrap().writer;
-        DomWriter::new(&*writer).insert(omgui_core::NodeId(turn), ElementKind::Usage, [
+        DomWriter::new(&*writer).insert(omgui_core_api::NodeId(turn), ElementKind::Usage, [
             (attr::INPUT_TOKENS, 11_i64), (attr::OUTPUT_TOKENS, 3_i64),
         ], "").unwrap();
         let usage = response(session_usage::session_usage(dir.into(), id).await);

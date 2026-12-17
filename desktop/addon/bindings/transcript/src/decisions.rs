@@ -5,9 +5,10 @@ use napi::bindgen_prelude::{Either, Null};
 use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_app::Application;
-use omgui_contracts_base::session::title;
+use omgui_contracts_harness::session::title;
 use omgui_contracts_harness::Answer;
-use omgui_core::{DecisionStatus, Dom, ElementKind, Node, NodeId, attr};
+use omgui_core::{DecisionStatus, Dom, ElementKind, Node, attr};
+use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer as value};
 use omgui_session::decision::form::{FieldType, Form};
 use omgui_session::decision::{APPROVALS, Choice, Decision, PLANS};
@@ -327,7 +328,7 @@ mod tests {
 
     fn journal(harness: &str, nodes: Vec<Node>) -> Dom {
         let root = Node {
-            id: NodeId(1), kind: ElementKind::Session, parent: NodeId::DOCUMENT,
+            id: NodeId(1), kind: ElementKind::Session, parent: omgui_core_api::DOCUMENT,
             children: nodes.iter().filter(|node| node.parent == NodeId(1)).map(|node| node.id).collect(),
             attrs: [(attr::HARNESS.into(), harness.into())].into(), text: String::new(), created: 0,
         };

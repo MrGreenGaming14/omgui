@@ -21,9 +21,9 @@ async fn typed_tools_expose_schemas_and_dispatch_calls() {
     for (tool, args, want) in [
         ("shout", serde_json::json!({"word": "hi"}), Ok(ToolOutput::text("s:HI"))),
         ("shout", serde_json::json!({"word": ""}), Ok(ToolOutput::error("empty"))),
-        ("shout", Json::Null, Err(omgui_util::error::err(Errc::InvalidArgument, missing))),
-        ("shout", Json::String(" ".into()), Err(omgui_util::error::err(Errc::InvalidArgument, missing))),
-        ("nope", Json::Null, Err(omgui_util::error::err(Errc::NotFound, "unknown tool `nope`"))),
+        ("shout", Json::Null, Err(Error { code: Errc::InvalidArgument, message: missing.into() })),
+        ("shout", Json::String(" ".into()), Err(Error { code: Errc::InvalidArgument, message: missing.into() })),
+        ("nope", Json::Null, Err(Error { code: Errc::NotFound, message: "unknown tool `nope`".into() })),
     ] {
         assert_eq!(call(&tools, CallCtx { session_id: "s".into(), ..Default::default() }, tool, args).await, want);
     }

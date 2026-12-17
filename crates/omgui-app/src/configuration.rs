@@ -110,7 +110,7 @@ mod tests {
     use super::*;
     use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
     use omgui_bus_api::NodeKey;
-    use omgui_core::{Draft, ElementKind, NodeId, Value};
+    use omgui_core::{Draft, ElementKind, Value};
     use omgui_harness::{omp::{OmpAdapter, OmpAdapterConfig}, registry::OMP_APPROVAL_MODES};
     use omgui_session::library::Library;
     use omgui_settings::app::ApprovalPreference;
@@ -134,7 +134,7 @@ mod tests {
     fn journal(app: &Application, id: &str, mut attrs: Vec<(&str, Value)>) -> Dom {
         let writer = app.library().create(id).unwrap().writer;
         attrs.extend([(attr::ID, id.into()), (attr::HARNESS, OMP.into()), (attr::NODE, app.node().into()), (attr::CREATED, 1i64.into())]);
-        writer.commit_if_revision(0, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, "")).unwrap();
+        writer.commit_if_revision(0, Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, "")).unwrap();
         writer.with_dom(Dom::clone)
     }
 

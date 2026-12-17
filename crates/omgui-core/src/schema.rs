@@ -1,5 +1,5 @@
 use crate::value::{Value, ValueType};
-use omgui_core_api::DecisionKind;
+use omgui_core_api::{DecisionKind, SurfaceMode};
 use crate::fail;
 use omgui_util_api::error::{Errc, Result};
 use serde::{Deserialize, Serialize};
@@ -83,6 +83,7 @@ macro_rules! schema {
             }
         }
     };
+    (@values SurfaceMode) => { &["pixel", "document"] };
     (@values DecisionKind) => { &["approval", "question", "plan", "form"] };
     (@values $name:ident) => { $name::VALUES };
     (@parents *) => { ElementKind::ALL };
@@ -102,7 +103,6 @@ schema! {
         JobKind { Shell => "shell", Subagent => "subagent" }
         JobStatus { Running => "running", Done => "done", Error => "error", Cancelled => "cancelled" }
         TodoState { Pending => "pending", InProgress => "in_progress", Blocked => "blocked", Done => "done", Cancelled => "cancelled" }
-        SurfaceMode { Pixel => "pixel", Document => "document" }
         SurfaceStatus { Open => "open", Closed => "closed" }
         SessionMode { Normal => "normal", Plan => "plan" }
     }
@@ -250,6 +250,10 @@ impl std::fmt::Display for ElementKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
     }
+}
+
+impl From<SurfaceMode> for Value {
+    fn from(v: SurfaceMode) -> Self { Value::from(<&str>::from(v)) }
 }
 
 impl From<DecisionKind> for Value {

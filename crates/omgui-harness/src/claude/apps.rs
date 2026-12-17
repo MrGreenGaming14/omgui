@@ -4,7 +4,7 @@ use crate::kit::rpc::Writer;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use omgui_contracts_harness::{McpApp, McpAppPermission};
-use omgui_core::NodeId;
+use omgui_core_api::NodeId;
 use omgui_util::LockExt;
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Error, Result};

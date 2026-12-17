@@ -1,8 +1,9 @@
 use super::{HARNESS, canonical, str_at};
 use crate::kit::residual::{join_parts, split_parts};
 use crate::kit::{NativeCodec, NativeSession, native};
-use omgui_contracts_base::activity_timeline::{USAGE_MODE, UsageMode};
-use omgui_core::{CallStatus, Dom, DomWriter, ElementKind as E, MessageKind, MessageStatus, Node, NodeId, PatchSink, Role, SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr};
+use omgui_contracts_harness::activity_timeline::{USAGE_MODE, UsageMode};
+use omgui_core::{CallStatus, Dom, DomWriter, ElementKind as E, MessageKind, MessageStatus, Node, PatchSink, Role, SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr};
+use omgui_core_api::NodeId;
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::time::{format_iso_ms, parse_iso_ms};
@@ -179,7 +180,7 @@ impl<'a> Importer<'a> {
             attrs.extend([(attr::CREATED, created.into()), (attr::SCHEMA, i64::from(SCHEMA_VERSION).into())]);
             attrs.extend(take_str(&mut payload, "cwd").map(|cwd| (attr::CWD, cwd.into())));
             attrs.push((attr::NATIVE_ID, native.into()));
-            self.session = Some(self.put(NodeId::DOCUMENT, E::Session, attrs, String::new(), Line { at, payload, rest })?);
+            self.session = Some(self.put(omgui_core_api::DOCUMENT, E::Session, attrs, String::new(), Line { at, payload, rest })?);
             return Ok(());
         };
         if kind == "turn_context" {
@@ -699,7 +700,7 @@ impl Exporter<'_> {
 mod tests {
     use super::*;
     use crate::codex::mapper::Mapper;
-    use omgui_contracts_base::activity_timeline::{RowKind, snapshot};
+    use omgui_contracts_harness::activity_timeline::{RowKind, snapshot};
     use omgui_contracts_harness::SessionConfig;
     use omgui_core::MemorySink;
 
@@ -747,7 +748,7 @@ mod tests {
 #[cfg(test)]
 mod item_outcome_tests {
     use super::*;
-    use omgui_contracts_base::activity_timeline::{RowKind, snapshot};
+    use omgui_contracts_harness::activity_timeline::{RowKind, snapshot};
     use omgui_core::MemorySink;
 
     const OBSERVED: &str = r#"{"timestamp":"2026-12-12T09:08:34.900Z","type":"session_meta","payload":{"id":"thread-1","timestamp":"2026-12-12T09:08:34.900Z","cwd":"/work","cli_version":"0.177.3"}}

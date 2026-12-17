@@ -12,6 +12,7 @@ omgui-app = { path = "../../../../crates/omgui-app" }
 omgui-button-script = { path = "../../../../crates/omgui-button-script" }
 omgui-contracts-harness.workspace = true
 omgui-core.workspace = true
+omgui-core-api.workspace = true
 omgui-node-runtime = { path = "../runtime" }
 omgui-node-settings = { path = "../settings" }
 omgui-node-workspace = { path = "../workspace" }

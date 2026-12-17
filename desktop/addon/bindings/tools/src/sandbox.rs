@@ -626,7 +626,8 @@ mod tests {
     use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
     use omgui_bus_api::NodeKey;
     use omgui_contracts_harness::{Answer, Prompt, SessionState};
-    use omgui_core::{Dom, Draft, ElementKind, NodeId, PatchSink, Value};
+    use omgui_core::{Dom, Draft, ElementKind, PatchSink, Value};
+    use omgui_core_api::NodeId;
     use omgui_sandbox::isolation::CheckoutIdentity;
     use omgui_session::library::Library;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -876,7 +877,7 @@ mod tests {
             (attr::CWD, Value::Str(cwd.to_string_lossy().into_owned())),
         ];
         if let Some(project) = project { attrs.push((attr::PROJECT, Value::Str(project.into()))); }
-        writer.commit_if_revision(0, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, "")).unwrap();
+        writer.commit_if_revision(0, Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, "")).unwrap();
         let shutdowns = Arc::new(AtomicUsize::new(0));
         app.bind("parent", Arc::new(BoundSession { mode: Some("yolo".into()), shutdowns: Arc::clone(&shutdowns) })).unwrap();
         (app, shutdowns)
@@ -1070,7 +1071,7 @@ mod tests {
             let sink = omgui_core::MemorySink::new();
             let mut all = vec![(attr::ID, Value::Str("parent".into())), (attr::HARNESS, Value::Str("omp".into())), (attr::NODE, Value::Str("host".into())), (attr::CREATED, Value::Int(0))];
             all.extend(attrs);
-            sink.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, all, "")).unwrap();
+            sink.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, all, "")).unwrap();
             sink.dom()
         };
         let blocked = |dom: &Dom| blocked_root(dom.root().unwrap());

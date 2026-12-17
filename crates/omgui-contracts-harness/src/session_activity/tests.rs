@@ -1,13 +1,14 @@
 use super::*;
 use crate::agent_run::{Activity, RunDetails, RunResult, RunRetry, RunTool};
-use omgui_core::{Draft, ElementKind, NodeId, Value, attr, schema::native_attr};
+use omgui_core::{Draft, ElementKind, Value, attr, schema::native_attr};
+use omgui_core_api::NodeId;
 
 fn session_dom() -> (Dom, NodeId, NodeId) {
     let mut dom = Dom::new();
     let root = dom
         .commit(
             Draft::insert(
-                NodeId::DOCUMENT,
+                omgui_core_api::DOCUMENT,
                 ElementKind::Session,
                 [
                     (attr::ID, Value::from("parent")),

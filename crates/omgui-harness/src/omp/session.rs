@@ -11,10 +11,12 @@ use crate::kit::insert_root;
 use async_trait::async_trait;
 use omgui_contracts_account::{McpServerSpec, McpTransport};
 use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, OMP_REWIND_TODOS_ATTR, OmpRewindTodo, ProbeFlights, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
+use crate::kit::probe::{ProbeFlights, probe};
+use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, OMP_REWIND_TODOS_ATTR, OmpRewindTodo, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
 use omgui_contracts_harness::{AvailabilityStatus, NativeWorkerConfig, NativeWorkerStatus};
 use omgui_contracts_base::tools::{CallCtx, ToolSpec};
-use omgui_core::{Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
+use omgui_core::{Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, PatchSink, SCHEMA_VERSION, Value, attr};
+use omgui_core_api::NodeId;
 use omgui_core_api::DecisionKind;
 use omgui_util::LockExt;
 use omgui_util::error::fail;
@@ -541,7 +543,7 @@ impl OmpAdapter {
     }
 
     async fn detect(&self) -> Availability {
-        let availability = Availability::probe(&self.config.executable, &["--version"]).await;
+        let availability = probe(&self.config.executable, &["--version"]).await;
         if let Some(executable) = availability.executable.as_deref().filter(|_| availability.is_ready()) {
             let facts = match OMP_HELP_PROBES.run(executable.to_owned(), async {
                 access_probe(tokio::process::Command::new(executable), "--help", &[])
@@ -864,7 +866,7 @@ impl Adapter for OmpAdapter {
     }
 
     async fn picker_availability(&self) -> Availability {
-        Availability::probe(&self.config.executable, &["--version"]).await
+        probe(&self.config.executable, &["--version"]).await
     }
 
     async fn ensure_capabilities(&self) {

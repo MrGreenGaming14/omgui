@@ -3,13 +3,21 @@ use crate::wire::{self, Body, Challenge as WireChallenge, Frame, Present, Presen
 use crate::{NodeId, protocol, refused};
 use omgui_bus::{Authorize, SessionId};
 use omgui_bus_api::NodeKey;
-use omgui_core::{Dom, Draft, NodeId as DomNodeId, schema::is_host_only_field};
-use omgui_trust::{Action, Challenge, GrantId, GrantStore, NodeIdentity, Proof, PublicKey, Request, Resource, Scope, SessionFacts, VerifiedGrant, prove, turn_of};
+use omgui_core::{Dom, Draft, ElementKind, schema::is_host_only_field};
+use omgui_core_api::NodeId as DomNodeId;
+use omgui_trust::{Action, Challenge, GrantId, GrantStore, NodeIdentity, Proof, PublicKey, Request, Resource, Scope, SessionFacts, VerifiedGrant, prove};
 use omgui_util::LockExt;
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Result};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+
+fn turn_of(dom: &Dom, node: DomNodeId) -> Option<DomNodeId> {
+    if dom.get(node)?.kind == ElementKind::Turn {
+        return Some(node);
+    }
+    dom.ancestors(node).find(|n| n.kind == ElementKind::Turn).map(|n| n.id)
+}
 
 const SESSION_ACTIONS: [Action; 4] = [Action::View, Action::Fork, Action::Suggest, Action::Drive];
 
@@ -59,7 +67,7 @@ impl GrantAccess {
     }
 
     pub fn allows_in(&self, peer: &NodeKey, dom: &Dom, action: Action, node: Option<DomNodeId>) -> bool {
-        let Some(facts) = SessionFacts::from_dom(dom) else { return false };
+        let Some(facts) = crate::sessions::session_facts(dom) else { return false };
         let (now, turn) = (self.now_ms(), node.and_then(|node| turn_of(dom, node)));
         self.live_grants(peer, now).iter().any(|grant| {
             grant.authorize(&Request::session(action, &facts), now).is_ok()
@@ -76,7 +84,7 @@ fn target(draft: &Draft) -> DomNodeId {
 }
 
 fn writes_private_record(draft: &Draft, dom: &Dom) -> bool {
-    use omgui_contracts_base::session::is_opencode_record;
+    use omgui_contracts_harness::session::is_opencode_record;
     use omgui_core::{attr, schema::TEXT};
 
     match draft {

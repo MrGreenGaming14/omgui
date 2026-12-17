@@ -12,6 +12,7 @@ omgui-contracts-base.workspace = true
 omgui-contracts-account.workspace = true
 omgui-contracts-harness.workspace = true
 omgui-core.workspace = true
+omgui-core-api.workspace = true
 omgui-mcp = { path = "../omgui-mcp" }
 async-trait.workspace = true
 bytes.workspace = true

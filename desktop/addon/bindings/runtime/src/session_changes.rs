@@ -346,13 +346,13 @@ mod tests {
 
     #[tokio::test]
     async fn streams_only_visible_assistant_text_until_a_correction_or_gap() {
-        use omgui_core::{DomWriter, ElementKind, NodeId, TurnStatus, Value as Attr, attr};
+        use omgui_core::{DomWriter, ElementKind, TurnStatus, Value as Attr, attr};
 
         let dir = tempfile::tempdir().unwrap();
         let app = Application::open_local(dir.path().into(), omgui_bus_api::NodeKey([0; 32]), "fixture".into()).unwrap();
         let writer = app.library().create("s").unwrap().writer;
         let w = DomWriter::new(&*writer).at(1);
-        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, Attr::from("s")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();
         let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "").unwrap();
@@ -437,7 +437,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_delegated_tab_and_parent_stream_independently() {
-        use omgui_core::{DomWriter, ElementKind, NodeId, TurnStatus, Value as Attr, attr};
+        use omgui_core::{DomWriter, ElementKind, TurnStatus, Value as Attr, attr};
 
         let dir = tempfile::tempdir().unwrap();
         let app = Application::open_local(dir.path().into(), omgui_bus_api::NodeKey([0; 32]), "fixture".into()).unwrap();
@@ -445,7 +445,7 @@ mod tests {
         let start = |id: &str| {
             let writer = app.library().create(id).unwrap().writer;
             let w = DomWriter::new(&*writer).at(1);
-            let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
                 (attr::ID, Attr::from(id)), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
             ], "").unwrap();
             let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "").unwrap();

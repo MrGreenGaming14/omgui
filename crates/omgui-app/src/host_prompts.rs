@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{Answer, HarnessSession};
-use omgui_core::{DecisionStatus, DomWriter, Draft, ElementKind, Node, NodeId, PatchSink, Value, attr};
+use omgui_core::{DecisionStatus, DomWriter, Draft, ElementKind, Node, PatchSink, Value, attr};
+use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
 use omgui_remote::{Action, Approval, Audit, HostKeyChange, Prompt, PromptQueue, PromptView, RemoteService, RemoteServiceConfig, host_name};
 use omgui_util::LockExt;

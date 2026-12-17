@@ -5,7 +5,8 @@ use omgui_app::{AppEvent, Application, PromptDelivery, PromptMode, QueuedDeliver
 use omgui_bus_api::NodeKey;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, DeliveryError, Feature, HarnessSession, ModelSwitch, Prompt, SessionConfig};
-use omgui_core::{DecisionStatus, Dom, ElementKind, NodeId, PatchSink, SessionMode, TurnStatus, Value, attr};
+use omgui_core::{DecisionStatus, Dom, ElementKind, PatchSink, SessionMode, TurnStatus, Value, attr};
+use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
 use omgui_harness::{codex::CodexAdapter, testing::{FakeProcess, ScriptedAdapter}};
 use omgui_util_api::error::{Errc, Result};

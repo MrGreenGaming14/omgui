@@ -1,6 +1,7 @@
 use crate::SessionId;
 use omgui_bus_api::NodeKey;
-use omgui_core::{Dom, Draft, NodeId, Op, Patch, PatchSink, TextUpdate};
+use omgui_core::{Dom, Draft, Op, Patch, PatchSink, TextUpdate};
+use omgui_core_api::NodeId;
 use omgui_util::LockExt;
 use omgui_util::error::{Context, fail};
 use omgui_util_api::error::{Errc, Result};

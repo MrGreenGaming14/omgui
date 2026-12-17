@@ -4,7 +4,8 @@ use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
 use omgui_bus_api::NodeKey;
 use omgui_contracts_base::Summarize;
 use omgui_contracts_harness::{Adapter, Answer, Capabilities, Feature, HarnessSession, Prompt, SessionConfig, SessionState, unsupported};
-use omgui_core::{Dom, Draft, ElementKind as K, NodeId, PatchSink, SessionMode, Value, attr};
+use omgui_core::{Dom, Draft, ElementKind as K, PatchSink, SessionMode, Value, attr};
+use omgui_core_api::NodeId;
 use omgui_session::hooks::{self, Advisor, TurnHooks};
 use omgui_session::library::Library;
 use omgui_session::plan::{self, Outcome, Verdict};
@@ -66,7 +67,7 @@ impl Adapter for EchoAdapter {
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         self.seen.contexts.lock().unwrap().push(config.context.clone());
         let attrs = [(attr::ID, Value::from(config.session_id)), (attr::HARNESS, "echo".into()), (attr::NODE, "me".into()), (attr::CREATED, Value::Int(1))];
-        let root = sink.commit(Draft::insert(NodeId::DOCUMENT, K::Session, attrs, ""))?.node;
+        let root = sink.commit(Draft::insert(omgui_core_api::DOCUMENT, K::Session, attrs, ""))?.node;
         Ok(Box::new(Echo(sink, root, self.seen.clone())))
     }
     async fn resume(&self, _: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
@@ -79,7 +80,7 @@ impl Adapter for EchoAdapter {
     fn import(&self, native: &Path, sink: &dyn PatchSink) -> Result<()> {
         let text = std::fs::read_to_string(native)?;
         let attrs = [(attr::ID, Value::from("native-7")), (attr::HARNESS, "echo".into()), (attr::NODE, "".into()), (attr::CREATED, Value::Int(5))];
-        let root = sink.commit_at(Draft::insert(NodeId::DOCUMENT, K::Session, attrs, ""), 5)?.node;
+        let root = sink.commit_at(Draft::insert(omgui_core_api::DOCUMENT, K::Session, attrs, ""), 5)?.node;
         for line in text.lines() {
             let turn = sink.commit_at(Draft::insert(root, K::Turn, [(attr::STATUS, Value::from("done"))], ""), 6)?.node;
             sink.commit_at(Draft::insert(turn, K::Message, [(attr::ROLE, Value::from("user"))], line), 6)?;
@@ -148,7 +149,7 @@ fn deferred_close_keeps_the_journal_writable_and_never_closes_a_reopened_writer(
     let dir = tempfile::tempdir().unwrap();
     let library = Arc::new(library(dir.path()));
     let old = library.create("chat").unwrap();
-    let root = old.writer.commit(Draft::insert(NodeId::DOCUMENT, K::Session,
+    let root = old.writer.commit(Draft::insert(omgui_core_api::DOCUMENT, K::Session,
         [(attr::ID, "chat".into()), (attr::HARNESS, "echo".into()), (attr::NODE, "me".into()), (attr::CREATED, Value::Int(1))], "")).unwrap().node;
     let turn = old.writer.commit(Draft::insert(root, K::Turn, [(attr::STATUS, "running")], "")).unwrap().node;
     let close = library.defer_close(&old.writer).unwrap();
@@ -203,7 +204,7 @@ fn plan_step_ignores_harness_todos_and_editor_requests() {
     let lib = library(dir.path());
     let writer = lib.create("p1").unwrap().writer;
     let dom = || writer.with_dom(Dom::clone);
-    let root = writer.commit(Draft::insert(NodeId::DOCUMENT, K::Session,
+    let root = writer.commit(Draft::insert(omgui_core_api::DOCUMENT, K::Session,
         [(attr::ID, "p1".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "me".into()), (attr::CREATED, Value::Int(1))], "")).unwrap().node;
     writer.commit(Draft::insert(root, K::Todo, [(attr::STATE, Value::from("in_progress"))], "Investigate the parser")).unwrap();
     assert_eq!(plan::open_step(&dom()), None, "harness todos must not raise a plan review");

@@ -10,9 +10,9 @@ bytes.workspace = true
 napi.workspace = true
 napi-derive.workspace = true
 omgui-app = { path = "../../../../crates/omgui-app" }
-omgui-contracts-base.workspace = true
 omgui-contracts-harness.workspace = true
 omgui-core.workspace = true
+omgui-core-api.workspace = true
 omgui-node-runtime = { path = "../runtime" }
 omgui-node-tools = { path = "../tools" }
 omgui-node-transcript = { path = "../transcript" }

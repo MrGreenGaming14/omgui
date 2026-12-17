@@ -2,7 +2,8 @@ use crate::schema::{DecisionStatus, ElementKind, attr};
 use crate::sink::{PatchSink, TextUpdate};
 use crate::now_ms;
 use crate::value::{IntoAttrs, Value};
-use crate::{Draft, NodeId};
+use crate::Draft;
+use omgui_core_api::NodeId;
 use omgui_util_api::error::Result;
 
 #[derive(Clone, Copy)]

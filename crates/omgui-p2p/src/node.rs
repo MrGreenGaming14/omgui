@@ -114,7 +114,7 @@ pub enum NodeEvent {
     Changed,
     TailscaleChanged,
     PromptRequested { peer: NodeId, session: String, origin: Weak<SessionWriter>, text: String },
-    AnswerRequested { peer: NodeId, session: String, origin: Weak<SessionWriter>, decision: omgui_core::NodeId, values: Vec<String>, reason: Option<String> },
+    AnswerRequested { peer: NodeId, session: String, origin: Weak<SessionWriter>, decision: omgui_core_api::NodeId, values: Vec<String>, reason: Option<String> },
 }
 
 #[derive(Clone)]

@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
-use omgui_contracts_base::{delegation::AccessLevel, session::role_note};
+use omgui_contracts_base::delegation::AccessLevel;
+use omgui_contracts_harness::session::role_note;
 use omgui_contracts_harness::{Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, SessionConfig, SessionState};
 use omgui_core::{Dom, Draft, Node, PatchSink, SessionMode, Value, attr};
 use omgui_harness::{omp::{HARNESS as OMP, account::{OmpLaunch, OmpService}}, registry};
@@ -557,7 +558,7 @@ pub(super) fn finish_pending_model(sink: &omgui_bus::SessionWriter, selected_rol
     sink.commit(Draft::clear(id, NEXT_MODEL)).map(drop)
 }
 
-pub(super) fn prepare_role_note(sink: &omgui_bus::SessionWriter, prompt: &mut omgui_contracts_harness::Prompt) -> Option<omgui_core::NodeId> {
+pub(super) fn prepare_role_note(sink: &omgui_bus::SessionWriter, prompt: &mut omgui_contracts_harness::Prompt) -> Option<omgui_core_api::NodeId> {
     let (id, note) = sink.with_dom(|dom| {
         let root = dom.root()?;
         Some((root.id, role_note(root.str_attr(ROLE_NOTE)?)))
@@ -566,6 +567,6 @@ pub(super) fn prepare_role_note(sink: &omgui_bus::SessionWriter, prompt: &mut om
     Some(id)
 }
 
-pub(super) fn finish_role_note(sink: &omgui_bus::SessionWriter, root: omgui_core::NodeId) -> Result<()> {
+pub(super) fn finish_role_note(sink: &omgui_bus::SessionWriter, root: omgui_core_api::NodeId) -> Result<()> {
     sink.commit(Draft::clear(root, ROLE_NOTE)).map(drop)
 }

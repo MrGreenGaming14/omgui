@@ -510,7 +510,7 @@ fn screen_json(inner: &Inner) -> Value {
         }),
         Screen::Remote(remote) => {
             let binding = &remote.binding;
-            let title = binding.snapshot().ok().and_then(|dom| omgui_contracts_base::session::title(&dom)).filter(|title| !title.is_empty());
+            let title = binding.snapshot().ok().and_then(|dom| omgui_contracts_harness::session::title(&dom)).filter(|title| !title.is_empty());
             let ended = binding.ended();
             let can_drive = binding.can(Action::Drive);
             json!({
@@ -1323,7 +1323,7 @@ mod tests {
 
     #[test]
     fn prompt_grants_can_cover_future_sessions() {
-        let prompt = Resource::Prompt { session: "s".into(), turn: omgui_core::NodeId(4) };
+        let prompt = Resource::Prompt { session: "s".into(), turn: omgui_core_api::NodeId(4) };
         let both = scopes(prompt.clone(), Permission::Suggest, true, 9).unwrap();
         assert_eq!(both.len(), 2);
         assert_eq!(both[1].resource, Resource::FutureSessions { after_ms: 9 });

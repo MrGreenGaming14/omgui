@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Duration;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Notify;
 
@@ -22,11 +23,11 @@ async fn probe_reports_missing_ready_and_failing_executables() {
     let (ok, bad) = (dir.path().join("ok"), dir.path().join("bad"));
     omgui_util::exec::write_executable(&ok, "#!/bin/sh\necho \"fake 4.5.6\"\n").unwrap();
     omgui_util::exec::write_executable(&bad, "#!/bin/sh\necho 'bad flag' >&2\nexit 3\n").unwrap();
-    assert_eq!(Availability::probe(Path::new("omgui-no-such-harness"), &[]).await.status, AvailabilityStatus::NotInstalled);
-    let ready = Availability::probe(&ok, &["--version"]).await;
+    assert_eq!(probe(Path::new("omgui-no-such-harness"), &[]).await.status, AvailabilityStatus::NotInstalled);
+    let ready = probe(&ok, &["--version"]).await;
     let resolved = omgui_util::exec::resolve(&ok);
     assert_eq!((ready.version.as_deref(), ready.executable.as_deref()), (Some("4.5.6"), Some(resolved.as_path())));
-    let failed = Availability::probe(&bad, &["--version"]).await;
+    let failed = probe(&bad, &["--version"]).await;
     assert_eq!(failed.status, AvailabilityStatus::Failed);
     assert!(failed.detail.unwrap().contains("bad flag"));
 }
@@ -39,7 +40,7 @@ async fn probe_finds_and_runs_a_cmd_shim_on_path() {
     let path = std::env::join_paths([dir.path()]).unwrap();
     let found = omgui_util::exec::which_in(Path::new("fake-npm-cli"), Some(&path), None).unwrap();
     assert_eq!(found, dir.path().join("fake-npm-cli.cmd"));
-    let ready = Availability::probe(&found, &["--version"]).await;
+    let ready = probe(&found, &["--version"]).await;
     assert!(ready.is_ready(), "{ready:?}");
     assert_eq!(ready.version.as_deref(), Some("7.8.9"));
 }
@@ -62,9 +63,9 @@ echo "fake 2.3.4"
         std::fs::write(dir.path().join("release---mode"), "").unwrap();
     };
     let (version, duplicate, mode, ()) = tokio::join!(
-        Availability::probe(&exe, &["--version"]),
-        Availability::probe(&exe, &["--version"]),
-        Availability::probe(&exe, &["--mode"]),
+        probe(&exe, &["--version"]),
+        probe(&exe, &["--version"]),
+        probe(&exe, &["--mode"]),
         release,
     );
     assert!(version.is_ready() && duplicate.is_ready() && mode.is_ready(), "{version:?} {duplicate:?} {mode:?}");
@@ -72,7 +73,7 @@ echo "fake 2.3.4"
     assert_eq!(count(&dir.path().join("count---version")), 1, "same executable and args share one process");
     assert_eq!(count(&dir.path().join("count---mode")), 1, "different args run independently");
 
-    let refreshed = Availability::probe(&exe, &["--version"]).await;
+    let refreshed = probe(&exe, &["--version"]).await;
     assert_eq!(refreshed.version.as_deref(), Some("2.3.4"));
     assert_eq!(count(&dir.path().join("count---version")), 2, "completed probes are not cached");
 }

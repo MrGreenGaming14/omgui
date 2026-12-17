@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use napi::Result;
 use napi_derive::napi;
 use omgui_app::session_activity::{MAX_FULL_OUTPUT_BYTES, omp_bash_result, omp_bash_spill};
-use omgui_core::{Dom, ElementKind, NodeId, attr, schema::native_attr::OMP_SESSION_FILE};
+use omgui_core::{Dom, ElementKind, attr, schema::native_attr::OMP_SESSION_FILE};
+use omgui_core_api::NodeId;
 use serde_json::Value;
 
 use omgui_node_runtime::Lease;
@@ -155,7 +156,7 @@ mod tests {
             fs::write(scoped.join("0.log"), output).unwrap();
             let writer = app.library().create("s").unwrap().writer;
             let w = DomWriter::new(&*writer);
-            let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
                 (attr::HARNESS, omgui_core::Value::from("omp")), (attr::ID, "s".into()), (attr::NODE, app.node().into()),
                 (attr::NATIVE_ID, "first".into()), (OMP_SESSION_FILE, native.to_str().unwrap().into()), (attr::CREATED, 1i64.into()),
             ], "").unwrap();
@@ -221,7 +222,7 @@ mod tests {
     fn full_output_capabilities_ignore_tool_text_and_cannot_cross_sessions() {
         let sink = MemorySink::default();
         let w = DomWriter::new(&sink);
-        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::HARNESS, omgui_core::Value::from("omp")), (attr::ID, "first".into()), (attr::NODE, "local".into()),
             (attr::NATIVE_ID, "native-first".into()), (OMP_SESSION_FILE, "/example/first.jsonl".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();

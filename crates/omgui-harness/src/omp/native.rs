@@ -3,7 +3,8 @@ use super::mapper::{X_API, X_NARRATION, X_THINKING_SIGNATURE, message_model, usa
 use super::todo::{self, CurrentTodos};
 use crate::kit::{NativeCodec, NativeSession, native};
 use omgui_contracts_harness::OmpRewindTodo;
-use omgui_core::{CallStatus, Dom, DomWriter, Draft, ElementKind as K, JobStatus, MessageKind, MessageStatus, Node, NodeId, PatchSink, Role, SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr};
+use omgui_core::{CallStatus, Dom, DomWriter, Draft, ElementKind as K, JobStatus, MessageKind, MessageStatus, Node, PatchSink, Role, SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr};
+use omgui_core_api::NodeId;
 use omgui_util_api::error::{Errc, Result};
 use omgui_util::time;
 use serde_json::{Map, Value as Json, json};
@@ -131,7 +132,7 @@ pub(crate) fn import_str(text: &str, sink: &dyn PatchSink, node: &str) -> Result
     });
     attrs.extend(resume_selector(changes).map(|model| (attr::MODEL, model.into())));
     attrs.extend([(X_ENTRY, header.raw.as_str().into()), (X_LINE, header.line.into())]);
-    let session = sink.commit_at(Draft::insert(NodeId::DOCUMENT, K::Session, attrs, ""), header.ts)?.node;
+    let session = sink.commit_at(Draft::insert(omgui_core_api::DOCUMENT, K::Session, attrs, ""), header.ts)?.node;
 
     let mut importer = Importer { sink, session, turn: None, turns: Vec::new(), starts: HashMap::new() };
     if let Some(slot) = &title_slot {

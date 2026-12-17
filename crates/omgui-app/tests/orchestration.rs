@@ -52,7 +52,7 @@ async fn delegated_launch_requires_user_review_and_parent_can_answer_the_child_q
     app.shutdown().await.unwrap();
 }
 
-fn running_call(app: &Application, session: &str, tool: &str, args: &serde_json::Value) -> omgui_core::NodeId {
+fn running_call(app: &Application, session: &str, tool: &str, args: &serde_json::Value) -> omgui_core_api::NodeId {
     let writer = app.library().live(session).unwrap().writer;
     let root = writer.with_dom(|dom| dom.root().unwrap().id);
     let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap().node;

@@ -5,7 +5,8 @@ use omgui_bus::{Authorize, JournalOptions, SessionId, SessionWriter, Store};
 use omgui_bus_api::NodeKey;
 use omgui_session::library::Library;
 use omgui_contracts_base::tools::{CallCtx, call};
-use omgui_core::{Dom, Draft, ElementKind as K, NodeId, PatchSink, Value, attr};
+use omgui_core::{Dom, Draft, ElementKind as K, PatchSink, Value, attr};
+use omgui_core_api::NodeId;
 use crate::model::{DigestContent, DigestState, PinnedFile, ProjectSettings};
 use omgui_util_api::error::{Errc, Result};
 use serde_json::{Value as Json, json};
@@ -48,7 +49,7 @@ fn open(env: &Env, id: &str, project: Option<&str>, cwd: &str, at: i64) -> Arc<S
     let writer = env.library.create(id).unwrap().writer;
     let mut attrs = vec![(attr::ID, Value::from(id)), (attr::HARNESS, "omp".into()), (attr::NODE, "node".into()), (attr::CREATED, at.into()), (attr::CWD, cwd.into())];
     attrs.extend(project.map(|project| (attr::PROJECT, Value::from(project))));
-    writer.commit_at(Draft::insert(NodeId::DOCUMENT, K::Session, attrs, ""), at).unwrap();
+    writer.commit_at(Draft::insert(omgui_core_api::DOCUMENT, K::Session, attrs, ""), at).unwrap();
     writer
 }
 

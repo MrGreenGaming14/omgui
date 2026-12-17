@@ -1,7 +1,8 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use omgui_core::{Dom, ElementKind as E, JobKind, Node, NodeId, Op, Patch, attr, schema::TEXT};
+use omgui_core::{Dom, ElementKind as E, JobKind, Node, Op, Patch, attr, schema::TEXT};
+use omgui_core_api::NodeId;
 use serde::{Deserialize, Serialize};
 
 pub const USAGE_MODE: &str = "x-omgui-usage-mode";

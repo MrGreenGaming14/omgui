@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use omgui_contracts_base::Summarize;
 use omgui_contracts_harness::{Feature, HarnessSession, SessionConfig};
-use omgui_core::{Dom, Draft, NodeId, PatchSink, attr};
+use omgui_core::{Dom, Draft, PatchSink, attr};
+use omgui_core_api::NodeId;
 use omgui_session::{Compaction, hooks::SMALL_MODEL};
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Error, Result};

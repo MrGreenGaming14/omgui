@@ -5,8 +5,9 @@ use crate::pixels::png_size;
 use async_trait::async_trait;
 use bytes::Bytes;
 use omgui_contracts_base::surface::{
-    Document, Encoding, Frame, Input, InputEvent, MouseButton, Rect, Surface, SurfaceInfo, SurfaceMode, SurfaceUri,
+    Document, Encoding, Frame, Input, InputEvent, MouseButton, Rect, Surface, SurfaceInfo, SurfaceUri,
 };
+use omgui_core_api::SurfaceMode;
 use omgui_contracts_base::tools::{OutputBlock, ToolOutput};
 use omgui_mcp::Manager;
 use omgui_mcp::model::{Resource, ResourceContents};
@@ -37,7 +38,7 @@ pub(crate) fn declared_info(uri: SurfaceUri, resource: &Resource) -> SurfaceInfo
     let value = serde_json::to_value(resource).unwrap_or_default();
     let meta = value.get("_meta").and_then(|m| m.get(META_KEY)).and_then(|m| SurfaceMeta::deserialize(m).ok());
     let mime = resource.mime_type.clone();
-    match meta.and_then(|m| Some((SurfaceMode::parse(&m.mode)?, m))) {
+    match meta.and_then(|m| Some((m.mode.parse().ok()?, m))) {
         Some((mode, m)) => SurfaceInfo { uri, name: resource.name.clone(), width: m.width, height: m.height, mode, mime },
         None => SurfaceInfo {
             uri,

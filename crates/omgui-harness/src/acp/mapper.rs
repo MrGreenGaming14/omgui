@@ -7,9 +7,10 @@ use omgui_contracts_base::delegation::mode_access;
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
 use omgui_core::schema::TEXT;
 use omgui_core::{
-    CallStatus, DecisionStatus, Dom, DomWriter, ElementKind as E, MessageKind, MessageStatus, NodeId, Role,
+    CallStatus, DecisionStatus, Dom, DomWriter, ElementKind as E, MessageKind, MessageStatus, Role,
     SessionMode, TodoState, TurnStatus, Value, attr, is_harness_root_todo,
 };
+use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
 use omgui_util_api::error::{Errc, Result};
 use serde::Deserialize;

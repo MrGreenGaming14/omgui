@@ -6,8 +6,9 @@ use crate::wire::{self, Ack, Answer, Body, Drive, DriveResult, Envelope, Frame, 
 use crate::{NodeId, protocol, refused};
 use omgui_bus::{Authorize, Event, Journal, Persist, Policy, SessionId, SessionWriter, Store, WriterConfig};
 use omgui_bus_api::NodeKey;
-use omgui_core::{Dom, Draft, ElementKind, NodeId as DomNodeId, Patch, attr};
-use omgui_trust::{Action, SessionFacts};
+use omgui_core::{Dom, Draft, ElementKind, Patch, attr};
+use omgui_core_api::NodeId as DomNodeId;
+use omgui_trust::Action;
 use omgui_util::LockExt;
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Result};
@@ -115,7 +116,7 @@ async fn subscription(node: &Node, peer: NodeId, subscribe: Subscribe, stream: S
         return send(&mut tx, refusal(format!("no view grant on {}", subscribe.session))).await;
     }
     let (dom, mut events) = writer.subscribe(Policy::every_patch(SUBSCRIBER_QUEUE));
-    let actions = SessionFacts::from_dom(&dom).map(|facts| access.session_actions(&key, &facts)).unwrap_or_default();
+    let actions = crate::sessions::session_facts(&dom).map(|facts| access.session_actions(&key, &facts)).unwrap_or_default();
     let (mut projection, seed) = Projection::seeded(dom, &allows, subscribe.supports_continuations, &actions)?;
     send(&mut tx, Body::Seed(seed)).await?;
     let (requests_tx, mut requests) = tokio::sync::mpsc::channel(16);

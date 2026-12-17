@@ -1,4 +1,5 @@
-use omgui_core::{Attrs, ElementKind, NodeId};
+use omgui_core::{Attrs, ElementKind};
+use omgui_core_api::NodeId;
 use omgui_util_api::error::{Errc, Error, Result};
 
 #[derive(Clone, PartialEq, prost::Message)]

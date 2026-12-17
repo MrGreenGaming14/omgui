@@ -15,6 +15,7 @@ omgui-app = { path = "../../../../crates/omgui-app" }
 omgui-bus = { path = "../../../../crates/omgui-bus" }
 omgui-bus-api = { path = "../../../../crates/omgui-bus-api" }
 omgui-core.workspace = true
+omgui-core-api.workspace = true
 omgui-node-workspace = { path = "../workspace" }
 omgui-p2p = { path = "../../../../crates/omgui-p2p" }
 omgui-trust = { path = "../../../../crates/omgui-trust", optional = true }

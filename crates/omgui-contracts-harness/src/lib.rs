@@ -1,10 +1,16 @@
+pub mod activity_timeline;
+pub mod agent_run;
+pub mod session;
+pub mod session_activity;
+pub mod session_tree;
+
 mod availability;
 mod audio;
 mod capabilities;
 mod editor_files;
 
 pub use audio::{AudioCommand, AudioEvent, AudioResponse, AudioRequest, LivePhase, LiveRole};
-pub use availability::{Availability, AvailabilityStatus, ProbeFlights};
+pub use availability::{Availability, AvailabilityStatus};
 pub use editor_files::DraftAttachments;
 pub use capabilities::{Capabilities, CapsBuilder, ContextDelivery, Feature, ModelSwitch};
 
@@ -12,7 +18,8 @@ use omgui_contracts_account::McpServerSpec;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::ToolSpec;
 use async_trait::async_trait;
-use omgui_core::{Dom, Draft, Node, NodeId, PatchSink, SessionMode, TodoState, attr, is_harness_root_todo};
+use omgui_core::{Dom, Draft, Node, PatchSink, SessionMode, TodoState, attr, is_harness_root_todo};
+use omgui_core_api::NodeId;
 use omgui_util_api::error::{Errc, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -23,7 +30,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 pub fn unsupported(harness: &str, what: &str) -> Error {
-    omgui_util::error::err(Errc::Unsupported, format!("{harness} doesn't support {what}"))
+    Error { code: Errc::Unsupported, message: format!("{harness} doesn't support {what}") }
 }
 
 pub fn refuse_sandbox_launch(harness: &str, config: &SessionConfig) -> Result<()> {
@@ -507,8 +514,10 @@ pub trait HarnessSession: Send + Sync {
     }
 
     async fn steer_with_delivery(&self, _turn: NodeId, _prompt: Prompt) -> Result<(), DeliveryError> {
-        Err(DeliveryError::Rejected(omgui_util::error::err(Errc::Unsupported,
-            "This harness does not support steering a running turn. Use Queue to send after the turn ends.")))
+        Err(DeliveryError::Rejected(Error {
+            code: Errc::Unsupported,
+            message: "This harness does not support steering a running turn. Use Queue to send after the turn ends.".into(),
+        }))
     }
 
     fn reserve_notice(self: Arc<Self>) -> NoticeAdmission where Self: 'static {

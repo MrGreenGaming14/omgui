@@ -411,7 +411,7 @@ async fn stop_without_a_terminal_closes_the_cli_and_allows_resume() {
     resumed.shutdown().await.unwrap();
 }
 
-fn rewind_binding(target: omgui_core::NodeId) -> RewindBinding {
+fn rewind_binding(target: omgui_core_api::NodeId) -> RewindBinding {
     RewindBinding { session_id: "app-1".into(), operation_id: "rewind-fixture".into(), target }
 }
 

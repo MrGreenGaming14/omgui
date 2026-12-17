@@ -1,10 +1,11 @@
 use futures::FutureExt;
-use omgui_contracts_base::agent_run::{Activity, RunDetails};
+use omgui_contracts_harness::agent_run::{Activity, RunDetails};
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, AvailabilityStatus, BtwRecord, DraftAttachments, Feature, HarnessSession, LivePhase, LiveRole, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState};
 use omgui_contracts_account::{HarnessAccount, LoginControl, LoginUpdate, McpServerSpec, McpTransport, ModelSettings, UrlOpener};
-use omgui_core::{Dom, DomWriter, Draft, ElementKind, MemorySink, Node, NodeId, PatchSink, attr};
+use omgui_core::{Dom, DomWriter, Draft, ElementKind, MemorySink, Node, PatchSink, attr};
+use omgui_core_api::NodeId;
 use omgui_harness::kit::NativeCodec;
 use omgui_harness::omp::account::{OmpAccount, OmpLaunch, OmpService};
 use omgui_harness::omp::history::{delete_project_session, project_history, project_session};
@@ -28,7 +29,7 @@ fn feed(mapper: impl FnOnce(NodeId) -> Mapper, lines: &[Value]) -> (Mapper, Dom)
 fn feed_into(mapper: impl FnOnce(NodeId) -> Mapper, lines: &[Value]) -> (Mapper, MemorySink) {
     let sink = MemorySink::new();
     let attrs: Vec<(&str, omgui_core::Value)> = vec![(attr::ID, "s".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()), (attr::CREATED, 1_i64.into()), (attr::SCHEMA, 1_i64.into())];
-    let mut mapper = mapper(sink.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, "")).unwrap().node);
+    let mut mapper = mapper(sink.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, "")).unwrap().node);
     let w = DomWriter::new(&sink);
     for line in lines.iter().cloned() {
         if line["$"] == "send" {
@@ -359,7 +360,7 @@ fn native_import_times_calls_from_omp_start_and_result_stamps() {
     assert_eq!(starts, 2);
 
     let sink = MemorySink::new();
-    let session = sink.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, vec![(attr::ID, omgui_core::Value::from("s")), (attr::HARNESS, "omp".into()), (attr::NODE, "n".into()), (attr::CREATED, 1_000_i64.into())], "")).unwrap().node;
+    let session = sink.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, vec![(attr::ID, omgui_core::Value::from("s")), (attr::HARNESS, "omp".into()), (attr::NODE, "n".into()), (attr::CREATED, 1_000_i64.into())], "")).unwrap().node;
     let turn = sink.commit(Draft::insert(session, ElementKind::Turn, vec![(attr::STARTED, omgui_core::Value::from(1_000_i64))], "")).unwrap().node;
     sink.commit(Draft::insert(turn, ElementKind::Message, vec![(attr::ROLE, omgui_core::Value::from("user"))], "go")).unwrap();
     let call = sink.commit(Draft::insert(turn, ElementKind::Call, vec![(attr::CALL_ID, omgui_core::Value::from("x")), (attr::TOOL, "bash".into()), (attr::STARTED, 2_000_i64.into()), (attr::ENDED, 7_000_i64.into())], "")).unwrap().node;
@@ -1436,7 +1437,7 @@ async fn omp_reopen_checks_that_the_saved_rewind_reaches_the_expected_leaf() {
             (attr::CREATED, 1_i64.into()), (attr::SCHEMA, 1_i64.into()),
             ("x-rewind-entry", "e1".into()), ("x-omp-session-file", "native.jsonl".into()),
         ];
-        writer.insert(NodeId::DOCUMENT, ElementKind::Session, attrs, "").unwrap();
+        writer.insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, "").unwrap();
         let dom = sink.inner.dom();
         match adapter(dir.path(), &fake).resume(cfg, &dom, sink.clone()).await {
             Ok(session) if verified => session.shutdown().await.unwrap(),
@@ -1482,7 +1483,7 @@ async fn omp_reopens_pending_calls_for_inspection_and_accepts_an_explicit_new_tu
 
     let fake = FakeProcess::install(dir.path(), &script).unwrap();
     let sink = Arc::new(WatchSink::default());
-    DomWriter::new(&sink.inner).insert(NodeId::DOCUMENT, ElementKind::Session, vec![
+    DomWriter::new(&sink.inner).insert(omgui_core_api::DOCUMENT, ElementKind::Session, vec![
         (attr::ID, omgui_core::Value::from("app-1")), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()),
         (attr::CREATED, 1_i64.into()), (attr::TITLE, "Named".into()), ("x-omp-session-file", "native.jsonl".into()),
     ], "").unwrap();
@@ -1578,7 +1579,7 @@ async fn omp_reopen_todos_restore_and_reuse_legacy_nodes_without_adopting_app_to
         let fake = FakeProcess::install(dir.path(), &script).unwrap();
         let sink = Arc::new(WatchSink::default());
         let w = DomWriter::new(&sink.inner);
-        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, vec![
+        let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, vec![
             (attr::ID, omgui_core::Value::from("app-1")), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()),
             (attr::CREATED, 1_i64.into()), (attr::TITLE, "Named".into()), ("x-omp-session-file", path.to_string_lossy().into_owned().into()),
         ], "").unwrap();
@@ -1610,7 +1611,7 @@ async fn omp_reopen_todos_after_rewind_come_from_the_verified_branch_not_startup
     let fake = FakeProcess::install(dir.path(), &script).unwrap();
     let sink = Arc::new(WatchSink::default());
     let w = DomWriter::new(&sink.inner);
-    w.insert(NodeId::DOCUMENT, ElementKind::Session, vec![
+    w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, vec![
         (attr::ID, omgui_core::Value::from("app-1")), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()),
         (attr::CREATED, 1_i64.into()), ("x-rewind-entry", "e1".into()), ("x-omp-session-file", "native.jsonl".into()),
     ], "").unwrap();
@@ -1700,7 +1701,7 @@ async fn dormant_omp_rewind_checks_the_native_identity_and_only_navigates_the_re
             (attr::CREATED, 1_i64.into()), (attr::SCHEMA, 1_i64.into()), (attr::NATIVE_ID, "native-1".into()),
             ("x-rewind-entry", "prior-rewind-entry".into()), ("x-omp-session-file", "native.jsonl".into()),
         ];
-        let root = writer.insert(NodeId::DOCUMENT, ElementKind::Session, attrs, "").unwrap();
+        let root = writer.insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, "").unwrap();
         let turn = writer.insert(root, ElementKind::Turn, [] as [(&str, &str); 0], "").unwrap();
         let target = writer.insert(turn, ElementKind::Message, [(attr::ROLE, "user"), ("x-omp-entry", "e1")], "target").unwrap();
         let source = sink.inner.dom();

@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{Answer, HarnessSession};
-use omgui_core::{DecisionStatus, Dom, DomWriter, Draft, NodeId, PatchSink, attr};
+use omgui_core::{DecisionStatus, Dom, DomWriter, Draft, PatchSink, attr};
+use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
 use omgui_session::decision::Decision;
 pub use omgui_session::decision::TIMEOUT_BY;

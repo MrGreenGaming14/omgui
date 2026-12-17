@@ -1,6 +1,7 @@
 use omgui_bus::{Authorize, Event, JournalOptions, Listing, Parent, Persist, Policy, SessionId, SessionWriter, Store, WriterConfig};
 use omgui_bus_api::NodeKey;
-use omgui_core::{Dom, DomWriter, Draft, ElementKind, NodeId, Op, Patch, PatchSink, Role, TextUpdate, Value, attr};
+use omgui_core::{Dom, DomWriter, Draft, ElementKind, Op, Patch, PatchSink, Role, TextUpdate, Value, attr};
+use omgui_core_api::NodeId;
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Result};
 use std::fs::{self, OpenOptions};
@@ -11,7 +12,7 @@ const MSG: NodeId = NodeId(3);
 
 fn draft(i: u64) -> Draft {
     match i {
-        0 => Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [(attr::ID, Value::from("s")), (attr::HARNESS, Value::from("omp")), (attr::NODE, Value::from("k")), (attr::CREATED, Value::from(1i64))], ""),
+        0 => Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, [(attr::ID, Value::from("s")), (attr::HARNESS, Value::from("omp")), (attr::NODE, Value::from("k")), (attr::CREATED, Value::from(1i64))], ""),
         1 => Draft::insert(NodeId(1), ElementKind::Turn, std::iter::empty::<(&str, Value)>(), ""),
         2 => Draft::insert(NodeId(2), ElementKind::Message, [(attr::ROLE, Value::from(Role::Assistant))], ""),
         _ => Draft::append(MSG, format!("t{i} ")),

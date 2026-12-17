@@ -7,7 +7,8 @@ use omgui_bus::SessionWriter;
 use omgui_util::LockExt;
 use super::no_session;
 use omgui_contracts_harness::{Answer, HarnessSession};
-use omgui_core::{DecisionStatus, Dom, DomWriter, Draft, ElementKind, MessageKind, Node, NodeId, Op, Patch, PatchSink, Role, SessionMode, TodoState, TurnStatus, Value, attr};
+use omgui_core::{DecisionStatus, Dom, DomWriter, Draft, ElementKind, MessageKind, Node, Op, Patch, PatchSink, Role, SessionMode, TodoState, TurnStatus, Value, attr};
+use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Result};
@@ -96,9 +97,9 @@ pub struct ReviewWindow {
 impl ReviewWindow {
     pub fn new(dom: &Dom) -> Self {
         let recorded = dom.root().and_then(|root| root.str_attr(attr::PLAN_REVIEWED))
-            .and_then(|id| id.parse::<u64>().ok()).map(NodeId).unwrap_or(NodeId::DOCUMENT);
+            .and_then(|id| id.parse::<u64>().ok()).map(NodeId).unwrap_or(omgui_core_api::DOCUMENT);
         let last_card = dom.root().into_iter().flat_map(|root| dom.children_of_kind(root.id, ElementKind::Decision))
-            .filter(|node| is_app_plan(dom, node.id)).map(|node| node.id).max().unwrap_or(NodeId::DOCUMENT).max(recorded);
+            .filter(|node| is_app_plan(dom, node.id)).map(|node| node.id).max().unwrap_or(omgui_core_api::DOCUMENT).max(recorded);
         let mut window = Self {
             step: None, reconsider: false, last_card,
             ready: BTreeMap::new(), withdrawn: BTreeMap::new(), candidates: BTreeMap::new(),

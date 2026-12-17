@@ -11,8 +11,9 @@ use napi_derive::napi;
 use omgui_app::Application;
 use omgui_contracts_account::McpServerSpec;
 use omgui_contracts_base::surface::{
-    Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, Rect, Surface, SurfaceMode, SurfaceUri,
+    Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, Rect, Surface, SurfaceUri,
 };
+use omgui_core_api::SurfaceMode;
 use omgui_contracts_harness::SessionConfig;
 use omgui_mcp::Manager;
 use omgui_settings::app::BrowserCapture;
@@ -435,7 +436,7 @@ impl Surfaces {
             uri: info.uri.to_string(),
             name: display_name(&info.name),
             server: opened.origin.server().to_owned(),
-            mode: info.mode.as_str(),
+            mode: <&str>::from(info.mode),
             width: info.width,
             height: info.height,
             shared: opened.owner.is_none(),
@@ -464,7 +465,7 @@ impl Surfaces {
             if !is_open {
                 available.push(Offer {
                     uri: info.uri.to_string(), name: display_name(&info.name), server: origin.server().to_owned(),
-                    mode: info.mode.as_str(), width: info.width, height: info.height,
+                    mode: <&str>::from(info.mode), width: info.width, height: info.height,
                 });
             } else if visible_to(owner.as_deref(), session) && let Some(opened) = hub.opened(&info.uri) {
                 open.push(self.entry(&opened));

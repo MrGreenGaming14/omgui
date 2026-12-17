@@ -1,7 +1,8 @@
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Adapter, AvailabilityStatus, SessionConfig};
 use omgui_contracts_account::{SignInMethod, SignInState};
-use omgui_core::{DomWriter, ElementKind as K, NodeId, attr};
+use omgui_core::{DomWriter, ElementKind as K, attr};
+use omgui_core_api::NodeId;
 use omgui_harness::antigravity::{self, HARNESS};
 use omgui_harness::kit::EngineAdapter;
 use omgui_harness::registry;
@@ -432,7 +433,7 @@ async fn a_delegated_resume_is_refused_when_startup_files_would_run() {
             (attr::SCHEMA, 1_i64.into()),
             (attr::NATIVE_ID, "native-1".into()),
         ];
-        DomWriter::new(&sink.inner).insert(NodeId::DOCUMENT, K::Session, attrs, "").unwrap();
+        DomWriter::new(&sink.inner).insert(omgui_core_api::DOCUMENT, K::Session, attrs, "").unwrap();
         let private = dir.path().join("private");
         let config = SessionConfig { session_id: "child-1".into(), cwd: cwd.clone(), delegated_access: Some(access), private_dir: Some(private.clone()), ..Default::default() };
         let resumed = adapter.resume(config, &sink.inner.dom(), sink.clone()).await;

@@ -2,20 +2,10 @@ use crate::patch::{Attrs, Draft, Op, Patch};
 use crate::schema::{self, ElementKind, TEXT};
 use crate::value::Value;
 use crate::fail;
+use omgui_core_api::NodeId;
 use omgui_util_api::error::{Errc, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
-pub struct NodeId(pub u64);
-
-impl NodeId {
-    pub const DOCUMENT: NodeId = NodeId(0);
-}
-
-impl std::fmt::Display for NodeId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { self.0.fmt(f) }
-}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Node {
@@ -119,7 +109,7 @@ impl Dom {
                 return corrupt(format!("node {id} appears twice"));
             }
         }
-        let mut roots = map.values().filter(|n| n.parent == NodeId::DOCUMENT);
+        let mut roots = map.values().filter(|n| n.parent == omgui_core_api::DOCUMENT);
         let root = roots.next().map(|n| n.id);
         let extra = roots.count();
         if extra > 0 || (root.is_none() && !map.is_empty()) {
@@ -142,7 +132,7 @@ impl Dom {
         if let Some(lost) = map.keys().find(|id| !seen.contains(id)) {
             return corrupt(format!("node {lost} can't be reached from the root"));
         }
-        let max = map.keys().copied().max().unwrap_or(NodeId::DOCUMENT);
+        let max = map.keys().copied().max().unwrap_or(omgui_core_api::DOCUMENT);
         if next_id <= max {
             return corrupt(format!("next id {next_id} isn't above node {max}"));
         }
@@ -232,7 +222,7 @@ impl Dom {
                 if id.0 <= self.last_id {
                     return fail(Errc::Conflict, format!("node id {id} was used before, the next free id is {}", self.next_id()));
                 }
-                let parent_kind = if *parent == NodeId::DOCUMENT {
+                let parent_kind = if *parent == omgui_core_api::DOCUMENT {
                     if self.root.is_some() {
                         return fail(Errc::AlreadyExists, "the document already has a root");
                     }

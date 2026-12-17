@@ -10,11 +10,11 @@ pub mod xml;
 #[cfg(test)]
 mod tests;
 
-pub use dom::{Dom, Node, NodeId};
+pub use dom::{Dom, Node};
 pub use patch::{Attrs, Draft, Op, Patch};
 pub use schema::{
     CallStatus, DecisionStatus, ElementKind, JobKind, JobStatus, MessageKind, MessageStatus, Role,
-    SCHEMA_VERSION, SessionMode, SurfaceMode, SurfaceStatus, TodoState, TurnStatus, attr,
+    SCHEMA_VERSION, SessionMode, SurfaceStatus, TodoState, TurnStatus, attr,
 };
 pub use sink::{MemorySink, PatchSink, TextUpdate};
 pub use todo::{current_todos, is_harness_root_todo, latest_todos};

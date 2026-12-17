@@ -1,4 +1,5 @@
-use crate::dom::{Dom, NodeId};
+use crate::dom::Dom;
+use omgui_core_api::NodeId;
 use crate::patch::{Draft, Patch};
 use crate::now_ms;
 use omgui_util_api::error::{Errc, Error, Result};

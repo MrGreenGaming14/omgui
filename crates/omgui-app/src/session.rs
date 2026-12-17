@@ -9,7 +9,8 @@ use futures::future::{BoxFuture, Shared};
 use omgui_bus::{Changes, SessionWriter};
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{BtwRecord, DeliveryError, Feature, HarnessSession, Prompt, SessionConfig, SessionEvent, SessionState};
-use omgui_core::{Dom, DomWriter, Draft, ElementKind, NodeId, Op, Patch, PatchSink, SessionMode, TextUpdate, TurnStatus, attr};
+use omgui_core::{Dom, DomWriter, Draft, ElementKind, Op, Patch, PatchSink, SessionMode, TextUpdate, TurnStatus, attr};
+use omgui_core_api::NodeId;
 use omgui_core_api::answer;
 use omgui_session::{library::{Closing, Creating, Live}, plan, rewind};
 use omgui_util::LockExt;
@@ -595,7 +596,7 @@ impl Application {
             }
         };
         let first_request = state.retiring.as_ref().filter(|old| old.writer.as_ptr() == Arc::as_ptr(&writer))
-            .map_or(NodeId::DOCUMENT, |old| old.next_request);
+            .map_or(omgui_core_api::DOCUMENT, |old| old.next_request);
         let ((seq, delegated, orchestration_revision), revisions) = writer.watch(|dom| {
             let root = dom.root();
             let delegated = root.is_some_and(|node| node.attr(attr::DELEGATED_ACCESS).is_some());
