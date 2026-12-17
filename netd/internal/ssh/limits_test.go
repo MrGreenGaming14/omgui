@@ -500,6 +500,22 @@ func TestReadShellFramesNotifiesActivity(t *testing.T) {
 	}
 }
 
+func TestShellOutputNotifiesActivity(t *testing.T) {
+	local, remote := net.Pipe()
+	defer local.Close()
+	defer remote.Close()
+	go func() { _, _ = io.Copy(io.Discard, remote) }()
+	touches := 0
+	stream := &shellFrames{ctx: context.Background(), ready: make(chan struct{}), wire: local, touch: func() { touches++ }}
+	close(stream.ready)
+	if _, err := stream.Write([]byte("building...")); err != nil {
+		t.Fatal(err)
+	}
+	if touches != 1 {
+		t.Fatalf("touches = %d, want 1: remote output must keep a shell from idling out", touches)
+	}
+}
+
 func TestSFTPListSortedAndBounded(t *testing.T) {
 	root, trusted, hop := startSSHFixture(t)
 	listDir := filepath.Join(root, "list")

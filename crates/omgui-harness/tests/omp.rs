@@ -948,6 +948,28 @@ async fn delegated_omp_read_only_verifies_its_active_tool_roster() {
     assert!(fake.args().iter().any(|arg| arg == "--tools=read,glob,find"));
 }
 
+#[tokio::test]
+async fn delegated_omp_read_only_accepts_read_tools_it_could_not_pin() {
+    let help = DELEGATION_HELP.replace("Allow only the built-in tools named in --tools;", "Disable all built-in tools;");
+    let config = |dir: &Path| SessionConfig {
+        session_id: "child".into(), cwd: dir.to_owned(), delegation_source_cwd: Some(dir.to_owned()),
+        delegated_access: Some(AccessLevel::ReadOnly), ..Default::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let state = r#"{"sessionId":"native-1","isStreaming":false,"dumpTools":[{"name":"read"},{"name":"grep"}]}"#;
+    let (adapter, fake) = delegated_fake_with_help(dir.path(), &session_script(state, false), &help);
+    let session = adapter.start(config(dir.path()), Arc::new(WatchSink::default())).await.unwrap();
+    session.shutdown().await.unwrap();
+    assert!(!fake.args().iter().any(|arg| arg.starts_with("--tools=")), "the roster was not pinned");
+
+    let dir = tempfile::tempdir().unwrap();
+    let state = r#"{"sessionId":"native-1","isStreaming":false,"dumpTools":[{"name":"read"},{"name":"bash"}]}"#;
+    let (adapter, _fake) = delegated_fake_with_help(dir.path(), &session_script(state, false), &help);
+    let error = adapter.start(config(dir.path()), Arc::new(WatchSink::default())).await.err().unwrap();
+    assert_eq!(error.code, Errc::PermissionDenied, "{}", error.msg);
+    assert!(error.msg.contains("`bash`"), "the refusal names the tool that is not a read tool: {}", error.msg);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn sandbox_only_omp_launch_offers_only_the_explicit_host_tools() {

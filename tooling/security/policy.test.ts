@@ -42,7 +42,7 @@ test('normalizes advisory severity names', () => {
   assert.equal(normalizeSeverity(undefined), 'unknown');
 });
 
-test('fails reachable high, critical and unknown findings but only warns on test and build findings', () => {
+test('fails runtime and build high, critical and unknown findings but only warns on test findings', () => {
   const findings: Finding[] = [
     runtimeFinding,
     {...runtimeFinding, id: 'RUSTSEC-2026-0002', severity: 'unknown'},
@@ -52,8 +52,8 @@ test('fails reachable high, critical and unknown findings but only warns on test
     {...runtimeFinding, id: 'RUSTSEC-2026-0006', reachability: 'module', severity: 'critical'},
   ];
   const result = evaluateFindings(findings, [], {today});
-  assert.deepEqual(result.failures.map(item => item.id), ['RUSTSEC-2026-0001', 'RUSTSEC-2026-0002']);
-  assert.deepEqual(result.warnings.map(item => item.id), ['RUSTSEC-2026-0003', 'RUSTSEC-2026-0004', 'RUSTSEC-2026-0005', 'RUSTSEC-2026-0006']);
+  assert.deepEqual(result.failures.map(item => item.id), ['RUSTSEC-2026-0001', 'RUSTSEC-2026-0002', 'RUSTSEC-2026-0005']);
+  assert.deepEqual(result.warnings.map(item => item.id), ['RUSTSEC-2026-0003', 'RUSTSEC-2026-0004', 'RUSTSEC-2026-0006']);
 });
 
 test('marks applicable KEV entries as failures even below high severity', () => {

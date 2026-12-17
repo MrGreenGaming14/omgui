@@ -1,12 +1,14 @@
 package ssh
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"path"
 	"sort"
+	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -17,6 +19,7 @@ const (
 	maxListBytes   = 1 << 20
 	maxListPacket  = 256 << 10
 	maxListRounds  = maxListEntries + 8
+	listTimeout    = time.Minute
 )
 
 type listLimitError struct {
@@ -254,12 +257,13 @@ func parseListNames(id uint32, data []byte, entries *[]attributes, totalBytes *i
 	return nil
 }
 
-func listSFTP(client *ssh.Client, dir string) ([]attributes, error) {
+func listSFTP(ctx context.Context, client *ssh.Client, dir string) ([]attributes, error) {
 	active, err := client.NewSession()
 	if err != nil {
 		return nil, err
 	}
 	defer active.Close()
+	defer context.AfterFunc(ctx, func() { _ = active.Close() })()
 	active.Stderr = io.Discard
 	stdin, err := active.StdinPipe()
 	if err != nil {

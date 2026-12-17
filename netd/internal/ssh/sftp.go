@@ -11,6 +11,7 @@ import (
 	"path"
 
 	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
 )
 
 const maxFile = 8 << 20
@@ -62,11 +63,11 @@ func (s *session) sftpError(client *sftp.Client, op, path string, err error) err
 }
 
 func (s *session) listError(op, path string, err error) error {
-	code := sftpErrorCode(err)
-	if code == "Closed" {
-		s.invalidateSFTP(nil)
+	var refused *ssh.OpenChannelError
+	if errors.As(err, &refused) {
+		return rpc("Busy", "sftp on %s: %s %s: %v", s.host, op, path, err)
 	}
-	return rpc(code, "sftp on %s: %s %s: %v", s.host, op, path, err)
+	return rpc(sftpErrorCode(err), "sftp on %s: %s %s: %v", s.host, op, path, err)
 }
 
 func (s *Service) withSFTP(r request, f func(*sftp.Client) (any, error), op string) (any, error) {
@@ -175,7 +176,7 @@ func readSFTP(f *sftp.File) ([]byte, error) {
 	return data, err
 }
 
-func (s *Service) sftpList(_ context.Context, r request) (any, error) {
+func (s *Service) sftpList(ctx context.Context, r request) (any, error) {
 	session, err := s.lookup(r.Session)
 	if err != nil {
 		return nil, err
@@ -185,8 +186,13 @@ func (s *Service) sftpList(_ context.Context, r request) (any, error) {
 		return nil, err
 	}
 	defer release()
-	out, err := listSFTP(session.client(), r.Path)
+	ctx, stop := context.WithTimeout(ctx, listTimeout)
+	defer stop()
+	out, err := listSFTP(ctx, session.client(), r.Path)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, rpc("Timeout", "sftp on %s: list %s did not finish within %s", session.host, r.Path, listTimeout)
+		}
 		var limit listLimitError
 		if errors.As(err, &limit) {
 			return nil, rpc("InvalidArgument", "sftp on %s: list %s: %v", session.host, r.Path, limit)

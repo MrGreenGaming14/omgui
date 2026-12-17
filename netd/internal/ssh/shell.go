@@ -71,6 +71,7 @@ type shellFrames struct {
 	ready chan struct{}
 	wire  net.Conn
 	idle  time.Duration
+	touch func()
 	mu    sync.Mutex
 }
 
@@ -101,17 +102,13 @@ func (s *shellFrames) Write(data []byte) (int, error) {
 		}
 		data = data[n:]
 	}
+	if s.touch != nil {
+		s.touch()
+	}
 	return written, nil
 }
 
 func (s *shellFrames) run(wire net.Conn, active *ssh.Session, stdin io.WriteCloser) {
-	s.wire = wire
-	close(s.ready)
-	defer active.Close()
-	if wire == nil {
-		return
-	}
-	defer wire.Close()
 	touch := make(chan struct{}, 1)
 	notify := func() {
 		select {
@@ -119,6 +116,14 @@ func (s *shellFrames) run(wire net.Conn, active *ssh.Session, stdin io.WriteClos
 		default:
 		}
 	}
+	s.wire = wire
+	s.touch = notify
+	close(s.ready)
+	defer active.Close()
+	if wire == nil {
+		return
+	}
+	defer wire.Close()
 	go func() {
 		_ = readShellFrames(wire, active, stdin, notify)
 		_ = stdin.Close()

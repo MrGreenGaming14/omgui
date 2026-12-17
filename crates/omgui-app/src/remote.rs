@@ -170,7 +170,14 @@ impl Application {
         let peers = self.peer_slot().clone();
         move |session, host, action| {
             let Some(inner) = weak.upgrade() else { return false };
-            let drivers = Application(inner).peer_drivers(session);
+            let app = Application(inner);
+            let lineage = app.delegation_launchers(session).unwrap_or_else(|_| vec![session.to_owned()]);
+            let mut drivers = Vec::new();
+            for launcher in &lineage {
+                for peer in app.peer_drivers(launcher) {
+                    if !drivers.contains(&peer) { drivers.push(peer); }
+                }
+            }
             if drivers.is_empty() { return true; }
             peers.get().is_some_and(|node| drivers.iter().all(|peer| node.allows_ssh(peer, host, action)))
         }
@@ -455,6 +462,26 @@ mod tests {
         start(&app, session).await;
         assert!(app.peer_drivers(session).is_empty(), "a replacement journal clears peer provenance");
         assert!(app.peer_remote_guard()(session, "build", Action::Exec));
+        app.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn sessions_launched_by_a_peer_driven_session_inherit_its_peer_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = owner(dir.path());
+        start(&app, "lead").await;
+        start(&app, "child").await;
+        let child = app.library().live("child").unwrap().writer;
+        let root = child.with_dom(|dom| dom.root().unwrap().id);
+        child.commit(Draft::set(root, attr::PARENT_SESSION, "lead")).unwrap();
+        child.commit(Draft::set(root, attr::PARENT_CALL, 1i64)).unwrap();
+        child.commit(Draft::set(root, attr::DELEGATION_DETACHED, true)).unwrap();
+        assert!(app.peer_remote_guard()("child", "build", Action::Exec), "a locally driven lineage keeps operating");
+
+        let lead = app.library().live("lead").unwrap().writer;
+        let peer = omgui_trust::PublicKey([3; 32]);
+        deliver(&app, NodeEvent::PromptRequested { peer, session: "lead".to_owned(), origin: Arc::downgrade(&lead), text: "Delegate it".to_owned() }).await;
+        assert!(!app.peer_remote_guard()("child", "build", Action::Exec), "a delegated child carries its launcher's peer");
         app.shutdown().await.unwrap();
     }
 }

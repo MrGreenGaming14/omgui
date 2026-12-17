@@ -287,6 +287,22 @@ test('parses npm audit findings with runtime and development scopes', () => {
   assert.throws(() => parseNpmAudit('{}', 'package-lock.json', lockfile), /missing vulnerabilities/);
 });
 
+test('treats the packaged Electron runtime as runtime even though it is a devDependency', () => {
+  const lockfile = {lockfileVersion: 3, packages: {'': {name: 'app'}, 'node_modules/electron': {version: '40.0.0', dev: true}}};
+  const report = {
+    auditReportVersion: 2,
+    vulnerabilities: {
+      electron: {
+        name: 'electron', severity: 'high', nodes: ['node_modules/electron'],
+        via: [{source: 789, name: 'electron', title: 'Sandbox bypass', url: 'https://github.com/advisories/GHSA-eeee-ffff-gggg', severity: 'high'}],
+      },
+    },
+  };
+  const findings = parseNpmAudit(JSON.stringify(report), 'desktop/package-lock.json', lockfile);
+  assert.equal(findings[0]?.reachability, 'runtime');
+  assert.deepEqual(evaluateFindings(findings, [], {today}).failures.map(item => item.package), ['electron']);
+});
+
 test('discovers all npm lockfiles outside ignored directories', t => {
   const root = mkdtempSync(join(tmpdir(), 'omgui-lockfiles-'));
   t.after(() => rmSync(root, {recursive: true, force: true}));

@@ -709,6 +709,10 @@ impl Application {
     pub fn delegation_ancestors(&self, session: &str) -> Result<Vec<String>, &'static str> {
         self.try_orchestration(|runtime| super::ancestors(runtime, session)).map_err(|_| "interop_disabled")?
     }
+
+    pub(crate) fn delegation_launchers(&self, session: &str) -> Result<Vec<String>, &'static str> {
+        self.try_orchestration(|runtime| super::launchers(runtime, session)).map_err(|_| "interop_disabled")?
+    }
 }
 
 impl Application {

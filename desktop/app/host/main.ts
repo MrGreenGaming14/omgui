@@ -416,6 +416,7 @@ async function start(): Promise<void> {
   }
 
   const rendererContents = createRendererContentRegistry();
+  const rendererSession = session.fromPartition("omgui-desktop", { cache: false });
   app.on('web-contents-created', (_event, contents) => {
     contents.on("will-frame-navigate", event => {
       const reloadURL = rendererContents.role(contents.id) === 'main' && devHost ? expectedURL : undefined;
@@ -427,13 +428,12 @@ async function start(): Promise<void> {
     const id = contents.id;
     contents.once("destroyed", () => rendererContents.release(id));
     setImmediate(() => {
-      if (rendererContents.role(id) || contents.isDestroyed()) return;
+      if (rendererContents.role(id) || contents.isDestroyed() || contents.session !== rendererSession) return;
       const owner = BrowserWindow.fromWebContents(contents);
       if (owner) owner.destroy();
       else contents.close({waitForBeforeUnload: false});
     });
   });
-  const rendererSession = session.fromPartition("omgui-desktop", { cache: false });
   rendererSession.setSpellCheckerEnabled(false);
   rendererSession.setPermissionCheckHandler(() => false);
   rendererSession.setDevicePermissionHandler(() => false);

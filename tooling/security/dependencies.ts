@@ -319,6 +319,8 @@ export function discoverNpmLockfiles(root: string): string[] {
   return results.sort();
 }
 
+const SHIPPED_NPM_PACKAGES = new Set(['electron']);
+
 export function parseNpmAudit(text: string, lockfilePath: string, lockfile: unknown): Finding[] {
   const report = asRecord(JSON.parse(text));
   if (!report) throw new Error('npm audit output must be an object');
@@ -334,7 +336,8 @@ export function parseNpmAudit(text: string, lockfilePath: string, lockfile: unkn
     const nodes = stringList(vulnerability.nodes);
     const devFlags = nodes.map(node => asRecord(packages[node])?.dev === true);
     let reachability: Reachability;
-    if (nodes.length && devFlags.every(Boolean)) reachability = 'development';
+    if (SHIPPED_NPM_PACKAGES.has(name)) reachability = 'runtime';
+    else if (nodes.length && devFlags.every(Boolean)) reachability = 'development';
     else if (nodes.length) reachability = 'runtime';
     else {
       const pkg = asRecord(packages[`node_modules/${name}`]);

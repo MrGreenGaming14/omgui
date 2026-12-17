@@ -177,7 +177,7 @@ function baseOutcome(finding: Finding): {outcome: Outcome; reason: string} {
   if (finding.kev && (POLICY.failKevReachability as readonly Reachability[]).includes(finding.reachability)) {
     return {outcome: 'fail', reason: `KEV-listed ${finding.reachability} finding requires remediation`};
   }
-  const reachable = finding.reachability === 'runtime' || finding.reachability === 'unknown';
+  const reachable = finding.reachability === 'runtime' || finding.reachability === 'build' || finding.reachability === 'unknown';
   if (reachable) {
     if ((POLICY.failReachableSeverities as readonly Severity[]).includes(finding.severity)) {
       return {outcome: 'fail', reason: `reachable ${finding.reachability} ${finding.severity}-severity finding`};

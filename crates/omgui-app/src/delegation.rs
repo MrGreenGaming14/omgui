@@ -1163,16 +1163,28 @@ pub fn result(id: &str, status: JobStatus, text: &str, truncated: bool) -> Json 
 }
 
 pub(crate) fn ancestors(app: &Runtime, parent: &str) -> Result<Vec<String>, &'static str> {
+    lineage(app, parent, false)
+}
+
+pub(crate) fn launchers(app: &Runtime, session: &str) -> Result<Vec<String>, &'static str> {
+    lineage(app, session, true)
+}
+
+fn lineage(app: &Runtime, parent: &str, through_detached: bool) -> Result<Vec<String>, &'static str> {
     let mut ancestors = Vec::new();
     let mut current = Some(parent.to_owned());
     while let Some(id) = current {
         if ancestors.contains(&id) { return Err("ancestor_loop"); }
-        let read = |dom: &Dom| dom.root().filter(|root| root.bool_attr(attr::DELEGATION_DETACHED) != Some(true)).and_then(|r| r.int_attr(attr::PARENT_CALL).and_then(|_| r.str_attr(attr::PARENT_SESSION))).map(str::to_owned);
+        let read = |dom: &Dom| dom.root().filter(|root| through_detached || root.bool_attr(attr::DELEGATION_DETACHED) != Some(true)).and_then(|r| r.int_attr(attr::PARENT_CALL).and_then(|_| r.str_attr(attr::PARENT_SESSION))).map(str::to_owned);
         current = match app.sessions().get(&id) {
             Some(session) => session.with_journal(read),
             None => match app.handle.library().live(&id) {
                 Some(live) => live.writer.with_dom(read),
-                None => read(app.handle.library().load(&id).map_err(|_| "parent_not_active")?.as_ref()),
+                None => match app.handle.library().load(&id) {
+                    Ok(dom) => read(dom.as_ref()),
+                    Err(_) if through_detached => None,
+                    Err(_) => return Err("parent_not_active"),
+                },
             },
         };
         ancestors.push(id);

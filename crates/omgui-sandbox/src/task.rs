@@ -23,6 +23,7 @@ pub const TOOL: &str = "sandbox_task";
 static NEXT_RUN: AtomicU64 = AtomicU64::new(1);
 
 const OUTPUT_LIMIT: usize = 64 * 1024;
+const STUB_SHUTDOWN: std::time::Duration = std::time::Duration::from_secs(30);
 
 const PREAMBLE: &str = "You are working inside a sandbox. Use sandbox_bash, sandbox_read, sandbox_write and \
 sandbox_list for every command and file operation; paths are relative to the workspace root. End with a short \
@@ -419,7 +420,15 @@ impl Task {
             if let Some(base) = &base {
                 self.interruptible(sync::copy_out_checked(&client, workspace, base, || self.check_cancel())).await?;
             }
-            client.shutdown().await?;
+            if let Some(mut cancel) = self.cancel.clone() {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => {}
+                    result = tokio::time::timeout(STUB_SHUTDOWN, client.shutdown()) => result.unwrap_or(Ok(()))?,
+                }
+            } else {
+                tokio::time::timeout(STUB_SHUTDOWN, client.shutdown()).await.unwrap_or(Ok(()))?;
+            }
             let patch = checkout.as_ref().map(IsolatedCheckout::patch).transpose()?.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
             Ok::<_, Error>(SandboxTaskResult { session_id: worker, final_message, patch })
         }

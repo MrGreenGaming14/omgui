@@ -116,6 +116,7 @@ fn apply_refuses_every_change_when_any_file_conflicts() {
     let error = apply(&workspace, &staging, &base).unwrap_err();
     assert_eq!(error.code, Errc::Conflict);
     assert!(error.to_string().contains("changed.txt changed on this machine during the run"), "{error}");
+    assert!(error.to_string().contains("no sandbox changes were applied"), "the error must not imply the rest landed: {error}");
     assert_eq!(std::fs::read_to_string(workspace.join("changed.txt")).unwrap(), "host!");
     assert_eq!(std::fs::read_to_string(workspace.join("other.txt")).unwrap(), "a");
     assert_eq!(std::fs::read_to_string(workspace.join("gone.txt")).unwrap(), "a");

@@ -625,7 +625,6 @@ impl OmpAdapter {
         if let Some(tools) = &plan_tools && !tools.is_empty() {
             options.args.push(tools_arg(tools));
         }
-        let mut read_only_native: Option<Vec<&'static str>> = None;
         let policy_file = if config.app_plan {
             Some(add_config(&mut options, &self.config.state_dir, &sandbox_policy(&[]))?)
         } else if config.sandbox_only {
@@ -671,12 +670,10 @@ impl OmpAdapter {
             }
             match access {
                 AccessLevel::ReadOnly => {
-                    let mut reads: Vec<&'static str> = Vec::new();
                     if same_policy && exact_reads && settings.as_ref().is_some_and(Json::is_object) {
-                        reads = READ_TOOLS.iter().copied().filter(|name| !config.disabled_tools.iter().any(|off| off.as_str() == *name)).collect();
+                        let reads: Vec<_> = READ_TOOLS.iter().copied().filter(|name| !config.disabled_tools.iter().any(|off| off.as_str() == *name)).collect();
                         if !reads.is_empty() { options.args.push(tools_arg(&reads)); }
                     }
-                    read_only_native = Some(reads);
                     let inherited = settings.as_ref().and_then(|settings| settings["tools.approval"]["value"].as_object());
                     let mut approvals = inherited.map(|policies| host_approvals(&config.host_tools, Some(policies), &config.disabled_tools)).unwrap_or_default();
                     for tool in config.host_tools.iter().filter(|tool| !tool.read_only || tool.destructive) {
@@ -782,7 +779,7 @@ impl OmpAdapter {
             let mut permitted = Vec::new();
             if delegated_read_only {
                 permitted.extend(config.host_tools.iter().map(|tool| tool.name.as_str()));
-                if let Some(reads) = &read_only_native { permitted.extend(reads.iter().copied()); }
+                permitted.extend(READ_TOOLS.iter().copied().filter(|name| !config.disabled_tools.iter().any(|off| off.as_str() == *name)));
             }
             if let Some(name) = if config.app_plan {
                 plan_tools.as_deref().and_then(|tools| unexpected_roster_tool(dumped, tools))
@@ -799,7 +796,7 @@ impl OmpAdapter {
                 } else if config.sandbox_only {
                     format!("OMP offered `{name}` to a sandbox-only worker")
                 } else {
-                    format!("OMP offered `{name}` to a read-only delegated session")
+                    format!("OMP offered `{name}` to a read-only delegated session; delegate from the lead's project folder with a current OMP so it can be limited to read tools")
                 });
             }
         }

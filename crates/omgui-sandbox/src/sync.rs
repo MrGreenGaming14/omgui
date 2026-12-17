@@ -270,7 +270,11 @@ async fn unpack_checked(
     let staging = tempfile::Builder::new().prefix(STAGING_PREFIX).tempdir_in(workspace)?;
     tar(staging.path(), &["-xf", "-", "--no-same-owner"], archive).await?;
     before_apply()?;
-    apply(workspace, staging.path(), base)
+    apply(workspace, staging.path(), base).map_err(|mut error| {
+        let kept = staging.keep();
+        error.msg = format!("{}; the sandbox's copy of the workspace is kept in {}", error.msg, kept.display());
+        error
+    })
 }
 
 fn check_workspace_parents(root: &Path, relative: &str, removed_files: &BTreeSet<String>) -> std::io::Result<()> {
@@ -407,7 +411,7 @@ fn apply(workspace: &Path, staging: &Path, base: &Manifest) -> Result<()> {
     }
 
     if !problems.is_empty() {
-        return Err(Error::new(Errc::Conflict, format!("isolation: these sandbox changes were not applied: {}", problems.join("; "))));
+        return Err(Error::new(Errc::Conflict, format!("isolation: no sandbox changes were applied, because these conflict with this machine: {}", problems.join("; "))));
     }
 
     for action in actions {
@@ -440,7 +444,7 @@ fn apply(workspace: &Path, staging: &Path, base: &Manifest) -> Result<()> {
         }
     }
     if !problems.is_empty() {
-        return Err(Error::new(Errc::Conflict, format!("isolation: these sandbox changes were not applied: {}", problems.join("; "))));
+        return Err(Error::new(Errc::Conflict, format!("isolation: the other sandbox changes were applied, but these failed: {}", problems.join("; "))));
     }
     Ok(())
 }
