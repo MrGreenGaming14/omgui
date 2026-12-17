@@ -56,12 +56,11 @@ pub fn save_source_as(
         let parent = if source.is_some() { &dest } else { &into };
         let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| at(parent, e))?;
         file.write_all(text.as_bytes()).map_err(|e| at(&entry, e))?;
-        if source.is_some() {
-            if let Err(error) = fs::remove_dir(&entry) {
+        if source.is_some()
+            && let Err(error) = fs::remove_dir(&entry) {
                 cleanup = false;
                 return Err(at(&entry, error));
             }
-        }
         if let Err(error) = file.persist_noclobber(&entry) {
             if source.is_some() && error.error.kind() == io::ErrorKind::AlreadyExists { cleanup = false; }
             return Err(at(&entry, error.error));

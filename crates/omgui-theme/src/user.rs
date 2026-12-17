@@ -380,7 +380,7 @@ fn icon_files(dir: Option<&Path>) -> Result<Vec<PathBuf>> {
     Ok(dir.map(|dir| asset_paths(dir, &["svg"])).transpose()?.unwrap_or_default())
 }
 
-fn write_theme(dir: &Path, id: &str, name: &str, variant: Variant, mut table: toml::Table, fonts: &[PathBuf], images: &[PathBuf], icons: &[PathBuf]) -> Result<()> {
+fn write_theme(dir: &Path, id: &str, name: &str, variant: Variant, mut table: toml::Table, [fonts, images, icons]: [&[PathBuf]; 3]) -> Result<()> {
     if !valid_id(id) || THEMES.iter().any(|(builtin, ..)| *builtin == id) {
         return Err(Error::new(Errc::InvalidArgument, format!("bad user theme id `{id}`")));
     }
@@ -441,6 +441,7 @@ impl ThemeCatalog {
         self.save_as_theme_named(dir, &id, name, current, variant, include_sizing, extend).map(|appearance| (id, appearance))
     }
 
+    #[expect(clippy::too_many_arguments)]
     pub fn save_as_theme_named(&self, dir: &Path, id: &str, name: &str, current: &Appearance, variant: Variant, include_sizing: bool, extend: bool) -> Result<Appearance> {
         let moved = |k: &str| {
             let kind = k.split('.').next().unwrap_or("");
@@ -492,10 +493,10 @@ impl ThemeCatalog {
         let baseline = if extend { theme_only.as_ref().expect("extends a known theme") } else { &builtin };
         let styles = final_set.export_styles(Some(baseline));
         if !styles.is_empty() { table.insert("style".into(), toml::Value::Table(styles)); }
-        let images = (!extend).then(|| final_set.ground.as_ref()?.image.clone()).flatten();
+        let images = final_set.ground.as_ref().filter(|_| !extend).and_then(|g| g.image.as_ref()).map_or(&[][..], std::slice::from_ref);
         let icons = if !extend { icon_files(theme_only.as_ref().and_then(|set| set.icon.dir.as_deref()))? } else { Vec::new() };
         let fonts = if extend { &[][..] } else { &final_set.fonts[..] };
-        write_theme(dir, id, name, final_set.variant, table, fonts, images.as_slice(), &icons)?;
+        write_theme(dir, id, name, final_set.variant, table, [fonts, images, &icons])?;
         let mut appearance = current.clone();
         appearance.theme = ThemeRef(id.to_owned());
         appearance.overrides.retain(|k, _| !moved(k));
@@ -509,12 +510,9 @@ pub fn export_theme(dir: &Path, name: &str, set: &TokenSet) -> Result<String> {
 }
 
 pub fn export_theme_named(dir: &Path, id: &str, name: &str, set: &TokenSet) -> Result<()> {
-    let mut images = Vec::new();
-    if let Some(g) = &set.ground {
-        if let Some(image) = &g.image { images.push(image.clone()); }
-    }
+    let images = set.ground.as_ref().and_then(|g| g.image.as_ref()).map_or(&[][..], std::slice::from_ref);
     let icons = icon_files(set.icon.dir.as_deref())?;
-    write_theme(dir, id, name, set.variant, set.export_table(), &set.fonts, &images, &icons)
+    write_theme(dir, id, name, set.variant, set.export_table(), [&set.fonts, images, &icons])
 }
 
 fn copy_key(table: &mut toml::Table, set: &TokenSet, key: String, value: &toml::Value) {

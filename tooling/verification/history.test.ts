@@ -60,7 +60,7 @@ test('a PR retry is reported only within that run, not as a matching pass on mai
   assert.doesNotMatch(report, /Flaky on main|Possibly flaky/);
 });
 
-test('main history loads distinct attempts and isolates missing files and damaged records', t => {
+test('history selects release pushes on main or all CI events on another head branch and isolates damaged records', t => {
   const root = mkdtempSync(join(tmpdir(), 'omgui-history-'));
   const env = process.env;
   process.env = {...env, XDG_CACHE_HOME: root, GITHUB_REPOSITORY: 'owner/repo'};
@@ -72,13 +72,23 @@ test('main history loads distinct attempts and isolates missing files and damage
     {id: 7, run_attempt: 1, event: 'pull_request', head_branch: 'main'},
     {id: 8, run_attempt: 1, event: 'push', head_branch: 'main'},
     {id: 9, run_attempt: 2, event: 'push', head_branch: 'main'},
+    {id: 10, run_attempt: 2, event: 'pull_request', head_branch: 'task/a+b'},
+    {id: 11, run_attempt: 1, event: 'workflow_dispatch', head_branch: 'task/a+b'},
   ];
   const gh = join(root, 'gh.mjs');
   writeFileSync(gh, `
     import {copyFileSync, existsSync} from 'node:fs';
     import {join} from 'node:path';
-    const [command, , id, , , , artifact, , dir] = process.argv.slice(2);
-    if (command === 'api') console.log(JSON.stringify(${JSON.stringify({workflow_runs: runs})}));
+    const [command, path, id, , , , artifact, , dir] = process.argv.slice(2);
+    if (command === 'api') {
+      const {pathname, searchParams} = new URL(path, 'https://api.github.com');
+      const main = searchParams.get('branch') === 'main';
+      if (searchParams.get('status') !== 'completed' ||
+          !pathname.endsWith(main ? '/release.yml/runs' : '/ci.yml/runs') ||
+          searchParams.get('event') !== (main ? 'push' : null) ||
+          (!main && searchParams.get('branch') !== 'task/a+b')) throw new Error(path);
+      console.log(JSON.stringify(${JSON.stringify({workflow_runs: runs})}));
+    }
     else if (existsSync(id + '-' + artifact)) copyFileSync(id + '-' + artifact, join(dir, 'results.jsonl'));
     else { console.error('no artifact matches'); process.exitCode = 1; }
   `);
@@ -91,6 +101,9 @@ test('main history loads distinct attempts and isolates missing files and damage
     JSON.stringify({...failed, id: 'unretried', status: 'passed'}),
   ].join('\n'));
   writeFileSync(join(root, '9-verification-history-2'), JSON.stringify(passed));
+  writeFileSync(join(root, '10-verification-history-1'), JSON.stringify(failed));
+  writeFileSync(join(root, '10-verification-history-2'), JSON.stringify(passed));
+  writeFileSync(join(root, '11-verification-history-1'), JSON.stringify({...failed, inputKey: 'other'}));
   const report = history(root, [], [process.execPath, gh]);
   assert.deepEqual(report.runs.map(r => [r.id, r.attempt, r.samples]), [[9, 2, 1], [9, 1, 2]]);
   const [retried, stable] = report.checks;
@@ -98,4 +111,9 @@ test('main history loads distinct attempts and isolates missing files and damage
   assert.equal(retried.evidence[0].failed.attempt, 1);
   assert.equal(retried.evidence[0].passed.attempt, 2);
   assert.equal(stable.passed, 1);
+  const branch = history(root, ['--branch', 'task/a+b'], [process.execPath, gh]);
+  assert.deepEqual(branch.runs.map(r => [r.id, r.attempt, r.main]), [[10, 2, false], [10, 1, false], [11, 1, false]]);
+  const [check] = branch.checks;
+  assert.deepEqual([check.passed, check.failed, check.flaky], [1, 2, true]);
+  assert.deepEqual([check.evidence[0].failed.attempt, check.evidence[0].passed.attempt], [1, 2]);
 });

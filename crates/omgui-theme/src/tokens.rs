@@ -527,8 +527,8 @@ impl TokenSet {
             if errors.len() == before { declared(self, &k); }
         }
         for (_, patch) in fonts.iter().filter(|(r, _)| *r == "ui") {
-            for i in 0..TextRole::COUNT {
-                if TextRole::ALL[i] != TextRole::Mono {
+            for (i, role) in TextRole::ALL.iter().enumerate() {
+                if *role != TextRole::Mono {
                     patch.apply(&mut self.text[i].1, false);
                 }
             }
@@ -664,7 +664,7 @@ impl TokenSet {
             _ => None,
         };
         fn pat(g: &mut GroundSpec) -> &mut GroundPattern {
-            g.pattern.get_or_insert_with(|| GroundPattern { kind: PatternKind::Dots, color: Paint::Role(ColorRole::Text), spacing: 24.0, size: 1.5, seed: 0 })
+            g.pattern.get_or_insert(GroundPattern { kind: PatternKind::Dots, color: Paint::Role(ColorRole::Text), spacing: 24.0, size: 1.5, seed: 0 })
         }
         match part {
             "image" => {
@@ -905,10 +905,8 @@ impl TokenSet {
             window.insert("glass".into(), toml::Value::Boolean(self.window.glass));
             if let Some(g) = &self.ground {
                 let mut gt = toml::Table::new();
-                if let Some(image) = &g.image {
-                    if let Some(file) = image.file_name() {
-                        gt.insert("image".into(), toml::Value::String(format!("images/{}", file.to_string_lossy())));
-                    }
+                if let Some(file) = g.image.as_ref().and_then(|image| image.file_name()) {
+                    gt.insert("image".into(), toml::Value::String(format!("images/{}", file.to_string_lossy())));
                 }
                 gt.insert("fit".into(), toml::Value::String(g.fit.as_str().into()));
                 gt.insert("align".into(), toml::Value::String(g.align.as_str().into()));
@@ -1012,7 +1010,7 @@ fn resolve_ground_image(rel: &str, folder: Option<&Path>) -> Result<PathBuf, Str
     let mut path = folder.join("images");
     let mut parts = components.peekable();
     if parts.peek().is_none() || parts.clone().count() > 8 { return Err("invalid image path depth".into()); }
-    while let Some(part) = parts.next() {
+    for part in parts {
         let Component::Normal(name) = part else { return Err("only normal path components are allowed".into()); };
         if !super::local_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
             return Err(format!("image folder for `{rel}` does not exist or is linked"));

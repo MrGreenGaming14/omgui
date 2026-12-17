@@ -5,11 +5,11 @@ import {int, isPlainRecord, plainText} from '../../../app/shared/validation';
 
 export const SURFACES_WAIT_MS = 25_000;
 export const SURFACE_FRAME_WAIT_MS = 10_000;
-export const MAX_SURFACES_WAIT_MS = 30_000;
+const MAX_SURFACES_WAIT_MS = 30_000;
 const MAX_URI = 512;
 const MAX_URL = 8_192;
 const MAX_PATH = 4_096;
-export const SURFACE_PREVIEW_MAX_EDGE = 640;
+const SURFACE_PREVIEW_MAX_EDGE = 640;
 const MAX_PREVIEW_BYTES = 2 * 1024 * 1024;
 const MAX_ADDRESS = 255;
 const MAX_PASSWORD = 1_024;
@@ -148,11 +148,11 @@ function finite(value: unknown, min: number, max: number, label: string): number
   return value;
 }
 
-export function parseSurfaceSession(value: unknown): string | null {
+function parseSurfaceSession(value: unknown): string | null {
   return value === null ? null : parseSessionId(value);
 }
 
-export function parseSurfaceUri(value: unknown): string {
+function parseSurfaceUri(value: unknown): string {
   const uri = plainText(value, MAX_URI, 'surface');
   if (!/^surface:\/\/[^/]+\/.+$/u.test(uri)) throw new TypeError('Invalid surface');
   return uri;
@@ -168,7 +168,7 @@ export function parseSurfaceUrl(value: unknown): string {
   return url;
 }
 
-export function parseSurfaceSessionPath(value: unknown): string {
+function parseSurfaceSessionPath(value: unknown): string {
   const path = plainText(value, MAX_PATH, 'file path');
   if (!path || path.trim() !== path) throw new TypeError('Invalid file path');
   if (/^[a-z][a-z0-9+.-]+:\/\//iu.test(path) || /^(file|data|javascript|about|chrome|mailto):/iu.test(path) ||
@@ -196,7 +196,7 @@ export function parseSurfacePreviewTarget(value: unknown): SurfacePreviewTarget 
   }
 }
 
-export function parseSurfaceAddress(value: unknown): string {
+function parseSurfaceAddress(value: unknown): string {
   const address = plainText(value, MAX_ADDRESS, 'VNC address').trim();
   if (!address || /\s/u.test(address)) throw new TypeError('Enter the VNC server as host:port');
   return address;

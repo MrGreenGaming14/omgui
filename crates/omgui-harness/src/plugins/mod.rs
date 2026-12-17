@@ -15,6 +15,7 @@ pub const AGY_MARKETPLACE: &str = "https://antigravity.google/docs/marketplace/#
 #[cfg(feature = "acp")]
 pub fn agy_executable(program: &Path) -> Result<PathBuf, String> { actions::agy::executable(program) }
 
+#[cfg(feature = "codex")]
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 

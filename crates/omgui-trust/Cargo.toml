@@ -27,4 +27,5 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+proptest.workspace = true
 futures.workspace = true

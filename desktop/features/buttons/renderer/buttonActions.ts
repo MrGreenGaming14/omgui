@@ -17,14 +17,14 @@ type Effect = (host: RendererActionHost) => void | Promise<void | SessionActionR
 type Step = {run: Effect; shell: boolean} | {reason: string};
 const emptyStep: Step = {run: () => {}, shell: false};
 
-export interface ButtonEligibility {
+interface ButtonEligibility {
   runnable: boolean;
   checkedOnRun: boolean;
   summary: string;
   reasons: string[];
 }
 
-export type PreparedButtonAnalysis =
+type PreparedButtonAnalysis =
   | {runnable: false; reason: string}
   | {runnable: true; actions: Effect[]; needsConfirmation: boolean};
 
@@ -279,7 +279,7 @@ export async function executeMappedActions(actions: readonly Effect[], host: Ren
   }
 }
 
-export type ButtonShortcut = {
+type ButtonShortcut = {
   readonly keys: KeyChord;
   readonly value: ProfileButton;
   readonly eligibility: ButtonEligibility;

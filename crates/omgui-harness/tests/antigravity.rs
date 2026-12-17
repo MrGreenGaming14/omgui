@@ -764,7 +764,7 @@ fn reply(fake: &FakeProcess, id: &str) -> Option<serde_json::Value> {
 }
 
 async fn answer_allow(session: &dyn omgui_contracts_harness::HarnessSession, sink: &WatchSink) {
-    let decision = sink.inner.with_dom(|dom| waiting_decision(dom)).expect("a waiting decision");
+    let decision = sink.inner.with_dom(waiting_decision).expect("a waiting decision");
     let answer = omgui_contracts_harness::Answer { values: vec![omgui_core::answer::ALLOW_ONCE.into()], by: "owner".into(), reason: None };
     session.answer(decision, answer).await.unwrap();
 }

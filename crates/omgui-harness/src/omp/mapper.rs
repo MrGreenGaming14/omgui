@@ -859,7 +859,7 @@ impl Mapper {
             }
             return Ok(());
         }
-        self.create_subagent_job(w, &l.id, &l.agent, status, call_id, session, update.details).map(drop)
+        self.create_subagent_job(w, &l.id, &l.agent, status, (call_id, session), update.details).map(drop)
     }
 
     fn subagent_progress(&mut self, w: &DomWriter, progress: &SubagentProgress) -> Result<()> {
@@ -871,7 +871,7 @@ impl Mapper {
             let mut update = progress.snapshot();
             let status = update.status.unwrap_or(JobStatus::Running);
             let pending = update.details.pending.take();
-            let job = self.create_subagent_job(w, id, agent, status, call_id, session, take(&mut update.details))?;
+            let job = self.create_subagent_job(w, id, agent, status, (call_id, session), take(&mut update.details))?;
             job.details.pending = pending;
             return job.publish(w, update, pending.is_some(), status != JobStatus::Running);
         }
@@ -894,7 +894,7 @@ impl Mapper {
         Ok(())
     }
 
-    fn create_subagent_job(&mut self, w: &DomWriter, id: &str, agent: &str, status: JobStatus, call_id: Option<&str>, session_file: Option<&str>, details: RunDetails) -> Result<&mut SubagentJob> {
+    fn create_subagent_job(&mut self, w: &DomWriter, id: &str, agent: &str, status: JobStatus, (call_id, session_file): (Option<&str>, Option<&str>), details: RunDetails) -> Result<&mut SubagentJob> {
         let mut attrs = vec![(attr::KIND, Value::from("subagent")), (attr::STATUS, status.into()), (attr::ID, id.into()), (attr::AGENT, agent.into()), (attr::STARTED, w.now().into())];
         attrs.extend((status != JobStatus::Running).then(|| (attr::ENDED, w.now().into())));
         attrs.extend(details.description.as_deref().filter(|t| !t.trim().is_empty()).map(|t| (attr::TITLE, t.into())));

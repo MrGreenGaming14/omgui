@@ -8,7 +8,7 @@ The app is in active development and ships as **nightly prereleases** — there 
 
 ## Download
 
-Get the latest build from the [releases page](https://github.com/MrGreenGaming14/omp-gui/releases).
+Get the latest build from the [releases page](https://github.com/Security-Society-at-LSU/omgui/releases).
 
 Each release provides one archive per platform:
 
@@ -36,4 +36,4 @@ To build the same Electron archive from a checkout, follow [Build from source](d
 - [User guide](docs/user-guide.md) — chats, files, terminals, tiles, themes, profiles, and settings
 - [Contributing](docs/contributing.md)
 - [Release runbook](docs/release-runbook.md)
-- [GitHub Wiki](https://github.com/MrGreenGaming14/omp-gui/wiki) — quick links and FAQ.
+- [GitHub Wiki](https://github.com/Security-Society-at-LSU/omgui/wiki) — quick links and FAQ.

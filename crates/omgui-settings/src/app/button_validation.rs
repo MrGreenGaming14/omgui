@@ -33,11 +33,10 @@ impl Button {
             1 => {}
             _ => return Err("only one of steps, script, or file may be set".into()),
         }
-        if let Some(file) = &self.file {
-            if !portable_script_path(file) {
+        if let Some(file) = &self.file
+            && !portable_script_path(file) {
                 return Err(format!("script file must be a relative path inside scripts/, found {}", file.display()));
             }
-        }
         Ok(())
     }
 }

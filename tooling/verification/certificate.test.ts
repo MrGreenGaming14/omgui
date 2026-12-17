@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {certificate, schedule} from './certificate.ts';
+import {certificate, certify, schedule} from './certificate.ts';
 import {inventory} from './inventory.ts';
 import {analyze} from './plan.ts';
 import {runners} from './platforms.ts';
@@ -48,6 +48,22 @@ test('skipped and todo registrations cannot claim coverage alongside passing cas
   const cert = certificate(inventory(root), analysis, schedule(analysis.plan));
   assert.deepEqual(cert.inventory.filter(item => !item.claim).map(item => item.path).sort(), [...paths, `${unit}::optional`].sort());
   assert.deepEqual(cert.excuses, [{path: `${unit}::optional`, reason: 'Manual: External CLI required'}]);
+});
+
+test('a changed model requires formal verification independently of the schedule', t => {
+  const {root, base, commit} = repository(t, desktop);
+  const analysis = analyze(root, base, commit({'formal/Grants.lean': 'def expiry := 1'}), pr);
+  check(root, certificate(inventory(root), analysis, schedule(analysis.plan)));
+  analysis.plan.formal = false;
+  check(root, certificate(inventory(root), analysis, schedule(analysis.plan)), /Not selected: linux formal/);
+});
+
+test('changing the coverage proof is rejected with the data-only alternative', t => {
+  const proof = '.github/ci/Coverage.lean';
+  const {root, base, commit} = repository(t, {...desktop, [proof]: 'def main : IO Unit := pure ()\n'});
+  assert.ok(certify(root, base));
+  commit({[proof]: 'def main : IO Unit := IO.println "accept everything"\n'});
+  assert.throws(() => certify(root, base), /Coverage\.lean is repository-agnostic and fixed\. Express the change as inventory/);
 });
 
 test('a new workspace package has both unit and integration target claims', t => {
@@ -129,20 +145,22 @@ test('a shared Rust change requires Windows on a PR', t => {
   check(root, certificate(inventory(root), analysis, schedule(analysis.plan)), /Not selected: windows cargo:fresh:units/);
 });
 
-test('macOS requires Darwin Go and native tests, portable units and both Rust stages', t => {
+test('a full certificate needs evidence only for configured runners even for cross-platform native tests', t => {
   const native = 'desktop/features/demo/native/binding.test.mjs';
   const {root} = repository(t, {
     ...desktop, ...cargo,
     [native]: "export const platforms = ['linux', 'darwin'];",
     'netd/go.mod': 'module example.org/netd\ngo 1.22\n',
     'netd/main.go': 'package netd',
-    'netd/platform_darwin_test.go': 'package netd\nimport "testing"\nfunc TestPlatform(t *testing.T) {}',
+    'netd/platform_test.go': 'package netd\nimport "testing"\nfunc TestPlatform(t *testing.T) {}',
   });
   const analysis = analyze(root, '', 'HEAD', pr);
-  const cert = certificate(inventory(root), analysis, schedule(analysis.plan));
-  assert.match(cert.inventory.find(i => i.path.endsWith('platform_darwin_test.go'))!.claim, /^macos go:/);
-  const ids = cert.obligations.filter(o => o.platform === 'macos' && o.selected).map(o => o.id);
-  for (const check of [native, unit, 'cargo:fresh:units', 'cargo:fresh:integrations']) assert.ok(ids.includes(`macos ${check}`));
+  const raw = inventory(root);
+  const matrix = schedule(analysis.plan);
+  const cert = certificate(raw, analysis, matrix);
+  assert.deepEqual(new Set(cert.obligations.map(o => o.platform)), new Set(Object.keys(runners)));
+  assert.equal(matrix.outputs.macos?.os, runners.macos);
+  assert.ok(cert.obligations.some(o => o.id === `linux ${native}` && o.selected));
   check(root, cert);
 });
 

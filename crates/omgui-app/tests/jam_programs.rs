@@ -32,7 +32,7 @@ impl Jam {
 
     fn open(directory: &Path) -> Application {
         let app = application(directory);
-        app.use_orchestration_boards(Boards::open(&directory.join("boards")).unwrap(), directory.into());
+        app.use_orchestration_boards(Boards::open(directory.join("boards")).unwrap(), directory.into());
         app
     }
 

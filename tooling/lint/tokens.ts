@@ -30,9 +30,10 @@ function blockEnd(text: string, start: number, nested: boolean, open: string, cl
   throw new LexError(`unterminated block comment on line ${lineOf(text, start)}`);
 }
 
-export function tokens(text: string, kind: 'rust' | 'go' | 'css' | 'toml' | 'lean', emit: Comment) {
-  const rust = kind === 'rust', toml = kind === 'toml', lean = kind === 'lean';
-  const line = lean ? '--' : '//', open = lean ? '/-' : '/*', close = lean ? '-/' : '*/';
+export function tokens(text: string, kind: 'rust' | 'go' | 'css' | 'toml' | 'lean' | 'tla', emit: Comment) {
+  const rust = kind === 'rust', toml = kind === 'toml', lean = kind === 'lean', tla = kind === 'tla';
+  const line = tla ? '\\*' : lean ? '--' : '//';
+  const open = tla ? '(*' : lean ? '/-' : '/*', close = tla ? '*)' : lean ? '-/' : '*/';
   const raw = lean ? /r(#*)"/y : /(?:b|c)?r(#*)"/y;
   const character = /'(?:\\(?:u\{[\da-fA-F_]+\}|x[\da-fA-F]{2}|.)|[^\\'\n])'/uy;
   const word = /[\p{L}\p{N}_]+/uy;
@@ -45,7 +46,7 @@ export function tokens(text: string, kind: 'rust' | 'go' | 'css' | 'toml' | 'lea
       emit(lineOf(text, i), text.slice(i, end));
       i = end;
     } else if (!toml && text.startsWith(open, i)) {
-      const end = blockEnd(text, i, rust || lean, open, close);
+      const end = blockEnd(text, i, rust || lean || tla, open, close);
       emit(lineOf(text, i), text.slice(i, end), end);
       i = end;
     } else if (lean && c === '«') {
@@ -55,7 +56,7 @@ export function tokens(text: string, kind: 'rust' | 'go' | 'css' | 'toml' | 'lea
     } else if ((rust || lean) && c === "'") {
       character.lastIndex = i;
       i = character.test(text) ? character.lastIndex : i + 1;
-    } else if (c === '"' || c === "'") {
+    } else if (c === '"' || (!tla && c === "'")) {
       const triple = toml && text.startsWith(c.repeat(3), i);
       i = stringEnd(text, i, triple ? c.repeat(3) : c, !toml || c === '"', rust || lean || triple);
       if (triple) while (text[i] === c) i++;

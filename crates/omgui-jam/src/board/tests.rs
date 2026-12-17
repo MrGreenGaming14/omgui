@@ -161,7 +161,7 @@ fn titles_show_threads_and_viewer_specific_read_and_mention_flags() {
     assert_eq!(unread.iter().map(|row| (row.post.as_str(), row.reply.as_deref(), row.mentions_me)).collect::<Vec<_>>(),
         [(p.as_str(), None, true), (second.as_str(), None, false), (p.as_str(), Some(r2.as_str()), true)]);
     assert_eq!(board.unread(ROOT).iter().map(|row| row.mentions_me).collect::<Vec<_>>(), [true, false]);
-    boards.mark_read(ROOT, WORKER, &[p.clone()]).unwrap();
+    boards.mark_read(ROOT, WORKER, std::slice::from_ref(&p)).unwrap();
     let current = boards.load(ROOT).unwrap();
     assert!(current.titles(WORKER, None, None)[1].unread);
     boards.mark_read(ROOT, WORKER, &[r2]).unwrap();
@@ -261,7 +261,7 @@ fn board_and_runs_reload_from_journal_with_members_and_read_sets() {
         boards.channel(ROOT, ROOT, "#rtl", &[WORKER.into()]).unwrap();
         let post = boards.post(ROOT, WORKER, Some("#rtl"), "Result", "@user, see this").unwrap();
         let reply = boards.reply(ROOT, USER, &post, "Looking now").unwrap();
-        boards.mark_read(ROOT, USER, &[post.clone()]).unwrap();
+        boards.mark_read(ROOT, USER, std::slice::from_ref(&post)).unwrap();
         boards.index_run(ROOT, "run-1", "rtl", "running").unwrap();
         boards.index_run(ROOT, "run-1", "rtl", "finished").unwrap();
         (post, reply)

@@ -328,7 +328,7 @@ fn install_theme_exclusive(dir: &Path, id: &str, slug: &str, bytes: &[u8]) -> Re
             candidate = dir.join(format!("{}.toml", free_theme_id(dir, id, slug)));
             continue;
         }
-        if std::fs::symlink_metadata(&dir.join(installed())).is_ok() {
+        if std::fs::symlink_metadata(dir.join(installed())).is_ok() {
             candidate = dir.join(format!("{}.toml", free_theme_id(dir, id, slug)));
             continue;
         }
@@ -453,11 +453,10 @@ fn classify(rel: &Path) -> Kind {
         let parts: Vec<&str> = comps.map(|c| c.as_os_str().to_str().unwrap_or_default()).collect();
         return match parts.as_slice() {
             [] => {
-                if ext_is(rest, THEME_EXT) {
-                    if let Some(id) = rest.file_stem().and_then(|s| s.to_str()) {
+                if ext_is(rest, THEME_EXT)
+                    && let Some(id) = rest.file_stem().and_then(|s| s.to_str()) {
                         return Kind::ThemeFlat(id.to_owned());
                     }
-                }
                 Kind::Ignored
             }
             [tail] if tail.eq_ignore_ascii_case("theme.toml") => {

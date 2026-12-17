@@ -302,7 +302,7 @@ pub fn valid_name(name: &str) -> bool {
 
 pub fn parse(path: &Path, text: &str) -> Result<Graph, Vec<LoadError>> {
     let mut errors = Vec::new();
-    let parsed = parse_file(path, text, None, &mut errors).map_err(|error| vec![error])?;
+    let parsed = parse_file(path, text, None, &mut errors).map_err(|error| vec![*error])?;
     if errors.is_empty() { Ok(parsed.graph) } else { Err(errors) }
 }
 
@@ -338,7 +338,7 @@ fn load_source_with(
         .and_then(|(dir, name)| omgui_util::fs::canonicalize(dir).ok().map(|dir| dir.join(name)))
         .unwrap_or_else(|| path.to_owned());
     let mut loader = Loader { roots, files: HashMap::new(), errors: Vec::new() };
-    let root = parse_file(&key, text, roots.roles.as_deref(), &mut loader.errors).map_err(|error| vec![error])?;
+    let root = parse_file(&key, text, roots.roles.as_deref(), &mut loader.errors).map_err(|error| vec![*error])?;
     loader.finish(key, root, args)
 }
 
@@ -490,6 +490,8 @@ fn word(chars: &mut std::str::Chars<'_>) -> Result<Option<String>, ()> {
     if quote.is_some() { Err(()) } else { Ok(Some(word)) }
 }
 
+type ParseResult<T> = Result<T, Box<LoadError>>;
+
 fn load_error(path: &Path, line: usize, message: impl Into<String>) -> LoadError {
     LoadError { file: path.to_owned(), line, message: message.into(), node: None, edge: None }
 }
@@ -515,7 +517,7 @@ struct Table<'a, 'text> {
 }
 
 impl<'a, 'text> Table<'a, 'text> {
-    fn new(source: &'a Source<'text>, value: &'a Spanned<DeValue<'text>>) -> Result<Self, LoadError> {
+    fn new(source: &'a Source<'text>, value: &'a Spanned<DeValue<'text>>) -> ParseResult<Self> {
         let offset = value.span().start;
         let body = value.get_ref().as_table().ok_or_else(|| source.error(offset, "expected a table"))?;
         Ok(Self { source, body, offset })
@@ -531,16 +533,16 @@ impl<'a, 'text> Table<'a, 'text> {
         self.source.error(self.offset(key), message)
     }
 
-    fn read<T: ReadField>(self, key: &str) -> Result<Option<T>, LoadError> {
+    fn read<T: ReadField>(self, key: &str) -> ParseResult<Option<T>> {
         self.body.get(key).map(|value| T::read_field(value.get_ref())
-            .map_err(|expected| self.error(key, format!("{key}: expected {expected}")))).transpose()
+            .map_err(|expected| Box::new(self.error(key, format!("{key}: expected {expected}"))))).transpose()
     }
 
-    fn require<T: ReadField>(self, key: &str) -> Result<T, LoadError> {
-        self.read(key)?.ok_or_else(|| self.error(key, format!("missing {key:?}")))
+    fn require<T: ReadField>(self, key: &str) -> ParseResult<T> {
+        self.read(key)?.ok_or_else(|| Box::new(self.error(key, format!("missing {key:?}"))))
     }
 
-    fn rows(self, key: &str) -> Result<Vec<Self>, LoadError> {
+    fn rows(self, key: &str) -> ParseResult<Vec<Self>> {
         let Some(value) = self.body.get(key) else { return Ok(Vec::new()) };
         let rows = value.get_ref().as_array().ok_or_else(|| self.error(key, format!("{key}: expected an array of tables")))?;
         rows.iter().map(|row| Self::new(self.source, row)).collect()
@@ -627,7 +629,7 @@ struct NodeSite {
     outcomes: Option<usize>,
 }
 
-fn parse_file(path: &Path, text: &str, roles: Option<&[String]>, errors: &mut Vec<LoadError>) -> Result<Parsed, LoadError> {
+fn parse_file(path: &Path, text: &str, roles: Option<&[String]>, errors: &mut Vec<LoadError>) -> ParseResult<Parsed> {
     let source = Source { path, newlines: text.match_indices('\n').map(|(pos, _)| pos).collect() };
     let doc = DeTable::parse(text).map_err(|err| source.error(err.span().map_or(0, |span| span.start), err.message()))?;
     let top = Table { source: &source, body: doc.get_ref(), offset: doc.span().start };
@@ -635,7 +637,7 @@ fn parse_file(path: &Path, text: &str, roles: Option<&[String]>, errors: &mut Ve
     let node_tables = top.rows("node")?;
     let edge_tables = top.rows("edge")?;
     let mut args: BTreeMap<String, ArgReq> = top.read("args")?.unwrap_or_default();
-    let interface_model = interface.map(|table| -> Result<_, LoadError> {
+    let interface_model = interface.map(|table| -> ParseResult<_> {
         args = table.read("args")?.unwrap_or_default();
         Ok(Interface { args: args.clone(), outcomes: table.read("outcomes")?.unwrap_or_default(), items: table.read("items")? })
     }).transpose()?;
@@ -651,15 +653,15 @@ fn parse_file(path: &Path, text: &str, roles: Option<&[String]>, errors: &mut Ve
             let before = errors.len();
             let node = parse_node(table, &id, roles, errors);
             for error in &mut errors[before..] { error.node = Some(id.clone()); }
-            node.map_err(|error| error.at_node(&id))
+            node.map_err(|mut error| { error.node = Some(id); error })
         }).collect::<Result<_, _>>()?,
         edges: edge_tables.iter().map(|table| {
             let from: String = table.require("from")?;
             let on: String = table.require("on")?;
             let to: String = table.require("to")?;
-            let max_visits = table.read("max_visits").map_err(|error| error.at_edge(&from, &on, &to))?;
+            let max_visits = table.read("max_visits").map_err(|mut error| { error.edge = Some((from.clone(), on.clone(), to.clone())); error })?;
             Ok(Edge { from, on, to, max_visits })
-        }).collect::<Result<_, LoadError>>()?,
+        }).collect::<ParseResult<_>>()?,
     };
     validate(&graph, &node_tables, &edge_tables, errors);
     Ok(Parsed {
@@ -674,7 +676,7 @@ fn parse_file(path: &Path, text: &str, roles: Option<&[String]>, errors: &mut Ve
     })
 }
 
-fn parse_node(table: Table<'_, '_>, id: &str, roles: Option<&[String]>, errors: &mut Vec<LoadError>) -> Result<Node, LoadError> {
+fn parse_node(table: Table<'_, '_>, id: &str, roles: Option<&[String]>, errors: &mut Vec<LoadError>) -> ParseResult<Node> {
     let outcomes: Vec<String> = table.read("outcomes")?.unwrap_or_default();
     let kind = match table.body.get("run") {
         Some(command) => parse_program(table, command, &outcomes, errors)?,
@@ -690,7 +692,7 @@ fn parse_node(table: Table<'_, '_>, id: &str, roles: Option<&[String]>, errors: 
         description: table.read::<String>("description")?.filter(|text| !text.trim().is_empty()) })
 }
 
-fn parse_program(table: Table<'_, '_>, command: &Spanned<DeValue<'_>>, outcomes: &[String], errors: &mut Vec<LoadError>) -> Result<NodeKind, LoadError> {
+fn parse_program(table: Table<'_, '_>, command: &Spanned<DeValue<'_>>, outcomes: &[String], errors: &mut Vec<LoadError>) -> ParseResult<NodeKind> {
     for key in ["agent", "prompt", "graph", "args", "harness", "model", "access", "isolation", "cwd", "execution", "independent"] {
         if table.key_offset(key).is_some() { errors.push(table.error(key, format!("{key} cannot be used with run"))); }
     }
@@ -721,7 +723,7 @@ fn parse_program(table: Table<'_, '_>, command: &Spanned<DeValue<'_>>, outcomes:
     Ok(NodeKind::Program(ProgramNode { argv, shell, exit, timeout_ms: table.read("timeout_ms")? }))
 }
 
-fn parse_non_program(table: Table<'_, '_>, roles: Option<&[String]>, errors: &mut Vec<LoadError>) -> Result<NodeKind, LoadError> {
+fn parse_non_program(table: Table<'_, '_>, roles: Option<&[String]>, errors: &mut Vec<LoadError>) -> ParseResult<NodeKind> {
     let harness = table.read::<String>("harness")?;
     let access = table.read::<String>("access")?;
     let isolation = table.read::<String>("isolation")?;
@@ -762,7 +764,7 @@ fn parse_non_program(table: Table<'_, '_>, roles: Option<&[String]>, errors: &mu
             NodeKind::Agent(AgentNode { agent: table.read("agent")?, prompt, harness, execution, independent, model, effort, access, isolation, cwd })
         }
         (None, Some(graph)) => {
-            if !valid_name(&graph) { return Err(table.error("graph", format!("invalid graph name {graph:?}"))); }
+            if !valid_name(&graph) { return Err(Box::new(table.error("graph", format!("invalid graph name {graph:?}")))); }
             if cwd.is_some() { errors.push(table.error("cwd", "cwd cannot be used with graph; set it on the child graph's agent nodes")); }
             for key in ["execution", "independent"] {
                 if table.key_offset(key).is_some() {
@@ -771,7 +773,7 @@ fn parse_non_program(table: Table<'_, '_>, roles: Option<&[String]>, errors: &mu
             }
             NodeKind::Graph { graph, args: table.read("args")?.unwrap_or_default() }
         }
-        _ => return Err(table.source.error(table.offset, "a node must specify exactly one of prompt or graph (or run for a program)")),
+        _ => return Err(Box::new(table.source.error(table.offset, "a node must specify exactly one of prompt or graph (or run for a program)"))),
     })
 }
 
@@ -953,7 +955,7 @@ impl Loader<'_> {
         match std::fs::read_to_string(path) {
             Ok(text) => match parse_file(path, &text, self.roots.roles.as_deref(), &mut self.errors) {
                 Ok(file) => return Some(file),
-                Err(error) => self.errors.push(error),
+                Err(error) => self.errors.push(*error),
             },
             Err(error) => self.errors.push(load_error(path, 0, error.to_string())),
         }
@@ -1011,7 +1013,7 @@ impl Loader<'_> {
                 if let Some(child) = &mut child {
                     if first {
                         let edges = instance_edges.get(node.id.as_str()).map_or(&[][..], Vec::as_slice);
-                        check_instance(path, &node.id, child_name, args, &mut node.outcomes, site, edges, child, &mut self.errors);
+                        self.check_instance((path, &node.id), (child_name, args), &mut node.outcomes, site, edges, child);
                     }
                     let mut stack = stack;
                     stack[depth] = target;
@@ -1023,30 +1025,31 @@ impl Loader<'_> {
             self.errors.push(load_error(path, site.target, error).at_node(&node.id));
         }
     }
-}
 
-fn check_instance(
-    path: &Path, id: &str, graph: &str, args: &BTreeMap<String, String>, outcomes: &mut Vec<String>,
-    site: &NodeSite, edges: &[(usize, &Edge)], child: &Parsed, errors: &mut Vec<LoadError>,
-) {
-    let Some(interface) = &child.graph.interface else {
-        errors.push(load_error(path, site.target, format!("graph {graph:?} has no [interface]")).at_node(id));
-        return;
-    };
-    check_required(&interface.args, args, path, site.args, Some(id), errors);
-    if let Some(line) = site.outcomes {
-        for outcome in outcomes {
-            if !interface.outcomes.contains(outcome) {
-                errors.push(load_error(path, line, format!("outcome {outcome:?} is not in graph {graph:?}'s interface")).at_node(id));
+    fn check_instance(
+        &mut self, (path, id): (&Path, &str), (graph, args): (&str, &BTreeMap<String, String>),
+        outcomes: &mut Vec<String>,
+        site: &NodeSite, edges: &[(usize, &Edge)], child: &Parsed,
+    ) {
+        let Some(interface) = &child.graph.interface else {
+            self.errors.push(load_error(path, site.target, format!("graph {graph:?} has no [interface]")).at_node(id));
+            return;
+        };
+        check_required(&interface.args, args, path, site.args, Some(id), &mut self.errors);
+        if let Some(line) = site.outcomes {
+            for outcome in outcomes {
+                if !interface.outcomes.contains(outcome) {
+                    self.errors.push(load_error(path, line, format!("outcome {outcome:?} is not in graph {graph:?}'s interface")).at_node(id));
+                }
             }
+        } else {
+            outcomes.clone_from(&interface.outcomes);
         }
-    } else {
-        outcomes.clone_from(&interface.outcomes);
-    }
-    for &(line, edge) in edges {
-        if !interface.outcomes.contains(&edge.on) {
-            errors.push(load_error(path, line, format!("edge outcome {:?} is not in graph {graph:?}'s interface", edge.on))
-                .at_edge(&edge.from, &edge.on, &edge.to));
+        for &(line, edge) in edges {
+            if !interface.outcomes.contains(&edge.on) {
+                self.errors.push(load_error(path, line, format!("edge outcome {:?} is not in graph {graph:?}'s interface", edge.on))
+                    .at_edge(&edge.from, &edge.on, &edge.to));
+            }
         }
     }
 }

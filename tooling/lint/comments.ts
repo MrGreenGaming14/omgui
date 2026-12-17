@@ -11,7 +11,7 @@ const languages = {
   '.rs': 'rust', '.go': 'go', '.py': 'python', '.toml': 'toml', '.yml': 'yaml', '.yaml': 'yaml',
   '.sh': 'shell', '.bash': 'shell', '.css': 'css', '.html': 'html', '.json': 'json',
   '.webmanifest': 'json', '.txt': 'hash', '.ts': 'js', '.tsx': 'js', '.mts': 'js', '.cts': 'js',
-  '.js': 'js', '.jsx': 'js', '.mjs': 'js', '.cjs': 'js', '.lean': 'lean',
+  '.js': 'js', '.jsx': 'js', '.mjs': 'js', '.cjs': 'js', '.lean': 'lean', '.tla': 'tla',
 } as const;
 const notices = [
   '// Copyright (c) Meta Platforms, Inc. and affiliates.',
@@ -29,6 +29,7 @@ export function rule(path: string) {
   if (/^\.(?:png|webp|gif|jpe?g|ico|icns|svg|ttf|woff2?|pptx|webm|mp4|bin|db|jsonl)$/.test(ext)) return;
   if (name.startsWith('LICENSE') && (!ext || ext === '.txt')) return;
   if (name === 'go.mod') return 'go';
+  if (/^formal\/[^/]+\.cfg$/.test(path)) return 'tla';
   if (name === '.gitignore' || name === '.gitattributes') return 'hash';
   return Object.hasOwn(languages, ext) ? languages[ext as keyof typeof languages] : 'unknown';
 }
@@ -87,7 +88,7 @@ type Language = (typeof languages)[keyof typeof languages];
 export function comments(path: string, kind: Language, text: string, file: ts.SourceFile | undefined, problems: Problem[]) {
   const emit: Comment = (line, raw, end) => {
     const body = raw.trim();
-    if (kind === 'lean' && end !== undefined && /^\.github\/ci\/[^/]+\.lean$/.test(path) &&
+    if (kind === 'lean' && end !== undefined && /^(?:\.github\/ci|formal)\/[^/]+\.lean$/.test(path) &&
         body.startsWith('/--') && /^\s*theorem\s/.test(text.slice(end))) return;
     if (line === 1 && body.startsWith('#!')) return;
     if (kind === 'go' && (/^\/\/go:build \S/.test(body) || (path.endsWith('go.mod') && body === '// indirect'))) return;

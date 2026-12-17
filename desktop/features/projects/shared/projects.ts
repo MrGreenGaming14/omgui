@@ -5,8 +5,8 @@ import {
   type Decoded, exactRecord, fitsUtf8, flag, hexToken, int, oneOf, project, record, stringOrNull, text, utf8Text,
 } from '../../../app/shared/validation';
 
-export const MAX_PROJECT_INSTRUCTIONS_BYTES = 256 * 1024;
-export const MAX_PINNED_PROJECT_FILES = 256;
+const MAX_PROJECT_INSTRUCTIONS_BYTES = 256 * 1024;
+const MAX_PINNED_PROJECT_FILES = 256;
 const MAX_PIN_PATH_BYTES = 1024;
 const MAX_PIN_NOTE_BYTES = 2048;
 const MAX_MODEL_BYTES = 256;

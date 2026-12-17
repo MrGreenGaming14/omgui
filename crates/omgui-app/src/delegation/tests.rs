@@ -53,8 +53,10 @@ async fn explicit_reads_leave_only_unclaimed_results_for_automatic_delivery() {
     app.track_orchestration_send("parent");
     app.with_orchestration(|runtime| {
         let mut launch = |id: &str| {
-            let (_, delivery) = record_job(runtime, id, "parent", ParentJournal::Open(writer.clone()), false, &args,
-                AccessLevel::ReadOnly, id, "", None, root, None).unwrap();
+            let (_, delivery) = record_job(runtime, ParentJournal::Open(writer.clone()), JobRecord {
+                id, parent: "parent", graph: false, args: &args, access: AccessLevel::ReadOnly,
+                title: id, role: "", call: None, container: root, wait: None,
+            }).unwrap();
             let _ = finish(runtime, id, JobStatus::Done, id.to_owned());
             delivery
         };
@@ -77,8 +79,10 @@ async fn explicit_reads_leave_only_unclaimed_results_for_automatic_delivery() {
         assert_eq!(*last.locked(), Delivery::Acknowledged);
         assert_eq!(*first.locked(), Delivery::Wake);
         let args = serde_json::from_value(json!({"task":"read", "harness":"scripted", "mode":"wait"})).unwrap();
-        let (_, receipt) = record_job(runtime, "late", "parent", ParentJournal::Open(writer.clone()), false, &args,
-            AccessLevel::ReadOnly, "late", "", None, root, None).unwrap();
+        let (_, receipt) = record_job(runtime, ParentJournal::Open(writer.clone()), JobRecord {
+                id: "late", parent: "parent", graph: false, args: &args, access: AccessLevel::ReadOnly,
+                title: "late", role: "", call: None, container: root, wait: None,
+            }).unwrap();
         let _ = finish(runtime, "late", JobStatus::Done, "late".into());
         let (status, observed) = observe(runtime, "parent", "late").unwrap();
         let _ = wake_result(runtime, "parent", "late", &receipt);

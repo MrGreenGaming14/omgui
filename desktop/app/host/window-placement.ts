@@ -28,17 +28,17 @@ export interface WindowBounds {
   height: number;
 }
 
-export interface WindowMinimumSize {
+interface WindowMinimumSize {
   minWidth: number;
   minHeight: number;
 }
 
-export interface WindowPlacement {
+interface WindowPlacement {
   bounds: WindowBounds;
   maximized: boolean;
 }
 
-export interface ClampedPlacement {
+interface ClampedPlacement {
   bounds: WindowBounds;
   maximized: boolean;
   minWidth: number;
@@ -80,11 +80,11 @@ export interface ManagedWindow {
   on(event: WindowPlacementEvent, listener: () => void): unknown;
 }
 
-export interface AttachedWindowPlacement {
+interface AttachedWindowPlacement {
   hasSavedOrModified(): boolean;
 }
 
-export interface WindowPlacementOptions {
+interface WindowPlacementOptions {
   dataDir: string;
   filePath?: string;
   screen: PlacementScreen;
@@ -95,7 +95,7 @@ export interface WindowPlacementOptions {
   warn?: (message: string, error?: unknown) => void;
 }
 
-export interface StoredPlacementFile {
+interface StoredPlacementFile {
   version: 1;
   profiles: Record<string, Record<string, WindowPlacement>>;
 }

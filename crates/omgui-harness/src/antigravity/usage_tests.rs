@@ -27,10 +27,10 @@ fn varints_are_little_endian_and_bounded() {
 #[test]
 fn only_varint_and_length_delimited_fields_are_understood() {
     assert_eq!(keys(&[0x08, 0x01, 0x12, 0x01, 0x00]), [(1, 0), (2, 2)]);
-    assert_eq!(fields_bad(&[0x0d, 0, 0, 0, 0]), true);
-    assert_eq!(fields_bad(&[0x09, 0, 0, 0, 0, 0, 0, 0, 0]), true);
-    assert_eq!(fields_bad(&[0x0b]), true);
-    assert_eq!(fields_bad(&[0x00]), true);
+    assert!(fields_bad(&[0x0d, 0, 0, 0, 0]));
+    assert!(fields_bad(&[0x09, 0, 0, 0, 0, 0, 0, 0, 0]));
+    assert!(fields_bad(&[0x0b]));
+    assert!(fields_bad(&[0x00]));
 }
 
 fn fields_bad(bytes: &[u8]) -> bool {
@@ -75,7 +75,7 @@ fn the_fixture_reports_exactly_its_two_model_calls() {
     let db = conversations.join(format!("{CONVERSATION}.db"));
     std::fs::copy(FIXTURE, &db).unwrap();
     let found = steps(&db, -1).unwrap();
-    let read: Vec<_> = found.iter().map(|step| (step.idx, step.status, step.usage.clone().unwrap().unwrap())).collect();
+    let read: Vec<_> = found.iter().map(|step| (step.idx, step.status, step.usage.unwrap().unwrap())).collect();
     assert_eq!(
         read,
         [

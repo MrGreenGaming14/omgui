@@ -27,11 +27,7 @@ export function validatePromptFileName(name: string): string | undefined {
   return undefined;
 }
 
-export function isValidPromptFileName(name: string): boolean {
-  return validatePromptFileName(name) === undefined;
-}
-
-export function normalizePromptFileExtension(name: string): string {
+function normalizePromptFileExtension(name: string): string {
   const dot = name.lastIndexOf('.');
   if (dot <= 0 || dot === name.length - 1) return '';
   const ext = name.slice(dot).toLowerCase();

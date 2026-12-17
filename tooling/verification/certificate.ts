@@ -11,15 +11,25 @@ import type {Analysis, Plan} from './plan.ts';
 import {platforms, python, runners} from './platforms.ts';
 import {reachability} from './reachability.ts';
 
+const proof = '.github/ci/Coverage.lean';
+
 type Desktop = Plan['desktop'][number];
+interface MacosJob {
+  os: string;
+  go: boolean; go_key: string;
+  rust: boolean; rust_key: string; rust_plan: Plan['rust'][string] | null; rust_done: string[];
+  desktop: (Desktop & {key: string}) | null;
+}
 interface Schedule {
   outputs: {
     lint: boolean; lint_key: string;
     theme: boolean; theme_key: string;
+    formal: boolean; formal_key: string;
     mutation_key: string;
     go_os: string[]; go_key: Record<string, string>;
     rust_os: string[]; rust_key: Record<string, string>; rust_plan: Plan['rust']; rust_done: string[];
     desktop: (Desktop & {key: string})[];
+    macos: MacosJob | null;
   };
   reused: Record<string, string>;
 }
@@ -76,12 +86,17 @@ export function certificate(raw: Inventory, {plan, paths, catalog, root, base, c
   const lint = [...raw.items].filter(path => /^tooling\/.+\.test\.ts$|^\.github\/ci\/test[_A-Za-z0-9]*\.py$/.test(path) || path === '.github/ci/test-release-attempt.sh');
   obligation('lint', 'job:lint', 'linux', 'lint', plan.lint, outputs.lint ? outputs.lint_key : '', ['lint', ...lint]);
   obligation('theme', 'job:theme', 'linux', 'theme', plan.theme, outputs.theme ? outputs.theme_key : '');
+  obligation('formal', 'job:formal', 'linux', 'formal', plan.formal, outputs.formal ? outputs.formal_key : '');
   for (const path of lint) claims.set(path, 'linux lint');
   for (const {platform, os, node: platformId, go} of platforms) {
+    const macos = platform === 'macos' ? outputs.macos : null;
     for (const {path, platform: target, suite} of raw.go) {
       if (target !== go) continue;
       const expected = [suite, ...(raw.cases.get(path) ?? []).map(name => `${suite}:${name}`)];
-      const id = obligation(`${suite}:${path}`, 'job:go', platform, `go:${os}`, plan.go.includes(os), outputs.go_os.includes(os) ? outputs.go_key[os] : '', expected);
+      const goMatrix = platform === 'macos'
+        ? (macos?.os === os && macos.go ? macos.go_key : '')
+        : (outputs.go_os.includes(os) ? outputs.go_key[os] : '');
+      const id = obligation(`${suite}:${path}`, 'job:go', platform, `go:${os}`, plan.go.includes(os), goMatrix, expected);
       claims.set(path, id);
     }
     for (const name of raw.rust.directories.values()) {
@@ -93,12 +108,17 @@ export function certificate(raw: Inventory, {plan, paths, catalog, root, base, c
         const id = `${node}:${stage}`;
         const expected = targets.filter(t => t.binary).map(t => `${id}:${t.name}`);
         if (platform === 'linux') for (const t of targets) if (t.doctest) expected.push(`doctest:${t.name}`);
-        const runs = outputs.rust_os.includes(os) && !outputs.rust_done.includes(`${stage}:${os}`) && includes(outputs.rust_plan[os]?.packages);
-        obligation(id, node, platform, `rust:${os}`, includes(plan.rust[os]?.packages), runs ? outputs.rust_key[os] : '', expected, `:${stage}`);
+        const runs = platform === 'macos'
+          ? macos?.os === os && macos.rust && !macos.rust_done.includes(stage) && includes(macos.rust_plan?.packages)
+          : outputs.rust_os.includes(os) && !outputs.rust_done.includes(`${stage}:${os}`) && includes(outputs.rust_plan[os]?.packages);
+        const rustMatrix = runs ? (platform === 'macos' ? macos!.rust_key : outputs.rust_key[os]) : '';
+        obligation(id, node, platform, `rust:${os}`, includes(plan.rust[os]?.packages), rustMatrix, expected, `:${stage}`);
       }
     }
     const row = plan.desktop.find(r => r.platform === platform && r.os === os);
-    const matrix = outputs.desktop.find(r => r.platform === platform && r.os === os);
+    const matrix = platform === 'macos'
+      ? (macos?.os === os ? macos.desktop : null)
+      : outputs.desktop.find(r => r.platform === platform && r.os === os);
     function desktop(id: string, node: string, includes: (row: Desktop) => boolean) {
       return obligation(id, node, platform, `desktop:${platform}`, !!row && includes(row), matrix && includes(matrix) ? matrix.key : '');
     }
@@ -153,6 +173,9 @@ export function certify(root: string, base: string, ci = false) {
   if (ci && (event.name === 'pull_request' || event.name === 'merge_group') && !event.mutationBase) throw new Error('Missing MUTATION_BASE');
   const raw = inventory(root);
   const analysis = analyze(root, base, 'HEAD', event);
+  if (analysis.paths.includes(proof)) {
+    throw new Error(`${proof} is repository-agnostic and fixed. Express the change as inventory, obligation or schedule data in tooling/verification instead.`);
+  }
   const cert = certificate(raw, analysis, schedule(analysis.plan, ci));
   if (ci) {
     const helper = analysis.paths.some(path => path.startsWith('tooling/mutation/'));

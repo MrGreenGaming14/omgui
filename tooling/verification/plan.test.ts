@@ -43,6 +43,21 @@ function desktop() {
   };
 }
 
+test('formal receipts depend on both models and the grant implementation', t => {
+  const {root, base, commit} = repository(t, {'Cargo.toml': workspace(), ...pkg('omgui-trust'), ...pkg('omgui-p2p')});
+  let previous = base;
+  const keys = new Set<string>();
+  for (const path of ['formal/Grants.cfg', 'crates/omgui-trust/src/store.rs', 'crates/omgui-p2p/src/node.rs']) {
+    const head = commit({[path]: ''});
+    const result = plan(root, previous, head, pr);
+    assert.ok(result.formal && result.jobs.formal.key);
+    assert.ok(!keys.has(result.jobs.formal.key));
+    keys.add(result.jobs.formal.key);
+    previous = head;
+  }
+  assert.equal(plan(root, previous, commit({'crates/omgui-p2p/src/other.rs': ''}), pr).formal, false);
+});
+
 test('merge groups plan the checked-out group head against its event base, not a PR ancestor', t => {
   const {root, base, commit} = repository(t, desktop());
   const first = commit({[product]: 'export const screen = 2;'});
@@ -223,7 +238,9 @@ test('full runs schedule every desktop check for its declared platform and the R
     assert.equal(result.full, true);
     assert.equal(result.lint, true);
     assert.equal(result.theme, true);
-    assert.deepEqual(result.go, platforms.map(({os}) => os));
+    assert.equal(result.formal, true);
+    assert.deepEqual(result.go, Object.values(runners));
+    assert.deepEqual(Object.keys(result.rust), Object.values(runners));
     for (const {os} of platforms) assert.equal(result.rust[os].packages, 'all');
     assert.deepEqual(result.desktop.map(row => [row.platform, row.typecheck, row.units, row.unit_files, row.bundle, row.native, row.runtime_files]),
       platforms.map(({platform}) => [platform, true, true, [], true, 'full', scenarios(platform)]));

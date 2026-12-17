@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 env:
-  CI_RUNNERS: '{"linux":"ubuntu-24.04","windows":"windows-latest","macos":"macos-latest"}'
+  CI_RUNNERS: '{"linux":"ubuntu-24.04","windows":"windows-latest"}'
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || (github.ref == 'refs/heads/main' && github.sha) || github.ref }}${{ github.event.action == 'edited' && !github.event.changes.base && '-metadata' || '' }}
@@ -39,8 +39,11 @@ jobs:
       lint: ${{ steps.plan.outputs.lint }}
       lint_key: ${{ steps.plan.outputs.lint_key }}
       theme_key: ${{ steps.plan.outputs.theme_key }}
+      formal_key: ${{ steps.plan.outputs.formal_key }}
       desktop: ${{ steps.plan.outputs.desktop }}
+      macos: ${{ steps.plan.outputs.macos }}
       theme: ${{ steps.plan.outputs.theme }}
+      formal: ${{ steps.plan.outputs.formal }}
       rust_plan: ${{ steps.plan.outputs.rust_plan }}
       observe: ${{ steps.audit.outputs.observe }}
       node: ${{ steps.node.outputs.node-version }}
@@ -235,6 +238,41 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  formal:
+    needs: setup
+    if: needs.setup.outputs.formal == 'true'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Inputs ${{ needs.setup.outputs.formal_key }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/toolchains
+        id: pins
+      - name: Set up Node (v4)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: ${{ steps.pins.outputs.nodeCI }}
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci --ignore-scripts
+        working-directory: desktop
+      - run: node --experimental-strip-types tooling/doctor/linux.ts formal
+      - run: python3 .github/ci/evidence.py command formal node tooling/omgui-dev.mjs formal
+        env:
+          CI_INPUT_KEY: ${{ needs.setup.outputs.formal_key }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: coverage-formal
+          path: |
+            ${{ runner.temp }}/results.jsonl
+            ${{ job.status == 'success' && format('{0}/passed.jsonl', runner.temp) || '' }}
+          if-no-files-found: error
+          overwrite: true
+
   backend:
     needs: setup
     if: needs.setup.outputs.rust_os != '[]' || needs.setup.outputs.go_os != '[]'
@@ -422,6 +460,309 @@ jobs:
         shell: bash
         run: bash .github/ci/sccache-stats.sh
 
+  macos:
+    name: macOS (${{ fromJSON(needs.setup.outputs.macos).os }})
+    needs: setup
+    if: needs.setup.outputs.macos != 'null'
+    permissions:
+      contents: read
+    runs-on: ${{ fromJSON(needs.setup.outputs.macos).os }}
+    timeout-minutes: 45
+    env:
+      MACOS_GO: ${{ fromJSON(needs.setup.outputs.macos).go }}
+      MACOS_RUST: ${{ fromJSON(needs.setup.outputs.macos).rust }}
+      MACOS_DESKTOP: ${{ fromJSON(needs.setup.outputs.macos).desktop != null }}
+      NATIVE_TESTS: ${{ fromJSON(needs.setup.outputs.macos).desktop.native || 'none' }}
+      CI_RUST_PLAN: ${{ toJSON(fromJSON(needs.setup.outputs.macos).rust_plan) }}
+      PYTHONUTF8: '1'
+      OMGUI_NO_SYSTEM_NOTIFICATIONS: '1'
+      ADDON_PROFILE: ci
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/toolchains
+        id: pins
+      - name: Inputs ${{ fromJSON(needs.setup.outputs.macos).go_key }}
+        id: macos-go-start
+        if: env.MACOS_GO == 'true'
+        run: ':'
+      - name: Set up Go (v5)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        if: env.MACOS_GO == 'true'
+        with:
+          go-version-file: ${{ steps.pins.outputs.goMod }}
+          cache-dependency-path: netd/go.sum
+      - name: Test omgui-netd with the race detector
+        if: env.MACOS_GO == 'true'
+        env:
+          CI_INPUT_KEY: ${{ fromJSON(needs.setup.outputs.macos).go_key }}
+        run: python .github/ci/ci_go.py test
+      - name: Enforce SSH agent-only authentication (lint action v9)
+        if: env.MACOS_GO == 'true'
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a
+        with:
+          version: v${{ steps.pins.outputs.golangciLint }}
+          working-directory: netd
+          args: --enable-only=forbidigo --build-tags=omgui_netd_test
+      - name: Collect macOS Go evidence
+        id: macos-go-collect
+        if: always() && steps.macos-go-start.outcome == 'success'
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence/go"
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/results*.jsonl "$RUNNER_TEMP"/passed.jsonl)
+          if (( ${#files[@]} )); then mv "${files[@]}" "$RUNNER_TEMP/evidence/go/"; fi
+      - uses: ./.github/actions/rust
+        if: env.MACOS_RUST == 'true' || (env.MACOS_DESKTOP == 'true' && fromJSON(needs.setup.outputs.macos).desktop.addon)
+      - name: Inputs ${{ fromJSON(needs.setup.outputs.macos).rust_key }}
+        id: macos-rust-start
+        if: env.MACOS_RUST == 'true'
+        run: ':'
+      - name: Resolve the Rust backend build plan
+        id: rust-plan
+        if: env.MACOS_RUST == 'true'
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_TARGET_DIR: target
+          CARGO_BUILD_BUILD_DIR: target
+        run: python .github/ci/ci-rust.py backend --skip-dependency-check --prepare
+      - uses: ./.github/actions/rust/cache
+        if: env.MACOS_RUST == 'true'
+        with:
+          cache-key: backend-ci
+          save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          trusted: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
+      - name: Restore the sandbox stub
+        if: env.MACOS_RUST == 'true' && steps.rust-plan.outputs.stub == 'true'
+        id: stub
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ steps.rust-plan.outputs.stub_path }}
+          key: ${{ steps.rust-plan.outputs.stub_key }}
+      - name: Build the sandbox stub
+        if: steps.stub.outcome == 'success' && steps.stub.outputs.cache-hit != 'true'
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_TARGET_DIR: target
+          CARGO_BUILD_BUILD_DIR: target
+        run: cargo build --locked --profile ci -p omgui-sandbox-stub
+      - name: Cache the sandbox stub
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.stub.outcome == 'success' && steps.stub.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ steps.rust-plan.outputs.stub_path }}
+          key: ${{ steps.rust-plan.outputs.stub_key }}
+      - name: Restore the test-tagged omgui-netd
+        if: env.MACOS_RUST == 'true' && steps.rust-plan.outputs.netd == 'true'
+        id: netd
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ steps.rust-plan.outputs.netd_path }}
+          key: netd-test-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('netd/**', 'go.work', 'go.work.sum', '.gitattributes', '.github/workflows/ci.yml', 'tooling/toolchains.json') }}
+      - name: Set up Go for omgui-netd (v5)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        if: env.MACOS_GO != 'true' && steps.netd.outcome == 'success' && steps.netd.outputs.cache-hit != 'true'
+        with:
+          go-version-file: ${{ steps.pins.outputs.goMod }}
+          cache-dependency-path: netd/go.sum
+      - name: Build the test-tagged omgui-netd
+        if: steps.netd.outcome == 'success' && steps.netd.outputs.cache-hit != 'true'
+        run: go build -C netd -buildvcs=false -tags omgui_netd_test -o "$NETD" ./cmd/omgui-netd
+        env:
+          NETD: ${{ steps.rust-plan.outputs.netd_path }}
+      - name: Cache the test-tagged omgui-netd
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.netd.outcome == 'success' && steps.netd.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ steps.rust-plan.outputs.netd_path }}
+          key: ${{ steps.netd.outputs.cache-primary-key }}
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814
+        if: env.MACOS_RUST == 'true'
+        with:
+          tool: cargo-nextest@${{ steps.pins.outputs.nextest }}
+          fallback: none
+      - name: Lint the backend with Clippy
+        if: env.MACOS_RUST == 'true'
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_TARGET_DIR: target
+          CARGO_BUILD_BUILD_DIR: target
+        run: python .github/ci/ci-rust.py clippy --skip-dependency-check
+      - name: Run Rust unit and binary tests
+        if: env.MACOS_RUST == 'true' && !contains(fromJSON(needs.setup.outputs.macos).rust_done, 'units')
+        env:
+          CI_INPUT_KEY: ${{ fromJSON(needs.setup.outputs.macos).rust_key }}
+          CARGO_INCREMENTAL: '0'
+          CARGO_TARGET_DIR: target
+          CARGO_BUILD_BUILD_DIR: target
+        run: python .github/ci/ci-rust.py backend --skip-dependency-check --run --stage unit
+      - name: Run Rust integration tests
+        if: env.MACOS_RUST == 'true' && !contains(fromJSON(needs.setup.outputs.macos).rust_done, 'integrations')
+        env:
+          CI_INPUT_KEY: ${{ fromJSON(needs.setup.outputs.macos).rust_key }}
+          CARGO_INCREMENTAL: '0'
+          CARGO_TARGET_DIR: target
+          CARGO_BUILD_BUILD_DIR: target
+        run: python .github/ci/ci-rust.py backend --skip-dependency-check --run --stage integration
+      - name: Collect macOS Rust evidence
+        id: macos-rust-collect
+        if: always() && steps.macos-rust-start.outcome == 'success'
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence/rust"
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/results*.jsonl "$RUNNER_TEMP"/passed.jsonl)
+          if (( ${#files[@]} )); then mv "${files[@]}" "$RUNNER_TEMP/evidence/rust/"; fi
+      - name: Inputs ${{ fromJSON(needs.setup.outputs.macos).desktop.key }}
+        id: macos-desktop-start
+        if: env.MACOS_DESKTOP == 'true'
+        run: ':'
+      - name: Set up Node (v4)
+        if: env.MACOS_DESKTOP == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        id: node
+        with:
+          node-version: ${{ steps.pins.outputs.nodeCI }}
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci --ignore-scripts
+        if: env.MACOS_DESKTOP == 'true'
+        working-directory: desktop
+      - name: Prepare verification telemetry
+        id: telemetry
+        if: env.MACOS_DESKTOP == 'true'
+        run: |
+          echo "OMGUI_TIMINGS=$RUNNER_TEMP/omgui-timings.json" >> "$GITHUB_ENV"
+          echo "OMGUI_RESULT_DIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "key=desktop-timings-v1-$RUNNER_OS-$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: timings
+        if: env.MACOS_DESKTOP == 'true' && (fromJSON(needs.setup.outputs.macos).desktop.units || env.NATIVE_TESTS != 'none')
+        with:
+          key: ${{ steps.telemetry.outputs.key }}
+          restore-keys: desktop-timings-v1-${{ runner.os }}-
+          path: ${{ runner.temp }}/omgui-timings.json
+      - run: python ../.github/ci/evidence.py command repo.typecheck npm run typecheck
+        if: env.MACOS_DESKTOP == 'true' && fromJSON(needs.setup.outputs.macos).desktop.typecheck
+        working-directory: desktop
+        env:
+          CI_INPUT_KEY: ${{ fromJSON(needs.setup.outputs.macos).desktop.key }}
+      - name: Run desktop units
+        timeout-minutes: 30
+        if: env.MACOS_DESKTOP == 'true' && fromJSON(needs.setup.outputs.macos).desktop.units
+        env:
+          CI_INPUT_KEY: ${{ fromJSON(needs.setup.outputs.macos).desktop.key }}
+          UNIT_FILES: ${{ join(fromJSON(needs.setup.outputs.macos).desktop.unit_files, ' ') }}
+        run: |
+          if [[ -n "$UNIT_FILES" ]]; then
+            read -ra tests <<< "$UNIT_FILES"
+            node tooling/omgui-dev.mjs verify --files "${tests[@]}" --tier unit
+          else
+            node tooling/omgui-dev.mjs verify --all --tier unit
+          fi | python .github/ci/evidence.py verify
+      - name: Fingerprint the CI native addon
+        if: env.MACOS_DESKTOP == 'true' && fromJSON(needs.setup.outputs.macos).desktop.addon
+        id: addon-key
+        env:
+          NODE_VERSION: ${{ steps.node.outputs.node-version }}
+        run: python .github/ci/ci-rust.py addon --cache-key >> "$GITHUB_OUTPUT"
+      - name: Restore native addon (cache v4)
+        if: env.MACOS_DESKTOP == 'true' && fromJSON(needs.setup.outputs.macos).desktop.addon
+        id: addon
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          key: ${{ steps.addon-key.outputs.key }}
+          path: desktop/native
+      - uses: ./.github/actions/rust/cache
+        if: env.MACOS_RUST != 'true' && env.MACOS_DESKTOP == 'true' && fromJSON(needs.setup.outputs.macos).desktop.addon && steps.addon.outputs.cache-hit != 'true'
+        with:
+          cache-key: backend-ci
+          save-cache: 'false'
+          trusted: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
+      - name: Check standalone native addon dependencies for all targets
+        if: env.MACOS_DESKTOP == 'true' && fromJSON(needs.setup.outputs.macos).desktop.check_addon && needs.setup.outputs.rust != 'true'
+        run: python .github/ci/ci-rust.py addon --check-only
+      - if: env.MACOS_DESKTOP == 'true' && fromJSON(needs.setup.outputs.macos).desktop.addon && steps.addon.outputs.cache-hit != 'true'
+        working-directory: desktop
+        run: node addon/build.mjs --profile "${{ env.ADDON_PROFILE }}"
+      - name: Save the exact addon within this PR's merge ref
+        if: github.event_name == 'pull_request' && env.MACOS_DESKTOP == 'true' && fromJSON(needs.setup.outputs.macos).desktop.addon && steps.addon.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          key: ${{ steps.addon-key.outputs.key }}
+          path: desktop/native
+      - name: Run native integration tests
+        timeout-minutes: 30
+        if: env.NATIVE_TESTS != 'none'
+        env:
+          CI_INPUT_KEY: ${{ fromJSON(needs.setup.outputs.macos).desktop.key }}
+        run: |
+          if [[ "$NATIVE_TESTS" == full ]]; then
+            node tooling/omgui-dev.mjs verify --all --tier native
+          else
+            read -ra tests <<< "$NATIVE_TESTS"
+            node tooling/omgui-dev.mjs verify --files "${tests[@]}"
+          fi | python .github/ci/evidence.py verify
+      - run: python ../.github/ci/evidence.py command bundle npm run build
+        if: env.MACOS_DESKTOP == 'true' && fromJSON(needs.setup.outputs.macos).desktop.bundle
+        working-directory: desktop
+        env:
+          CI_INPUT_KEY: ${{ fromJSON(needs.setup.outputs.macos).desktop.key }}
+      - name: Collect macOS Desktop evidence
+        id: macos-desktop-collect
+        if: always() && steps.macos-desktop-start.outcome == 'success'
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence/desktop"
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/results*.jsonl "$RUNNER_TEMP"/passed.jsonl)
+          if (( ${#files[@]} )); then mv "${files[@]}" "$RUNNER_TEMP/evidence/desktop/"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.macos-go-collect.outcome == 'success'
+        with:
+          name: coverage-go-${{ fromJSON(needs.setup.outputs.macos).os }}
+          path: |
+            ${{ runner.temp }}/evidence/go/results*.jsonl
+            ${{ job.status == 'success' && format('{0}/evidence/go/passed.jsonl', runner.temp) || '' }}
+          if-no-files-found: ignore
+          overwrite: true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.macos-rust-collect.outcome == 'success'
+        with:
+          name: coverage-rust-${{ fromJSON(needs.setup.outputs.macos).os }}
+          path: |
+            ${{ runner.temp }}/evidence/rust/results*.jsonl
+            ${{ job.status == 'success' && format('{0}/evidence/rust/passed.jsonl', runner.temp) || '' }}
+          if-no-files-found: ignore
+          overwrite: true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.macos-desktop-collect.outcome == 'success'
+        with:
+          name: coverage-desktop-macos
+          path: |
+            ${{ runner.temp }}/evidence/desktop/results*.jsonl
+            ${{ job.status == 'success' && format('{0}/evidence/desktop/passed.jsonl', runner.temp) || '' }}
+          if-no-files-found: ignore
+          overwrite: true
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.timings.outcome == 'success' && steps.timings.outputs.cache-hit != 'true'
+        with:
+          key: ${{ steps.telemetry.outputs.key }}
+          path: ${{ runner.temp }}/omgui-timings.json
+      - name: Save tested native addon
+        if: env.NATIVE_TESTS != 'none' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.addon.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          key: ${{ steps.addon-key.outputs.key }}
+          path: desktop/native
+      - name: Report Rust compiler cache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: bash .github/ci/sccache-stats.sh
+
   mutation:
     needs: [setup, backend]
     if: ${{ !cancelled() && needs.setup.result == 'success' && needs.setup.outputs.mutation_key != '' }}
@@ -478,9 +819,14 @@ jobs:
           key: desktop-timings-v1-${{ runner.os }}-${{ github.run_id }}
           restore-keys: desktop-timings-v1-${{ runner.os }}-
           path: ${{ runner.temp }}/omgui-timings.json
+      - name: Precompile Rust mutation suites
+        if: needs.setup.outputs.mutation_rust == 'true'
+        working-directory: desktop
+        run: npx --no-install tsx --tsconfig ../tooling/tsconfig.json ../tooling/mutation/precompile.ts "$BASE"
       - name: Check changed lines
         shell: bash
         env:
+          OMGUI_MUTATION_TARGET: ${{ github.workspace }}/target
           OMGUI_TIMINGS: ${{ runner.temp }}/omgui-timings.json
         run: |
           set -euo pipefail
@@ -496,7 +842,10 @@ jobs:
           if [[ -s "$RUNNER_TEMP/mutation.json" ]]; then
             jq -r 'if .error then "Mutation: infrastructure failure" else
               "Mutation: \(.viable)/\(.total) exercised; \(.survivors) survived; \(.unsampled) unsampled; evidence: \(.evidence); timeout: \(.timeout)",
-              (.results | group_by(.status)[] | "- \(.[0].status): \(length)") end' "$RUNNER_TEMP/mutation.json" >> "$GITHUB_STEP_SUMMARY"
+              (.results | group_by(.status)[] | "- \(.[0].status): \(length)"),
+              (.results as $results | .files[] | .file as $file |
+                (.total - ([$results[] | select(.file == $file)] | length)) as $left |
+                select($left > 0) | "- Unsampled: `\($file)` (\($left), estimated cost: \(.costMs) ms)") end' "$RUNNER_TEMP/mutation.json" >> "$GITHUB_STEP_SUMMARY"
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
@@ -516,7 +865,7 @@ jobs:
           overwrite: true
 
   coverage:
-    needs: [setup, lint, theme, backend, desktop, mutation]
+    needs: [setup, lint, theme, formal, backend, desktop, macos, mutation]
     if: always() && (github.event.action != 'edited' || github.event.changes.base != null)
     runs-on: ubuntu-24.04
     steps:
@@ -555,7 +904,7 @@ jobs:
           jq -e 'all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS"
 
   history:
-    needs: [setup, lint, theme, backend, desktop, mutation]
+    needs: [setup, lint, theme, formal, backend, desktop, macos, mutation]
     if: always() && !cancelled() && needs.setup.outputs.node != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5

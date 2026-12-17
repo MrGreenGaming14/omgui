@@ -135,8 +135,9 @@ fn current_todos_recognize_legacy_adapter_markers_only_on_the_matching_harness()
 
 #[test]
 fn apply_cases() {
+    type Prepare = fn(&Dom) -> Patch;
     #[rustfmt::skip]
-    let cases: &[(&str, fn(&Dom) -> Patch, Option<Errc>)] = &[
+    let cases: &[(&str, Prepare, Option<Errc>)] = &[
         ("append", |d| d.prepare(Draft::append(MSG, " there"), 0), None),
         ("set text", |d| d.prepare(Draft::set_text(MSG, "new"), 0), None),
         ("clear text", |d| d.prepare(Draft::clear(MSG, TEXT), 0), None),

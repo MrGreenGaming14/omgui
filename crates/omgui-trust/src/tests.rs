@@ -1,6 +1,7 @@
 use super::*;
 use crate::key::{Slot, load_file_identity, load_identity};
-use crate::scope::KINDS;
+use crate::scope::{KINDS, folder_ancestors};
+use proptest::prelude::*;
 use crate::token::token_scopes;
 use Action::*;
 use futures::executor::block_on;
@@ -25,6 +26,34 @@ fn issue(root: &NodeIdentity, store: &GrantStore, holder: &NodeIdentity, scopes:
     store.issue(root, holder.public_key(), GrantSpec { scopes, ttl_ms: TTL, reshare, until_ms: None }, NOW).unwrap()
 }
 fn fails<T: std::fmt::Debug>(result: Result<T>, code: Errc, text: &str) -> bool { matches!(result, Err(Error { code: c, msg }) if c == code && msg.contains(text)) }
+
+proptest! {
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn folder_ancestors_are_exact_absolute_prefixes(
+        mut parts in prop::collection::vec("[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,12}", 0..12),
+        position in 0usize..12,
+        dot in prop_oneof![Just("."), Just("..")],
+    ) {
+        let path = |parts: &[String]| abs(&format!("/{}", parts.join("/")));
+        let expected = (0..=parts.len()).map(|end| path(&parts[..end])).collect::<Vec<_>>();
+        prop_assert_eq!(folder_ancestors(&path(&parts)), Some(expected));
+        parts.insert(position % (parts.len() + 1), dot.into());
+        prop_assert_eq!(folder_ancestors(&path(&parts)), None);
+    }
+
+    #[test]
+    fn reshared_expiry_is_bounded_by_parent(elapsed in 0..TTL, ttl_ms in 1..=2 * TTL) {
+        let (root, alice, bob) = (key(1), key(2), key(3));
+        let alice_store = store();
+        let parent = issue(&root, &store(), &alice, vec![scope(folder("/srv"), Read)], true);
+        alice_store.receive(&alice.public_key(), &root.public_key(), &parent.token).unwrap();
+        let narrowing = Narrowing { scopes: None, ttl_ms, reshare: false };
+        let child = alice_store.reshare(&alice, &parent.id, bob.public_key(), narrowing, NOW + elapsed).unwrap();
+        prop_assert_eq!(child.expires_ms, parent.expires_ms.min(NOW + elapsed + ttl_ms));
+    }
+}
 
 #[test]
 fn authorize_matrix_covers_every_kind_and_prefix_traps() {

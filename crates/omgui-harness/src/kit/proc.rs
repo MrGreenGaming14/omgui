@@ -122,7 +122,7 @@ impl RpcChild {
         {
             let status = self.inner.inner_mut().wait().await;
             let _ = self.inner.start_kill();
-            return status;
+            status
         }
         #[cfg(not(windows))]
         self.inner.wait().await

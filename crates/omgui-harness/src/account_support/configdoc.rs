@@ -2,7 +2,9 @@ use omgui_util::error::{Context, Errc, Error, Result};
 use omgui_util::fs::Snapshot;
 use serde_json::{Map, Value};
 use std::path::Path;
+#[cfg(any(test, feature = "codex"))]
 use std::str::FromStr;
+#[cfg(any(test, feature = "codex"))]
 use toml_edit::{DocumentMut, Item, Table, value};
 
 pub trait ConfigDoc: Sized {
@@ -88,11 +90,13 @@ impl ConfigDoc for JsonDoc {
     }
 }
 
+#[cfg(any(test, feature = "codex"))]
 pub(crate) struct TomlDoc {
     doc: DocumentMut,
     what: String,
 }
 
+#[cfg(any(test, feature = "codex"))]
 impl ConfigDoc for TomlDoc {
     fn parse(text: &str, what: &str) -> Result<Self> {
         let doc = DocumentMut::from_str(text).map_err(|e| Error::new(Errc::Parse, format!("{what}: {e}")))?;

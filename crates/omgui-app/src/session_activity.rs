@@ -151,7 +151,7 @@ fn merge_btw(list: &mut Vec<BtwRecord>, records: Vec<BtwRecord>) {
     }
 }
 
-fn btw_delta(list: &mut Vec<BtwRecord>, id: &str, delta: &str) {
+fn btw_delta(list: &mut [BtwRecord], id: &str, delta: &str) {
     let Some(record) = list.iter_mut().find(|record| record.id == id) else {
         return;
     };

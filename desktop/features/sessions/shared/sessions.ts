@@ -2,7 +2,7 @@ import {parseSessionId} from './sessionId';
 import {requestsFor} from '../../../app/shared/request';
 
 export type SessionExportFormat = 'native' | 'xml';
-export type SessionExportExtension = 'jsonl' | 'json' | 'xml';
+type SessionExportExtension = 'jsonl' | 'json' | 'xml';
 
 export interface SessionImportResult {
   id: string;

@@ -13,9 +13,9 @@ import (
 	"net"
 	"sync"
 
-	"github.com/MrGreenGaming14/omp-gui/netd/internal/ipc"
-	"github.com/MrGreenGaming14/omp-gui/netd/internal/signer"
-	"github.com/MrGreenGaming14/omp-gui/netd/internal/sshtest"
+	"github.com/Security-Society-at-LSU/omgui/netd/internal/ipc"
+	"github.com/Security-Society-at-LSU/omgui/netd/internal/signer"
+	"github.com/Security-Society-at-LSU/omgui/netd/internal/sshtest"
 )
 
 func init() {
