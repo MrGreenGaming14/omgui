@@ -125,7 +125,14 @@ function checkDocuments(documents, goMod) {
   assert.equal(ci.jobs.formal.if, "needs.setup.outputs.formal == 'true'");
   assert.equal(ci.jobs.macos.if, "needs.setup.outputs.macos != 'null'");
   assert.ok(ci.jobs.coverage.needs.includes('macos'));
+  assert.ok(ci.jobs.coverage.needs.includes('mutation'));
   assert.ok(ci.jobs.history.needs.includes('macos'));
+  assert.equal(ci.jobs.mutation.needs, 'setup');
+  const rustBackend = documents.get('.github/workflows/ci-rust-backend.yml');
+  assert.equal(rustBackend.jobs.clippy.needs, undefined);
+  assert.equal(rustBackend.jobs.test.needs, 'compile');
+  assert.ok(!rustBackend.jobs.compile.steps.some(step => String(step.run ?? '').includes('ci-rust.py clippy')));
+  assert.ok(rustBackend.jobs.clippy.steps.some(step => String(step.run ?? '').includes('ci-rust.py clippy')));
   assert.equal(ci.jobs.required.needs, 'coverage');
   assert.equal(ci.jobs.required.if, `always() && (${verify})`);
   assert.equal(ci.jobs.required.name, "${{ " + metadata + " && 'Metadata only' || 'setup' }}");
