@@ -29,6 +29,7 @@ pub(crate) fn presence() -> Control { Control::Presence(Presence { online: true,
 pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream) -> Result<()> {
     let peer = conn.remote();
     hello(&node, &conn, &mut stream).await?;
+    node.peer_connected(peer);
     let Some(ControlFrame { body: Some(request) }) = wire::recv(&mut stream.recv).await? else { return Ok(()) };
     let grants = &node.0.grants;
     let id = |bytes: Vec<u8>| GrantId(String::from_utf8_lossy(&bytes).into_owned());

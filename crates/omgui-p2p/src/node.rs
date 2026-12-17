@@ -354,7 +354,6 @@ impl Node {
             self.0.peers.offline(&peer);
             return self.changed();
         }
-        self.deliver_waiting(peer).await;
         if self.0.grants.holds_from(&peer) {
             if let Err(error) = self.list_remote(&peer.to_string()).await { tracing::debug!(%peer, %error, "listing shared sessions failed"); }
         } else if self.0.remote.locked().remove(&peer).is_some() {
@@ -385,11 +384,34 @@ impl Node {
         tokio::time::timeout(CALL_TIMEOUT, net.dial(peer, &hints, label)).await.map_err(|_| timed_out("dialing the peer"))?
     }
 
+    async fn request(&self, conn: &Connection, request: Control) -> Result<Control> {
+        tokio::time::timeout(CALL_TIMEOUT, control::call(self, conn, request)).await.map_err(|_| timed_out("the control request"))?
+    }
+
     pub(crate) async fn control_call(&self, peer: NodeId, request: Control) -> Result<Control> {
         let conn = self.dial(peer, wire::CONTROL).await?;
-        let answer = tokio::time::timeout(CALL_TIMEOUT, control::call(self, &conn, request)).await;
+        let answer = self.request(&conn, request).await;
+        if answer.is_ok() {
+            self.deliver_waiting(&conn).await;
+        }
         conn.close(0, b"done");
-        answer.map_err(|_| timed_out("the control request"))?
+        answer
+    }
+
+    pub(crate) fn peer_connected(&self, peer: NodeId) {
+        if !self.0.grants.undelivered.locked().values().any(|holder| *holder == peer) {
+            return;
+        }
+        let node = self.clone();
+        tokio::spawn(async move {
+            match node.dial(peer, wire::CONTROL).await {
+                Ok(conn) => {
+                    node.deliver_waiting(&conn).await;
+                    conn.close(0, b"done");
+                }
+                Err(error) => tracing::debug!(%peer, %error, "waiting grants could not reach the holder"),
+            }
+        });
     }
 
     fn tailscale_port(&self) -> Result<u16> {
@@ -480,6 +502,7 @@ impl Node {
 
     pub async fn renew_grant(&self, id: &GrantId, until_ms: Option<i64>) -> Result<()> {
         let issued = self.0.grants.store.extend(&self.0.grants.identity, id, until_ms, self.now_ms())?;
+        self.0.grants.undelivered.locked().remove(id);
         self.changed();
         self.deliver(issued.holder, id, issued.token).await;
         Ok(())
@@ -501,28 +524,29 @@ impl Node {
     }
 
     async fn deliver(&self, holder: NodeId, id: &GrantId, token: Vec<u8>) {
-        let delivered = self.control_call(holder, Control::GrantDelivery(GrantDelivery { token, root: Vec::new() })).await;
-        let mut waiting = self.0.grants.undelivered.locked();
-        match delivered {
-            Ok(_) => waiting.remove(id),
-            Err(error) => {
-                tracing::debug!(%holder, %error, "grant delivery deferred until the holder answers");
-                waiting.insert(id.clone())
-            }
-        };
+        let delivery = Control::GrantDelivery(GrantDelivery { token, root: Vec::new() });
+        if let Err(error) = self.control_call(holder, delivery).await {
+            tracing::debug!(%holder, %error, "grant delivery deferred until the holder answers");
+            self.0.grants.undelivered.locked().insert(id.clone(), holder);
+        }
     }
 
-    async fn deliver_waiting(&self, peer: NodeId) {
+    async fn deliver_waiting(&self, conn: &Connection) {
         let grants = &self.0.grants;
-        let waiting: HashSet<GrantId> = grants.undelivered.locked().clone();
-        let holder = peer;
-        for record in grants.store.issued().unwrap_or_default().into_iter().filter(|g| g.holder == holder && waiting.contains(&g.id) && g.revoked_ms.is_none()) {
-            match grants.store.extend(&grants.identity, &record.id, record.until_ms, self.now_ms()) {
-                Ok(fresh) => self.deliver(peer, &record.id, fresh.token).await,
+        let peer = conn.remote();
+        let waiting: Vec<_> = grants.undelivered.locked().extract_if(|_, holder| *holder == peer).collect();
+        for (id, holder) in waiting {
+            let fresh = match grants.store.renew(&grants.identity, &id, &holder, self.now_ms()) {
+                Ok(fresh) => fresh,
                 Err(error) => {
-                    tracing::debug!(id = %record.id, %error, "waiting grant can no longer be delivered");
-                    grants.undelivered.locked().remove(&record.id);
+                    tracing::debug!(%id, %error, "waiting grant can no longer be delivered");
+                    continue;
                 }
+            };
+            let delivery = Control::GrantDelivery(GrantDelivery { token: fresh.token, root: Vec::new() });
+            if let Err(error) = self.request(conn, delivery).await {
+                tracing::debug!(%holder, %error, "grant delivery deferred until the holder answers");
+                grants.undelivered.locked().insert(id, holder);
             }
         }
     }
