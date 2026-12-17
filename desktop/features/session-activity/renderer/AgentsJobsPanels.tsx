@@ -1,3 +1,4 @@
+import {useSlots} from '../../../app/shared/slots';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
@@ -15,8 +16,7 @@ import type {
   AgentTranscriptPayload,
   BackgroundJobItem,
 } from '../shared/sessionActivity';
-import {isLatestNotice, isNotice, latestToolIndex, MessageContent} from '../../transcript/renderer/api';
-import {FullOutputAction} from '../../full-output/renderer/api';
+import {isLatestNotice, isNotice, latestToolIndex} from '../../transcript/renderer/api';
 import {
   AGENT_TAIL_LINES,
   agentCountsByPresence,
@@ -95,6 +95,7 @@ function OutputSection({
   onToggleExpand: () => void;
   onToggleShowAll: () => void;
 }) {
+  const {FullOutputAction} = useSlots();
   const terminal = useMemo(() => shell ? parseTerminalOutput(output) : undefined, [shell, output]);
   const text = terminal?.text ?? output;
   if (!text && (terminal || !preview)) return <FullOutputAction sessionId={sessionId} output={fullOutput} />;
@@ -164,6 +165,7 @@ function TranscriptPreview({sessionId, agent, refreshVersion}: {
   agent: AgentItem;
   refreshVersion: number;
 }) {
+  const {MessageContent} = useSlots();
   const {nodeId, childSessionId, hasTranscript, canOpen, presence} = agent;
   const available = Boolean(childSessionId || hasTranscript || canOpen);
   const [preview, setPreview] = useState<Transcript['messages']>();
@@ -406,6 +408,7 @@ export function LiveAgentsPanel(props: LiveAgentsProps) {
 }
 
 function LiveAgentsContent({sessionId, shown, onSelectSession}: LiveAgentsProps) {
+  const {MessageContent} = useSlots();
   const {current: {snapshot, error}, refresh} = useSessionActivity(sessionId, shown);
   const canNavigate = usePanelNavigationGuard();
   const [presence, setPresence] = useState<AgentPresence>('live');

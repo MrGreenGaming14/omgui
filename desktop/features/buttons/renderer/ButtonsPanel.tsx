@@ -18,7 +18,7 @@ import {buttonEligibility, buttonShortcuts, mapButtonStep} from './buttonActions
 import {parseShortcut} from '../../../ui/keymap';
 import {ProfileButtonBar} from './ProfileButtons';
 import {
-  BAR_PLACE_LABELS, buttonBarIds, buttonSourceKind, deriveControlId, PINNED_COMPOSER_BAR, profilesStore, unassignedButtons, useProfileEditor,
+  BAR_PLACE_LABELS, buttonBarIds, buttonSourceKind, deriveControlId, PINNED_COMPOSER_BAR, unassignedButtons, useProfileEditor,
 } from '../../profiles/renderer/api';
 
 type SourceKind = 'steps' | 'script' | 'file';
@@ -90,7 +90,7 @@ interface ButtonsPanelProps {
 }
 
 export function ButtonsPanel({run}: ButtonsPanelProps) {
-  const {snapshot, error, loading, busy, notice, setError, mutate} = useProfileEditor();
+  const {snapshot, error, loading, busy, notice, setError, mutate, commit, refresh} = useProfileEditor();
   const [drafts, setDrafts] = useState(() => new Map<string, ButtonDraft>());
   const [barId, setBarId] = useState('');
   const [barPlace, setBarPlace] = useState<ProfilePlace>('topbar');
@@ -136,7 +136,7 @@ export function ButtonsPanel({run}: ButtonsPanelProps) {
     };
     void mutate(async () => {
       const next = await window.omgui.profilesSaveButton({previousId: draft.previousId, button, bars: draft.bars});
-      profilesStore().set(next);
+      commit(next);
       const saved = next.active?.buttons.find(candidate => candidate.id === button.id);
       if (saved && next.active) setDraft(createDraft(saved, next.active.bars));
       return `Saved button “${button.label}”.`;
@@ -144,7 +144,7 @@ export function ButtonsPanel({run}: ButtonsPanelProps) {
   };
 
   const deleteButton = (id: string) => void mutate(async () => {
-    profilesStore().set(await window.omgui.profilesDeleteButton(id));
+    commit(await window.omgui.profilesDeleteButton(id));
     setDraft(undefined);
     return `Deleted button “${id}”.`;
   });
@@ -159,19 +159,19 @@ export function ButtonsPanel({run}: ButtonsPanelProps) {
       return;
     }
     void mutate(async () => {
-      profilesStore().set(await window.omgui.profilesSaveBar({kind: 'add', id, place}));
+      commit(await window.omgui.profilesSaveBar({kind: 'add', id, place}));
       if (id === barId.trim()) setBarId('');
       return `Added bar “${id}”.`;
     });
   };
 
   const moveBar = (id: string, place: ProfilePlace) => void mutate(async () => {
-    profilesStore().set(await window.omgui.profilesSaveBar({kind: 'move', id, place}));
+    commit(await window.omgui.profilesSaveBar({kind: 'move', id, place}));
     return `Moved bar “${id}” to ${BAR_PLACE_LABELS[place]}.`;
   });
 
   const removeBar = (id: string) => void mutate(async () => {
-    profilesStore().set(await window.omgui.profilesSaveBar({kind: 'remove', id}));
+    commit(await window.omgui.profilesSaveBar({kind: 'remove', id}));
     setDraft(current => ({...current, bars: current.bars.filter(bar => bar !== id)}));
     return `Removed bar “${id}”.`;
   });
@@ -199,7 +199,7 @@ export function ButtonsPanel({run}: ButtonsPanelProps) {
           {active && <Button label="New button" size="sm" variant="primary" isDisabled={busy}
             onClick={() => setDraft(createDraft(null, active.bars))} />}
           <Button label="Refresh" size="sm" variant="ghost" isLoading={loading} isDisabled={busy}
-            onClick={() => void profilesStore().refresh()} />
+            onClick={() => void refresh()} />
         </HStack>
       </HStack>
 

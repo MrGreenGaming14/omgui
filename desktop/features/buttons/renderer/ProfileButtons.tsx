@@ -7,7 +7,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {useToast} from '@astryxdesign/core/Toast';
 import type {ButtonAction, PreparedButton, ProfileButton, ProfileButtonContext} from '../../profiles/shared/api';
 import {analyzePreparedButton, executeMappedActions, type RendererActionHost} from './buttonActions';
-import {profileError} from '../../profiles/renderer/api';
+import {errorMessage} from '../../../app/shared/errorMessage';
 
 const BUTTON_ICONS: Readonly<Record<string, IconName>> = {
   'arrow-up': 'arrowUp', check: 'check', 'chevron-down': 'chevronDown', 'chevron-left': 'chevronLeft',
@@ -104,7 +104,7 @@ export function useButtonRunner(
         runShell: index => window.omgui.profilesRunButtonShell(planId, index),
       });
     } catch (error) {
-      toast({body: `Button “${button.label}”: ${profileError(error)}`, type: 'error'});
+      toast({body: `Button “${button.label}”: ${errorMessage(error)}`, type: 'error'});
     } finally {
       if (plan) void window.omgui.profilesFinishButton(plan.id).catch(() => {});
       if (running.current === runState) running.current = undefined;

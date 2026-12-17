@@ -1,12 +1,13 @@
+import {useSlots} from '../../../app/shared/slots';
+import {useDomainResource, type PollTarget} from '../../../ui/useDomainResource';
 import {useCallback, useId, useRef, useState, type ComponentType} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Icon} from '@astryxdesign/core/Icon';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import {AccountsPanel} from '../../accounts/renderer/api';
 import {modelErrorText} from '../../session-controls/renderer/api';
-import {Feedback, loadCatalog, ResourceStatus, splitSelectors, useApplyModel, useDomainResource, type PollTarget, type SessionTarget} from './domainScreenControls';
+import {Feedback, loadCatalog, ResourceStatus, splitSelectors, useApplyModel, type SessionTarget} from './domainScreenControls';
 import {ComposerIcon} from '../../../ui/ComposerIcons';
 import {PlusIcon} from '../../../ui/SidebarIcons';
 import type {CustomProvider, HarnessDefault, ModelOverride, ModelSettings, ModelSettingsChange} from '../shared/domainScreens';
@@ -364,6 +365,7 @@ function Settings({screen, providers, editor, edit, view, ModelRoles}: RolesSlot
 export function ModelsScreen({session, harness, project, onOpenAccounts, isDetached, ModelRoles}: SessionTarget & RolesSlot & {
   onOpenAccounts: () => void; isDetached: boolean;
 }) {
+  const {AccountsPanel} = useSlots();
   const screen = useRef<HTMLElement>(null);
   const [page, setPage] = useState<'Catalog' | 'Providers' | 'Model settings' | 'Accounts'>('Catalog');
   const [editor, setEditor] = useState<Editor>();

@@ -60,7 +60,7 @@ export function references(file: ts.SourceFile, check: (line: number, name: stri
   visit(file);
 }
 
-const featureApi = /^desktop\/features\/[^/]+\/(?:renderer|host|shared|native|verify)\/api\.ts$/;
+const featureBoundary = /^desktop\/features\/[^/]+\/(?:renderer|host|shared|native|verify)\/(?:api|wiring)\.ts$/;
 const entry = /^desktop\/app\/(?:host\/(?:main|preload)\.ts|renderer\/(?:index|bootstrap)\.tsx|web\/main\.tsx)$/;
 
 const composition = 'desktop/app/composition';
@@ -89,7 +89,7 @@ function apiCycles(graph: Map<string, Set<string>>, report: (path: string, messa
       for (;;) {
         const member = stack.pop()!;
         active.delete(member);
-        if (featureApi.test(member)) apis.push(member);
+        if (featureBoundary.test(member)) apis.push(member);
         if (member === path) break;
       }
       if (apis.some(api => feature(api) !== feature(apis[0]))) {
@@ -99,13 +99,13 @@ function apiCycles(graph: Map<string, Set<string>>, report: (path: string, messa
     }
     return low;
   }
-  for (const path of graph.keys()) if (featureApi.test(path) && !indices.has(path)) visit(path);
+  for (const path of graph.keys()) if (featureBoundary.test(path) && !indices.has(path)) visit(path);
 }
 
 export function importRules(root: string, paths: string[], policy: Policy) {
   const patterns = Object.entries(policy.modules).map(([pattern, layer]) => ({parts: pattern.split('/'), layer}));
   const observed = new Map<string, Set<string>>();
-  const graph = paths.some(path => featureApi.test(path)) ? new Map<string, Set<string>>() : undefined;
+  const graph = paths.some(path => featureBoundary.test(path)) ? new Map<string, Set<string>>() : undefined;
 
   function locate(path: string) {
     const parts = path.split('/');
@@ -141,7 +141,7 @@ export function importRules(root: string, paths: string[], policy: Policy) {
     const owner = feature(path);
     const filename = posix.basename(path);
     const test = filename.includes('.test.');
-    if (featureApi.test(path)) {
+    if (featureBoundary.test(path)) {
       for (const statement of file.statements) {
         const star = ts.isExportDeclaration(statement) && !statement.exportClause;
         const defaults = ts.isExportAssignment(statement) ||
@@ -193,7 +193,7 @@ export function importRules(root: string, paths: string[], policy: Policy) {
           report(line, `app-shared: app/shared cannot import ${target}`);
         } else if (name.startsWith('desktop/app/') && name !== composition && !entry.test(path)) {
           report(line, `app-composition: only app entry files may import ${target}`);
-        } else if (!featureApi.test(target)) {
+        } else if (!featureBoundary.test(target) || (target.endsWith('/wiring.ts') && name !== composition && !entry.test(path))) {
           report(line, `feature-api: import ${dest.name}/api instead of ${target}`);
         }
       }

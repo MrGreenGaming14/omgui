@@ -5,7 +5,7 @@ import {
 import {builtinShortcutFor, isPaneShortcut, parseShortcut, sameShortcut, type KeyChord, type LayoutShortcutId} from '../../../ui/keymap';
 import {resolveTileId, type Tile} from '../../tiling/shared/api';
 import type {NavigationCommand} from '../../sessions/renderer/api';
-import type {SessionActionResult} from '../../chat/renderer/api';
+import type {SessionActionResult} from '../../composer/renderer/api';
 
 const UNARY_STEP_KINDS = [
   'prompt', 'insert', 'shell', 'open', 'close', 'focus', 'theme', 'profile', 'notify', 'copy',

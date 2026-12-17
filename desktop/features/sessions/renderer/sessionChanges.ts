@@ -13,7 +13,9 @@ interface SessionReads {
 }
 
 export const SessionFeed = createContext<SessionReads | null>(null);
-export const useSessionFeed = () => useContext(SessionFeed)!;
+export const useSessionChanges = () => useContext(SessionFeed)!.subscribe;
+export const useTranscriptChanges = () => useContext(SessionFeed)!.subscribeTranscript;
+export const useActivityReads = (): Pick<SessionReads, 'activity' | 'invalidateActivity'> => useContext(SessionFeed)!;
 
 export function sessionStateChanged({resync, changed, removed}: StateChange, id: string) {
   return resync || changed.includes(id) || removed.includes(id);

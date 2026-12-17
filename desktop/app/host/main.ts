@@ -1,7 +1,8 @@
 import {MAIN_WINDOW_TILE_KEY} from '../shared/window';
 import type {BusySendMode} from '../../features/preferences/shared/api';
-import {workspaceBranch, registerProjectTools, type ProjectToolsNative, registerProjects, type ProjectsNative} from '../../features/projects/host/api';
-import {createDetachedGestureGate} from '../../features/tiling/host/api';
+import type {ProjectToolsNative} from '../../features/projects/host/api';
+import {workspaceBranch, registerProjectTools, registerProjects, type ProjectsNative} from '../../features/projects/host/wiring';
+import {createDetachedGestureGate} from '../../features/tiling/host/wiring';
 import {applyAppIdentity, handoffArguments, stableLauncher, windowAppDetails} from './appIdentity';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, screen, session, shell, Tray, utilityProcess, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
@@ -14,45 +15,48 @@ import { pathToFileURL } from "node:url";
 import {allowRendererRequest} from './rendererRequests';
 import type {LayoutState, Tile} from '../../features/tiling/shared/api';
 import type {DeliveryOutcome, HarnessChoice, SendOutcome} from '../shared/api';
-import type {MermaidPreview} from '../../features/mermaid/shared/api';
+import type {MermaidPreview} from '../../features/mermaid/shared/wiring';
 import type {DesktopHandle} from './api';
 import {
   assertRendererSender, MAX_LAYOUT_BYTES, parseStoredLayout,
   bridgeRequests, parseTileNode, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
   NOTES_CLOSE_CHANNEL, SESSION_CHANGES_CHANNEL, SOURCE_RENDERER_ARG, SOURCE_RENDERER_CHANNEL, tileWindowPolicy,
 } from '../composition/ipc';
-import {parseHarnesses, parseSessionRows} from '../../features/sessions/shared/api';
+import {parseHarnesses, parseSessionRows} from '../../features/sessions/shared/wiring';
 import {parseTranscript} from '../../features/transcript/shared/api';
 import type {AsyncApi} from '../shared/ipc';
 import type {Request} from '../shared/request';
 import { resolveDataDir } from "./data-dir";
 import { buildStartupDiagnostic, writeStartupDiagnostic, type StartupBuild, type StartupStage } from './startup-diagnostic';
-import {registerAccounts, type AccountsNative} from '../../features/accounts/host/api';
-import {registerSessionControls, type SessionControlsNative} from '../../features/session-controls/host/api';
-import {registerSessionActivity, type SessionActivityNative} from '../../features/session-activity/host/api';
+import {registerAccounts, type AccountsNative} from '../../features/accounts/host/wiring';
+import {registerSessionControls, type SessionControlsNative} from '../../features/session-controls/host/wiring';
+import {registerSessionActivity, type SessionActivityNative} from '../../features/session-activity/host/wiring';
+import type {SessionStartNative} from '../../features/sessions/host/api';
 import {
-  startSessionChanges, type SessionChangesNative, registerSessions, type SessionsNative,
-  startSessionInWorkspace, type SessionStartNative,
-} from '../../features/sessions/host/api';
+  startSessionChanges, type SessionChangesNative, registerSessions, type SessionsNative, startSessionInWorkspace,
+} from '../../features/sessions/host/wiring';
 import {decisionNotices, systemNotifier, type DecisionNoticesNative} from './notifications';
-import {registerVoice, type VoiceNative} from '../../features/voice/host/api';
-import {registerUpdates, type UpdatesNative} from '../../features/updates/host/api';
-import {registerUsage, type UsageNative} from '../../features/usage/host/api';
-import {registerPreferences, type PreferencesNative} from '../../features/preferences/host/api';
-import {registerProfiles, type ProfilesNative} from '../../features/profiles/host/api';
-import {registerProcessManager, type ProcessManagerNative} from '../../features/process-manager/host/api';
-import {parseNoteProject, parseProjectNote} from '../../features/notes/shared/api';
-import {createNotesCloseGate} from '../../features/notes/host/api';
-import {localImagePath, type InspectedImage, type LocalImageStatus} from '../../features/images/shared/api';
-import {registerJam, type JamNative} from '../../features/jam/host/api';
-import {registerSurfaces, type SurfacesNative} from '../../features/surfaces/host/api';
-import {SURFACE_DOCUMENT_EXTENSIONS, SURFACE_HTML_EXTENSIONS} from '../../features/surfaces/shared/api';
-import {registerTheme, type ThemeNative} from '../../features/theme/host/api';
-import {PEERS_NATIVE_EXPORTS, registerPeers, type PeersNative} from '../../features/peers/host/api';
-import {REMOTE_SHELL_NATIVE_EXPORTS, registerRemoteShell, type RemoteShellNative} from '../../features/remote-shell/host/api';
-import {registerDomainScreens, type DomainScreensNative} from '../../features/domain-screens/host/api';
-import {registerTools, TOOLS_NATIVE_EXPORTS, type ToolsNative} from '../../features/tools/host/api';
-import {webActions, WebServer, type WebNative, WebServing} from '../../features/web/host/api';
+import type {VoiceNative} from '../../features/voice/host/api';
+import {registerVoice} from '../../features/voice/host/wiring';
+import {registerUpdates, type UpdatesNative} from '../../features/updates/host/wiring';
+import {registerUsage, type UsageNative} from '../../features/usage/host/wiring';
+import {registerPreferences, type PreferencesNative} from '../../features/preferences/host/wiring';
+import {registerProfiles, type ProfilesNative} from '../../features/profiles/host/wiring';
+import {registerProcessManager, type ProcessManagerNative} from '../../features/process-manager/host/wiring';
+import {parseNoteProject} from '../../features/notes/shared/api';
+import {parseProjectNote} from '../../features/notes/shared/wiring';
+import {createNotesCloseGate} from '../../features/notes/host/wiring';
+import {localImagePath, type LocalImageStatus} from '../../features/images/shared/api';
+import type {InspectedImage} from '../../features/images/shared/wiring';
+import {registerJam, type JamNative} from '../../features/jam/host/wiring';
+import {registerSurfaces, type SurfacesNative} from '../../features/surfaces/host/wiring';
+import {SURFACE_DOCUMENT_EXTENSIONS, SURFACE_HTML_EXTENSIONS} from '../../features/surfaces/shared/wiring';
+import {registerTheme, type ThemeNative} from '../../features/theme/host/wiring';
+import {PEERS_NATIVE_EXPORTS, registerPeers, type PeersNative} from '../../features/peers/host/wiring';
+import {REMOTE_SHELL_NATIVE_EXPORTS, registerRemoteShell, type RemoteShellNative} from '../../features/remote-shell/host/wiring';
+import {registerDomainScreens, type DomainScreensNative} from '../../features/domain-screens/host/wiring';
+import {registerTools, TOOLS_NATIVE_EXPORTS, type ToolsNative} from '../../features/tools/host/wiring';
+import {webActions, WebServer, type WebNative, WebServing} from '../../features/web/host/wiring';
 import {
   createWindowPlacement, DETACHED_WINDOW_MIN_SIZE, MAIN_WINDOW_MIN_SIZE,
   stableProfileSlug, type WindowPlacementController,

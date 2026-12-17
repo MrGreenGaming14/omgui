@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {ListNotice} from './HistoryList';
+import {formatRelativeTime} from '../../../ui/history';
+import {ListNotice} from '../../../ui/HistoryList';
 import {transferFailure} from './SessionsScreen';
 import type {SessionRow} from '../../../app/shared/api';
 import {
   canExportNativeSession,
   filterSessions,
-  formatRelativeTime,
   formatSessionMeta,
   resolveExportTarget,
   sessionStatusLabel,

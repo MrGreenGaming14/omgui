@@ -11,7 +11,7 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import type {ProfileLayout} from '../shared/profiles';
 import {copyProfileName} from './profilesModel';
-import {profilesStore, useProfileEditor} from './profilesStore';
+import {useProfileEditor} from './profilesStore';
 import type {Tile} from '../../tiling/shared/api';
 import './profiles.css';
 
@@ -25,7 +25,7 @@ interface ProfilesPanelProps {
 }
 
 export function ProfilesPanel({switchProfile, applyLayout, currentLayout, openTile, openTemplates, toggleLayoutLock}: ProfilesPanelProps) {
-  const {snapshot, error, loading, busy, notice, mutate} = useProfileEditor();
+  const {snapshot, error, loading, busy, notice, mutate, commit, refresh} = useProfileEditor();
   const [newName, setNewName] = useState('');
   const [renaming, setRenaming] = useState<{slug: string; draft: string}>();
   const [deleting, setDeleting] = useState<string>();
@@ -47,7 +47,7 @@ export function ProfilesPanel({switchProfile, applyLayout, currentLayout, openTi
       chatFirstPreview: chatFirst,
       ...(layout ? {layout} : {}),
     });
-    profilesStore().set(result.snapshot);
+    commit(result.snapshot);
     if (name !== undefined) setNewName('');
     return `Created profile ${result.createdSlug}${chatFirst ? ' — select Switch to try it' : ''}.`;
   });
@@ -56,14 +56,14 @@ export function ProfilesPanel({switchProfile, applyLayout, currentLayout, openTi
     const target = renaming;
     if (!target?.draft.trim()) return;
     void mutate(async () => {
-      profilesStore().set(await window.omgui.profilesRename(target.slug, target.draft.trim()));
+      commit(await window.omgui.profilesRename(target.slug, target.draft.trim()));
       setRenaming(undefined);
       return undefined;
     });
   };
 
   const remove = (slug: string) => void mutate(async () => {
-    profilesStore().set(await window.omgui.profilesDelete(slug));
+    commit(await window.omgui.profilesDelete(slug));
     setDeleting(undefined);
     return `Deleted profile ${slug}.`;
   });
@@ -71,7 +71,7 @@ export function ProfilesPanel({switchProfile, applyLayout, currentLayout, openTi
   const importProfile = () => void mutate(async () => {
     const result = await window.omgui.profilesImport();
     if (!result) return undefined;
-    profilesStore().set(result.snapshot);
+    commit(result.snapshot);
     setImported(result.slug);
     return [`Imported profile ${result.slug}`, ...result.warnings].join('; ');
   });
@@ -85,7 +85,7 @@ export function ProfilesPanel({switchProfile, applyLayout, currentLayout, openTi
     const layout = currentLayout();
     if (!layout) return;
     void mutate(async () => {
-      profilesStore().set(await window.omgui.profilesSaveLayout(layout));
+      commit(await window.omgui.profilesSaveLayout(layout));
       return 'Saved the current layout to the active profile.';
     });
   };
@@ -107,7 +107,7 @@ export function ProfilesPanel({switchProfile, applyLayout, currentLayout, openTi
           <Button label="Open folder" size="sm" variant="ghost" isDisabled={busy || !active}
             onClick={() => void mutate(async () => { await window.omgui.profilesOpenFolder(); return undefined; })} />
           <Button label="Refresh" size="sm" variant="ghost" isLoading={loading} isDisabled={busy}
-            onClick={() => void profilesStore().refresh()} />
+            onClick={() => void refresh()} />
         </HStack>
       </HStack>
 

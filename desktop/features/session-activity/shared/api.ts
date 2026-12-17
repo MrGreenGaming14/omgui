@@ -1,1 +1,1 @@
-export {sessionActivityRequests, type SessionActivityApi, type AgentItem, type SessionActivitySnapshot} from './sessionActivity';
+export type {AgentItem, SessionActivitySnapshot} from './sessionActivity';

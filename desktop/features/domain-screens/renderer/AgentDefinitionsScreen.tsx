@@ -1,10 +1,11 @@
+import {useDomainResource, type PollTarget} from '../../../ui/useDomainResource';
 import {useCallback, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {AgentChange, AgentDraft, AgentRef} from '../shared/domainScreens';
 import type {PreferencesProject} from '../../preferences/shared/api';
-import {Feedback, ModelSelectors, ResourceStatus, Screen, splitSelectors, useDomainResource, type PollTarget} from './domainScreenControls';
+import {Feedback, ModelSelectors, ResourceStatus, Screen, splitSelectors} from './domainScreenControls';
 
 const blank: AgentDraft = {name: '', description: '', model: [], thinking: '', tools: [], spawns: [], body: ''};
 const reference = ({id, revision}: AgentRef): AgentRef => ({id, revision});

@@ -40,7 +40,8 @@ export function ComposerGlow({state, voice}: Props) {
         motion.removeEventListener('change', finish);
       };
     }
-    const voicePaint = active === 'voice' ? painter(canvas, active, settings.glow, voice, win) : null;
+    const voicePaint = active === 'voice'
+      ? painter(canvas.getContext('2d')!, {state: active, settings: settings.glow, voice, clock: win}) : null;
     let visible = false;
     const refresh = () => {
       if (!visible || doc.hidden || !canvas.checkVisibility({visibilityProperty: true, contentVisibilityAuto: true})) {

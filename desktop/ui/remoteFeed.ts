@@ -1,4 +1,4 @@
-import {errorMessage} from '../../session-activity/renderer/api';
+import {errorMessage} from '../app/shared/errorMessage';
 
 type View<T> = {
   accept: (value: T) => void;

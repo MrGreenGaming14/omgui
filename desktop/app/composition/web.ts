@@ -1,4 +1,4 @@
-import {decodeWire, encodeWire} from '../../features/web/shared/api';
+import {decodeWire, encodeWire} from '../../features/web/shared/wiring';
 import {bridgeRequests, requests} from './ipc';
 
 export const webProtocol = {

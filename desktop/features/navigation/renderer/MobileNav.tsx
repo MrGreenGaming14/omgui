@@ -1,3 +1,4 @@
+import {useSlots} from '../../../app/shared/slots';
 import {createContext, useContext, useState, type ReactNode, type RefObject} from 'react';
 import {BottomSheet} from '@astryxdesign/core/BottomSheet';
 import {Button} from '@astryxdesign/core/Button';
@@ -7,7 +8,6 @@ import {List, ListItem} from '@astryxdesign/core/List';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {SessionRow} from '../../../app/shared/api';
 import {sessionTitle} from '../../sessions/renderer/api';
-import {DiffPanel} from '../../diff/renderer/api';
 import type {SidebarPage} from './Sidebar';
 import {FolderIcon} from '../../../ui/SidebarIcons';
 
@@ -83,6 +83,7 @@ function BranchIcon(props: React.SVGProps<SVGSVGElement>) {
 }
 
 export function MobileChanges({session, project, branch}: {session: string; project: string; branch?: string}) {
+  const {DiffPanel} = useSlots();
   const [open, setOpen] = useState(false);
   return <>
     <Button label="Project changes" className="mobile-branch" size="sm" variant="ghost" aria-haspopup="dialog" aria-expanded={open}

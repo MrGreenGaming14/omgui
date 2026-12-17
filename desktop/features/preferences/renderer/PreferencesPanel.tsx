@@ -1,3 +1,5 @@
+import {useSlots} from '../../../app/shared/slots';
+import {useDomainResource} from '../../../ui/useDomainResource';
 import {useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
@@ -5,13 +7,9 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {Switch} from '@astryxdesign/core/Switch';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import {AccountsPanel} from '../../accounts/renderer/api';
-import {AgentDefinitionsScreen, splitSelectors, useDomainResource} from '../../domain-screens/renderer/api';
+import {splitSelectors} from '../../domain-screens/renderer/api';
 import {publishGlowSettings} from '../../composer/renderer/api';
-import {remoteFeed} from '../../peers/renderer/api';
-import {ThemeAppearance} from '../../theme/renderer/api';
-import {ToolsPanel} from '../../tools/renderer/api';
-import {WebAppPanel} from '../../web/renderer/api';
+import {remoteFeed} from '../../../ui/remoteFeed';
 import type {ModelSettings} from '../../domain-screens/shared/api';
 import {CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN,
   CHAT_TEXT_SIZE_STEP, MAX_RULE_BYTES, parseInteropLimit, type BusySendMode, type ComposerGlowSettings, type DocumentKey, type DocumentRow,
@@ -359,6 +357,7 @@ export function ModelRoles({settings}: {settings?: ModelSettings}) {
 }
 
 function Tools() {
+  const {ToolsPanel} = useSlots();
   return <ToolsPanel />;
 }
 
@@ -480,6 +479,7 @@ function ComposerGlowControls({glow, busy, save, notice, error}: {
 }
 
 export function AppearanceSettings({leaveGuard}: {leaveGuard?: RefObject<SettingsLeaveGuard | null>} = {}) {
+  const {ThemeAppearance} = useSlots();
   const {value, error, reload, busy, notice, saveError, field, save} = useSettingsEditor();
   const [lengthDraft, setLengthDraft] = useState<string>();
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
@@ -863,6 +863,7 @@ function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance'
 }
 
 function Settings({tab, appearanceGuard}: {tab: SettingsTab; appearanceGuard: RefObject<SettingsLeaveGuard | null>}) {
+  const {AccountsPanel, WebAppPanel} = useSlots();
   if (tab === 'Appearance') return <AppearanceSettings leaveGuard={appearanceGuard} />;
   if (tab === 'Accounts') return <AccountsPanel />;
   if (tab === 'Web app') return <WebAppPanel />;
@@ -905,6 +906,7 @@ export function PreferencesPanel({page, initialConfig = 'Model roles', initialSe
   page: 'Configs' | 'Settings'; initialConfig?: ConfigsTab; initialSettings?: SettingsTab; chatRules?: ChatRulesContext;
   leaveRef?: RefObject<SettingsLeaveGuard | null>;
 }) {
+  const {AgentDefinitionsScreen} = useSlots();
   const [config, setConfig] = useState<ConfigsTab>(initialConfig);
   const [settings, setSettings] = useState<SettingsTab>(initialSettings);
   const contentRef = useRef<HTMLElement>(null);

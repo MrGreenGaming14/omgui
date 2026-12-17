@@ -1,5 +1,6 @@
+import {errorMessage} from '../../../app/shared/errorMessage';
 import {useEffect, useState, useSyncExternalStore} from 'react';
-import type {ProfilesSnapshot} from '../shared/profiles';
+import type {ProfileLayout, ProfilesSnapshot} from '../shared/profiles';
 
 type ProfilesState = {snapshot?: ProfilesSnapshot; error?: string; loading: boolean; busy: boolean};
 
@@ -40,7 +41,7 @@ export function createProfilesStore(read: () => Promise<ProfilesSnapshot>): Prof
         if (request === generation) set(snapshot);
       } catch (error) {
         if (request === generation) {
-          publish({error: profileError(error), loading: false});
+          publish({error: errorMessage(error), loading: false});
         }
       }
     },
@@ -62,7 +63,7 @@ export function createProfilesStore(read: () => Promise<ProfilesSnapshot>): Prof
 
 let shared: ProfilesStore | undefined;
 
-export function profilesStore(): ProfilesStore {
+function profilesStore(): ProfilesStore {
   return shared ??= createProfilesStore(() => window.omgui.profilesSnapshot());
 }
 
@@ -71,8 +72,22 @@ export function useProfiles(): ProfilesState {
   return useSyncExternalStore(store.subscribe, store.getState);
 }
 
-export function profileError(cause: unknown) {
-  return cause instanceof Error && cause.message ? cause.message : String(cause);
+export function refreshProfiles() {
+  return profilesStore().refresh();
+}
+
+export function editProfile<T>(work: () => Promise<T>) {
+  return profilesStore().edit(work);
+}
+
+export async function activateProfile(slug: string, currentLayout: () => ProfileLayout | undefined) {
+  const store = profilesStore();
+  if (store.getState().snapshot?.activeSlug === slug) return;
+  const outgoing = currentLayout();
+  if (outgoing) await window.omgui.profilesSaveLayout(outgoing);
+  const next = await window.omgui.profilesSwitch(slug);
+  store.set(next);
+  return next;
 }
 
 export function useProfileEditor() {
@@ -90,9 +105,9 @@ export function useProfileEditor() {
     try {
       setNotice(await profilesStore().edit(work, state.snapshot?.activeSlug));
     } catch (cause) {
-      setError(profileError(cause));
+      setError(errorMessage(cause));
     }
   }
 
-  return {...state, error: error ?? state.error, notice, setError, mutate};
+  return {...state, commit: profilesStore().set, refresh: refreshProfiles, error: error ?? state.error, notice, setError, mutate};
 }

@@ -9,7 +9,7 @@ import type {SessionRow} from '../../../app/shared/api';
 import {errorMessage} from '../../../app/shared/errorMessage';
 import type {SessionExportFormat} from '../shared/sessions';
 import {sessionTitle, type HistoryState} from './history';
-import {HistoryList, ListHeader, ListNotice, PinButton, useHistoryList} from './HistoryList';
+import {HistoryList, ListHeader, ListNotice, PinButton, useHistoryList} from '../../../ui/HistoryList';
 import {SessionActionDialog, type SessionAction} from './SessionActionDialog';
 import {
   canExportNativeSession,

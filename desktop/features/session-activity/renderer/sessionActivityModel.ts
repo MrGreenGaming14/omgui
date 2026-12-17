@@ -12,7 +12,7 @@ import type {
   SessionActivitySnapshot,
   SessionTreeRow,
 } from '../shared/sessionActivity';
-import {sessionStateChanged, useSessionFeed} from '../../sessions/renderer/api';
+import {sessionStateChanged, useSessionChanges, useActivityReads} from '../../sessions/renderer/api';
 
 export const AGENT_TAIL_LINES = 200;
 const FEED_REFRESH_MS = 200;
@@ -32,7 +32,7 @@ export function useSessionSnapshot<T>(
   scope: ChangeScope<T>,
   pollInterval?: (snapshot: T | undefined) => number | undefined,
 ) {
-  const feed = useSessionFeed();
+  const subscribe = useSessionChanges();
   const [current, setCurrent] = useState<SnapshotState<T>>({});
   const requestRef = useRef<(() => void) | undefined>(undefined);
   const updateVersion = useRef(0);
@@ -90,7 +90,7 @@ export function useSessionSnapshot<T>(
     }
 
     requestRef.current = request;
-    const unsubscribe = feed.subscribe(changes => {
+    const unsubscribe = subscribe(changes => {
       if (typeof scope === 'function' && !sessionStateChanged(changes, id)
         && !scope(running ? undefined : snapshot, changes.changed, changes.removed)) return;
       if (queued || feedScheduled) return;
@@ -109,7 +109,7 @@ export function useSessionSnapshot<T>(
       unsubscribe();
       window.clearTimeout(timer);
     };
-  }, [feed, sessionId, shown, load, scope, pollInterval]);
+  }, [subscribe, sessionId, shown, load, scope, pollInterval]);
 
   return {current, refresh, updateSnapshot};
 }
@@ -129,7 +129,7 @@ function pollDelegatedPresence(snapshot: SessionActivitySnapshot | undefined): n
 }
 
 export function useSessionActivity(sessionId: string | null, shown: boolean, includeChildState = true) {
-  const feed = useSessionFeed();
+  const feed = useActivityReads();
   const {current, refresh} = useSessionSnapshot(sessionId, shown, feed.activity,
     includeChildState ? affectsAgents : 'selected', includeChildState ? pollDelegatedPresence : undefined);
   const refreshActivity = useCallback(() => {
@@ -137,6 +137,11 @@ export function useSessionActivity(sessionId: string | null, shown: boolean, inc
     refresh();
   }, [feed, refresh, sessionId]);
   return {current, refresh: refreshActivity};
+}
+
+export function useDelegatedAgents({session, visible}: {session: string | null; visible: boolean}) {
+  const {current, refresh} = useSessionActivity(session, visible, false);
+  return {agents: current.snapshot?.agents, refresh};
 }
 
 export function usePanelNavigationGuard() {

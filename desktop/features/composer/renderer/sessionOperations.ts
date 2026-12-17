@@ -1,7 +1,8 @@
-import type {DeliveryOutcome, OmguiApi} from '../../../app/shared/api';
+import type {DeliveryOutcome, OmguiApi, Transcript} from '../../../app/shared/api';
 import type {BusySendMode} from '../../preferences/shared/api';
-import {type DraftStore, outgoingMessage, type Outgoing, hasDraftContent, sendDraft, type Draft} from '../../composer/renderer/api';
-import type {TranscriptStore} from '../../transcript/renderer/api';
+import type {DraftStore} from './draftStore';
+import {outgoingMessage, type Outgoing} from './outgoing';
+import {hasDraftContent, sendDraft, type Draft} from './promptDraft';
 
 type SessionKey = string | null;
 export type QueuedAction = 'edit' | 'cancel';
@@ -25,8 +26,8 @@ export function explain(message: string, error: unknown) {
 
 export function createSessionOperations({api, drafts, transcripts, navigation, focusEditor, invalidateHistory}: {
   api: Pick<OmguiApi, 'send' | 'awaitDelivery' | 'withdrawQueuedMessage' | 'interrupt' | 'reconnectSession'>;
-  drafts: DraftStore;
-  transcripts: Pick<TranscriptStore, 'getSnapshot'>;
+  drafts: Pick<DraftStore, 'take' | 'restore' | 'setError'>;
+  transcripts: {getSnapshot(): {id: string | null; data?: Pick<Transcript, 'messages'>}};
   navigation: {current: number};
   focusEditor(): void;
   invalidateHistory(): void;
@@ -83,7 +84,7 @@ export function createSessionOperations({api, drafts, transcripts, navigation, f
     update(id, {send: true, sendFeedback: undefined, deliveryFailure: undefined,
       outgoing: [...get(id)?.outgoing ?? [], outgoing]});
     drafts.take(id, draft);
-    const result = await sendDraft(id, draft, mode, turn, api.send);
+    const result = await sendDraft({session: id, draft, mode, turn, send: api.send});
     let outcome: DeliveryOutcome;
     let pending = outgoing;
     let queue: Map<string, Submission> | undefined;

@@ -1,3 +1,4 @@
+import {useSlots} from '../../../app/shared/slots';
 import {Button} from '@astryxdesign/core/Button';
 import {Stack, VStack} from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
@@ -7,7 +8,6 @@ import {useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode} f
 import {MAX_USER_TILE_SOURCE_BYTES, type TileEvent, type TileNode, type UserTileDef} from '../../../app/shared/api';
 import type {UserTileInstance} from '../../tiling/shared/api';
 import {fitsTileEventBudget} from '../shared/tileEvent';
-import {MessageContent} from '../../transcript/renderer/api';
 import './userTile.css';
 
 type View = {node: TileNode} | {error: string};
@@ -172,6 +172,7 @@ interface TileListItem {
 }
 
 function TileView({node, interaction}: TileViewProps): ReactNode {
+  const {MessageContent} = useSlots();
   const emit = interaction?.emit;
   const props = node.props ?? noProps;
   const id = node.id;

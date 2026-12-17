@@ -1,1 +1,1 @@
-export {registerVoice, type VoiceNative} from './voice';
+export type {VoiceNative} from './voice';

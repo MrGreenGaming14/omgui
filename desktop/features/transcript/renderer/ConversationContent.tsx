@@ -1,3 +1,4 @@
+import {useSlots} from '../../../app/shared/slots';
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import {createContext, isValidElement, memo, type ReactNode, type SVGProps, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState} from 'react';
@@ -13,12 +14,9 @@ import Temml from 'temml';
 import type {TranscriptActivity} from '../../../app/shared/api';
 import {isRasterLink, localImagePath, type LocalImageStatus, referenceName} from '../../images/shared/api';
 import {parseTranscriptFileLink} from '../../files/shared/api';
-import {FullOutputAction} from '../../full-output/renderer/api';
-import {ImageInspector, groupPreviews, isSettledPreview, mayGroupPreviews, type PreviewItem} from '../../images/renderer/api';
-import {MermaidPreview} from '../../mermaid/renderer/api';
-import {SurfaceReference, surfaceTarget} from '../../surfaces/renderer/api';
-import {ProjectFileLink} from '../../files/renderer/api';
-import {ToolPreview, filePreviewLineCounts} from '../../tools/renderer/api';
+import {groupPreviews, isSettledPreview, mayGroupPreviews, type PreviewItem} from '../../images/renderer/api';
+import {surfaceTarget} from '../../surfaces/renderer/api';
+import {filePreviewLineCounts} from '../../tools/renderer/api';
 import {createTranscriptFootnotes} from './transcriptFootnoteModel';
 import {jamNoticeLabel} from './transcriptModel';
 
@@ -41,6 +39,7 @@ function probeImage(session: string, target: string, path: string): Promise<Loca
 }
 
 function ImageReference({session, target, description}: {session: string; target: string; description: string}) {
+  const {SurfaceReference, ImageInspector} = useSlots();
   const name = referenceName(target) || description || 'Unnamed image';
   const label = description && description !== name ? `${name} — ${description}` : name;
   const path = localImagePath(target, navigator.platform.startsWith('Win'));
@@ -147,6 +146,7 @@ function TranscriptMath({value, display}: {value: string; display: 'inline' | 'b
 const markdownComponents: MarkdownComponents = {
   math: TranscriptMath,
   link: function Link({href, children}) {
+    const {SurfaceReference, ProjectFileLink} = useSlots();
     const session = useContext(SessionContext);
     if (session && !containsImage(children)) {
       const target = surfaceTarget(href);
@@ -168,6 +168,7 @@ const markdownComponents: MarkdownComponents = {
     return <>{children}</>;
   },
   image: function Image({src, alt}) {
+    const {SurfaceReference} = useSlots();
     const session = useContext(SessionContext);
     const target = surfaceTarget(src);
     if (session && target && target.kind !== 'url') {
@@ -210,13 +211,18 @@ const mermaidFenceTransform = createMarkdownFenceTransform<readonly ['mermaid'],
   createNode: ({code}) => ({type: 'extension', plugin: 'mermaid', name: 'diagram', display: 'block', data: code}),
 });
 
+function Diagram({source}: {source: string}) {
+  const {MermaidPreview} = useSlots();
+  return <MermaidPreview source={source} />;
+}
+
 const mermaidPlugins = [createMarkdownPlugin<'mermaid', MermaidFence>({
   name: 'mermaid',
   apiVersion: 1,
   transform: (document, context) => mermaidFenceTransform(document, context),
   renderers: {
     diagram: {
-      render: ({node}) => <MermaidPreview key={node.data} source={node.data} />,
+      render: ({node}) => <Diagram key={node.data} source={node.data} />,
       toText: node => node.data,
     },
   },
@@ -419,6 +425,7 @@ function useActivityDuration({status, durationMs, preview}: TranscriptActivity, 
 function ActivityRow({activity, text, sessionId, autoExpandPreview, fullActivity, working}: {
   activity: TranscriptActivity; text: string; sessionId?: string; autoExpandPreview: boolean; fullActivity: boolean; working: boolean;
 }) {
+  const {ToolPreview, FullOutputAction} = useSlots();
   const {kind, label, status, preview} = activity;
   const id = useId();
   const [manualExpansion, setManualExpansion] = useState<boolean>();

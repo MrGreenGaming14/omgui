@@ -12,61 +12,90 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {PlusIcon} from '../../ui/SidebarIcons';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import {FilesPanel} from '../../features/files/renderer/api';
-import {TerminalPanel} from '../../features/terminal/renderer/api';
-import {DiffPanel} from '../../features/diff/renderer/api';
-import {JamPanel} from '../../features/jam/renderer/api';
-import {BackgroundJobsPanel, LiveAgentsPanel, SideQuestionsPanel, HarnessesPanel, SessionTreePanel, SessionActivityPanel} from '../../features/session-activity/renderer/api';
+import {ProjectFileLink, FilesPanel} from '../../features/files/renderer/wiring';
+import {TerminalView, TerminalPanel} from '../../features/terminal/renderer/wiring';
+import {DiffPanel} from '../../features/diff/renderer/wiring';
+import {JamProgramReviews, JamPanel} from '../../features/jam/renderer/wiring';
+import {BackgroundJobsPanel, LiveAgentsPanel, SideQuestionsPanel, HarnessesPanel, SessionTreePanel, SessionActivityPanel} from '../../features/session-activity/renderer/wiring';
 import type {HarnessChoice, SessionRow, UserTileCatalog} from '../shared/api';
 import {
-  ConversationTile, ConversationTilesProvider, type ActivityChatJump, createSessionOperations, explain,
-  type SessionActionResult,
-} from '../../features/chat/renderer/api';
+  ConversationTile, ConversationTilesProvider, type ActivityChatJump,
+} from '../../features/chat/renderer/wiring';
 import {ComposerIcon} from '../../ui/ComposerIcons';
 import type {BusySendMode} from '../../features/preferences/shared/api';
 import type {ProjectWorkspace} from '../../features/projects/shared/api';
 import {
-  changeDraftText, emptyDraft, hasDraftContent, type Draft, createDraftStore, outgoingMessage,
-  applyHarnessProbe, draftHarness, draftLaunchReadiness, draftModelReady, recordDraftModelReady,
-  type DraftHarnessCheck, type DraftModelReady, type DraftScope,
+  type Draft, type DraftHarnessCheck, type DraftScope, type SessionActionResult,
 } from '../../features/composer/renderer/api';
-import {createTranscriptStore} from '../../features/transcript/renderer/api';
 import {
-  createSessionHistoryLoader, groupSessions, sessionSections, sessionTitle, showSession, type HistoryState,
-  createSessionChangeFeed, SessionFeed, sessionDestination, SessionsScreen,
-} from '../../features/sessions/renderer/api';
+  Composer, Elapsed, changeDraftText, type DraftModelReady, createDraftStore, emptyDraft, hasDraftContent,
+  outgoingMessage, createSessionOperations, explain,
+  applyHarnessProbe, draftHarness, draftLaunchReadiness, draftModelReady, recordDraftModelReady,
+} from '../../features/composer/renderer/wiring';
+import {MessageContent, createTranscriptStore, SelectedTranscript} from '../../features/transcript/renderer/wiring';
+import {sessionTitle, type HistoryState} from '../../features/sessions/renderer/api';
+import {
+  SessionActionDialog, createSessionHistoryLoader, groupSessions, sessionSections, showSession, createSessionChangeFeed, SessionFeed, sessionDestination, SessionsScreen,
+} from '../../features/sessions/renderer/wiring';
 import {formatShortcut, KEYMAP, matchCustomShortcut, matchShortcut, type WorkspaceShortcutId} from '../../ui/keymap';
-import {Sidebar, type SidebarPage, MobileInbox} from '../../features/navigation/renderer/api';
-import {NotesPanel} from '../../features/notes/renderer/api';
+import {SheetTitle, MobileHost, MobileNav, MobileChanges, Sidebar, type SidebarPage, MobileInbox} from '../../features/navigation/renderer/wiring';
+import {NotesPanel} from '../../features/notes/renderer/wiring';
 import {
   AppearanceSettings, ModelRoles, PreferencesPanel, useDesktopPreferences, type ChatRulesContext,
   type SettingsLeaveGuard,
-} from '../../features/preferences/renderer/api';
-import {SandboxPanel, ToolsPanel} from '../../features/tools/renderer/api';
-import {sessionLaunchChoices, clearSessionLaunchChoices, effortLabel, type ComposerControlAccess} from '../../features/session-controls/renderer/api';
-import {UsagePanel, type UsageSelection} from '../../features/usage/renderer/api';
-import {UpdatesPanel} from '../../features/updates/renderer/api';
-import {ProcessManagerTile} from '../../features/process-manager/renderer/api';
-import {SurfacesTile, ChatSurfaces} from '../../features/surfaces/renderer/api';
+} from '../../features/preferences/renderer/wiring';
+import {ToolPreview, SandboxPanel, ToolsPanel} from '../../features/tools/renderer/wiring';
+import type {ComposerControlAccess} from '../../features/session-controls/renderer/api';
+import {SessionControls, sessionLaunchChoices, clearSessionLaunchChoices, effortLabel} from '../../features/session-controls/renderer/wiring';
+import type {UsageSelection} from '../../features/usage/renderer/api';
+import {UsageSummary, UsagePanel} from '../../features/usage/renderer/wiring';
+import {UpdatesButton, UpdatesPanel} from '../../features/updates/renderer/wiring';
+import {ProcessManagerTile} from '../../features/process-manager/renderer/wiring';
+import {SurfaceReference, PreviewScope, SurfaceGallery, SurfacesTile, ChatSurfaces} from '../../features/surfaces/renderer/wiring';
 import {useCompact, useTabletSidebar} from '../../ui/responsive';
-import {ProjectsScreen} from '../../features/projects/renderer/api';
-import {PeersTile} from '../../features/peers/renderer/api';
-import {RemoteShellPanel} from '../../features/remote-shell/renderer/api';
+import {ProjectActionDialog, ProjectsScreen} from '../../features/projects/renderer/wiring';
+import {PeersTile} from '../../features/peers/renderer/wiring';
+import {RemoteShellPanel} from '../../features/remote-shell/renderer/wiring';
 import {
   TileWorkbench, type TileAuthorStart, type TileRenderers, type TileView, type TileWorkbenchCommands,
   LayoutTemplates, type PickerAction, electronLayoutToProfileLayout, profileLayoutForSave,
   profileLayoutToElectronLayout,
-} from '../../features/tiling/renderer/api';
+} from '../../features/tiling/renderer/wiring';
 import type {ProfileButtonContext, ProfileLayout} from '../../features/profiles/shared/api';
-import {ProfilesPanel, placedButtons, profilesStore, useProfiles} from '../../features/profiles/renderer/api';
+import {ProfilesPanel, placedButtons, activateProfile, editProfile, refreshProfiles, useProfiles} from '../../features/profiles/renderer/wiring';
 import {
   ButtonsPanel, ProfileButtonBar, useButtonRunner, buttonShortcuts, type RendererActionHost, buildButtonContext,
   createActionSession,
-} from '../../features/buttons/renderer/api';
-import {ModelsScreen, AgentDefinitionsScreen, WorkflowsScreen} from '../../features/domain-screens/renderer/api';
-import {UserTileBody, UserTileAuthor} from '../../features/user-tiles/renderer/api';
+} from '../../features/buttons/renderer/wiring';
+import {ModelsScreen, AgentDefinitionsScreen, WorkflowsScreen} from '../../features/domain-screens/renderer/wiring';
+import {UserTileBody, UserTileAuthor} from '../../features/user-tiles/renderer/wiring';
 import './workspace.css';
-import {activeThemeId, editTheme, refreshTheme} from '../../features/theme/renderer/api';
+import {ThemeAppearance, activeThemeId, editTheme, refreshTheme} from '../../features/theme/renderer/wiring';
+
+import {AccountsPanel} from '../../features/accounts/renderer/wiring';
+import {DecisionCards} from '../../features/decisions/renderer/wiring';
+import {FullOutputAction} from '../../features/full-output/renderer/wiring';
+import {ImageInspector, ChatImage} from '../../features/images/renderer/wiring';
+import {MermaidPreview} from '../../features/mermaid/renderer/wiring';
+import {LiveVoice, VoiceHistory} from '../../features/voice/renderer/wiring';
+import {WebAppPanel} from '../../features/web/renderer/wiring';
+import {registerSlots} from '../composition/slots';
+
+const slots = {
+  AccountsPanel, AgentDefinitionsScreen, ChatImage, Composer, DecisionCards, DiffPanel, Elapsed,
+  FullOutputAction, ImageInspector, JamProgramReviews, LiveVoice, MermaidPreview, MessageContent,
+  MobileChanges, MobileHost, MobileNav, NotesPanel, PreviewScope, ProjectActionDialog, ProjectFileLink,
+  SessionActionDialog, SessionControls, SheetTitle, SurfaceGallery, SurfaceReference, TerminalView,
+  ThemeAppearance, ToolPreview, ToolsPanel, UpdatesButton, UsageSummary, VoiceHistory, WebAppPanel,
+};
+
+type WorkspaceComponents = typeof slots;
+
+declare module '../shared/slots' {
+  interface RendererSlots extends WorkspaceComponents {}
+}
+
+const WorkspaceSlots = registerSlots(slots);
 
 type SessionKey = string | null;
 type TileCatalog = Pick<UserTileCatalog, 'definitions' | 'unavailable' | 'notices'> & {status: 'loading' | 'ready' | 'error'};
@@ -95,6 +124,10 @@ function ProjectTool({tile, active, detached, projectsRevision}: {
 type WorkspacePage = {name: Exclude<SidebarPage, 'Accounts'>; selection?: UsageSelection; rules?: ChatRulesContext; accounts?: boolean};
 
 export function Workspace() {
+  return <WorkspaceSlots><WorkspaceContent /></WorkspaceSlots>;
+}
+
+function WorkspaceContent() {
   const compact = useCompact();
   const mobileWeb = compact && !window.omgui.webAccess;
   const tabletSidebar = useTabletSidebar();
@@ -501,7 +534,7 @@ export function Workspace() {
   }, [compact, select]);
   const activeProfile = useProfiles().snapshot?.active ?? null;
   useEffect(() => {
-    const reload = () => void profilesStore().refresh();
+    const reload = () => void refreshProfiles();
     reload();
     window.addEventListener('focus', reload);
     return () => window.removeEventListener('focus', reload);
@@ -514,11 +547,8 @@ export function Workspace() {
     return layout && electronLayoutToProfileLayout(layout);
   }, []);
   const switchProfile = useCallback(async (slug: string) => {
-    if (profilesStore().getState().snapshot?.activeSlug === slug) return;
-    const outgoing = profileLayoutForSave(workbench.current?.snapshot);
-    if (outgoing) await window.omgui.profilesSaveLayout(outgoing);
-    const next = await window.omgui.profilesSwitch(slug);
-    profilesStore().set(next);
+    const next = await activateProfile(slug, () => profileLayoutForSave(workbench.current?.snapshot));
+    if (!next) return;
     refreshTheme();
     if (next.active) applyProfileLayout(next.active.layout);
   }, [applyProfileLayout]);
@@ -830,7 +860,7 @@ export function Workspace() {
       },
       selectTheme: theme => editTheme({kind: 'select', id: theme}),
       setThemeOverride: (key, value) => editTheme({kind: 'override', key, value}),
-      switchProfile: slug => profilesStore().edit(() => switchProfile(slug)),
+      switchProfile: slug => editProfile(() => switchProfile(slug)),
       copyText: text => navigator.clipboard.writeText(text),
     };
   }
@@ -868,7 +898,7 @@ export function Workspace() {
     editor: composerEditor,
     revision: operation?.revision ?? 0,
     sending: operation?.send ?? false,
-    transcripts, outgoing: operation?.outgoing, clearOutgoing,
+    outgoing: operation?.outgoing, clearOutgoing,
     interrupting: operation?.interrupt ?? false,
     reconnecting: operation?.reconnect ?? false,
     sendFeedback: operation?.deliveryFailure ?? operation?.sendFeedback,
@@ -1026,7 +1056,9 @@ export function Workspace() {
       <SessionFeed value={sessionChanges}>
         {tabletSidebar && <Sidebar {...sidebarProps} mobile={mobileTools} />}
         <ChatSurfaces.Provider value={chatSurfaces}>
-          <ConversationTilesProvider options={conversationOptions}>{workbenchView}</ConversationTilesProvider>
+          <SelectedTranscript value={transcripts}>
+            <ConversationTilesProvider options={conversationOptions}>{workbenchView}</ConversationTilesProvider>
+          </SelectedTranscript>
         </ChatSurfaces.Provider>
         {request?.overlay && <Dialog aria-label="Surfaces" isOpen variant="fullscreen" padding={0}
           onOpenChange={open => { if (!open) setSurfaceRequest(undefined); }}>

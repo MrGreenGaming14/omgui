@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {compareActivityIds, type ActivityRow, type TimelineUpdate} from '../shared/sessionTimeline';
 import {errorMessage} from '../../../app/shared/errorMessage';
-import {useSessionFeed} from '../../sessions/renderer/api';
+import {useSessionChanges} from '../../sessions/renderer/api';
 
 export function applyTimelineUpdate(previous: readonly ActivityRow[] | undefined, update: TimelineUpdate): readonly ActivityRow[] {
   const {removed, reset} = update;
@@ -33,7 +33,7 @@ const empty: TimelineView = {};
 const updateDelayMs = 80;
 
 export function useSessionTimeline(id: string | null, shown: boolean) {
-  const feed = useSessionFeed();
+  const subscribe = useSessionChanges();
   const source = useMemo(() => ({id, shown}), [id, shown]);
   const [state, setState] = useState<{source: typeof source; view: TimelineView}>();
   const request = useRef<() => void>(undefined);
@@ -88,7 +88,7 @@ export function useSessionTimeline(id: string | null, shown: boolean) {
       else void read();
     }
     request.current = readNow;
-    const unsubscribe = feed.subscribe(change => {
+    const unsubscribe = subscribe(change => {
       if (change.removed.includes(sessionId)) {
         generation++;
         revision = null;
@@ -106,7 +106,7 @@ export function useSessionTimeline(id: string | null, shown: boolean) {
       unsubscribe();
       window.clearTimeout(timer);
     };
-  }, [feed, source]);
+  }, [subscribe, source]);
 
   return {...(state?.source === source ? state.view : empty), refresh};
 }

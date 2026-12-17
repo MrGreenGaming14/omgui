@@ -6,7 +6,7 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import type {ProfileLayoutTile} from '../../profiles/shared/api';
-import {profilesStore, useProfileEditor} from '../../profiles/renderer/api';
+import {useProfileEditor} from '../../profiles/renderer/api';
 import {isBuiltinTile, type BuiltinTile} from '../shared/layout';
 import {TILE_CATALOG} from './catalog';
 
@@ -47,7 +47,7 @@ export function LayoutTemplates({initialName, switchProfile, onClose}: {
   switchProfile: (slug: string) => Promise<void>;
   onClose: () => void;
 }) {
-  const {snapshot, error, busy, mutate} = useProfileEditor();
+  const {snapshot, error, busy, mutate, commit} = useProfileEditor();
   const [name, setName] = useState(initialName);
   const [created, setCreated] = useState<string>();
 
@@ -58,7 +58,7 @@ export function LayoutTemplates({initialName, switchProfile, onClose}: {
         name: name.trim() || template.name, sourceSlug: snapshot.activeSlug, chatFirstPreview: false,
         layout: {main: template.main, hidden: [], windows: []},
       });
-      profilesStore().set(result.snapshot);
+      commit(result.snapshot);
       setCreated(result.createdSlug);
       await switchProfile(result.createdSlug);
       onClose();

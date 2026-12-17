@@ -22,8 +22,9 @@ export function registerProjectTools(handle: DesktopHandle, native: ProjectTools
     return folder === null ? {status: 'unavailable'} as const : searchProjectFiles(native, folder, query);
   });
   handle(requests.projectDiff, async (_, session, project) => readProjectDiff(await root(session, project), native));
-  handle(requests.terminalStart, async (window, session, id) => terminals.start(window.webContents.id, session, id,
-    () => root(session), async (folder, signal) => {
+  handle(requests.terminalStart, async (window, session, id) => terminals.start({
+    owner: window.webContents.id, session, handle: id,
+    resolveRoot: () => root(session), confirm: async (folder, signal) => {
       if (signal.aborted || window.isDestroyed()) return false;
       const {response} = await dialog.showMessageBox(window, {
         type: 'warning', title: 'Start a local shell?', message: 'Start a local shell in this project?',
@@ -31,7 +32,8 @@ export function registerProjectTools(handle: DesktopHandle, native: ProjectTools
         buttons: ['Cancel', 'Start shell'], defaultId: 0, cancelId: 0, noLink: true, signal,
       });
       return response === 1 && !signal.aborted && !window.isDestroyed();
-    }));
+    }
+  }));
   handle(requests.terminalRead, async (window, session, id) => terminals.read(window.webContents.id, session, id));
   handle(requests.terminalSubmit, async (window, session, id, command) => terminals.submit(window.webContents.id, session, id, command));
   handle(requests.terminalStop, async (window, session, id) => terminals.stop(window.webContents.id, session, id));

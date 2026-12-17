@@ -2,15 +2,15 @@ import {createOmguiBridge, createSessionChangesBridge} from '../composition/brid
 import {bridgeRequests, requests} from '../composition/ipc';
 import {webProtocol} from '../composition/web';
 import type {OmguiApi} from '../shared/api';
-import {allowsDetachedGesture} from '../../features/tiling/shared/api';
-import {createNotesUnloadGuard} from '../../features/notes/renderer/api';
+import {allowsDetachedGesture} from '../../features/tiling/shared/wiring';
+import {createNotesUnloadGuard} from '../../features/notes/renderer/wiring';
 import {webActions} from './api';
 import {createRoot} from 'react-dom/client';
 import {ToastViewport} from '@astryxdesign/core/Toast';
 import {browserEnvironment, createWebConnection, startWebConnection} from './connection';
 import {Workspace} from '../renderer/index';
 import {WebApp} from './WebApp';
-import {WebConnected} from '../../features/navigation/renderer/api';
+import {WebConnected} from '../../features/navigation/renderer/wiring';
 import {attachTheme} from '../../features/theme/renderer/api';
 import './web.css';
 

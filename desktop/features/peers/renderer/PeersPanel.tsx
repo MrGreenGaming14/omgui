@@ -1,3 +1,4 @@
+import {useSlots} from '../../../app/shared/slots';
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
@@ -14,10 +15,9 @@ import {
   type FolderEntry, type GrantRow, type PeerRow, type PeersScreen, type PeersSnapshot, type Permission,
   type ResourceRow, type RemoteSessionRow, type SharedFolderRow, type StatusLine,
 } from '../shared/peers';
-import {DecisionCards} from '../../decisions/renderer/api';
-import {isLatestNotice, MessageContent} from '../../transcript/renderer/api';
-import {remoteFeed} from './remoteFeed';
-import {errorMessage} from '../../session-activity/renderer/api';
+import {isLatestNotice} from '../../transcript/renderer/api';
+import {remoteFeed} from '../../../ui/remoteFeed';
+import {errorMessage} from '../../../app/shared/errorMessage';
 import {
   arrangeContacts, chosenFolderResource, emptyGrantForm, formatBytes, folderCrumbs, grantRequest, joinFolderPath,
   keyProblem, PEER_SORTS, scanNotice, selectResource, type GrantForm, type PeerSort,
@@ -532,6 +532,7 @@ function RemoteScreen({screen, busy, error, onRun, fork}: {
   screen: Extract<PeersScreen, {kind: 'remote'}>; busy: boolean; error: string | undefined;
   onRun: PeerAction; fork: () => void;
 }) {
+  const {MessageContent, DecisionCards} = useSlots();
   const [transcript, setTranscript] = useState<Transcript>();
   const [readError, setReadError] = useState<string>();
   const [draft, setDraft] = useState('');

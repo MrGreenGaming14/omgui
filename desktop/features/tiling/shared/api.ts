@@ -1,5 +1,2 @@
-export {
-  isBuiltinTile, isTile, isUserTileDefinitionId, parseLayout, parseUserTileInstance, resolveTileId,
-  type LayoutState, type Pane, type Tile, type Tree, type UserTileInstance,
-} from './layout';
-export {DETACHED_GESTURE_ACTIONS, allowsDetachedGesture} from './detachedGesture';
+export {shownTileIds} from './shownTileIds';
+export {resolveTileId, type LayoutState, type Tile, type UserTileInstance} from './layout';

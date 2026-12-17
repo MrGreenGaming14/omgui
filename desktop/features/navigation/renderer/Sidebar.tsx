@@ -1,3 +1,5 @@
+import {useSlots} from '../../../app/shared/slots';
+import {formatRelativeTime} from '../../../ui/history';
 import {createContext, memo, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode, type SVGProps} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
@@ -9,14 +11,10 @@ import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Text} from '@astryxdesign/core/Text';
 import type {SessionRow} from '../../../app/shared/api';
-import {
-  formatRelativeTime, SessionActionDialog, sessionTitle, type HistoryState, type SessionAction, type SessionSections,
-} from '../../sessions/renderer/api';
+import {sessionTitle, type HistoryState, type SessionAction, type SessionSections} from '../../sessions/renderer/api';
 import {MobileHost} from './MobileNav';
-import {NotesPanel} from '../../notes/renderer/api';
-import {ProjectActionDialog, type ProjectAction} from '../../projects/renderer/api';
-import {UsageSummary, type UsageSelection} from '../../usage/renderer/api';
-import {UpdatesButton} from '../../updates/renderer/api';
+import type {ProjectAction} from '../../projects/renderer/api';
+import type {UsageSelection} from '../../usage/renderer/api';
 
 // Lucide glyphs (ISC).
 function ConfigsIcon(props: SVGProps<SVGSVGElement>) {
@@ -235,6 +233,7 @@ export const Sidebar = memo(function Sidebar({
   onNewInProject, onSessionChanged, onProjectChanged,
   selection, newSessionIcon, onSelect, onRetry, onOpenPage, onClose, searchFocusRequest, mobile,
 }: SidebarProps) {
+  const {SessionActionDialog, ProjectActionDialog, NotesPanel, UsageSummary, UpdatesButton} = useSlots();
   const [action, setAction] = useState<SessionAction>();
   const [projectAction, setProjectAction] = useState<ProjectAction>();
   const [projectNotes, setProjectNotes] = useState<string>();

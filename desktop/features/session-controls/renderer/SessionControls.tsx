@@ -16,7 +16,7 @@ import {modelErrorText} from './modelError';
 import {buildModelControlPlan} from './modelIdentity';
 import {modelMark} from './ModelMarks';
 import {createCatalogWatches, mergeSessionCatalog, type CatalogWatches} from './sessionCatalog';
-import {sessionStateChanged, useSessionFeed} from '../../sessions/renderer/api';
+import {useSessionChanges} from '../../sessions/renderer/api';
 import {MobileModelSheet} from './MobileModelSheet';
 import {useMobileWeb} from '../../../ui/responsive';
 import './sessionControls.css';
@@ -197,7 +197,7 @@ export function SessionControls(props: ControlsProps) {
 
 function Controls({session, harness, project = null, workspaceRevision, onControlAccess, onModelReady,
   resume, resuming, sending, settingsHost}: ControlsProps) {
-  const feed = useSessionFeed();
+  const subscribeSession = useSessionChanges();
   const mobile = useMobileWeb();
   const draft = useSyncExternalStore(subscribe, () => harness && !session ? sessionLaunchChoices(harness, project) : undefined);
   const [state, setState] = useState<SessionControlState>();
@@ -300,9 +300,7 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
       void read(true);
     });
     if (!isOmp) void read(true);
-    const unwatch = session ? feed.subscribe(changes => {
-      if (sessionStateChanged(changes, session)) refresh();
-    }) : undefined;
+    const unwatch = session ? subscribeSession(refresh, session) : undefined;
     if (!session) window.addEventListener('focus', focusRefresh);
     return () => {
       disposed = true;
@@ -311,7 +309,7 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
       if (!session) window.removeEventListener('focus', focusRefresh);
       refreshControls.current = undefined;
     };
-  }, [feed, session, harness, project, workspaceRevision, isOmp, settingsHost]);
+  }, [subscribeSession, session, harness, project, workspaceRevision, isOmp, settingsHost]);
 
   const isDraft = session === null;
   const lockedPreset = !isDraft && state?.harness === 'codex' && state.bound;

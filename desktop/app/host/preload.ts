@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import {bridgeRequests, SOURCE_RENDERER_ARG, SOURCE_RENDERER_CHANNEL} from '../composition/ipc';
 import type { OmguiApi } from '../shared/api';
-import type {WebAccessApi, WebState} from '../../features/web/shared/api';
+import type {WebAccessApi, WebState} from '../../features/web/shared/wiring';
 import { createFastRefreshBridge, createNotesCloseBridge, createOmguiBridge, createSessionChangesBridge, shouldExposeOmguiBridge } from '../composition/bridge';
 
 const source = process.isMainFrame && process.argv.includes(SOURCE_RENDERER_ARG);

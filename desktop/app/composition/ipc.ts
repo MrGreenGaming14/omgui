@@ -11,16 +11,16 @@ import {
   fitsUtf8, hasExactKeys, isHarnessId, isNodeId, parseFullOutputId, parseSentImageKey, type AsyncApi,
 } from '../shared/ipc';
 import {parseSessionId} from '../shared/sessionId';
-import {parseSend} from '../../features/composer/shared/api';
-import {fitsTileEventBudget, MAX_TILE_EVENT_BYTES} from '../../features/user-tiles/shared/api';
-import {
-  isTile, isUserTileDefinitionId, parseLayout, parseUserTileInstance, type LayoutState, type Tile,
-  DETACHED_GESTURE_ACTIONS,
-} from '../../features/tiling/shared/api';
-import {parseSessionLaunchChoices, type SessionLaunchChoices} from '../../features/session-controls/shared/api';
-import {isNoteRevision, parseNoteProject} from '../../features/notes/shared/api';
+import {parseSend} from '../../features/composer/shared/wiring';
+import {fitsTileEventBudget, MAX_TILE_EVENT_BYTES} from '../../features/user-tiles/shared/wiring';
+import type {LayoutState, Tile} from '../../features/tiling/shared/api';
+import {isTile, isUserTileDefinitionId, parseLayout, parseUserTileInstance, DETACHED_GESTURE_ACTIONS} from '../../features/tiling/shared/wiring';
+import type {SessionLaunchChoices} from '../../features/session-controls/shared/api';
+import {parseSessionLaunchChoices} from '../../features/session-controls/shared/wiring';
+import {parseNoteProject} from '../../features/notes/shared/api';
+import {isNoteRevision} from '../../features/notes/shared/wiring';
 import {localImagePath} from '../../features/images/shared/api';
-import {isMermaidPreviewSource} from '../../features/mermaid/shared/api';
+import {isMermaidPreviewSource} from '../../features/mermaid/shared/wiring';
 
 const MAX_ANSWER_VALUES = 256;
 const MAX_ANSWER_LENGTH = 1_048_576;

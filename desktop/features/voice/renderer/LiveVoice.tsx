@@ -1,13 +1,14 @@
-import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
+import {useSlots} from '../../../app/shared/slots';
+import {createContext, useCallback, useContext, useSyncExternalStore, type ReactNode, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import {HStack} from '@astryxdesign/core/Layout';
 import {ComposerIcon} from '../../../ui/ComposerIcons';
-import {Elapsed, useGlowSettings, type VoiceSignal} from '../../composer/renderer/api';
+import {useGlowSettings, type VoiceSignal} from '../../composer/renderer/api';
 import {Text} from '@astryxdesign/core/Text';
 import type {VoicePhase, VoiceStatus} from '../shared/voice';
-import type {VoiceBlock} from './liveVoiceTranscript';
+import {createVoiceTranscriptStore, type VoiceTranscriptStore} from './liveVoiceTranscript';
 import {VoicePeer} from './voicePeer';
 import './liveVoice.css';
 
@@ -44,16 +45,29 @@ interface LiveVoiceProps {
   controlsHost: HTMLElement;
   onLabel: (label?: string) => void;
   after: string | undefined;
-  onTranscript: (session: string, update: VoiceBlock) => void;
   transcriptReady: boolean;
   onSignal: (voice: VoiceSignal | null) => void;
+}
+
+const History = createContext<VoiceTranscriptStore | null>(null);
+
+export function VoiceHistory({children}: {children: ReactNode}) {
+  const [history] = useState(createVoiceTranscriptStore);
+  return <History value={history}>{children}</History>;
+}
+export function useVoiceHistory(session: string | null) {
+  const history = useContext(History)!;
+  const snapshot = useCallback(() => history.getSnapshot(session), [history, session]);
+  return useSyncExternalStore(history.subscribe, snapshot);
 }
 
 export function LiveVoice({session, ...props}: LiveVoiceProps) {
   return session === null ? null : <SessionVoice key={session} session={session} {...props} />;
 }
 
-function SessionVoice({session, controlsHost, after, transcriptReady, onTranscript, onSignal, onLabel}: LiveVoiceProps & {session: string}) {
+function SessionVoice({session, controlsHost, after, transcriptReady, onSignal, onLabel}: LiveVoiceProps & {session: string}) {
+  const {Elapsed} = useSlots();
+  const onTranscript = useContext(History)!.update;
   const glow = useGlowSettings()?.glow;
   const [available, setAvailable] = useState(false);
   const [interaction, setInteraction] = useState<'idle' | 'connecting' | 'active' | 'stopping'>('idle');

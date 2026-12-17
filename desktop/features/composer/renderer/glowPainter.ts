@@ -82,9 +82,13 @@ export interface GlowPainter {
   pause(): void;
 }
 
-export function painter(canvas: HTMLCanvasElement | OffscreenCanvas, state: GlowState, settings: ComposerGlowSettings,
-  voice: VoiceSignal | null, clock: Pick<Window, 'requestAnimationFrame' | 'cancelAnimationFrame' | 'performance'>): GlowPainter {
-  const ctx = canvas.getContext('2d')!;
+export function painter(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, {state, settings, voice, clock}: {
+  state: GlowState;
+  settings: ComposerGlowSettings;
+  voice: VoiceSignal | null;
+  clock: Pick<Window, 'requestAnimationFrame' | 'cancelAnimationFrame' | 'performance'>;
+}): GlowPainter {
+  const canvas = ctx.canvas;
   const atlas = palette(settings);
   const colors = atlas.width / spriteSize;
   const points: Point[] = [];

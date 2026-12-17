@@ -1,9 +1,10 @@
 import type {BusySendMode} from '../../features/preferences/shared/api';
-import type {MermaidPreview} from '../../features/mermaid/shared/api';
-import type {InspectedImage, LocalImageStatus} from '../../features/images/shared/api';
-import type {NotesCloseAnswer, ProjectNote} from '../../features/notes/shared/api';
+import type {MermaidPreview} from '../../features/mermaid/shared/wiring';
+import type {LocalImageStatus} from '../../features/images/shared/api';
+import type {InspectedImage} from '../../features/images/shared/wiring';
+import type {NotesCloseAnswer, ProjectNote} from '../../features/notes/shared/wiring';
 import type {SessionLaunchChoices} from '../../features/session-controls/shared/api';
-import type {WebAccessApi} from '../../features/web/shared/api';
+import type {WebAccessApi} from '../../features/web/shared/wiring';
 import type {Tile} from '../../features/tiling/shared/api';
 import type {
   DeliveryOutcome, HarnessChoice, PromptFile, SendOutcome, SessionChanges, SessionRow, SessionStartResult,

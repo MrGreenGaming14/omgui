@@ -68,7 +68,7 @@ export function webActions(native: ProjectToolsNative & VoiceNative, dataDir: st
   register(features.terminalStart, async (client, session, handle) => {
     const host = terminals.get(client) ?? new ProjectTerminalHost();
     terminals.set(client, host);
-    return host.start(0, session, handle, () => native.sessionProjectRoot(dataDir, session), confirmShell);
+    return host.start({owner: 0, session, handle, resolveRoot: () => native.sessionProjectRoot(dataDir, session), confirm: confirmShell});
   });
   register(features.terminalRead, async (client, ...args) => terminal(client).read(0, ...args));
   register(features.terminalSubmit, (client, ...args) => terminal(client).submit(0, ...args));

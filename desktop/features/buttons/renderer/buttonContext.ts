@@ -1,5 +1,5 @@
 import type {ProfileButtonContext} from '../../profiles/shared/api';
-import type {LayoutState, Pane, Tree} from '../../tiling/shared/api';
+import {shownTileIds, type LayoutState} from '../../tiling/shared/api';
 
 interface ButtonContextInput {
   session: string | null;
@@ -9,31 +9,6 @@ interface ButtonContextInput {
   theme: string;
   layout: LayoutState | undefined;
   draft: string;
-}
-
-function collectActive(node: Tree, ids: string[]): void {
-  if (node.type === 'pane') {
-    if (!ids.includes(node.active)) ids.push(node.active);
-    return;
-  }
-  collectActive(node.first, ids);
-  collectActive(node.second, ids);
-}
-
-function findPane(node: Tree, id: string): Pane | undefined {
-  if (node.type === 'pane') return node.id === id ? node : undefined;
-  return findPane(node.first, id) ?? findPane(node.second, id);
-}
-
-export function shownTileIds(layout: LayoutState | undefined): string[] {
-  if (!layout) return [];
-  if (layout.maximized !== null) {
-    const pane = findPane(layout.root, layout.maximized);
-    return pane ? [pane.active] : [];
-  }
-  const ids: string[] = [];
-  collectActive(layout.root, ids);
-  return ids;
 }
 
 export function buildButtonContext(input: ButtonContextInput): ProfileButtonContext {

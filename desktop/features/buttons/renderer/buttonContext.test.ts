@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {LayoutState, Pane, Tile} from '../../tiling/shared/api';
-import {buildButtonContext, shownTileIds} from './buttonContext';
+import {shownTileIds, type LayoutState, type Tile} from '../../tiling/shared/api';
+import {buildButtonContext} from './buttonContext';
 
-function pane(id: string, tabs: Tile[], active: Tile): Pane {
-  return {type: 'pane', id, tabs, active};
+function pane(id: string, tabs: Tile[], active: Tile) {
+  return {type: 'pane' as const, id, tabs, active};
 }
 
 const layout: LayoutState = {

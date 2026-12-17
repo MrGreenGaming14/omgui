@@ -9,9 +9,9 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import type {ChosenProjectFolder, ProjectOverview, ProjectSettingsEdit, ProjectSummary} from '../shared/projects';
-import {HistoryList, ListHeader, ListNotice, PinButton, useHistoryList} from '../../sessions/renderer/api';
-import {errorMessage} from '../../session-activity/renderer/api';
-import {remoteFeed, type RemoteFeed} from '../../peers/renderer/api';
+import {HistoryList, ListHeader, ListNotice, PinButton, useHistoryList} from '../../../ui/HistoryList';
+import {errorMessage} from '../../../app/shared/errorMessage';
+import {remoteFeed, type RemoteFeed} from '../../../ui/remoteFeed';
 import {ProjectActionDialog, type ProjectAction} from './ProjectActionDialog';
 import {
   addPinnedFile,

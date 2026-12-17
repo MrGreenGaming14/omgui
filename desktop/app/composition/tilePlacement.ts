@@ -1,5 +1,6 @@
 import {MAIN_WINDOW_TILE_KEY} from '../shared/window';
-import {isBuiltinTile, parseUserTileInstance, type Tile} from '../../features/tiling/shared/api';
+import type {Tile} from '../../features/tiling/shared/api';
+import {isBuiltinTile, parseUserTileInstance} from '../../features/tiling/shared/wiring';
 
 export function tilePlacementKey(tile: Tile): string | null {
   if (parseUserTileInstance(tile)) return tile;

@@ -1,2 +1,2 @@
-export {LiveVoice} from './LiveVoice';
-export {createVoiceTranscriptStore, voiceAnchors, type VoiceBlock, type VoiceTranscriptStore} from './liveVoiceTranscript';
+export {useVoiceHistory} from './LiveVoice';
+export {voiceAnchors, type VoiceBlock} from './liveVoiceTranscript';

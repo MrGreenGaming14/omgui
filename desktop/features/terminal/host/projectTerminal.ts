@@ -90,11 +90,11 @@ function append(terminal: Terminal, text: string) {
 export class ProjectTerminalHost {
   private readonly terminals = new Map<number, Terminal>();
 
-  async start(
-    owner: number, session: string, handle: string,
-    resolveRoot: () => string | Promise<string>,
-    confirm: Confirm,
-  ): Promise<TerminalSnapshot> {
+  async start({owner, session, handle, resolveRoot, confirm}: {
+    owner: number; session: string; handle: string;
+    resolveRoot: () => string | Promise<string>;
+    confirm: Confirm;
+  }): Promise<TerminalSnapshot> {
     if (process.platform !== 'linux') throw new Error('Project terminals are unavailable on this platform.');
     if (this.terminals.has(owner)) throw new Error('Close the other terminal in this window first.');
     const terminal: Terminal = {

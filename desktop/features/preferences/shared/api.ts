@@ -1,3 +1,1 @@
-export {
-  preferencesRequests, type BusySendMode, type ComposerGlowSettings, type PreferencesApi, type PreferencesProject,
-} from './preferences';
+export type {BusySendMode, ComposerGlowSettings, PreferencesProject} from './preferences';

@@ -1,5 +1,4 @@
-export {ProfilesPanel} from './ProfilesPanel';
 export {
-  BAR_PLACE_LABELS, buttonBarIds, buttonSourceKind, deriveControlId, PINNED_COMPOSER_BAR, placedButtons, unassignedButtons,
+  BAR_PLACE_LABELS, buttonBarIds, buttonSourceKind, deriveControlId, PINNED_COMPOSER_BAR, unassignedButtons,
 } from './profilesModel';
-export {profileError, profilesStore, useProfileEditor, useProfiles} from './profilesStore';
+export {useProfileEditor} from './profilesStore';

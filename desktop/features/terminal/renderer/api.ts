@@ -1,7 +1,3 @@
-import {TerminalOutput as OutputView} from './TerminalPanel';
-
-export const TerminalOutput = OutputView;
-export type TerminalOutput = import('./terminalPalette').TerminalOutput;
-export {TerminalPanel} from './TerminalPanel';
+export type {TerminalOutput} from './terminalPalette';
 export {paintTerminalRange} from './terminalOutputText';
 export {parseTerminalOutput} from './terminalPalette';

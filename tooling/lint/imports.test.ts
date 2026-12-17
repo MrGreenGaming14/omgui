@@ -92,6 +92,25 @@ test('renderers and web consume UI, but only web can reuse the app renderer entr
   }).problems.map(([file, , message]) => [file, message.split(':')[0]]), [[web, 'app-renderer'], [path, 'app-renderer']]);
 });
 
+test('wiring stays private to app composition and still respects layers', t => {
+  const {check} = fixture(t);
+  const main = 'desktop/app/host/main.ts';
+  const view = 'desktop/app/renderer/index.tsx';
+  const sharedWiring = `${shared}/wiring.ts`;
+  const {problems} = check({
+    [sharedWiring]: '',
+    [`${host}/wiring.ts`]: '',
+    [path]: "import '../../beta/shared/wiring';",
+    [main]: "import '../../features/beta/host/wiring';",
+    [view]: "import '../../features/beta/host/wiring';",
+    'desktop/app/composition/features.ts': "import '../../features/beta/shared/wiring';",
+  });
+  assert.deepEqual(problems.map(([file, , message]) => [file, message.split(':')[0]]), [
+    [view, 'renderer cannot import host'],
+    [path, 'feature-api'],
+  ]);
+});
+
 test('only a layer api.ts is public, including for dynamic and type imports', t => {
   const {check} = fixture(t);
   const {problems} = check({
