@@ -259,7 +259,7 @@ impl Manager {
         let servers = self.inner.servers.locked();
         let view = |entry: &Entry| {
             let tools = entry.shared.tools.locked().clone();
-            let tools = tools.iter().map(|tool| ToolView { allowed: filter(&entry.spec.name, &*tool.name), tool: tool.clone() });
+            let tools = tools.iter().map(|tool| ToolView { allowed: filter(&entry.spec.name, &tool.name), tool: tool.clone() });
             ServerView { spec: entry.spec.clone(), status: entry.shared.status.borrow().clone(), tools: tools.collect() }
         };
         servers.values().map(view).collect()
@@ -267,7 +267,7 @@ impl Manager {
 
     pub fn tools(&self, server: &str, filter: &Filter) -> Result<Vec<Tool>> {
         let tools = self.shared(server)?.tools.locked().clone();
-        Ok(tools.iter().filter(|tool| filter(server, &*tool.name)).cloned().collect())
+        Ok(tools.iter().filter(|tool| filter(server, &tool.name)).cloned().collect())
     }
 
     pub async fn call_tool(&self, server: &str, tool: &str, arguments: Option<JsonObject>, filter: &Filter) -> Result<CallToolResult> {

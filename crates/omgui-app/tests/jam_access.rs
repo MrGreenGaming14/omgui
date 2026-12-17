@@ -32,7 +32,7 @@ impl Fixture {
 
     fn open(dir: &Path, harness: &ScriptedAdapter) -> Application {
         let app = application(dir);
-        app.use_orchestration_boards(Boards::open(&dir.join("boards")).unwrap(), dir.join("home"));
+        app.use_orchestration_boards(Boards::open(dir.join("boards")).unwrap(), dir.join("home"));
         let adapter: Arc<dyn Adapter> = Arc::new(harness.clone());
         app.register_adapter(adapter.clone(), &["always-ask", "write", "yolo"]);
         app.set_delegation_target(&adapter, "omp", true, Some(dir.join("no-omp")));
@@ -245,7 +245,7 @@ async fn writable_worktree_launch_preserves_the_lead_checkout() {
     let worker = test.child("worker", None).await;
     let seen = test.harness.seen();
     let config = seen.configs.iter().find(|config| config.session_id == worker).unwrap();
-    let checkout = omgui_util::fs::canonicalize(&test.app.data_dir().join("delegations").join(&worker)).unwrap();
+    let checkout = omgui_util::fs::canonicalize(test.app.data_dir().join("delegations").join(&worker)).unwrap();
     assert_eq!(config.delegated_access, Some(AccessLevel::Edits));
     assert_eq!(omgui_util::fs::canonicalize(&config.cwd).unwrap(), checkout.join("nested"));
     assert_eq!(config.delegation_source_cwd.as_deref(), Some(subdir.as_path()));
@@ -292,7 +292,7 @@ async fn agent_node_rejects_blank_rendered_cwd_before_starting_worker() {
             let run = test.record();
             let node = &run.nodes[0];
             (node.state == NodeState::Faulted || node.session.as_deref().is_some_and(|id| test.app.binding(id).is_some()))
-                .then(|| node.state.clone())
+                .then_some(node.state)
         }).await;
         assert!(test.harness.seen().configs.iter().all(|config| config.session_id == ROOT), "worker started for {checkout:?}");
         assert_eq!(state, NodeState::Faulted, "{checkout:?}");

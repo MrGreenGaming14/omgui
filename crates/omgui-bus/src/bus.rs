@@ -6,6 +6,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::{Notify, watch};
 
+type ApplyChanges<T, C, E> = fn(&mut T, &mut C, &Dom, &[Patch], &mut [(u64, E)]);
+
 pub trait Persist: Send {
     fn append(&mut self, patch: &Patch) -> Result<()>;
     fn append_batch(&mut self, _patches: &[Patch]) -> Result<()> {
@@ -105,7 +107,7 @@ impl SessionWriter {
     }
 
     pub fn watch<S, C: Send + 'static, T: Default + Send + 'static, E: Send + 'static>(&self, seed: impl FnOnce(&Dom) -> (S, C),
-        project: fn(&Dom, &Patch) -> Option<E>, apply: fn(&mut T, &mut C, &Dom, &[Patch], &mut [(u64, E)])) -> (S, Changes<T>)
+        project: fn(&Dom, &Patch) -> Option<E>, apply: ApplyChanges<T, C, E>) -> (S, Changes<T>)
     {
         let mut inner = self.inner.locked();
         let (initial, mut cursor) = seed(&inner.dom);

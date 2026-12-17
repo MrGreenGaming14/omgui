@@ -16,7 +16,7 @@ export async function seedApprovalScope(native, data, root) {
   }
 }
 
-export async function exerciseApprovalScope(contents, {clickButton, evaluate, expectPage, pressKey, screenshot}, relaunch) {
+export async function exerciseApprovalScope(contents, {clickButton, evaluate, expectPage, press, screenshot}, relaunch) {
   function permissionIs(value) {
     return expectPage(contents, `Permissions showing ${value} with the menu closed`, ({ready, sessionPicker}, expected) => {
       const control = sessionPicker('Permissions');
@@ -32,15 +32,14 @@ export async function exerciseApprovalScope(contents, {clickButton, evaluate, ex
   }
 
   async function selectDraft(value) {
-    pressKey(contents, 'N', ['control']);
+    await press(contents, 'N', {in: () => document.activeElement, modifiers: ['control']});
     await expectPage(contents, 'the new OMP chat composer', ({composer, harness, headingIs, ready}) =>
       headingIs('New session') && ready(harness) && /^omp$/i.test(harness.innerText.trim()) &&
       ready(composer) && composer.value === '');
     await permissionIs(value);
   }
 
-  const afterInput = () => evaluate(contents,
-    () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const permissions = ({sessionPicker}) => sessionPicker('Permissions');
 
   async function focusPermissions() {
     const tabStops = await expectPage(contents, 'an enabled Permissions picker', ({ready, sessionPicker}) =>
@@ -48,8 +47,7 @@ export async function exerciseApprovalScope(contents, {clickButton, evaluate, ex
     for (let steps = 0; steps <= tabStops; steps++) {
       if (await evaluate(contents, ({sessionPicker}) => document.activeElement === sessionPicker('Permissions'))) return;
       if (steps === tabStops) break;
-      pressKey(contents, 'Tab');
-      await afterInput();
+      await press(contents, 'Tab', {in: () => document.activeElement});
     }
     assert.fail('Could not reach Permissions with Tab');
   }
@@ -111,15 +109,15 @@ export async function exerciseApprovalScope(contents, {clickButton, evaluate, ex
   }
 
   async function previewFullAccess(selected, disclosures, variant) {
-    pressKey(contents, 'Down');
+    await press(contents, 'Down', {in: permissions});
     await menuIs(selected, selected);
-    pressKey(contents, 'End');
+    await press(contents, 'End', {in: permissions});
     await menuIs(selected, fullAccess, disclosures);
     await screenshot(contents, variant);
   }
 
   async function chooseFullAccess() {
-    pressKey(contents, 'Enter');
+    await press(contents, 'Enter', {in: permissions});
     await permissionIs(fullAccess);
   }
 
@@ -127,8 +125,7 @@ export async function exerciseApprovalScope(contents, {clickButton, evaluate, ex
   await selectSaved(first, relaunch ? fullAccess : defaultMode);
   if (!relaunch) {
     await focusPermissions();
-    pressKey(contents, 'F');
-    await afterInput();
+    await press(contents, 'F', {in: permissions});
     await permissionIs(defaultMode);
     await previewFullAccess(defaultMode, [[fullAccess, existingScope]], 'before-full');
     await chooseFullAccess();
@@ -140,7 +137,7 @@ export async function exerciseApprovalScope(contents, {clickButton, evaluate, ex
   await focusPermissions();
   await previewFullAccess(inherited, [[inherited, defaultScope], [fullAccess, draftScope]], relaunch ? 'relaunch' : 'draft');
   if (relaunch) {
-    pressKey(contents, 'Escape');
+    await press(contents, 'Escape', {in: permissions});
     await permissionIs(defaultMode);
     return;
   }

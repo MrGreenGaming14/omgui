@@ -271,7 +271,7 @@ fn check_workspace_parents(root: &Path, relative: &str) -> std::io::Result<()> {
 fn apply(workspace: &Path, staging: &Path, base: &Manifest) -> Result<()> {
     let returned = manifest(staging, Limits { files: usize::MAX, bytes: u64::MAX })?;
     let mut problems: Vec<String> = Vec::new();
-    for (rel, _) in &returned.files {
+    for rel in returned.files.keys() {
         if let Err(error) = check_workspace_parents(workspace, rel) {
             problems.push(format!("{rel}: {error}"));
             continue;
@@ -285,14 +285,12 @@ fn apply(workspace: &Path, staging: &Path, base: &Manifest) -> Result<()> {
             problems.push(format!("{rel} changed on this machine during the run"));
             continue;
         }
-        if let Some(parent) = dst.parent() {
-            if !parent.as_os_str().is_empty() {
-                if let Err(error) = std::fs::create_dir_all(parent) {
+        if let Some(parent) = dst.parent()
+            && !parent.as_os_str().is_empty()
+                && let Err(error) = std::fs::create_dir_all(parent) {
                     problems.push(format!("{rel}: {error}"));
                     continue;
                 }
-            }
-        }
         if let Err(error) = std::fs::rename(&src, &dst) {
             problems.push(format!("{rel}: {error}"));
         }
@@ -322,11 +320,10 @@ fn apply(workspace: &Path, staging: &Path, base: &Manifest) -> Result<()> {
             continue;
         }
         let dst = workspace.join(rel);
-        if !dst.exists() {
-            if let Err(error) = std::fs::create_dir_all(&dst) {
+        if !dst.exists()
+            && let Err(error) = std::fs::create_dir_all(&dst) {
                 problems.push(format!("{rel}: {error}"));
             }
-        }
     }
     let mut dropped: Vec<&String> = base.dirs.iter().filter(|rel| !returned.dirs.contains(*rel)).collect();
     dropped.sort_by_key(|rel| std::cmp::Reverse(rel.matches('/').count()));

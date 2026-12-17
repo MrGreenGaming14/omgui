@@ -22,7 +22,7 @@ export function ompDraftChoiceAvailable(state: SessionControlState, choices?: Se
   return listedModel(state, state.model);
 }
 
-export interface OmpDraftReadiness {
+interface OmpDraftReadiness {
   ready: boolean;
   needsModel: boolean;
 }

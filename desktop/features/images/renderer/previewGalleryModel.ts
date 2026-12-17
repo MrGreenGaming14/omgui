@@ -58,7 +58,7 @@ function settledPiece(child: InlineNodeWithMath, windows: boolean): Piece {
   return undefined;
 }
 
-export function blockPreviews(node: MarkdownAstBlockContent<MarkdownAstExtensionNode>, windows: boolean): PreviewItem[] | undefined {
+function blockPreviews(node: MarkdownAstBlockContent<MarkdownAstExtensionNode>, windows: boolean): PreviewItem[] | undefined {
   if (node.type === 'image') {
     const found = item(node.url, node.alt, true, windows);
     return found && [found];

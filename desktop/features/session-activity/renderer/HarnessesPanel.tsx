@@ -12,7 +12,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error && error.message ? error.message : String(error);
 }
 
-export const DEFAULT_HARNESS_CHANGED_EVENT = 'omgui-default-harness-changed';
+const DEFAULT_HARNESS_CHANGED_EVENT = 'omgui-default-harness-changed';
 
 export function HarnessesPanel({shown}: {shown: boolean}) {
   const [overview, setOverview] = useState<HarnessesOverview>();

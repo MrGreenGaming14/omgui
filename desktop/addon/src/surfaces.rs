@@ -29,6 +29,7 @@ use tokio::task::AbortHandle;
 use crate::runtime::{Lease, blocking};
 use crate::{operation_error, validate_session_id};
 
+#[cfg(not(test))]
 mod preview;
 
 const MAX_WAIT: Duration = Duration::from_secs(30);
@@ -50,7 +51,9 @@ const SCALE_RANGE: (f64, f64) = (0.05, 8.0);
 
 type Stamp = (SystemTime, u64);
 
-static WORKSPACES: LazyLock<Mutex<HashMap<PathBuf, Arc<OnceCell<Arc<Surfaces>>>>>> = LazyLock::new(Mutex::default);
+type Workspace = Arc<OnceCell<Arc<Surfaces>>>;
+
+static WORKSPACES: LazyLock<Mutex<HashMap<PathBuf, Workspace>>> = LazyLock::new(Mutex::default);
 
 struct File {
     path: PathBuf,
@@ -77,7 +80,9 @@ struct Surfaces {
     viewers: Mutex<HashMap<SurfaceUri, Arc<Viewer>>>,
     files: Mutex<HashMap<SurfaceUri, File>>,
     papers: Mutex<HashMap<SurfaceUri, Arc<Paper>>>,
+    #[cfg(not(test))]
     snapshots: Mutex<HashMap<SurfaceUri, preview::SnapshotFile>>,
+    #[cfg(not(test))]
     snapshot_open: tokio::sync::Mutex<()>,
     pump: OnceLock<AbortHandle>,
     mcp: OnceLock<AbortHandle>,
@@ -388,7 +393,9 @@ impl Surfaces {
             viewers: Mutex::default(),
             files: Mutex::default(),
             papers: Mutex::default(),
+            #[cfg(not(test))]
             snapshots: Mutex::default(),
+            #[cfg(not(test))]
             snapshot_open: tokio::sync::Mutex::new(()),
             pump: OnceLock::new(),
             mcp: OnceLock::new(),
@@ -457,9 +464,9 @@ impl Surfaces {
         self.files.locked().retain(|uri, _| is_open(uri));
         self.papers.locked().retain(|uri, _| is_open(uri));
         self.confirmations.locked().retain(|uri, _| is_open(uri));
+        #[cfg(not(test))]
         self.snapshots.locked().retain(|uri, _| is_open(uri));
     }
-
     fn visible(&self, uri: &SurfaceUri, session: Option<&str>) -> Result<Opened> {
         self.hub.opened(uri)
             .filter(|opened| visible_to(opened.owner.as_deref(), session))
@@ -1098,7 +1105,7 @@ pub(crate) async fn surfaces_frame(
     drop(surfaces);
     let mut generation = viewer.generation.subscribe();
     let newer = |current: &u64| known.is_none_or(|known| i64::try_from(*current).unwrap_or(i64::MAX) > known);
-    if !newer(&*generation.borrow_and_update()) {
+    if !newer(&generation.borrow_and_update()) {
         let wait = wait(wait_ms);
         if wait.is_zero() || tokio::time::timeout(wait, generation.wait_for(newer)).await.is_err() {
             return Ok(None);

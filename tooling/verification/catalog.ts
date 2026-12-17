@@ -1,6 +1,7 @@
-import {existsSync, readdirSync, readFileSync} from 'node:fs';
+import {existsSync, readdirSync} from 'node:fs';
 import {join, posix} from 'node:path';
 import ts from 'typescript';
+import {isolationPlatforms} from '../driver/isolation.mjs';
 import {consumersOf, featureOf, importGraph, parseSource, product} from './graph.ts';
 import type {Graph} from './graph.ts';
 import {fixtureFile, scriptFile, standaloneTest} from './discovery-tests.ts';
@@ -14,6 +15,7 @@ export interface Check {
   file: string;
   platforms?: string[];
   group?: string;
+  addonCanary?: true;
 }
 
 export interface Catalog {
@@ -40,8 +42,11 @@ const unitFile = /^(desktop\/(?:app|ui|features\/[^/]+))\/(.*)\.test\.tsx?$/;
 const buildTest = /^(desktop\/build)\/(.*)\.test\.mjs$/;
 const nativeFile = /^(desktop\/features\/[^/]+)\/(native\/[^/]+)\.test\.mjs$/;
 const addonFile = 'desktop/addon/test.mjs';
-const scenarioPlatforms = ['linux', 'win32'];
-const nativePlatforms = ['linux', 'win32', 'darwin'];
+
+export function isNativeTestFile(file: string) {
+  return nativeFile.test(file) || file === addonFile;
+}
+const nativePlatforms = [...isolationPlatforms, 'darwin'];
 const staticChecks: Check[] = ['lint', 'tooling', 'typecheck'].map(behavior => ({
   id: `repo.${behavior}`, feature: 'repo', tier: 'static', file: 'desktop/package.json',
 }));
@@ -64,34 +69,11 @@ function desktopFiles(root: string) {
   return files;
 }
 
-function nativeExclusions(root: string) {
-  const policy = '.github/ci/native-exclusions.json';
-  const path = join(root, policy);
-  const excluded = new Map<string, Set<string>>();
-  if (!existsSync(path)) return excluded;
-  const entries: unknown = JSON.parse(readFileSync(path, 'utf8'));
-  if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
-    throw new Error(`${policy}: expected native test paths keyed by platform`);
-  }
-  for (const [platform, paths] of Object.entries(entries)) {
-    if (!nativePlatforms.includes(platform)) throw new Error(`${policy}: unknown platform ${JSON.stringify(platform)}`);
-    if (!Array.isArray(paths)) throw new Error(`${policy}: expected an array of native test paths for ${platform}`);
-    for (const file of paths) {
-      if (typeof file !== 'string' || (!nativeFile.test(file) && file !== addonFile) || excluded.get(file)?.has(platform)) {
-        throw new Error(`${policy}: invalid ${platform} native test path ${JSON.stringify(file)}`);
-      }
-      const platforms = excluded.get(file) ?? new Set<string>();
-      platforms.add(platform);
-      if (platforms.size === nativePlatforms.length) throw new Error(`${policy}: ${file} is excluded on every platform`);
-      excluded.set(file, platforms);
-    }
-  }
-  return excluded;
-}
-
-function scenarioMetadata(file: ts.SourceFile): Pick<Check, 'platforms' | 'group'> {
-  const metadata: Pick<Check, 'platforms' | 'group'> = {platforms: ['linux']};
-  const fields = ['run', 'platforms', 'group'];
+function checkMetadata(file: ts.SourceFile, tier: Tier) {
+  const native = tier === 'native';
+  const platforms = native ? nativePlatforms : isolationPlatforms;
+  const metadata: Pick<Check, 'platforms' | 'group' | 'addonCanary'> = {platforms: native ? [...platforms] : ['linux']};
+  const fields = native ? ['platforms'] : ['run', 'platforms', 'group', 'addonCanary'];
   const seen = new Set<string>();
   const invalid = (message: string) => new Error(`${file.fileName}: ${message}`);
   function mark(name: string) {
@@ -144,11 +126,14 @@ function scenarioMetadata(file: ts.SourceFile): Pick<Check, 'platforms' | 'group
         if (name.text === 'group') {
           if (!ts.isStringLiteral(initializer) || !segment.test(initializer.text)) throw invalid('group must be a non-empty check group id');
           metadata.group = initializer.text;
+        } else if (name.text === 'addonCanary') {
+          if (initializer.kind !== ts.SyntaxKind.TrueKeyword) throw invalid('addonCanary must be true');
+          metadata.addonCanary = true;
         } else {
           if (!ts.isArrayLiteralExpression(initializer) || !initializer.elements.length) throw invalid('platforms must be a non-empty literal array');
           const supported = new Set<string>();
           for (const entry of initializer.elements) {
-            if (!ts.isStringLiteral(entry) || !scenarioPlatforms.includes(entry.text) || supported.has(entry.text)) throw invalid('platforms must contain unique linux or win32 values');
+            if (!ts.isStringLiteral(entry) || !platforms.includes(entry.text) || supported.has(entry.text)) throw invalid(`platforms must contain unique ${platforms.join(' or ')} values`);
             supported.add(entry.text);
           }
           metadata.platforms = [...supported];
@@ -156,7 +141,7 @@ function scenarioMetadata(file: ts.SourceFile): Pick<Check, 'platforms' | 'group
       }
     }
   }
-  if (!seen.has('run')) throw invalid('missing named async run export');
+  if (!native && !seen.has('run')) throw invalid('missing named async run export');
   return metadata;
 }
 
@@ -170,7 +155,6 @@ export function discover(root: string): Catalog {
   const ids = new Map(checks.map(check => [check.id, check.file]));
   const scenarios = new Map<string, ts.SourceFile>();
   const inferred: {check: Check; qualifiers: string[]}[] = [];
-  const excluded = nativeExclusions(root);
   function add(check: Check) {
     const previous = ids.get(check.id);
     if (previous) throw new Error(`Duplicate check id ${check.id}: ${previous} and ${check.file}`);
@@ -183,7 +167,7 @@ export function discover(root: string): Catalog {
     const behavior = qualifiers.pop()!;
     if (![behavior, ...qualifiers].every(part => segment.test(part))) throw new Error(`${file}: invalid check id`);
     const check: Check = {id: `${feature}.${behavior}`, feature, tier, file};
-    if (tier === 'native') check.platforms = nativePlatforms.filter(platform => !excluded.get(file)?.has(platform));
+    if (tier === 'native') Object.assign(check, checkMetadata(parseSource(root, file), tier));
     inferred.push({check, qualifiers: qualifiers.length ? qualifiers : [tier]});
   }
   for (const file of files) {
@@ -197,7 +181,8 @@ export function discover(root: string): Catalog {
       }
       const [, feature] = scenario;
       const parsed = parseSource(root, file);
-      add({id: `${feature}.${behavior}`, feature, tier: tier as 'runtime' | 'lifecycle', file, ...scenarioMetadata(parsed)});
+      const kind = tier as 'runtime' | 'lifecycle';
+      add({id: `${feature}.${behavior}`, feature, tier: kind, file, ...checkMetadata(parsed, kind)});
       scenarios.set(file, parsed);
       continue;
     }
@@ -209,9 +194,6 @@ export function discover(root: string): Catalog {
     else if (standaloneTest(root, file)) {
       throw new Error(`${file}: unclassified desktop test; use *.test.ts[x] under app/, ui/ or features/, *.test.mjs under build/ or directly in a feature's native/, or addon/test.mjs`);
     }
-  }
-  for (const file of excluded.keys()) {
-    if (!files.has(file)) throw new Error(`Missing native check: ${file}`);
   }
   const frequency = (values: string[]) => {
     const counts = new Map<string, number>();
@@ -266,12 +248,15 @@ function affected(catalog: Catalog, paths: string[]) {
       if (feature && features.has(feature) && product(file)) {
         owners.add(feature);
         hasConsumer = true;
+      } else if (!feature && product(file)) {
+        sharedRuntime = true;
+        hasConsumer = true;
       }
     }
     const feature = featureOf(path);
     const sharedProduct = !feature && product(path);
     if (sharedProduct) sharedRuntime = true;
-    if (hasConsumer || unitFile.test(path) || buildTest.test(path) || nativeFile.test(path) || path === addonFile) continue;
+    if (hasConsumer || unitFile.test(path) || buildTest.test(path) || isNativeTestFile(path)) continue;
     if (feature && features.has(feature)) {
       const area = /^desktop\/features\/[^/]+\/(verify|native)\//.exec(path)?.[1];
       if (area === 'verify' && scenarioName.test(posix.basename(path))) continue;

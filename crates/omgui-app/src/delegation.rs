@@ -111,7 +111,9 @@ enum Launch<'a> {
 #[derive(Clone, Debug)]
 pub enum Operation { Info, Capabilities, Workload, Delegate(Delegate), Subagent(Subagent), Status(String), Observe(String), Acknowledge { id: String, snapshot: Json, status: watch::Receiver<Json>, delivery: Arc<Mutex<Delivery>> }, Cancel(String), Answer(child_decisions::Args), Question(child_decisions::QuestionArgs), Session(session_tools::Operation), Jam(jam::Op), Wake(String, Arc<Mutex<Delivery>>), LaunchReview(String) }
 
-pub type Outcome = Result<(String, watch::Receiver<Json>, Arc<Mutex<Delivery>>), &'static str>;
+type StartedJob = (String, watch::Receiver<Json>, Arc<Mutex<Delivery>>);
+
+pub type Outcome = Result<StartedJob, &'static str>;
 
 pub type Observation = (watch::Receiver<Json>, Arc<Mutex<Delivery>>);
 
@@ -666,7 +668,7 @@ fn start(app: &mut Runtime, parent_id: &str, args: &Delegate, tool: &'static str
         };
         return Ok((Reply::Delegate(Ok((session, updates, delivery))), Effects::none()));
     }
-    let (reply, task) = start_job(app, parent_id, ParentJournal::Open(writer), Launch::Call(tool), args, policy, caller_access,
+    let (reply, task) = start_job(app, parent_id, ParentJournal::Open(writer), Launch::Call(tool), args, (policy, caller_access),
         |app, _, role| Ok(delegate_prompt(app, parent_id, args, role)))?;
     if !app.state.interop.live[&reply.0].queued_delegate { mark_board_join(app, parent_id, args, &reply.0); }
     Ok((Reply::Delegate(Ok(reply)), task))
@@ -699,13 +701,15 @@ pub(super) fn start_run_node(
     if !policy.inject("omp") { return Err("target_disabled"); }
     let board_cap = run_board_cap(app, root)?;
     let writer = ParentJournal::Stored(Arc::clone(app.handle.library()), root.to_owned());
-    let ((id, _, _), task) = start_job(app, root, writer, Launch::Graph, args, policy, board_cap, |app, id, _| prompt(app, id))?;
+    let ((id, _, _), task) = start_job(app, root, writer, Launch::Graph, args, (policy, board_cap), |app, id, _| prompt(app, id))?;
     Ok((id, task))
 }
 
+type NativeOwner = (Arc<dyn omgui_contracts_harness::HarnessSession>, AccessLevel);
+
 pub(super) fn native_run_owner(
     app: &Runtime, root: &str, args: &Delegate, config: &omgui_settings::app::Config,
-) -> Result<Option<(Arc<dyn omgui_contracts_harness::HarnessSession>, AccessLevel)>, &'static str> {
+) -> Result<Option<NativeOwner>, &'static str> {
     let policy = &config.interop;
     if !policy.inject("omp") || !policy.target("omp") { return Err("target_disabled"); }
     validate(args)?;
@@ -802,9 +806,9 @@ impl ParentJournal {
 
 fn start_job(
     app: &mut Runtime, parent_id: &str, writer: ParentJournal, launch: Launch<'_>, args: &Delegate,
-    policy: &omgui_settings::app::InteropSettings, access_cap: AccessLevel,
+    (policy, access_cap): (&omgui_settings::app::InteropSettings, AccessLevel),
     make_prompt: impl FnOnce(&mut Runtime, &str, &str) -> Result<String, &'static str>,
-) -> Result<((String, watch::Receiver<Json>, Arc<Mutex<Delivery>>), Effects), &'static str> {
+) -> Result<(StartedJob, Effects), &'static str> {
     let graph = matches!(launch, Launch::Graph);
     let resume = match launch { Launch::Resume(id, call) => Some((id, call)), _ => None };
     if app.state.admission.stopped { return Err("parent_not_active"); }
@@ -864,11 +868,12 @@ fn start_job(
     }
     let role = args.role.as_deref().unwrap_or("general");
     let title = args.title.as_deref().map(str::trim).filter(|title| !title.is_empty()).unwrap_or(role);
-    if let Some(reason) = wait {
+    let record = JobRecord { id: &id, parent: parent_id, graph, args, access, title, role, call, container, wait };
+    if wait.is_some() {
         if app.state.admission.delegate_queue_full() { return Err("launch_queue_full"); }
         if args.cwd.as_deref().is_some_and(|dir| dir.trim().is_empty() || !Path::new(dir).is_absolute()) { return Err("invalid_cwd"); }
         let call = call.expect("a delegation is anchored to its parent call");
-        let (updates, delivery) = record_job(app, &id, parent_id, writer, graph, args, access, title, role, Some(call), container, Some(reason))?;
+        let (updates, delivery) = record_job(app, writer, record)?;
         app.state.admission.push(admission::Entry::Delegate { id: id.clone(), parent: parent_id.to_owned(), call, args: Box::new(args.clone()) });
         return Ok(((id, updates, delivery), admission::wake(app)));
     }
@@ -900,7 +905,7 @@ fn start_job(
         child.status.send_replace(working(&id));
         (child.job, child.status.subscribe(), child.delivery.clone())
     } else {
-        let (updates, delivery) = record_job(app, &id, parent_id, writer, graph, args, access, title, role, call, container, None)?;
+        let (updates, delivery) = record_job(app, writer, record)?;
         (app.state.interop.live[&id].job, updates, delivery)
     };
     let spawn = Spawn {
@@ -916,10 +921,22 @@ fn start_job(
     Ok(((id, updates, delivery), Effects::none()))
 }
 
-fn record_job(
-    app: &mut Runtime, id: &str, parent: &str, writer: ParentJournal, graph: bool, args: &Delegate,
-    access: AccessLevel, title: &str, role: &str, call: Option<NodeId>, container: NodeId, wait: Option<&str>,
-) -> Result<Observation, &'static str> {
+
+struct JobRecord<'a> {
+    id: &'a str,
+    parent: &'a str,
+    graph: bool,
+    args: &'a Delegate,
+    access: AccessLevel,
+    title: &'a str,
+    role: &'a str,
+    call: Option<NodeId>,
+    container: NodeId,
+    wait: Option<&'a str>,
+}
+
+fn record_job(app: &mut Runtime, writer: ParentJournal, record: JobRecord<'_>) -> Result<Observation, &'static str> {
+    let JobRecord { id, parent, graph, args, access, title, role, call, container, wait } = record;
     let mut attrs = vec![(attr::KIND, JobKind::Subagent.into()), (attr::STATUS, JobStatus::Running.into()),
         (attr::ID, Value::from(id)), (attr::SESSION, id.into()), (attr::DELEGATED_ACCESS, access.as_str().into()),
         (attr::TITLE, title.into()), (attr::AGENT, role.into()), (attr::STARTED, now_ms().into()), (attr::HARNESS, args.harness.as_str().into())];
@@ -947,7 +964,7 @@ fn resume_delegate(app: &mut Runtime, id: &str, parent: &str, call: NodeId, args
         let access = caller_access(app, parent, Some(&config))?;
         if config.interop.max_live == 0 || config.interop.max_children == 0 { return Err("too_many_children_disabled"); }
         if !app.state.admission.has_task_room(admission::SESSION_TASKS) { return Err(HOST_CAPACITY); }
-        start_job(app, parent, ParentJournal::Open(writer), Launch::Resume(id, call), args, &config.interop, access,
+        start_job(app, parent, ParentJournal::Open(writer), Launch::Resume(id, call), args, (&config.interop, access),
             |app, _, role| Ok(delegate_prompt(app, parent, args, role)))
     })();
     match result {

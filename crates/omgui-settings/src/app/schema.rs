@@ -17,7 +17,7 @@ pub const CHAT_TEXT_SIZE_STEP: u16 = 10;
 pub const CHAT_TEXT_SIZE_DEFAULT: u16 = 100;
 
 pub fn valid_chat_text_size(size: u16) -> bool {
-    (CHAT_TEXT_SIZE_MIN..=CHAT_TEXT_SIZE_MAX).contains(&size) && size % CHAT_TEXT_SIZE_STEP == 0
+    (CHAT_TEXT_SIZE_MIN..=CHAT_TEXT_SIZE_MAX).contains(&size) && size.is_multiple_of(CHAT_TEXT_SIZE_STEP)
 }
 
 pub const JAM_MAX_DEPTH: usize = 8;

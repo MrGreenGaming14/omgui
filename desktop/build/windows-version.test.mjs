@@ -123,7 +123,7 @@ function readAllFileVersionFields(exePath) {
   }));
 }
 
-test('setWindowsVersionInfo updates ProductName and ProductVersion while preserving file identity fields', {skip: process.platform !== 'win32'}, () => {
+if (process.platform === 'win32') test('setWindowsVersionInfo updates ProductName and ProductVersion while preserving file identity fields', () => {
   const dir = mkdtempSync(join(tmpdir(), 'omgui-pe-'));
   try {
     const exePath = join(dir, 'omgui.exe');

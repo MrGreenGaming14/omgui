@@ -1,11 +1,22 @@
+import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from ci_backend import check_archive_metadata, dependency_build_outputs, omp_asset, prior_archive
+import ci_backend
+from ci_backend import add_host_libraries, check_archive_metadata, dependency_build_outputs, omp_asset, prior_archive
 
 
 class ArchiveMetadataTests(unittest.TestCase):
+    def test_direct_unit_executables_find_archived_libraries_before_existing_paths(self):
+        for system, key in (('Darwin', 'DYLD_FALLBACK_LIBRARY_PATH'), ('Linux', 'LD_LIBRARY_PATH'), ('Windows', 'PATH')):
+            with self.subTest(system=system):
+                env = {key: 'existing'}
+                add_host_libraries(env, Path('host'), system)
+                self.assertEqual(env, {key: os.pathsep.join(('host', 'existing'))})
+
     def test_each_runner_gets_its_own_pinned_omp_binary(self):
         self.assertEqual(omp_asset('Linux', 'x86_64')[0], 'omp-linux-x64')
         self.assertEqual(omp_asset('Windows', 'AMD64')[0], 'omp-windows-x64.exe')
@@ -42,34 +53,52 @@ class ArchiveMetadataTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             other = root / 'other'
-            for workspace, target, message in (
-                (other, root / 'target', 'archive workspace'),
-                (root, other / 'target', 'archive target directory'),
+            target = root / 'target'
+            for workspace, archive_target, build, message in (
+                (other, target, target, 'archive workspace'),
+                (root, other / 'target', target, 'archive target directory'),
+                (root, target, other / 'build', 'archive build directory'),
             ):
-                with self.subTest(workspace=workspace, target=target):
+                with self.subTest(workspace=workspace, target=archive_target, build=build):
                     cargo = {'workspace_root': str(workspace)}
-                    binaries = {'rust-build-meta': {'target-directory': str(target)}, 'rust-binaries': {}}
+                    binaries = {'rust-build-meta': {'target-directory': str(archive_target), 'build-directory': str(build)}}
                     with self.assertRaisesRegex(ValueError, message):
-                        check_archive_metadata(root, cargo, binaries, [])
+                        check_archive_metadata(root, cargo, binaries)
 
-    def test_an_empty_integration_plan_rejects_an_unexpected_binary(self):
+    def test_run_workspace_executes_nextest_in_place_with_host_libraries(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-            cargo = {'workspace_root': str(root)}
-            binaries = {
-                'rust-build-meta': {'target-directory': str(root / 'target')},
-                'rust-binaries': {'omgui-net::ipc': {'kind': 'test'}},
+            sysroot = root / 'sysroot'
+            (sysroot / 'lib').mkdir(parents=True)
+            deps = root / 'target' / 'ci' / 'deps'
+            deps.mkdir(parents=True)
+            cargo = {'packages': [{'id': 'pkg', 'name': 'demo'}]}
+            builds = {
+                'rust-build-meta': {'target-directory': str(root / 'target'), 'base-output-directories': ['ci/deps']},
+                'rust-binaries': {},
             }
-            with self.assertRaisesRegex(ValueError, 'omgui-net:ipc'):
-                check_archive_metadata(root, cargo, binaries, [])
+            captured = {}
 
-    def test_another_packages_same_named_binary_cannot_cover_a_planned_target(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory).resolve()
-            cargo = {'workspace_root': str(root)}
-            binaries = {
-                'rust-build-meta': {'target-directory': str(root / 'target')},
-                'rust-binaries': {'omgui-sandbox::sandbox': {'kind': 'test'}},
-            }
-            with self.assertRaisesRegex(ValueError, 'omgui-sandbox:sandbox'):
-                check_archive_metadata(root, cargo, binaries, ['omgui-project-files:sandbox'])
+            def fake_output(cmd, **kwargs):
+                if cmd[:2] == ('cargo', 'metadata'):
+                    return json.dumps(cargo).encode()
+                if cmd[:2] == ('rustc', '--print'):
+                    return str(sysroot) + '\n'
+                return json.dumps(builds).encode()
+
+            def fake_stage(run, stage, plan, bundle, env, workspace, binaries):
+                captured.update(run=run, stage=stage, env=env, workspace=workspace, binaries=binaries)
+
+            with (patch.object(ci_backend.shutil, 'which', return_value='/usr/bin/cargo-nextest'),
+                  patch.object(ci_backend.subprocess, 'check_output', side_effect=fake_output),
+                  patch.object(ci_backend.platform, 'system', return_value='Darwin'),
+                  patch.object(ci_backend, 'run_stage', side_effect=fake_stage)):
+                ci_backend.run_workspace(['--locked', '--cargo-profile', 'ci', '-p', 'demo'], 'unit',
+                                         {'packages': ['demo'], 'stub': False, 'netd': False, 'omp': False})
+
+            self.assertEqual(captured['run'], ('/usr/bin/cargo-nextest', 'nextest', 'run',
+                                               '--locked', '--cargo-profile', 'ci', '-p', 'demo', '--no-fail-fast'))
+            self.assertEqual(captured['stage'], 'unit')
+            dyld = captured['env']['DYLD_FALLBACK_LIBRARY_PATH'].split(os.pathsep)
+            self.assertIn(str(deps), dyld)
+            self.assertIn(str(sysroot / 'lib'), dyld)

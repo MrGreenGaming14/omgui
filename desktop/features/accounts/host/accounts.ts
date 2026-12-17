@@ -16,7 +16,7 @@ export interface AccountsNative {
   accountsSignOut(dataDir: string, harness: string, provider: string, ticket: string): Promise<string>;
 }
 
-export interface AccountsHostDeps {
+interface AccountsHostDeps {
   openExternal: (url: string) => Promise<void>;
   writeClipboard: (text: string) => void;
 }

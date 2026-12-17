@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/MrGreenGaming14/omp-gui/netd/internal/ipc"
-	"github.com/MrGreenGaming14/omp-gui/netd/internal/tailscale"
+	"github.com/Security-Society-at-LSU/omgui/netd/internal/ipc"
+	"github.com/Security-Society-at-LSU/omgui/netd/internal/tailscale"
 	"tailscale.com/client/local"
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/ipn/ipnstate"

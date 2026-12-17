@@ -869,7 +869,7 @@ impl Mapper {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn decide(&mut self, w: &DomWriter, request_id: &str, tool: Option<&ToolRef>, child: Option<&str>, mut attrs: Attrs, text: &str, kind: RequestKind) -> Result<()> {
         let running_child = child.and_then(|c| self.children.get(c)).and_then(|c| Some((c.call?, c.turn?)));
         let (parent, call, turn) = match running_child.or_else(|| tool.and_then(|t| self.calls.get(&t.call_id)).copied()) {
@@ -1122,7 +1122,7 @@ fn new_call(w: &DomWriter, turn: NodeId, id: &str, message: &str, tool: &ToolSta
 }
 
 fn insert_result(w: &DomWriter, call: NodeId, text: &str, is_error: bool) -> Result<NodeId> {
-    let attrs: Attrs = is_error.then(|| (attr::IS_ERROR, Value::Bool(true))).into_iter().collect();
+    let attrs: Attrs = is_error.then_some((attr::IS_ERROR, Value::Bool(true))).into_iter().collect();
     w.insert(call, K::Result, attrs, text)
 }
 

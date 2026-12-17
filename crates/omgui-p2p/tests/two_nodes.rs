@@ -355,8 +355,16 @@ async fn grants_wait_for_offline_holders_renew_over_tcp_and_stop_after_revocatio
             });
         }
     });
-    guest.node.add_peer(&owner.node.key().to_string(), Some(&relay_addr.to_string())).await.unwrap();
-    assert_eq!(guest.node.peers()[0].transport, Some(TransportKind::Tcp));
+    let transport = tokio::time::timeout(Duration::from_secs(5), async {
+        guest.node.add_peer(&owner.node.key().to_string(), Some(&relay_addr.to_string())).await.unwrap();
+        loop {
+            if let Some(transport) = guest.node.peers()[0].transport {
+                return transport;
+            }
+            guest.node.refresh_presence().await;
+        }
+    }).await.expect("the owner never answered through the relay");
+    assert_eq!(transport, TransportKind::Tcp);
     owner.node.remove_peer(&guest_key).unwrap();
     owner.node.add_peer(&guest_key, Some(&addresses(&guest.node).0.to_string())).await.unwrap();
     for _ in 0..5 {

@@ -3,7 +3,7 @@ import {once} from 'node:events';
 import {writeFile} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
 import {addon, appData, renderer} from '../../../../tooling/driver/isolation.mjs';
-import {waitFor, ready, clickButton, clickTab, evaluate, expectPage, mouseClick, pressKey, screenshot, focusButtonByKeyboard} from '../../../../tooling/driver/ui.mjs';
+import {ready, clickButton, clickTab, evaluate, expectPage, focusWindow, hover, press, screenshot, focusButtonByKeyboard, type} from '../../../../tooling/driver/ui.mjs';
 import {protocolFrames} from '../../../../tooling/driver/fixtures/journal.mjs';
 import {orchard, protocolLog, station} from '../../../../tooling/driver/fixtures/codex.mjs';
 
@@ -21,10 +21,7 @@ async function exerciseSidebar(window) {
   await once(contents, 'did-finish-load');
   assert.equal(contents.getURL(), renderer.href);
   window.setContentSize(1440, 900);
-  window.focus();
-  contents.focus();
-  await waitFor(() => window.isFocused() && contents.isFocused(),
-    () => 'The sidebar smoke window never received native input focus');
+  await focusWindow(window);
 
   await expectPage(contents, 'the loaded desktop workspace with keyboard focus',
     ({composer, nav, ready, tabFor, visible}) => innerWidth === 1440 && innerHeight === 900 &&
@@ -40,21 +37,21 @@ async function exerciseSidebar(window) {
     await screenshot(contents, variant);
   };
 
-  const activeSession = (title, focusComposer = false) => expectPage(contents, `the ${title} chat selected`,
-    ({button, composer, headingIs, nav}, title, focusComposer) =>
-      headingIs(title) && button(title, nav)?.getAttribute('aria-current') === 'true' &&
-      (!focusComposer || document.hasFocus() && document.activeElement === composer), title, focusComposer);
-  const searchFocused = (value, compact, selected = false) => expectPage(contents,
-    selected ? 'the search shortcut to focus the field and select the entire query' : 'search focus with the original query',
-    ({dialog, nav}, value, compact, selected) => {
-      const search = nav?.querySelector('input[type="search"][aria-label="Search sessions"]');
-      return search && document.hasFocus() && document.activeElement === search && (!compact || dialog?.contains(search)) &&
-        search.value === value && (!selected || search.selectionStart === 0 && search.selectionEnd === value.length);
-    }, value, compact, selected);
-  const openSearch = (value, compact = false) => {
-    pressKey(contents, 'F', ['control', 'shift']);
-    return searchFocused(value, compact, true);
+  const activeSession = ({button, composer, headingIs, nav}, title, focusComposer) =>
+    headingIs(title) && button(title, nav)?.getAttribute('aria-current') === 'true' &&
+    (!focusComposer || document.hasFocus() && document.activeElement === composer);
+  const searchField = ({nav}) => nav?.querySelector('input[type="search"][aria-label="Search sessions"]');
+  const searchFocused = ({dialog, nav}, value, compact, selected) => {
+    const search = nav?.querySelector('input[type="search"][aria-label="Search sessions"]');
+    return search && document.hasFocus() && document.activeElement === search && (!compact || dialog?.contains(search)) &&
+      search.value === value && (!selected || search.selectionStart === 0 && search.selectionEnd === value.length);
   };
+  const openSearch = (value, compact = false) => press(contents, 'F', {
+    in: () => document.activeElement, modifiers: ['control', 'shift'], until: searchFocused, untilArgs: [value, compact, true],
+  });
+  const filterSessions = () => type(contents, 'session search', searchField, 'division', {
+    until: searchFocused, untilArgs: ['division'],
+  });
   const tooltipShown = (title, beforeSelection) => expectPage(contents, `the full ${title} in a visible tooltip`,
     ({button, nav, visible}, title, beforeSelection) => {
       const tooltip = [...document.querySelectorAll('[role="tooltip"]:popover-open')]
@@ -67,34 +64,34 @@ async function exerciseSidebar(window) {
     }, title, beforeSelection);
   const parkPointer = async (title, scope) => {
     const corner = {x: 4, y: 4};
-    contents.sendInputEvent({type: 'mouseMove', ...corner});
-    await expectPage(contents, 'the pointer off the disclosure row', (page, title, scope, {x, y}) =>
-      document.elementFromPoint(x, y)?.matches(':hover') && !page.button(title, page[scope])?.matches(':hover'),
-    title, scope, corner);
+    await hover(contents, 'the corner off the disclosure row', ({point}, corner) =>
+      point(document.elementFromPoint(corner.x, corner.y), () => corner), {
+      args: [corner], untilArgs: [title, scope, corner],
+      until: (page, title, scope, {x, y}) =>
+        document.elementFromPoint(x, y)?.matches(':hover') && !page.button(title, page[scope])?.matches(':hover'),
+    });
   };
   const checkDisclosure = async (title, scope, kind) => {
     await parkPointer(title, scope);
-    const hover = await expectPage(contents, `a reachable one-line ellipsis on the long ${kind} row`,
-      async (page, title, scope) => {
-        const row = page.button(title, page[scope]);
-        if (!page.ready(row)) return null;
-        const label = [...row.querySelectorAll('*')].findLast(label => {
-          if (label.textContent.trim() !== title || label.clientWidth <= 0 || label.scrollWidth <= label.clientWidth) return false;
-          const style = getComputedStyle(label);
-          return style.textOverflow === 'ellipsis' && ['clip', 'hidden'].includes(style.overflowX) &&
-            style.whiteSpace === 'nowrap';
-        });
-        const point = page.point(label);
-        if (!point) return null;
-        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        return label.clientWidth > 0 && label.scrollWidth > label.clientWidth &&
-          label.contains(document.elementFromPoint(point.x, point.y)) && point;
-      }, title, scope);
-    contents.sendInputEvent({type: 'mouseMove', ...hover});
-    await expectPage(contents, `pointer hover on the ${kind} row`, (page, title, scope, {x, y}) => {
-      const hit = document.elementFromPoint(x, y);
-      return page.button(title, page[scope])?.contains(hit) && hit.matches(':hover');
-    }, title, scope, hover);
+    const ellipsis = async (page, title, scope, hovered) => {
+      const row = page.button(title, page[scope]);
+      if (!page.ready(row)) return null;
+      const label = [...row.querySelectorAll('*')].findLast(label => {
+        if (label.textContent.trim() !== title || label.clientWidth <= 0 || label.scrollWidth <= label.clientWidth) return false;
+        const style = getComputedStyle(label);
+        return style.textOverflow === 'ellipsis' && ['clip', 'hidden'].includes(style.overflowX) &&
+          style.whiteSpace === 'nowrap';
+      });
+      const point = page.point(label);
+      if (!point) return null;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const hit = document.elementFromPoint(point.x, point.y);
+      return label.clientWidth > 0 && label.scrollWidth > label.clientWidth && label.contains(hit) &&
+        (!hovered || row.contains(hit) && hit.matches(':hover')) && point;
+    };
+    await hover(contents, `a reachable one-line ellipsis on the long ${kind} row`, ellipsis, {
+      args: [title, scope], until: ellipsis, untilArgs: [title, scope, true],
+    });
     await tooltipShown(title, kind);
     await captureSidebar(`sidebar-${kind}-hover`);
     await parkPointer(title, scope);
@@ -110,10 +107,8 @@ async function exerciseSidebar(window) {
   };
 
   await openSearch('');
-  await contents.insertText('division');
-  await searchFocused('division', false);
-  await clickButton(contents, sidebarFirst, 'nav');
-  await activeSession(sidebarFirst, true);
+  await filterSessions();
+  await clickButton(contents, sidebarFirst, 'nav', {until: activeSession, untilArgs: [sidebarFirst, true]});
   await expectPage(contents, 'the long title in Recents without a status', ({button, nav}, title) => {
     const row = button(title, nav?.querySelector('[aria-label="Recents"]'));
     return !!row && !row.getAttribute('aria-description');
@@ -121,48 +116,46 @@ async function exerciseSidebar(window) {
   await checkDisclosure(sidebarRecent, 'nav', 'session');
 
   await openSearch('division');
-  pressKey(contents, 'Tab', ['control']);
-  await activeSession(sidebarRecent, true);
+  await press(contents, 'Tab', {in: searchField, modifiers: ['control'], until: activeSession, untilArgs: [sidebarRecent, true]});
   await openSearch('division');
-  pressKey(contents, '1', ['control']);
-  await activeSession(sidebarFirst, true);
+  await press(contents, '1', {in: searchField, modifiers: ['control'], until: activeSession, untilArgs: [sidebarFirst, true]});
   await expectPage(contents, 'Ctrl+1 leaves both results and the query untouched', ({button, nav}, first, recent) =>
     nav?.querySelector('input[type="search"]')?.value === 'division' && !!button(first, nav) && !!button(recent, nav),
   sidebarFirst, sidebarRecent);
   await captureSidebar('sidebar-filtered');
 
   await openSearch('division');
-  await contents.insertText('no matching sidebar fixture');
-  await expectPage(contents, 'an empty session search', ({nav}) => nav?.innerText.includes('No matching sessions'));
-  pressKey(contents, '1', ['control']);
-  await afterPaint();
-  await searchFocused('no matching sidebar fixture', false);
+  await type(contents, 'session search', searchField, 'no matching sidebar fixture', {
+    until: ({nav}) => nav?.innerText.includes('No matching sessions'),
+  });
+  await press(contents, '1', {
+    in: searchField, modifiers: ['control'], until: searchFocused, untilArgs: ['no matching sidebar fixture'],
+  });
   await expectPage(contents, 'an empty search does not change the conversation', ({headingIs}, title) => headingIs(title), sidebarFirst);
   await openSearch('no matching sidebar fixture');
-  await contents.insertText('division');
-  await searchFocused('division', false);
-  await clickButton(contents, sidebarRecent, 'nav');
-  await activeSession(sidebarRecent);
+  await filterSessions();
+  await clickButton(contents, sidebarRecent, 'nav', {until: activeSession, untilArgs: [sidebarRecent]});
 
   const actions = await expectPage(contents, 'the Recent row with its action controls', ({button, nav, point}, title) => {
     const toggle = button(`Session actions: ${title}`, nav);
-    const disclosure = point(toggle);
-    if (disclosure) return {disclosure, expanded: toggle.getAttribute('aria-expanded') === 'true'};
-    const hover = point(button(title, nav));
-    return hover && {hover};
+    if (point(toggle)) return toggle.getAttribute('aria-expanded') === 'true' ? 'expanded' : 'collapsed';
+    return point(button(title, nav)) && 'hover';
   }, sidebarRecent);
-  if (actions.hover) contents.sendInputEvent({type: 'mouseMove', ...actions.hover});
-  else if (!actions.expanded) mouseClick(contents, actions.disclosure);
-  await clickButton(contents, `Delete session: ${sidebarRecent}`, 'nav');
-  const deletionOpen = () => expectPage(contents, 'the actual deletion dialog above the unchanged chat',
-    ({headingIs, visible}, title) => headingIs(title) && visible(document.querySelector('dialog[open][aria-label="Delete session"]')),
-  sidebarRecent);
-  await deletionOpen();
-  pressKey(contents, '1', ['control']);
-  pressKey(contents, 'Tab', ['control']);
-  pressKey(contents, 'F', ['control', 'shift']);
-  await afterPaint();
-  await deletionOpen();
+  const deleteLabel = `Delete session: ${sidebarRecent}`;
+  const deleteReady = {until: ({button, nav, ready}, label) => ready(button(label, nav)), untilArgs: [deleteLabel]};
+  if (actions === 'hover') await hover(contents, 'the Recent row', ({button, nav}, title) => button(title, nav),
+    {args: [sidebarRecent], ...deleteReady});
+  else if (actions === 'collapsed') await clickButton(contents, `Session actions: ${sidebarRecent}`, 'nav', deleteReady);
+  const deletionOpen = {
+    until: ({headingIs, visible}, title) => headingIs(title) && visible(document.querySelector('dialog[open][aria-label="Delete session"]')),
+    untilArgs: [sidebarRecent],
+  };
+  await clickButton(contents, deleteLabel, 'nav', deletionOpen);
+  for (const key of ['1', 'Tab', 'F']) {
+    await press(contents, key, {
+      in: () => document.activeElement, modifiers: key === 'F' ? ['control', 'shift'] : ['control'], ...deletionOpen,
+    });
+  }
   await clickButton(contents, 'Cancel');
   await expectPage(contents, 'the modal closes without changing the active session or the query',
     ({button, headingIs, nav}, title) => !document.querySelector('dialog[open][aria-label="Delete session"]') &&
@@ -173,16 +166,17 @@ async function exerciseSidebar(window) {
   await expectPage(contents, 'the compact Sessions button', ({button, main, visible}) =>
     innerWidth === 760 && visible(button('Sessions', main)));
   await openSearch('division', true);
-  pressKey(contents, '1', ['control']);
-  await expectPage(contents, 'compact Ctrl+1 selects the first filtered chat and closes Sessions',
-    ({composer, dialog, headingIs}, title) => !dialog && headingIs(title) && document.activeElement === composer, sidebarFirst);
+  await press(contents, '1', {
+    in: searchField, modifiers: ['control'], untilArgs: [sidebarFirst],
+    until: ({composer, dialog, headingIs}, title) => !dialog && headingIs(title) && document.activeElement === composer,
+  });
   await openSearch('division', true);
   await clickButton(contents, 'Close sessions', 'dialog');
   await expectPage(contents, 'the compact Sessions dialog to close', ({dialog}) => !dialog);
   window.setContentSize(1440, 900);
   await expectPage(contents, 'the restored desktop sidebar', ({button, dialog, nav, tabFor, visible}, title) =>
     innerWidth === 1440 && innerHeight === 900 && !dialog && visible(tabFor('sidebar')) && !!button(title, nav), sidebarFirst);
-  await activeSession(sidebarFirst);
+  await expectPage(contents, `the ${sidebarFirst} chat selected`, activeSession, sidebarFirst);
 
   await clickButton(contents, 'Add tile', {pane: 'chat'});
   await clickButton(contents, 'Files', 'menu');
@@ -190,20 +184,25 @@ async function exerciseSidebar(window) {
     !menu && tabFor('files')?.getAttribute('aria-selected') === 'true' &&
       visible(document.querySelector('[aria-label="Project files"]')));
   await checkDisclosure(sidebarFilename, undefined, 'file');
-  pressKey(contents, 'Enter');
-  await expectPage(contents, 'the long-named file opened only on Enter', ({visible}, text) => {
-    const preview = document.querySelector('[aria-label="File preview"] pre');
-    return visible(preview) && preview.textContent === text;
-  }, sidebarFileText);
+  await press(contents, 'Enter', {
+    in: ({button}, title) => button(title), args: [sidebarFilename], untilArgs: [sidebarFileText],
+    until: ({visible}, text) => {
+      const preview = document.querySelector('[aria-label="File preview"] pre');
+      return visible(preview) && preview.textContent === text;
+    },
+  });
 
   await clickTab(contents, 'files');
   await expectPage(contents, 'keyboard focus on the Files tab before opening the palette', ({tabFor}) =>
     document.activeElement === tabFor('files'));
-  pressKey(contents, 'K', ['control']);
-  await expectPage(contents, 'Ctrl+K opens the palette from a non-editable tab', ({commandPalette}) =>
-    !!commandPalette?.contains(document.activeElement));
-  pressKey(contents, 'K', ['control']);
-  await expectPage(contents, 'Ctrl+K closes its own command palette', ({commandPalette}) => !commandPalette);
+  await press(contents, 'K', {
+    in: ({tabFor}) => tabFor('files'), modifiers: ['control'],
+    until: ({commandPalette}) => !!commandPalette?.contains(document.activeElement),
+  });
+  await press(contents, 'K', {
+    in: ({commandPalette}) => commandPalette?.querySelector(':focus'), modifiers: ['control'],
+    until: ({commandPalette}) => !commandPalette,
+  });
 }
 
 export async function verify({fixture, journal, open, env, root}) {

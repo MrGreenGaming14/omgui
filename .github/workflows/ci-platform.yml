@@ -10,15 +10,16 @@ on:
         required: true
       rust_plan:
         type: string
-        default: full
+        required: true
       rust_os:
         type: string
-        default: '["ubuntu-24.04","windows-latest"]'
+        required: true
       go_os:
         type: string
-        default: '["ubuntu-24.04","windows-latest"]'
+        required: true
       rust_key:
         type: string
+        required: true
       rust_done:
         type: string
         default: '[]'
@@ -27,6 +28,7 @@ on:
         default: '{}'
       go_key:
         type: string
+        required: true
 
 permissions:
   contents: read
@@ -43,22 +45,35 @@ jobs:
       matrix:
         os: ${{ fromJSON(inputs.go_os) }}
     steps:
-      - name: Inputs ${{ inputs.go_key }}
+      - name: Inputs ${{ fromJSON(inputs.go_key)[matrix.os] }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: ./.github/actions/toolchains
+        id: pins
       - name: Set up Go (v5)
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
-          go-version-file: netd/go.mod
+          go-version-file: ${{ steps.pins.outputs.goMod }}
           cache-dependency-path: netd/go.sum
       - name: Test omgui-netd with the race detector
-        working-directory: netd
-        run: go test -race -count=1 -tags omgui_netd_test ./...
+        env:
+          CI_INPUT_KEY: ${{ fromJSON(inputs.go_key)[matrix.os] }}
+          PYTHONUTF8: '1'
+        run: python .github/ci/ci_go.py test
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: coverage-go-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/results.jsonl
+            ${{ job.status == 'success' && format('{0}/passed.jsonl', runner.temp) || '' }}
+          if-no-files-found: error
+          overwrite: true
       - name: Enforce SSH agent-only authentication (lint action v9)
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a
         with:
-          version: v2.16.0
+          version: v${{ steps.pins.outputs.golangciLint }}
           working-directory: netd
           args: --enable-only=forbidigo --build-tags=omgui_netd_test
 
@@ -75,7 +90,7 @@ jobs:
     uses: ./.github/workflows/ci-rust-backend.yml
     with:
       os: ${{ matrix.os }}
-      rust_plan: ${{ inputs.rust_plan }}
-      rust_key: ${{ inputs.rust_key }}
+      rust_plan: ${{ toJSON(fromJSON(inputs.rust_plan)[matrix.os]) }}
+      rust_key: ${{ fromJSON(inputs.rust_key)[matrix.os] }}
       rust_done: ${{ inputs.rust_done }}
-      rust_sources: ${{ inputs.rust_sources }}
+      rust_sources: ${{ toJSON(fromJSON(inputs.rust_sources)[matrix.os]) }}

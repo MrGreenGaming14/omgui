@@ -52,9 +52,11 @@ export async function installFixture(env, name, path) {
   }
 }
 
+export const isolationPlatforms = ['linux', 'win32'];
+
 export async function isolate() {
   const windows = process.platform === 'win32';
-  if (!windows) assert.equal(process.platform, 'linux', 'Use Linux with a display or Xvfb');
+  assert.ok(isolationPlatforms.includes(process.platform), 'Use Windows or Linux with a display or Xvfb');
   const electronPackage = dirname(require.resolve('electron'));
   const executable = (await readFile(join(electronPackage, 'path.txt'), 'utf8')).trim();
   const temporary = await mkdtemp(join(tmpdir(), 'omgui-dev-'));

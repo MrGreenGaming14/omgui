@@ -1,130 +1,115 @@
 import Lean.Data.Json
-import Std.Tactic.BVDecide
+import Std.Data.HashSet
 
 open Lean
 
-structure Demand where
-  linux : Bool
+structure Item where
+  path : String
+  claim : String
+  deriving FromJson
+
+structure Excuse where
+  path : String
+  reason : String
+  deriving FromJson
+
+structure Obligation where
+  id : String
+  node : String
+  selected : Bool
+  key : String
+  ran : Bool
+  receipt : String
+  deriving FromJson
+
+structure Certificate where
   full : Bool
-  units : Bool
-  typecheck : Bool
-  bundle : Bool
-  quota : Bool
-  native : Bool
-  allNative : Bool
-  runtime : Bool
+  changed : List String
+  edges : List (String × String)
+  marked : List String
+  inventory : List Item
+  excuses : List Excuse
+  obligations : List Obligation
+  deriving FromJson
 
-structure Checks where
-  units : Bool
-  typecheck : Bool
-  bundle : Bool
-  smoke : Bool
-  native : Bool
-  addon : Bool
-  runner : Bool
+inductive Reachable (c : Certificate) : String → Prop where
+  | changed {x} : x ∈ c.changed → Reachable c x
+  | step {x y} : Reachable c x → (x, y) ∈ c.edges → Reachable c y
 
-def Covers (d : Demand) (c : Checks) : Prop :=
-  (d.full → c.units ∧ c.typecheck ∧ c.bundle ∧ c.native) ∧
-  (d.units → c.units) ∧
-  (d.linux → d.typecheck → c.typecheck) ∧
-  (d.linux → d.bundle → c.bundle) ∧
-  (d.native ∨ d.allNative → c.native) ∧
-  (d.linux → d.quota ∨ d.allNative ∨ d.full → c.smoke) ∧
-  (d.runtime → c.smoke) ∧
-  (c.smoke → c.bundle ∧ c.addon) ∧
-  (c.native → c.addon) ∧
-  (c.units ∨ c.typecheck ∨ c.bundle ∨ c.addon → c.runner)
+def accounted (c : Certificate) (i : Item) : Bool :=
+  (!i.claim.isEmpty && c.obligations.any (fun o => o.id == i.claim)) ||
+  c.excuses.any (fun e => e.path == i.path && e.reason.trim != "")
 
-def Included (a b : Checks) : Prop :=
-  (a.units → b.units) ∧ (a.typecheck → b.typecheck) ∧ (a.bundle → b.bundle) ∧
-  (a.smoke → b.smoke) ∧ (a.native → b.native) ∧ (a.addon → b.addon) ∧ (a.runner → b.runner)
+def covered (c : Certificate) (marked : String → Bool) (o : Obligation) : Bool :=
+  !(c.full || marked o.node) || o.selected
 
-def schedule (d : Demand) : Checks :=
-  let units := d.full || d.units
-  let typecheck := d.full || (d.linux && d.typecheck)
-  let smoke := d.runtime || (d.linux && (d.full || d.quota || d.allNative))
-  let bundle := d.full || smoke || (d.linux && d.bundle)
-  let native := d.full || d.native || d.allNative
-  let addon := native || smoke
-  ⟨units, typecheck, bundle, smoke, native, addon, units || typecheck || bundle || addon⟩
+def evidenced (o : Obligation) : Bool :=
+  !o.selected || o.ran || (o.receipt == o.key && o.key != "")
+
+def planned (c : Certificate) (marked : String → Bool) : Bool :=
+  c.inventory.all (accounted c) &&
+  c.changed.all marked &&
+  c.edges.all (fun (x, y) => !marked x || marked y) &&
+  c.obligations.all (covered c marked)
+
+def accepts (c : Certificate) (marked : String → Bool) : Bool :=
+  planned c marked && c.obligations.all evidenced
 
 /--
-For every platform and combination of demand flags, the schedule satisfies
-`Covers`: it includes both requested checks and their prerequisites. For example,
-an Electron run needs the bundle and native addon, which in turn require a runner.
-`bv_decide` proves the Boolean implications for all inputs, not a sample of PRs.
-
-`Covers` is the policy, not a description of the current implementation. Change it
-only when the requirements change. For a new kind of check, model its demand,
-prerequisites and output here and extend `Included` as well as `schedule`.
+Every inventory item has a claim or a nonblank reason for exclusion. All reachable
+CI-runnable obligations (all on full runs) are selected, and every selection has a
+passing execution or a receipt matching a nonempty input key. Conditional platform
+policies are expressed by the supplied edges. Discovery, reasons and execution
+reports are inputs to the proof, not facts established by it.
 -/
-theorem coverage (d : Demand) : Covers d (schedule d) := by
-  simp only [Covers, schedule]
-  bv_decide
+theorem coverage_sound {c : Certificate} {marked : String → Bool}
+    (ok : accepts c marked = true) :
+    (∀ i ∈ c.inventory, (∃ o ∈ c.obligations, o.id = i.claim) ∨
+      (∃ e ∈ c.excuses, e.path = i.path ∧ e.reason.trim ≠ "")) ∧
+    (∀ o ∈ c.obligations, c.full = true ∨ Reachable c o.node → o.selected = true) ∧
+    (∀ o ∈ c.obligations, o.selected = true → o.ran = true ∨ (o.receipt = o.key ∧ o.key ≠ "")) := by
+  simp only [accepts, planned, Bool.and_eq_true, List.all_eq_true] at ok
+  obtain ⟨⟨⟨⟨items, roots⟩, edges⟩, selection⟩, evidence⟩ := ok
+  have closed : ∀ x, Reachable c x → marked x = true := by
+    intro x path
+    induction path with
+    | changed h => exact roots _ h
+    | @step x y _ edge ih => simpa [ih] using edges (x, y) edge
+  refine ⟨?_, ?_, ?_⟩
+  · intro i hi
+    have h := items i hi
+    simp [accounted] at h
+    exact h.imp And.right id
+  · intro o ho h
+    rcases h with full | path
+    · simpa [covered, full] using selection o ho
+    · simpa [covered, closed _ path] using selection o ho
+  · intro o ho selected
+    simpa [evidenced, selected] using evidence o ho
 
-/--
-Every valid plan for the same demand contains every flag enabled by `schedule`.
-Together with `coverage` this makes the schedule the least plan under flag
-inclusion. It says nothing about individual test duration, caching, sharding or
-whether the dependency graph requested unnecessary work.
+def load (path : String) : IO Certificate := do
+  IO.ofExcept (Json.parse (← IO.FS.readFile path) >>= fromJson?)
 
-For a refactor, keep the policy fixed and compare `ci_electron.py` with the rows
-emitted below. The parity check enumerates five demand flags, the base, one
-runtime flag per platform and three native selections per platform for Linux,
-Windows and macOS: 2^9 × 3^3 cases. Extend both the enumeration and the Python
-completeness check when adding a dimension.
--/
-theorem minimal (d : Demand) (c : Checks) (h : Covers d c) : Included (schedule d) c := by
-  simp only [Covers, Included, schedule] at *
-  bv_decide
-
-structure Row where
-  os : String
-  platform : String
-  native : String
-  units : Bool
-  typecheck : Bool
-  bundle : Bool
-  smoke : Bool
-  addon : Bool
-  check_addon : Bool
-  base : String
-  deriving ToJson
-
-def row (d : Demand) (os platform tests base : String) (checked : Bool) : List Row :=
-  let c := schedule d
-  if !c.runner then [] else [{
-    os := os
-    platform := platform
-    native := if d.full then "full" else if c.native then tests else "none"
-    units := c.units, typecheck := c.typecheck, bundle := c.bundle, smoke := c.smoke
-    addon := c.addon, check_addon := c.addon && !checked
-    base := if c.units && !d.full then base else ""
-  }]
-
-def main : IO Unit := do
-  let bits := [false, true]
-  let selections := ["none", "selected.test.mjs", "full"]
-  for full in bits do
-    for units in bits do
-      for typecheck in bits do
-        for bundle in bits do
-          for quota in bits do
-            for base in ["", "ancestor"] do
-              for linux in selections do
-                for windows in selections do
-                  for macos in selections do
-                    for linuxRuntime in bits do
-                      for windowsRuntime in bits do
-                        for macosRuntime in bits do
-                          let demand (os : Bool) (tests : String) (runtime : Bool) : Demand :=
-                            ⟨os, full, units, typecheck, bundle, quota, tests != "none", tests == "full", runtime⟩
-                          let first := row (demand true linux linuxRuntime) "ubuntu-24.04" "linux" linux base false
-                          let second := row (demand false windows windowsRuntime) "windows-latest" "windows" windows base
-                            (first.any (·.addon))
-                          let third := row (demand false macos macosRuntime) "macos-latest" "macos" macos base
-                            ((first ++ second).any (·.addon))
-                          let inputs := Json.arr #[toJson full, toJson units, toJson typecheck, toJson bundle,
-                            toJson quota, toJson base, toJson linux, toJson windows, toJson macos,
-                            toJson linuxRuntime, toJson windowsRuntime, toJson macosRuntime]
-                          IO.println (Json.arr #[inputs, toJson (first ++ second ++ third)]).compress
+def main (args : List String) : IO Unit := do
+  let preview := args.head? == some "--plan"
+  let path :: mutants := if preview then args.drop 1 else args
+    | throw <| IO.userError "Expected a coverage certificate"
+  let c ← load path
+  let marked := (Std.HashSet.ofList c.marked).contains
+  unless (if preview then planned else accepts) c marked do
+    for i in c.inventory do
+      unless accounted c i do IO.eprintln s!"Unclaimed test: {i.path}"
+    for x in c.changed do
+      unless marked x do IO.eprintln s!"Unmarked change: {x}"
+    for (x, y) in c.edges do
+      if marked x && !marked y then IO.eprintln s!"Unmarked edge: {x} -> {y}"
+    for o in c.obligations do
+      unless covered c marked o do IO.eprintln s!"Not selected: {o.id}"
+      if !preview && !evidenced o then IO.eprintln s!"Not executed: {o.id}"
+    throw <| IO.userError "CI coverage certificate rejected"
+  IO.println s!"Lean: {c.inventory.length} inventory items, {c.excuses.length} exclusions, {c.edges.length} edges, {c.obligations.length} obligations, {c.obligations.countP (·.selected)} selected."
+  for file in mutants do
+    let mutant ← load file
+    if accepts mutant (Std.HashSet.ofList mutant.marked).contains then
+      throw <| IO.userError s!"Accepted invalid certificate: {file}"
+    IO.println s!"Rejected mutant: {file}"

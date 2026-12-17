@@ -1,6 +1,7 @@
 use super::model::*;
 use super::*;
 use omgui_util::error::Errc;
+use proptest::prelude::*;
 use std::io::{Cursor, Write};
 
 const NS: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main""#;
@@ -94,9 +95,27 @@ fn sample() -> Vec<u8> {
     ])
 }
 
+static PRESENTATION: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(sample);
+
+proptest! {
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn parses_arbitrary_bytes(bytes in prop::collection::vec(any::<u8>(), 0..4096)) {
+        let _ = PptxDoc::parse(&bytes);
+    }
+
+    #[test]
+    fn parses_corrupted_presentation(index in 0..PRESENTATION.len(), mask in 1..=u8::MAX) {
+        let mut bytes = PRESENTATION.clone();
+        bytes[index] ^= mask;
+        let _ = PptxDoc::parse(&bytes);
+    }
+}
+
 #[test]
 fn a_presentation_round_trips_to_slides_shapes_text_and_pixels() {
-    let doc = PptxDoc::parse(&sample()).unwrap();
+    let doc = PptxDoc::parse(&PRESENTATION).unwrap();
     assert_eq!((doc.model.size, doc.page_count()), (PageSize { width: 960.0, height: 540.0 }, 2));
     assert_eq!(
         doc.text(),

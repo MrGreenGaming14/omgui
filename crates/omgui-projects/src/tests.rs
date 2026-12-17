@@ -164,7 +164,8 @@ async fn tools_search_and_read_the_callers_project() {
     turn(&c, "iroh elsewhere", "no", 310);
     let _z = open(&env, "z", Some("omgui"), "/w", 400);
 
-    let cases: &[(&str, Json, &[(&str, &str)])] = &[
+    type Matches<'a> = &'a [(&'a str, &'a str)];
+    let cases: &[(&str, Json, Matches<'_>)] = &[
         ("z", json!({"query": "IROH endpoint"}), &[("a", "message")]),
         ("z", json!({"query": "port endpoint"}), &[]),
         ("z", json!({"query": "31415 bound", "mode": "all_words"}), &[("a", "message")]),
@@ -289,6 +290,7 @@ async fn projects_are_listed_created_moved_and_deleted_with_their_folders_links_
     let (home, api, web, moved) = (dir("home"), dir("api"), dir("web"), dir("moved"));
     let in_folder = |folder: &std::path::Path| ProjectSettings { folder: Some(folder.to_path_buf()), ..ProjectSettings::default() };
     let rows = || svc.projects().unwrap().into_iter().map(|p| format!("{} {} {}", p.name, p.sessions, p.cwd.unwrap_or_default())).collect::<Vec<_>>();
+    #[cfg(unix)]
     let linked = |folder: &std::path::Path| -> Vec<std::path::PathBuf> {
         let mut links: Vec<_> = std::fs::read_dir(folder.join(LINKS_DIR)).into_iter().flatten().filter_map(|e| std::fs::read_link(e.unwrap().path()).ok()).collect();
         links.sort();
@@ -313,7 +315,7 @@ async fn projects_are_listed_created_moved_and_deleted_with_their_folders_links_
     assert_eq!(svc.move_session("nope", Some("x")).unwrap_err().code, Errc::NotFound);
     svc.projects().unwrap();
     #[cfg(unix)]
-    assert_eq!(linked(&home), [api.clone()], "a session leaving takes its link");
+    assert_eq!(linked(&home), std::slice::from_ref(&api), "a session leaving takes its link");
 
     svc.set_folder("launch", moved.clone()).unwrap();
     svc.projects().unwrap();

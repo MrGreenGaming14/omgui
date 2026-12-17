@@ -50,5 +50,6 @@ x11rb = { version = "0.13", features = ["randr"] }
 image = { version = "0.25.10", default-features = false, features = ["ico"] }
 
 [dev-dependencies]
+proptest.workspace = true
 rust_xlsxwriter = "0.103"
 tokio = { workspace = true, features = ["full"] }

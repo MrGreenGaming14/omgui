@@ -38,7 +38,7 @@ export async function seedProjectWorktrees(root, env) {
 }
 
 export async function exerciseProjectWorkspace(window, dialog, consent, ui, root, restart) {
-  const {clickAndType, clickButton, clickTab, expectPage, focusButtonByKeyboard, mouseClick, pressKey, protocolFrames, screenshot, typeMessage, waitFor} = ui;
+  const {chooseByKeyboard, click, clickAndType, clickButton, clickTab, expectPage, focusButtonByKeyboard, press, protocolFrames, screenshot, typeMessage, waitFor} = ui;
   const contents = window.webContents;
   const original = join(root, 'orchard');
   const stationFolder = join(root, 'station');
@@ -54,72 +54,68 @@ export async function exerciseProjectWorkspace(window, dialog, consent, ui, root
     return {canceled: folder === null, filePaths: folder === null ? [] : [folder]};
   };
 
-  const expectContext = path => expectPage(contents, `working folder ${path}`, ({visible}, cwd) =>
-    [...document.querySelectorAll('[aria-label="Session context"]')].some(context => visible(context) && context.innerText.includes(cwd)), path);
-  const expectReply = entry => expectPage(contents, `the reply to ${entry.prompt}`, ({hasMessage}, reply) => hasMessage(reply), entry.reply);
+  const contextIs = ({visible}, cwd) =>
+    [...document.querySelectorAll('[aria-label="Session context"]')].some(context => visible(context) && context.innerText.includes(cwd));
+  const expectContext = path => expectPage(contents, `working folder ${path}`, contextIs, path);
+  const editor = ({composer}) => composer;
+  const submit = entry => press(contents, 'Enter', {in: editor,
+    until: ({hasMessage}, reply) => hasMessage(reply), untilArgs: [entry.reply]});
   const send = async entry => {
-    mouseClick(contents, await expectPage(contents, 'the ready chat composer', ({button, composer, point, ready}) =>
-      ready(button('Start session')) ? point(composer) : null));
+    await click(contents, 'the ready chat composer', ({button, composer, ready}) =>
+      ready(button('Start session')) && composer);
     await typeMessage(contents, entry.prompt);
-    pressKey(contents, 'Enter');
-    await expectReply(entry);
+    await submit(entry);
   };
-  const activateSidebarButton = async label => {
+  const rowAction = async (kind, label, action, options) => {
     await focusButtonByKeyboard(contents, label, 'nav');
-    pressKey(contents, 'Enter');
-  };
-  const rowAction = async (kind, label, action) => {
-    await focusButtonByKeyboard(contents, label, 'nav');
+    const name = `${kind} actions: ${label}`;
     const toggle = await expectPage(contents, 'inline or overflow row actions', ({button, nav, point}, name, action) => {
-      const control = button(name, nav);
-      if (point(button(action, nav))) return {open: true};
-      const target = point(control);
-      return target && {target};
-    }, `${kind} actions: ${label}`, action);
-    if (toggle.target) mouseClick(contents, toggle.target);
-    await clickButton(contents, action, 'nav');
+      if (point(button(action, nav))) return 'open';
+      return point(button(name, nav)) && 'closed';
+    }, name, action);
+    if (toggle === 'closed') await clickButton(contents, name, 'nav', {
+      until: ({button, nav, ready}, action) => ready(button(action, nav)), untilArgs: [action],
+    });
+    await clickButton(contents, action, 'nav', options);
   };
   const selectChat = async (entry, group) => {
     if (group !== 'Recents') {
       if (await expectPage(contents, `the ${group} project group`, ({button, nav}, name) =>
         button(name, nav)?.getAttribute('aria-expanded'), group) === 'false') {
-        await activateSidebarButton(group);
+        await chooseByKeyboard(contents, group, 'nav', {until: ({button, nav}, name) =>
+          button(name, nav)?.getAttribute('aria-expanded') === 'true'});
       }
       await expectPage(contents, `the expanded ${group} project group`, ({button, nav}, name) =>
         button(name, nav)?.getAttribute('aria-expanded') === 'true', group);
     }
     await expectPage(contents, `the ${entry.prompt} chat in ${group}`, ({button, nav, ready}, title, group) =>
       ready(button(title, nav?.querySelector(`section[aria-label="${group}"]`) ?? null)), entry.prompt, group);
-    await activateSidebarButton(entry.prompt);
-    await expectPage(contents, `the active ${entry.prompt} chat in ${group}`, ({button, nav}, title, group) =>
+    await chooseByKeyboard(contents, entry.prompt, 'nav', {until: ({button, nav}, title, group) =>
       button(title, nav?.querySelector(`section[aria-label="${group}"]`) ?? null)?.getAttribute('aria-current') === 'true',
-    entry.prompt, group);
+    untilArgs: [entry.prompt, group]});
+  };
+  const toolsShow = ({visible}, correct, wrong, diff = false) => {
+    const panel = document.querySelector(`[aria-label="${diff ? 'Changed files' : 'Project folder'}"]`);
+    return visible(panel) && panel.innerText.includes(correct) && !panel.innerText.includes(wrong);
   };
   const tools = (correct, wrong, diff = false) => expectPage(contents, `${correct} but not ${wrong} in ${diff ? 'Diff' : 'Files'}`,
-    ({visible}, {correct, wrong, diff}) => {
-      const panel = document.querySelector(`[aria-label="${diff ? 'Changed files' : 'Project folder'}"]`);
-      return visible(panel) && panel.innerText.includes(correct) && !panel.innerText.includes(wrong);
-    }, {correct, wrong, diff});
+    toolsShow, correct, wrong, diff);
   const recordedStarts = async () => (await protocolFrames(root)).filter(frame => frame.method === 'thread/start').map(frame => frame.params.cwd);
 
   if (!restart) {
     window.setContentSize(720, 800);
     await expectPage(contents, 'first-run working folder guidance', ({visible}) =>
       [...document.querySelectorAll('[aria-label="Session context"]')].some(context => visible(context) && /choose.*folder/i.test(context.innerText)));
-    await focusButtonByKeyboard(contents, 'Projects');
-    pressKey(contents, 'Enter');
+    await chooseByKeyboard(contents, 'Projects', null, {until: ({projectDialog}) => Boolean(projectDialog)});
     const create = async (name, folder, entry) => {
-      await focusButtonByKeyboard(contents, 'New project', 'projectDialog');
-      pressKey(contents, 'Enter');
+      await chooseByKeyboard(contents, 'New project', 'projectDialog', {until: () =>
+        Boolean(document.querySelector('[aria-label="New project"] input'))});
       await clickAndType(contents, '[aria-label="New project"] input', name);
       nextFolder = {title: 'Choose a project folder', folder};
       await clickButton(contents, 'Choose…', 'projectDialog');
-      await clickButton(contents, 'Create project', 'projectDialog');
-      await expectPage(contents, `the loaded ${name} project overview`, ({projectDialog}, cwd) =>
-        projectDialog?.querySelector('[aria-label^="Project "]')?.innerText.includes(cwd), folder);
-      await focusButtonByKeyboard(contents, 'New chat', 'projectDialog');
-      pressKey(contents, 'Enter');
-      await expectPage(contents, 'Projects to close after choosing New chat', ({projectDialog}) => !projectDialog);
+      await clickButton(contents, 'Create project', 'projectDialog', {until: ({projectDialog}, cwd) =>
+        projectDialog?.querySelector('[aria-label^="Project "]')?.innerText.includes(cwd), untilArgs: [folder]});
+      await chooseByKeyboard(contents, 'New chat', 'projectDialog', {until: ({projectDialog}) => !projectDialog});
       await expectContext(folder);
       await send(entry);
     };
@@ -139,15 +135,13 @@ export async function exerciseProjectWorkspace(window, dialog, consent, ui, root
     await selectChat(station, beta);
     await clickButton(contents, 'Add tile', {pane: 'chat'});
     await clickButton(contents, 'Split right', 'menu');
-    await clickButton(contents, 'Files', 'menu');
-    await tools(changed.station, changed.orchard);
+    await clickButton(contents, 'Files', 'menu', {until: toolsShow, untilArgs: [changed.station, changed.orchard]});
     await selectChat(orchard, alpha);
     await tools(changed.orchard, changed.station);
     await expectContext(original);
 
     await clickButton(contents, 'Add tile', {pane: 'files'});
-    await clickButton(contents, 'Diff', 'menu');
-    await tools(changed.orchard, changed.station, true);
+    await clickButton(contents, 'Diff', 'menu', {until: toolsShow, untilArgs: [changed.orchard, changed.station, true]});
     await selectChat(station, beta);
     await tools(changed.station, changed.orchard, true);
     await expectContext(stationFolder);
@@ -164,17 +158,15 @@ export async function exerciseProjectWorkspace(window, dialog, consent, ui, root
     const metadata = join(stationFolder, '.git');
     const saved = join(root, 'station-metadata');
     await rename(metadata, saved);
-    await clickButton(contents, 'Refresh diff');
-    await expectPage(contents, 'no parent repository fallback', ({paneFor}) =>
-      paneFor('diff')?.innerText.includes('not a Git repository'));
+    await clickButton(contents, 'Refresh diff', null, {until: ({paneFor}) =>
+      paneFor('diff')?.innerText.includes('not a Git repository')});
     await rename(saved, metadata);
     const git = (...args) => execFileSync('git', args, {cwd: stationFolder,
       env: {...process.env, GIT_CONFIG_NOSYSTEM: '1'}});
     git('add', changed.station, 'loose file.txt');
     git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.invalid', 'commit', '--quiet', '-m', 'Clean fixture');
-    await clickButton(contents, 'Refresh diff');
-    await expectPage(contents, 'a clean checkout', ({paneFor}) =>
-      paneFor('diff')?.innerText.includes('Working tree is clean.'));
+    await clickButton(contents, 'Refresh diff', null, {until: ({paneFor}) =>
+      paneFor('diff')?.innerText.includes('Working tree is clean.')});
 
     await selectChat(standaloneProjectSmoke, 'Recents');
     await expectContext(standalone);
@@ -182,40 +174,39 @@ export async function exerciseProjectWorkspace(window, dialog, consent, ui, root
       const diff = paneFor('diff');
       return visible(diff) && /registered|not available/i.test(diff.innerText) && !diff.querySelector('[aria-label="Changed files"]');
     });
-    await clickTab(contents, 'files');
-    await expectPage(contents, 'Files no longer shows the previous project for a standalone recent', ({paneFor, visible}) => {
+    await clickTab(contents, 'files', {until: ({paneFor, visible}) => {
       const files = paneFor('files');
       return visible(files) && /registered|not available/i.test(files.innerText) && !files.querySelector('[aria-label="Project folder"]');
-    });
+    }});
     await selectChat(station, beta);
     await tools(changed.station, changed.orchard);
     const move = async destination => {
-      await rowAction('Session', station.prompt, `Move to project: ${station.prompt}`);
-      mouseClick(contents, await expectPage(contents, 'destination project selector', ({point}) =>
-        point(document.querySelector('dialog[open][aria-label="Move to project"] [role="combobox"]'))));
-      mouseClick(contents, await expectPage(contents, `destination ${destination}`, ({point, visible}, name) =>
-        point([...document.querySelectorAll('[role="option"]')].find(option => visible(option) && option.innerText.trim() === name)), destination));
-      await clickButton(contents, 'Move session');
-      await expectPage(contents, 'session move to finish', () => !document.querySelector('dialog[open][aria-label="Move to project"]'));
+      await rowAction('Session', station.prompt, `Move to project: ${station.prompt}`, {
+        until: () => Boolean(document.querySelector('dialog[open][aria-label="Move to project"]')),
+      });
+      await click(contents, 'destination project selector', () =>
+        document.querySelector('dialog[open][aria-label="Move to project"] [role="combobox"]'),
+        {until: ({visible}) => [...document.querySelectorAll('[role="option"]')].some(visible)});
+      await click(contents, `destination ${destination}`, ({visible}, name) =>
+        [...document.querySelectorAll('[role="option"]')].find(option => visible(option) && option.innerText.trim() === name),
+        {args: [destination], until: ({button, ready}) => ready(button('Move session'))});
+      await clickButton(contents, 'Move session', null, {until: () => !document.querySelector('dialog[open][aria-label="Move to project"]')});
     };
     await move(alpha);
     await expectPage(contents, 'Files refuses the moved chat’s mismatched cwd', ({paneFor}) =>
       paneFor('files')?.innerText.includes('Project folder is unavailable') && !paneFor('files').querySelector('[aria-label="Project folder"]'));
-    await clickTab(contents, 'diff');
-    await expectPage(contents, 'Diff refuses the moved chat’s mismatched cwd', ({paneFor}) =>
-      paneFor('diff')?.innerText.includes('no longer matches') && !paneFor('diff').querySelector('[aria-label="Changed files"]'));
+    await clickTab(contents, 'diff', {until: ({paneFor}) =>
+      paneFor('diff')?.innerText.includes('no longer matches') && !paneFor('diff').querySelector('[aria-label="Changed files"]')});
     await move(beta);
     await expectPage(contents, 'original clean checkout after moving back', ({paneFor}) =>
       paneFor('diff')?.innerText.includes('Working tree is clean.'));
-    await clickTab(contents, 'files');
-    await tools(changed.station, changed.orchard);
+    await clickTab(contents, 'files', {until: toolsShow, untilArgs: [changed.station, changed.orchard]});
     return;
   }
 
   await selectChat(station, beta);
-  await rowAction('Project', alpha, `New session in project: ${alpha}`);
-  await expectContext(original);
-  mouseClick(contents, await expectPage(contents, 'the composer for the unavailable project', ({composer, point}) => point(composer)));
+  await rowAction('Project', alpha, `New session in project: ${alpha}`, {until: contextIs, untilArgs: [original]});
+  await click(contents, 'the composer for the unavailable project', editor);
   const {prompt} = repairedProjectSmoke;
   await typeMessage(contents, prompt);
 
@@ -227,7 +218,7 @@ export async function exerciseProjectWorkspace(window, dialog, consent, ui, root
   for (const [response, folder] of [[0, undefined], [1, null], [1, replacement]]) {
     if (response) nextFolder = {title: 'Choose a replacement project folder', folder};
     const i = consent.arm();
-    pressKey(contents, 'Enter');
+    await press(contents, 'Enter', {in: editor});
     const warning = await waitFor(() => consent.prompts[i], () => 'The missing configured folder did not prompt for repair');
     assert.equal(warning.options.title, 'Project folder unavailable');
     assert.ok(warning.options.message.includes(alpha));
@@ -240,19 +231,15 @@ export async function exerciseProjectWorkspace(window, dialog, consent, ui, root
     assert.deepEqual(await recordedStarts(), [original, stationFolder, standalone], 'Cancel or repair must not start a process');
   }
   await screenshot(contents, 'project-workspace-repair');
-  pressKey(contents, 'Enter');
-  await expectReply(repairedProjectSmoke);
+  await submit(repairedProjectSmoke);
   await expectContext(replacement);
   assert.deepEqual(await recordedStarts(), [original, stationFolder, standalone, replacement]);
-  await clickTab(contents, 'diff');
-  await tools(changed.orchard, changed.station, true);
-  await clickTab(contents, 'files');
-  await tools(changed.orchard, changed.station);
+  await clickTab(contents, 'diff', {until: toolsShow, untilArgs: [changed.orchard, changed.station, true]});
+  await clickTab(contents, 'files', {until: toolsShow, untilArgs: [changed.orchard, changed.station]});
   await selectChat(orchard, alpha);
   await expectContext(original);
   await expectPage(contents, 'the old chat does not acquire the replacement Files root', ({paneFor}) =>
     !!paneFor('files')?.querySelector('[role="alert"]') && !paneFor('files')?.querySelector('[aria-label="Project folder"]'));
-  await clickTab(contents, 'diff');
-  await expectPage(contents, 'the old chat does not acquire the replacement Diff root', ({paneFor}) =>
-    !!paneFor('diff')?.querySelector('[role="alert"]') && !paneFor('diff')?.querySelector('[aria-label="Changed files"]'));
+  await clickTab(contents, 'diff', {until: ({paneFor}) =>
+    !!paneFor('diff')?.querySelector('[role="alert"]') && !paneFor('diff')?.querySelector('[aria-label="Changed files"]')});
 }

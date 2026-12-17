@@ -1,4 +1,4 @@
-module github.com/MrGreenGaming14/omp-gui/netd
+module github.com/Security-Society-at-LSU/omgui/netd
 
 go 1.27.5
 

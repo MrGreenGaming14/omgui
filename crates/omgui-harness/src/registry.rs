@@ -23,6 +23,7 @@ pub struct Harness {
 
 pub const OMP_APPROVAL_MODES: &[&str] = &["always-ask", "always-ask-cached", "write", "yolo"];
 
+#[cfg(any(feature = "claude", feature = "codex", feature = "opencode", feature = "acp", feature = "omp2"))]
 const PLAIN: HarnessTraits = HarnessTraits { approval_modes: &[], has_roles: false, server_url: false };
 
 pub static HARNESSES: &[Harness] = &[

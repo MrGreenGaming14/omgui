@@ -92,8 +92,7 @@ impl Connection {
         conn_id: u64,
         peer: NodeId,
         alpn: Vec<u8>,
-        kind: TransportKind,
-        remote_addr: Option<SocketAddr>,
+        (kind, remote_addr): (TransportKind, Option<SocketAddr>),
         conns: &Arc<Mutex<BTreeMap<u64, Link>>>,
         closed_ids: &Arc<Mutex<BTreeMap<u64, String>>>,
     ) -> Self {
@@ -252,7 +251,7 @@ async fn run_events(
                 let Some(kind) = parse_kind(event.data.get("transport_kind").and_then(Value::as_str)) else { continue };
                 let alpn = event.data.get("alpn").and_then(Value::as_str).unwrap_or_default().as_bytes().to_vec();
                 let remote_addr = event.data.get("remote_addr").and_then(Value::as_str).and_then(|a| a.parse().ok());
-                let conn = Connection::open(netd.clone(), conn_id, peer, alpn, kind, remote_addr, &conns, &closed_ids);
+                let conn = Connection::open(netd.clone(), conn_id, peer, alpn, (kind, remote_addr), &conns, &closed_ids);
                 let router = router.clone();
                 tokio::spawn(async move { router.dispatch(conn).await });
             }
@@ -278,11 +277,10 @@ async fn run_events(
                     Some(link) => _ = link.done.send_replace(Some(reason)),
                     None => {
                         let mut closed = closed_ids.locked();
-                        if !closed.contains_key(&conn_id) && closed.len() >= MAX_CLOSED {
-                            if let Some(&oldest) = closed.keys().next() {
+                        if !closed.contains_key(&conn_id) && closed.len() >= MAX_CLOSED
+                            && let Some(&oldest) = closed.keys().next() {
                                 closed.remove(&oldest);
                             }
-                        }
                         _ = closed.insert(conn_id, reason);
                     }
                 }
@@ -377,7 +375,7 @@ impl Net {
         let alpn = resp.get("alpn").and_then(Value::as_str).unwrap_or_default().as_bytes().to_vec();
         let kind = parse_kind(resp.get("transport_kind").and_then(Value::as_str))
             .ok_or_else(|| protocol("p2p.dial returned an unknown transport kind"))?;
-        Ok(Connection::open(self.netd.clone(), conn_id, got, alpn, kind, None, &self.conns, &self.closed_ids))
+        Ok(Connection::open(self.netd.clone(), conn_id, got, alpn, (kind, None), &self.conns, &self.closed_ids))
     }
 
     pub async fn scan_tailscale(&self, cli: Option<&Path>, port: u16) -> Result<Vec<NearbyPeer>> {

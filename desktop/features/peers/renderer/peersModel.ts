@@ -43,8 +43,8 @@ export function arrangeContacts<T extends Contact>(rows: readonly T[], filter: s
   });
 }
 
-export const INVALID_KEY = 'Invalid public key';
-export const OWN_KEY = "This is this node's own key";
+const INVALID_KEY = 'Invalid public key';
+const OWN_KEY = "This is this node's own key";
 
 export function keyProblem(input: string, own: string | undefined): string | null {
   const key = input.trim();
@@ -52,10 +52,6 @@ export function keyProblem(input: string, own: string | undefined): string | nul
   if (!isPeerKeyShape(key)) return INVALID_KEY;
   const bare = key.replace(/^ed25519\//, '').toLowerCase();
   return own && bare === own.toLowerCase() ? OWN_KEY : null;
-}
-
-export function shortKey(key: string): string {
-  return key.slice(0, 12);
 }
 
 export interface GrantForm {

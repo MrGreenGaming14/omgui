@@ -1,5 +1,26 @@
 use super::*;
 use omgui_core::MemorySink;
+use proptest::prelude::*;
+
+proptest! {
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn handles_arbitrary_messages(
+        (request, method) in prop_oneof![
+            (0..REQUESTS.len()).prop_map(|i| (true, REQUESTS[i].0.to_owned())),
+            (0..NOTIFICATIONS.len()).prop_map(|i| (false, NOTIFICATIONS[i].0.to_owned())),
+            (any::<bool>(), any::<String>()),
+        ],
+        params in crate::arbitrary_json(),
+    ) {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink);
+        let config = SessionConfig { session_id: "session".into(), ..Default::default() };
+        let mut mapper = Mapper::start(&config, "thread", None, &w).unwrap();
+        let _ = mapper.handle(request.then(|| json!(1)), &method, &params, &w);
+    }
+}
 
 #[test]
 fn current_todos_replace_only_codex_owned_rows_after_attach() {

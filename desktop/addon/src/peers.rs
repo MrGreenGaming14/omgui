@@ -904,6 +904,7 @@ async fn peers_tailscale_auth_url(data_dir: String) -> Result<Option<String>> {
     })
 }
 
+#[cfg(not(test))]
 #[napi]
 async fn web_start(data_dir: String, port: u32, token: String) -> Result<String> {
     let port = u16::try_from(port).ok().filter(|port| *port != 0).ok_or_else(|| invalid("Invalid web app port"))?;
@@ -915,6 +916,7 @@ async fn web_start(data_dir: String, port: u32, token: String) -> Result<String>
     node.start_web(port, &token).await.map_err(failed("Start the web app"))
 }
 
+#[cfg(not(test))]
 #[napi]
 async fn web_stop(data_dir: String) -> Result<()> {
     let lease = Lease::acquire(data_dir).await?;

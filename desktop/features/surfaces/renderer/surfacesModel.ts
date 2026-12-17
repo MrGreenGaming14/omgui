@@ -49,12 +49,12 @@ export function captureNote(snapshot: SurfacesSnapshot): {text: string; warning:
   return null;
 }
 
-export interface Size {
+interface Size {
   width: number;
   height: number;
 }
 
-export interface Placement {
+interface Placement {
   scale: number;
   x: number;
   y: number;

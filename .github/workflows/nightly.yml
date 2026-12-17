@@ -18,7 +18,7 @@ permissions:
   contents: read
 jobs:
   publish:
-    if: github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main'
+    if: github.repository == 'Security-Society-at-LSU/omgui' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -68,7 +68,7 @@ jobs:
             sha256sum --check "$asset.sha256"
             sha256sum "$asset" > "$asset.sha256"
           done
-      - name: Attest both packages (v4.2.2)
+      - name: Attest both packages
         id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
@@ -97,16 +97,18 @@ jobs:
             prev="$(git tag --list 'v*' --sort=-v:refname --merged "$GITHUB_SHA" | grep -v -- '-' | grep -vx "v$VERSION" | head -n1 || true)"
           fi
           if [ -n "$prev" ]; then
-            range="$prev..$GITHUB_SHA"
+            range=("$prev..$GITHUB_SHA")
             header="Changes since $prev:"
           else
-            range="-20 $GITHUB_SHA"
+            range=(-20 "$GITHUB_SHA")
             header="Last 20 commits:"
           fi
           {
+            echo "Builds published before the repository moved to Security-Society-at-LSU/omgui (December 17, 2026) can't update to this release in the app. Download and install it from this page once; later releases update in the app again."
+            echo
             echo "$header"
             echo
-            git log --no-merges --format='- %s (%h)' $range
+            git log --no-merges --format='- %s (%h)' "${range[@]}"
           } > notes.md
       - name: Create release
         shell: bash

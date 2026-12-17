@@ -45,7 +45,7 @@ function fixture(t: TestContext) {
 }
 
 test('audits successful descendant reads of tracked files without assigning them to another check', t => {
-  if (!tracingAvailable()) return t.skip('Linux strace with ptrace permissions required');
+  assert.ok(tracingAvailable(), 'Linux strace with ptrace permissions required');
   const {root, git, check, sibling, catalog, write, run} = fixture(t);
   const input = 'fixtures/data > café.txt';
   write(input);
@@ -86,7 +86,7 @@ test('audits successful descendant reads of tracked files without assigning them
 });
 
 test('keeps previous inputs for affected selection without treating an ambiguous or failed run as evidence', t => {
-  if (!tracingAvailable()) return t.skip('Linux strace with ptrace permissions required');
+  assert.ok(tracingAvailable(), 'Linux strace with ptrace permissions required');
   const {root, git, check, sibling, catalog, write, run} = fixture(t);
   const source = `
     import {readFileSync} from 'node:fs';

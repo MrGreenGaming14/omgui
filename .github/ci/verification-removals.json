@@ -1,8 +1,8 @@
 [
-  {"key": ["obligation", "desktop", "diff.project-diff", "native", "darwin"], "reason": "Never ran on darwin: main had no macOS desktop row, and the project diff backend is Linux and Windows only."},
-  {"key": ["obligation", "desktop", "domain-screens.domain-screens", "native", "win32"], "reason": "Already Linux-only on main through .github/ci/linux-native.json; the exclusion moved to .github/ci/native-exclusions.json."},
-  {"key": ["obligation", "desktop", "images.local-image.native", "native", "win32"], "reason": "Already Linux-only on main through .github/ci/linux-native.json; the exclusion moved to .github/ci/native-exclusions.json."},
-  {"key": ["obligation", "desktop", "projects.project-root", "native", "win32"], "reason": "Already Linux-only on main through .github/ci/linux-native.json; the exclusion moved to .github/ci/native-exclusions.json."},
-  {"key": ["obligation", "desktop", "usage.usage.native", "native", "win32"], "reason": "Already Linux-only on main through .github/ci/linux-native.json; the exclusion moved to .github/ci/native-exclusions.json."},
-  {"key": ["obligation", "desktop", "voice.voice.native", "native", "win32"], "reason": "Already Linux-only on main through .github/ci/linux-native.json; the exclusion moved to .github/ci/native-exclusions.json."}
+  {"key": ["obligation", "desktop", "diff.project-diff", "native", "darwin"], "reason": "The base excluded project-diff on darwin via native-exclusions.json; the exclusion now lives in the test file."},
+  {"key": ["obligation", "desktop", "domain-screens.domain-screens", "native", "win32"], "reason": "Already Linux-only on main through .github/ci/linux-native.json; the declaration moved into the test file."},
+  {"key": ["obligation", "desktop", "images.local-image.native", "native", "win32"], "reason": "Already Linux-only on main through .github/ci/linux-native.json; the declaration moved into the test file."},
+  {"key": ["obligation", "desktop", "projects.project-root", "native", "win32"], "reason": "Already Linux-only on main through .github/ci/linux-native.json; the declaration moved into the test file."},
+  {"key": ["obligation", "desktop", "usage.usage.native", "native", "win32"], "reason": "Already Linux-only on main through .github/ci/linux-native.json; the declaration moved into the test file."},
+  {"key": ["obligation", "desktop", "voice.voice.native", "native", "win32"], "reason": "Already Linux-only on main through .github/ci/linux-native.json; the declaration moved into the test file."}
 ]

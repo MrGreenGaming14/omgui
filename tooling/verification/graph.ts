@@ -85,7 +85,8 @@ export function importGraph(root: string, files: Set<string>, features: string[]
       ...extensions.map(ext => path + ext), ...extensions.map(ext => `${path}/index${ext}`),
     ]);
     const resolved = candidates.findIndex(candidate => kind(candidate) === 1);
-    return resolved === -1 ? candidates : candidates.slice(0, resolved + 1);
+    if (resolved === -1 || (/\.d\.[mc]?ts$/.test(candidates[resolved]) && kind(path) === 1)) return candidates;
+    return candidates.slice(0, resolved + 1);
   }
 
   for (const path of scenarios.keys()) edge(path, driver);
@@ -118,6 +119,35 @@ export function importGraph(root: string, files: Set<string>, features: string[]
     }, reference);
   }
   return {reverse, dependencies: Object.fromEntries([...direct].map(([feature, deps]) => [feature, [...deps].sort()]))};
+}
+
+export function inputMatcher(inputs: Set<string>) {
+  return (path: string) => {
+    if (inputs.has(path)) return true;
+    for (let slash = path.indexOf('/'); slash !== -1; slash = path.indexOf('/', slash + 1)) {
+      if (inputs.has(path.slice(0, slash + 1))) return true;
+    }
+    return false;
+  };
+}
+
+export function inputsOf(graph: Graph, roots: Iterable<string>) {
+  const direct = new Map<string, Set<string>>();
+  for (const [source, readers] of graph.reverse) {
+    for (const reader of readers) {
+      const inputs = direct.get(reader);
+      if (inputs) inputs.add(source);
+      else direct.set(reader, new Set([source]));
+    }
+  }
+  const selected = new Set(roots);
+  for (const file of selected) {
+    for (const input of direct.get(file) ?? []) selected.add(input);
+    if (file.endsWith('/')) {
+      for (const reader of direct.keys()) if (reader.startsWith(file)) selected.add(reader);
+    }
+  }
+  return selected;
 }
 
 export function consumersOf(graph: Graph, path: string) {

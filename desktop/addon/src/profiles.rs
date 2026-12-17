@@ -1207,9 +1207,11 @@ mod tests {
 
     #[test]
     fn renaming_a_button_keeps_its_bar_slots_and_sets_membership() {
-        let mut profile = Profile::default();
-        profile.buttons = vec![steps_button("a"), steps_button("b")];
-        profile.bars = vec![bar("top", &["a", "b"]), bar("side", &["a"]), bar("empty", &[])];
+        let mut profile = Profile {
+            buttons: vec![steps_button("a"), steps_button("b")],
+            bars: vec![bar("top", &["a", "b"]), bar("side", &["a"]), bar("empty", &[])],
+            ..Default::default()
+        };
 
         apply_button(&mut profile, Some("a"), steps_button("c"), &["top".to_owned(), "empty".to_owned()]).unwrap();
 
@@ -1222,9 +1224,11 @@ mod tests {
 
     #[test]
     fn button_edits_reject_duplicates_and_unknown_bars_without_changes() {
-        let mut profile = Profile::default();
-        profile.buttons = vec![steps_button("a"), steps_button("b")];
-        profile.bars = vec![bar("top", &["a"])];
+        let mut profile = Profile {
+            buttons: vec![steps_button("a"), steps_button("b")],
+            bars: vec![bar("top", &["a"])],
+            ..Default::default()
+        };
         let before = profile.clone();
 
         assert!(apply_button(&mut profile, None, steps_button("a"), &[]).is_err());
@@ -1236,9 +1240,11 @@ mod tests {
 
     #[test]
     fn removing_a_button_clears_it_from_every_bar() {
-        let mut profile = Profile::default();
-        profile.buttons = vec![steps_button("a"), steps_button("b")];
-        profile.bars = vec![bar("top", &["a", "b", "a"]), bar("side", &["a"])];
+        let mut profile = Profile {
+            buttons: vec![steps_button("a"), steps_button("b")],
+            bars: vec![bar("top", &["a", "b", "a"]), bar("side", &["a"])],
+            ..Default::default()
+        };
         remove_button(&mut profile, "a");
         assert_eq!(profile.buttons, [steps_button("b")]);
         assert_eq!(profile.bars[0].buttons, ["b"]);

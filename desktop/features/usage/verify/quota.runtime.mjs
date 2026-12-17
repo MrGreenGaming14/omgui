@@ -7,6 +7,8 @@ import {waitFor, ready, clickButton, evaluate, expectPage, selectSession} from '
 import {protocolFrames} from '../../../../tooling/driver/fixtures/journal.mjs';
 import {orchard, station} from '../../../../tooling/driver/fixtures/codex.mjs';
 
+export const addonCanary = true;
+
 export async function verify({fixture, journal, open, env, root}) {
   env.OMGUI_SMOKE_USAGE = '1';
   const at = Date.now();

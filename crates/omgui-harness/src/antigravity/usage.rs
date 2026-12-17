@@ -93,8 +93,7 @@ impl Recorder {
         let parent = self.parent.clone();
         let model = model.unwrap_or("antigravity").to_owned();
         let job = Job::Turn(Turn { conversation: conversation.to_owned(), db, agent_dir, model, ts: omgui_util::time::now_ms(), parent });
-        let sent = self.worker().map(|worker| worker.tx.send(job));
-        if matches!(sent, Some(Err(_))) {
+        if self.worker().is_some_and(|worker| worker.tx.send(job).is_err()) {
             self.worker = None;
         }
     }

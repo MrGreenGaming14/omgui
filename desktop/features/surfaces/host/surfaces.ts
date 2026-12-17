@@ -53,7 +53,7 @@ export interface SurfacesNative {
     Promise<string | null | undefined>;
 }
 
-export interface SurfacesHost {
+interface SurfacesHost {
   chooseFile(window: BrowserWindow): Promise<string | null>;
   openExternal(url: string): Promise<void>;
   confirmInput(window: BrowserWindow, title: string, detail: string): Promise<boolean>;

@@ -58,23 +58,25 @@ fn button_validate_rejects_nonportable_script_paths() {
 
 #[test]
 fn validate_controls_skips_bad_entries_with_reasons_and_keeps_the_rest() {
-    let mut profile = Profile::default();
-    profile.buttons = vec![
-        button("bad id", &["notify: x"], None, None),
-        button("dup", &["notify: x"], None, None),
-        button("dup", &["notify: y"], None, None),
-        button("both", &["notify: x"], Some("x"), None),
-        button("evil", &[], None, Some("../../evil.rhai")),
-        button("absent", &[], None, Some("absent.rhai")),
-        button("keep", &["notify: x"], None, None),
-    ];
-    profile.bars = vec![
-        bar("ok", &["dup", "keep"]),
-        bar("dangling", &["dup", "missing"]),
-        bar("Bad Bar", &["keep"]),
-        bar("ok2", &["keep"]),
-        bar("ok", &["keep"]),
-    ];
+    let mut profile = Profile {
+        buttons: vec![
+            button("bad id", &["notify: x"], None, None),
+            button("dup", &["notify: x"], None, None),
+            button("dup", &["notify: y"], None, None),
+            button("both", &["notify: x"], Some("x"), None),
+            button("evil", &[], None, Some("../../evil.rhai")),
+            button("absent", &[], None, Some("absent.rhai")),
+            button("keep", &["notify: x"], None, None),
+        ],
+        bars: vec![
+            bar("ok", &["dup", "keep"]),
+            bar("dangling", &["dup", "missing"]),
+            bar("Bad Bar", &["keep"]),
+            bar("ok2", &["keep"]),
+            bar("ok", &["keep"]),
+        ],
+        ..Default::default()
+    };
     let reasons = profile.validate_controls();
     assert_eq!(reasons.len(), 7, "{reasons:?}");
     assert!(reasons.contains(&"Button `bad id` skipped: invalid id `bad id`: must match [a-z0-9-]+".to_owned()));

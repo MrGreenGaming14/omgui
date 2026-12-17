@@ -1,5 +1,5 @@
 import {resolve} from 'node:path';
-import {readyWorkbench, clickButton, clickTab, evaluate, expectPage, mouseClick, pressKey, screenshot, resizeBetween, chooseFromPicker} from '../../../../tooling/driver/ui.mjs';
+import {readyWorkbench, click, clickButton, clickTab, evaluate, expectPage, press, screenshot, resizeBetween, chooseFromPicker} from '../../../../tooling/driver/ui.mjs';
 
 async function exerciseLayoutTemplates(window) {
   const contents = await readyWorkbench(window);
@@ -7,19 +7,19 @@ async function exerciseLayoutTemplates(window) {
     await clickButton(contents, 'Arrange layout', {pane});
     await clickButton(contents, action, 'menu');
   };
-  const development = () => expectPage(contents, 'Files beside Chat above Terminal at the original proportions',
-    ({paneIds, paneRect}) => {
-      if (document.querySelector('dialog[aria-label="Layout templates"]')) return false;
-      const files = paneRect('files'), chat = paneRect('chat'), terminal = paneRect('terminal');
-      return paneIds().length === 3 && files && chat && terminal && files.right <= chat.left &&
-        terminal.left === chat.left && chat.bottom <= terminal.top && Math.abs(files.width / innerWidth - .25) < .01 &&
-        Math.abs(chat.height / files.height - 2 / 3) < .01 && files.width;
-    });
+  const development = ({paneIds, paneRect}) => {
+    if (document.querySelector('dialog[aria-label="Layout templates"]')) return false;
+    const files = paneRect('files'), chat = paneRect('chat'), terminal = paneRect('terminal');
+    return paneIds().length === 3 && files && chat && terminal && files.right <= chat.left &&
+      terminal.left === chat.left && chat.bottom <= terminal.top && Math.abs(files.width / innerWidth - .25) < .01 &&
+      Math.abs(chat.height / files.height - 2 / 3) < .01 && files.width;
+  };
 
-  const template = name => expectPage(contents, `the ${name} preview`, ({point}, name) => {
+  const template = ({point}, name) => {
     const cards = document.querySelectorAll('dialog[open][aria-label="Layout templates"] .astryx-clickable-card');
     return point([...cards].find(card => card.innerText.includes(name)));
-  }, name);
+  };
+  const applyTemplate = (name, until) => click(contents, `the ${name} preview`, template, {args: [name], until});
   await arrange('chat', 'Layout templates');
   await expectPage(contents, 'three labeled layout previews', ({visible}) => {
     const previews = document.querySelectorAll('dialog[open][aria-label="Layout templates"] [role="img"][aria-label]');
@@ -33,8 +33,7 @@ async function exerciseLayoutTemplates(window) {
     });
     await screenshot(contents, 'templates');
   }
-  mouseClick(contents, await template('Development'));
-  const width = await development();
+  const width = await applyTemplate('Development', development);
   if (process.env.OMGUI_SCREENSHOT) {
     await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
     await screenshot(contents, 'development');
@@ -45,39 +44,42 @@ async function exerciseLayoutTemplates(window) {
   await clickButton(contents, 'Notes', 'menu');
   await arrange('notes', 'Move tile here');
   await clickButton(contents, 'Chat', 'menu');
-  const customized = () => expectPage(contents, 'the edited two-pane layout', ({paneIds, paneFor, paneRect}, width) =>
+  const customized = ({paneIds, paneFor, paneRect}, width) =>
     paneIds().length === 2 && paneRect('files')?.width > width + 50 && paneFor('chat') === paneFor('notes') &&
-    paneFor('chat') && !paneFor('terminal'), width);
-  await customized();
+    paneFor('chat') && !paneFor('terminal');
+  await expectPage(contents, 'the edited two-pane layout', customized, width);
   await arrange('chat', 'Layout templates');
-  mouseClick(contents, await template('Development'));
-  await development();
+  await applyTemplate('Development', development);
 
   await clickTab(contents, 'chat');
   await expectPage(contents, 'keyboard focus on Chat after applying the template', ({tabFor}) =>
     document.activeElement === tabFor('chat'));
-  pressKey(contents, 'K', ['control']);
+  await press(contents, 'K', {
+    in: ({tabFor}) => tabFor('chat'), modifiers: ['control'],
+    until: ({commandPalette}) => commandPalette?.querySelector('input') === document.activeElement,
+  });
   await chooseFromPicker(contents, 'commandPalette', 'layout templates', 'Layout templates');
-  mouseClick(contents, await template('Code review'));
-  await expectPage(contents, 'Chat on the left third and Diff on the right', ({paneIds, paneRect}) => {
+  await applyTemplate('Code review', ({paneIds, paneRect}) => {
     const chat = paneRect('chat'), diff = paneRect('diff');
     return paneIds().length === 2 && chat && diff && chat.right <= diff.left && Math.abs(chat.width / innerWidth - 1 / 3) < .01;
   });
   await arrange('chat', 'Layout templates');
-  mouseClick(contents, await template('Blank'));
+  await applyTemplate('Blank', ({button, ready}) => ready(button('Choose a tile')));
   await clickButton(contents, 'Choose a tile');
   await chooseFromPicker(contents, 'tileCatalog', 'profiles', 'Profiles');
   await expectPage(contents, 'Profiles replacing the blank pane', ({paneIds, paneFor, button}) =>
     paneIds().length === 1 && !paneFor('blank') && button('Layout templates', paneFor('profiles')) !== undefined);
   await clickButton(contents, 'Layout templates', {pane: 'profiles'});
-  await template('Development');
-  pressKey(contents, 'Escape');
-  mouseClick(contents, await expectPage(contents, 'Switch back to the original Development profile', ({button, point}) => {
+  await expectPage(contents, 'the Development preview', template, 'Development');
+  await press(contents, 'Escape', {
+    in: () => document.querySelector('dialog[open][aria-label="Layout templates"] :focus, dialog[open][aria-label="Layout templates"]:focus'),
+    until: () => !document.querySelector('dialog[open][aria-label="Layout templates"]'),
+  });
+  await click(contents, 'Switch back to the original Development profile', ({button, point}) => {
     let row = [...document.querySelectorAll('section[aria-label="Profiles"] *')].find(node => node.textContent === 'development');
     while (row && !button('Switch', row)) row = row.parentElement;
     return row && point(button('Switch', row));
-  }));
-  await customized();
+  }, {until: customized, untilArgs: [width]});
   console.log('Layout templates passed: previews, geometry, edits, reuse, blank start and return to a saved profile');
 }
 

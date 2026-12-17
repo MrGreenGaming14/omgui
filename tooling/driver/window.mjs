@@ -3,12 +3,13 @@ import {writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {require} from './isolation.mjs';
+import {reporter} from './metric.mjs';
 import {ready, screenshot} from './ui.mjs';
 
 const electron = require('electron');
 const {app, Menu} = electron;
 const root = process.env.OMGUI_SMOKE_ROOT;
-assert.ok(root && process.env.OMGUI_CHECK_FILES, 'Use omgui-dev verify to launch an isolated check');
+assert.ok(root && process.env.OMGUI_CHECK_FILES, 'Use node tooling/omgui-dev.mjs verify to launch an isolated check');
 const profile = join(root, 'electron');
 app.disableHardwareAcceleration();
 app.setPath('userData', profile);
@@ -42,8 +43,9 @@ async function start() {
       if (first.group) await ready(window);
       for (const [index, check] of checks.entries()) {
         if (first.group) writeFileSync(join(root, 'current-check'), String(index));
-        await check.run({window, electron, root, complete});
+        await check.run({window, electron, root, complete, metric: reporter(root, files[index])});
       }
+      if (first.group) writeFileSync(join(root, 'current-check'), '');
       if (first.ownsQuit) return;
       if (process.env.OMGUI_SCREENSHOT && !window.isDestroyed()) await screenshot(window.webContents);
       complete();

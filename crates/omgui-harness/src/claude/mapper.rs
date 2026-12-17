@@ -978,7 +978,7 @@ impl Mapper {
     }
 
     pub(super) fn record_launch_model(&mut self, applied: Option<&str>, configured: Option<&str>) -> Result<()> {
-        let model = applied.or_else(|| if self.confirmed_init { None } else { configured });
+        let model = applied.or(if self.confirmed_init { None } else { configured });
         if let Some(model) = model { self.record_model(model)?; }
         Ok(())
     }
@@ -1232,14 +1232,13 @@ impl Mapper {
                     }
                     self.native.native_id = Some(id);
                     self.session.pending_fork = None;
-                } else if let Some(id) = id {
-                    if self.native.native_id.as_deref() != Some(id) {
+                } else if let Some(id) = id
+                    && self.native.native_id.as_deref() != Some(id) {
                         self.w().set(self.ledger.session, attr::NATIVE_ID, id)?;
                         self.native.native_id = Some(id.to_owned());
                         self.record_resume_at(None)?;
                         self.native.fork_source = None;
                     }
-                }
                 self.confirmed_init |= id.is_some();
                 if let Some(model) = raw["model"].as_str() {
                     self.record_model(model)?;
@@ -1925,11 +1924,10 @@ impl Mapper {
     fn on_result(&mut self, raw: &Value) -> Result<()> {
         let echoed = result_prompts(raw);
         let matches_turn = |id: &str| self.active_prompts.contains(id) || self.steers.contains_key(id);
-        if echoed.clone().next().is_some() && !echoed.clone().any(matches_turn) {
-            if !self.active_prompts.is_empty() || echoed.clone().any(|id| self.native.cursors.contains_key(id)) {
+        if echoed.clone().next().is_some() && !echoed.clone().any(matches_turn)
+            && (!self.active_prompts.is_empty() || echoed.clone().any(|id| self.native.cursors.contains_key(id))) {
                 return Ok(());
             }
-        }
         for uuid in echoed {
             self.finish_steer(uuid, MessageStatus::Done)?;
         }

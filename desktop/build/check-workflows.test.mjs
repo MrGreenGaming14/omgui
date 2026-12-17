@@ -5,12 +5,12 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { parse } from 'yaml';
 
-export const verificationInputs = ['.github/workflows/', '.github/actions/', 'netd/go.mod'];
+export const verificationInputs = ['.github/workflows/', '.github/actions/', '.github/ci/lean.sh', 'tooling/toolchains.json', 'netd/go.mod'];
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const sha = /^[\w.-]+\/[\w.-]+(?:\/[\w./-]+)?@[0-9a-f]{40}$/;
-const exact = /^\d+\.\d+\.\d+$/;
-const gate = "github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main'";
+const pin = name => '${{ steps.pins.outputs.' + name + ' }}';
+const gate = "github.repository == 'Security-Society-at-LSU/omgui' && github.ref == 'refs/heads/main'";
 const publication = { contents: 'write', 'id-token': 'write', attestations: 'write' };
 const release = '.github/workflows/release.yml';
 const nightly = '.github/workflows/nightly.yml';
@@ -58,13 +58,43 @@ function checkWorkflow(path, workflow) {
   }
 }
 
+function checkPins(path, text) {
+  assert.doesNotMatch(text, /(?<![\d.])\d+\.\d+\.\d+(?![\d.])|\b(?:strace|xauth|xvfb)=\d/, `${path}: put tool versions in tooling/toolchains.json`);
+}
+
+function checkToolPins(path, tools) {
+  const expected = new Set(['machete', 'mutants', 'nextest'].map(name => `cargo-${name}@${pin(name)}`));
+  for (const tool of tools.split(',')) {
+    assert.ok(expected.has(tool.trim()), `${path}: use the matching toolchains output for ${tool}`);
+  }
+}
+
+function checkPinOrder(path, steps) {
+  let ready = false;
+  for (const step of steps) {
+    if (JSON.stringify(step).includes('steps.pins.outputs.')) {
+      assert.ok(ready, `${path}: run the toolchains action before consuming pins`);
+    }
+    if (step.id === 'pins') {
+      assert.equal(step.uses, './.github/actions/toolchains');
+      assert.equal(step.if, undefined);
+      assert.equal(step['continue-on-error'] ?? false, false);
+      ready = true;
+    }
+  }
+}
+
 function checkDocuments(documents, goMod) {
   for (const [path, doc] of documents) {
     const steps = [];
     if (path.startsWith('.github/workflows/')) {
       checkWorkflow(path, doc);
-      for (const job of Object.values(doc.jobs)) steps.push(job, ...(job.steps ?? []));
+      for (const job of Object.values(doc.jobs)) {
+        checkPinOrder(path, job.steps ?? []);
+        steps.push(job, ...(job.steps ?? []));
+      }
     } else {
+      checkPinOrder(path, doc.runs.steps ?? []);
       steps.push(...(doc.runs.steps ?? []));
     }
     for (const step of steps) {
@@ -73,26 +103,91 @@ function checkDocuments(documents, goMod) {
       checkUses(step.uses, documents, reusable);
       const action = step.uses.toLowerCase().split('@', 1)[0];
       if (action === 'actions/checkout') assert.equal(step.with?.['persist-credentials'], false, `${path} checkout must not persist credentials`);
-      if (action === 'actions/setup-node') assert.match(step.with?.['node-version'], exact);
-      if (action === 'actions/setup-go') assert.equal(step.with?.['go-version-file'], 'netd/go.mod');
-      if (action === 'golangci/golangci-lint-action') assert.match(step.with?.version, /^v\d+\.\d+\.\d+$/);
+      if (action === 'actions/setup-node') assert.equal(step.with?.['node-version'], pin(path === release ? 'nodeRelease' : 'nodeCI'));
+      if (action === 'actions/setup-go') {
+        assert.equal(step.with?.['go-version-file'], pin('goMod'));
+        assert.equal(step.with?.['go-version'], undefined);
+      }
+      if (action === 'dtolnay/rust-toolchain') assert.equal(step.with?.toolchain, pin('rust'));
+      if (action === 'golangci/golangci-lint-action') assert.equal(step.with?.version, `v${pin('golangciLint')}`);
+      if (action === 'mozilla-actions/sccache-action') assert.equal(step.with?.version, `v${pin('sccache')}`);
+      if (action === 'taiki-e/install-action') checkToolPins(path, step.with?.tool);
     }
   }
+  const ci = documents.get('.github/workflows/ci.yml');
+  assert.deepEqual(ci.on.merge_group, { types: ['checks_requested'] });
+  assert.ok(ci.on.pull_request.types.includes('edited'));
+  const verify = "github.event.action != 'edited' || github.event.changes.base != null";
+  const metadata = "github.event.action == 'edited' && !github.event.changes.base";
+  assert.equal(ci.jobs.setup.if, verify);
+  assert.equal(ci.jobs.coverage.if, `always() && (${verify})`);
+  assert.ok(ci.jobs.coverage.needs.includes('formal') && ci.jobs.history.needs.includes('formal'));
+  assert.equal(ci.jobs.formal.if, "needs.setup.outputs.formal == 'true'");
+  assert.equal(ci.jobs.macos.if, "needs.setup.outputs.macos != 'null'");
+  assert.ok(ci.jobs.coverage.needs.includes('macos'));
+  assert.ok(ci.jobs.coverage.needs.includes('mutation'));
+  assert.ok(ci.jobs.history.needs.includes('macos'));
+  assert.equal(ci.jobs.mutation.needs, 'setup');
+  const rustBackend = documents.get('.github/workflows/ci-rust-backend.yml');
+  assert.equal(rustBackend.jobs.clippy.needs, undefined);
+  assert.equal(rustBackend.jobs.test.needs, 'compile');
+  assert.ok(!rustBackend.jobs.compile.steps.some(step => String(step.run ?? '').includes('ci-rust.py clippy')));
+  assert.ok(rustBackend.jobs.clippy.steps.some(step => String(step.run ?? '').includes('ci-rust.py clippy')));
+  assert.equal(ci.jobs.required.needs, 'coverage');
+  assert.equal(ci.jobs.required.if, `always() && (${verify})`);
+  assert.equal(ci.jobs.required.name, "${{ " + metadata + " && 'Metadata only' || 'setup' }}");
+  assert.equal(ci.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' && (" + verify + ') }}');
+  assert.ok(ci.concurrency.group.endsWith("${{ " + metadata + " && '-metadata' || '' }}"));
+  assert.ok(ci['run-name'].startsWith("${{ " + metadata + " && format('Metadata only #{0}', github.event.pull_request.number) || "));
   const { env, steps } = documents.get(release).jobs.package;
   const setup = (list, action) => list.find(step => step.uses?.startsWith(`${action}@`))?.with ?? {};
   assert.equal(env.GOTOOLCHAIN, 'local');
-  assert.equal(setup(steps, 'actions/setup-go')['go-version-file'], 'netd/go.mod');
+  assert.equal(setup(steps, 'actions/setup-go')['go-version-file'], pin('goMod'));
   assert.match(goMod, /^go \d+\.\d+\.\d+$/m);
   const toolchain = /^toolchain\s+(\S+)$/m.exec(goMod);
   if (toolchain) assert.match(toolchain[1], /^go\d+\.\d+\.\d+$/);
-  assert.match(setup(steps, 'actions/setup-node')['node-version'], exact);
-  assert.match(setup(documents.get(rust).runs.steps, 'dtolnay/rust-toolchain').toolchain, exact);
+  assert.equal(setup(steps, 'actions/setup-node')['node-version'], pin('nodeRelease'));
+  assert.equal(setup(documents.get(rust).runs.steps, 'dtolnay/rust-toolchain').toolchain, pin('rust'));
 }
 
 test('repository workflows and composite actions enforce release security policy', () => {
   const files = globSync(['.github/workflows/*.{yml,yaml}', '.github/actions/**/action.{yml,yaml}'], { cwd: root });
-  const documents = new Map(files.map(file => [file.replaceAll('\\', '/'), parse(readFileSync(resolve(root, file), 'utf8'))]));
-  checkDocuments(documents, readFileSync(resolve(root, 'netd/go.mod'), 'utf8'));
+  const documents = new Map(files.map(file => {
+    const text = readFileSync(resolve(root, file), 'utf8');
+    checkPins(file, text);
+    return [file.replaceAll('\\', '/'), parse(text)];
+  }));
+  const lean = readFileSync(resolve(root, '.github/ci/lean.sh'), 'utf8');
+  checkPins('.github/ci/lean.sh', lean);
+  assert.match(lean, /^\s*curl .*--proto ['"]?=https['"]? /m);
+  const { goMod } = JSON.parse(readFileSync(resolve(root, 'tooling/toolchains.json'), 'utf8'));
+  checkDocuments(documents, readFileSync(resolve(root, goMod), 'utf8'));
+});
+
+test('pin consumers require a preceding unconditional toolchains step in the same job', () => {
+  const setup = { id: 'pins', uses: './.github/actions/toolchains' };
+  const consumer = { with: { 'node-version': pin('nodeCI') } };
+  for (const steps of [[consumer], [consumer, setup], [{ ...setup, id: 'other' }, consumer]]) {
+    assert.throws(() => checkPinOrder('job', steps), /before consuming pins/);
+  }
+  for (const override of [{ uses: './.github/actions/rust' }, { if: 'false' }, { 'continue-on-error': true }]) {
+    assert.throws(() => checkPinOrder('job', [{ ...setup, ...override }, consumer]), assert.AssertionError);
+  }
+});
+
+test('every installed tool requires its own pin, including later entries in lists', () => {
+  const mutants = `cargo-mutants@${pin('mutants')}`;
+  const nextest = `cargo-nextest@${pin('nextest')}`;
+  for (const tools of ['cargo-mutants@latest', `cargo-mutants,${nextest}`, `${mutants},cargo-nextest@${pin('mutants')}`, `${nextest},cargo-mutants@main`]) {
+    assert.throws(() => checkToolPins('workflow', tools), /matching toolchains output/);
+  }
+});
+
+test('rejects inline versions in action inputs, shell downloads and cache keys', () => {
+  for (const line of ['tool: cargo-nextest@1.2.3', 'curl https://example.org/v1.2.3/tool', 'key: lean-linux-1.2.3-abc',
+    'run: apt-get download strace=1.2-3', 'run: go install go1.2.3']) {
+    assert.throws(() => checkPins('workflow', line), /toolchains.json/);
+  }
 });
 
 test('rejects floating and unrecognized local Actions', () => {

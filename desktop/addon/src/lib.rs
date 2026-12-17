@@ -1,6 +1,7 @@
 #[cfg(all(windows, not(test)))]
 mod chrome;
 #[cfg(not(test))]
+#[expect(clippy::too_many_arguments)]
 mod node_send;
 mod decisions;
 mod full_output;
@@ -28,6 +29,7 @@ mod usage;
 mod updates;
 mod notes;
 mod project_files;
+#[cfg(any(not(test), target_os = "linux"))]
 mod project_diff;
 mod sidebar_sessions;
 mod sidebar_projects;

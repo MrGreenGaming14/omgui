@@ -10,6 +10,19 @@ const common = {
   target: 'es2022',
   define: {'process.env.NODE_ENV': '"production"'},
 };
+const resizeObserver = {
+  name: 'astryx-document-resize-observers',
+  setup(build) {
+    let matched = false;
+    build.onLoad({filter: /[\\/]@astryxdesign[\\/]core[\\/]dist[\\/]utils[\\/]sharedResizeObserver\.js$/}, () => {
+      matched = true;
+      return {contents: "export * from './ui/sharedResizeObserver.ts';", resolveDir: common.absWorkingDir};
+    });
+    build.onEnd(() => {
+      if (!matched) throw new Error('Astryx sharedResizeObserver.js was not found in the renderer bundle');
+    });
+  },
+};
 const browser = {
   ...common,
   platform: 'browser',
@@ -30,7 +43,7 @@ await Promise.all([
     format: 'cjs',
     external: ['electron', '*.node'],
   }),
-  build({...browser, entryPoints: {index: 'app/renderer/bootstrap.tsx', 'composerGlow.worker': glowWorker}, outdir: 'dist/renderer'}),
+  build({...browser, plugins: [resizeObserver], entryPoints: {index: 'app/renderer/bootstrap.tsx', 'composerGlow.worker': glowWorker}, outdir: 'dist/renderer'}),
   build({
     ...browser,
     define: {...common.define, 'process.platform': '"win32"'},
@@ -40,8 +53,8 @@ await Promise.all([
 ]);
 
 const licenses = [
-  ['node_modules/@fontsource/jetbrains-mono/LICENSE', 'JetBrains-Mono-LICENSE.txt'],
-  ['node_modules/@fontsource/noto-color-emoji/LICENSE', 'Noto-Color-Emoji-LICENSE.txt'],
+  [import.meta.resolve('@fontsource/jetbrains-mono/LICENSE'), 'JetBrains-Mono-LICENSE.txt'],
+  [import.meta.resolve('@fontsource/noto-color-emoji/LICENSE'), 'Noto-Color-Emoji-LICENSE.txt'],
   ['features/session-controls/renderer/LICENSE-LobeHub', 'LobeHub-LICENSE.txt'],
   ['node_modules/temml/LICENSE', 'Temml-LICENSE.txt'],
 ];

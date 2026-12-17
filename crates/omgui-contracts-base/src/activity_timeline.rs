@@ -217,7 +217,7 @@ fn message_notice(node: &Node) -> bool {
 enum Notice {
     Error,
     PromptError,
-    Notice,
+    Info,
 }
 
 #[derive(Deserialize)]
@@ -231,7 +231,7 @@ impl Notice {
         match (node.str_attr(attr::HARNESS)?, node.str_attr(attr::TYPE)?) {
             ("codex" | "claude-code" | "acp" | "opencode" | "omp2", "error") => Some(Self::Error),
             ("omp", "prompt_error") => Some(Self::PromptError),
-            ("omp", "notice") => Some(Self::Notice),
+            ("omp", "notice") => Some(Self::Info),
             _ => None,
         }
     }
@@ -353,7 +353,7 @@ impl<'a> Projection<'a> {
             E::Ext => {
                 let notice = Notice::of(node)?;
                 let detail = notice.detail(node);
-                let label = if matches!(notice, Notice::Notice) { "Session notice" } else { "Session error" };
+                let label = if matches!(notice, Notice::Info) { "Session notice" } else { "Session error" };
                 let chat = detail.as_ref().map(|_| node.id);
                 (RowKind::Error, label, detail, chat)
             }

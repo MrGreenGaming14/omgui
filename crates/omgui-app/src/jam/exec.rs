@@ -139,25 +139,25 @@ pub(super) fn start(app: &mut Runtime, key: &Key, exec: Exec) -> Effects {
     })();
     app.report("Can't enroll jam program", enrolled);
     match authorized(app, key, &exec) {
-        Ok((invocation, by)) => admit(app, key, exec, invocation, by),
-        Err(Unauthorized::Approval(invocation)) => hold(app, key, &exec.path, &invocation),
-        Err(Unauthorized::Directory(error)) => spawn(app, key, exec.path, exec.main, Err(error)),
+        Ok(Authorization::Approved(invocation, by)) => admit(app, key, exec, invocation, by),
+        Ok(Authorization::Pending(invocation)) => hold(app, key, &exec.path, &invocation),
+        Err(error) => spawn(app, key, exec.path, exec.main, Err(error)),
     }
 }
 
-enum Unauthorized { Approval(ResolvedInvocation), Directory(String) }
+enum Authorization { Approved(ResolvedInvocation, &'static str), Pending(ResolvedInvocation) }
 
-fn authorized(app: &Runtime, key: &Key, exec: &Exec) -> Result<(ResolvedInvocation, &'static str), Unauthorized> {
+fn authorized(app: &Runtime, key: &Key, exec: &Exec) -> Result<Authorization, String> {
     let node = runner::run(app, key).and_then(|run| run.nodes.iter().find(|node| node.path == exec.path));
     let previous = node.and_then(|node| node.pending.as_ref().or(node.invocation.as_ref()));
-    let cwd = working_directory(app, &key.0, previous).map_err(Unauthorized::Directory)?;
+    let cwd = working_directory(app, &key.0, previous)?;
     let invocation = exec.resolve(&cwd);
     let board = app.services.boards.load(&key.0);
     let full = board.as_ref().is_ok_and(|board| board.permissions.as_deref() == Some("full"));
     let changed = previous.is_some_and(|previous| previous.reviewed_key() != Some(invocation.approval_key()));
     let trusted = full || (!changed && board.is_ok_and(|board| board.approved.iter().any(|key| key == invocation.approval_key())));
-    if !trusted { return Err(Unauthorized::Approval(invocation)); }
-    Ok((invocation, if full { "jam mode" } else { USER }))
+    if !trusted { return Ok(Authorization::Pending(invocation)); }
+    Ok(Authorization::Approved(invocation, if full { "jam mode" } else { USER }))
 }
 
 fn admit(app: &mut Runtime, key: &Key, exec: Exec, invocation: ResolvedInvocation, by: &str) -> Effects {
@@ -179,13 +179,13 @@ pub(crate) fn launch_queued(app: &mut Runtime, key: &Key, path: &mut String) -> 
             runner::wait_for_host_capacity(app, key, path);
             Attempt::Retry(Effects::none())
         }
-        Ok((invocation, by)) => {
+        Ok(Authorization::Approved(invocation, by)) => {
             let program = Program { invocation, label: exec.label.clone(), env: exec.env.clone(), timeout_ms: exec.timeout_ms };
             let main = exec.main.clone();
             Attempt::Launched(dispatch(app, key, std::mem::take(path), main, program, by))
         }
-        Err(Unauthorized::Approval(invocation)) => Attempt::Done(hold(app, key, path, &invocation)),
-        Err(Unauthorized::Directory(error)) => {
+        Ok(Authorization::Pending(invocation)) => Attempt::Done(hold(app, key, path, &invocation)),
+        Err(error) => {
             let main = exec.main.clone();
             Attempt::Done(spawn(app, key, std::mem::take(path), main, Err(error)))
         }

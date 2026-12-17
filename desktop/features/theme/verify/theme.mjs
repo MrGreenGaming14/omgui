@@ -2,25 +2,25 @@ import assert from 'node:assert/strict';
 import {mkdir, readFile, rename, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 
-async function openAppearance(window, clickButton) {
-  window.focus();
-  window.webContents.focus();
+async function openAppearance(window, {clickButton, focusWindow}) {
+  await focusWindow(window);
   await clickButton(window.webContents, 'Settings', 'nav');
   await clickButton(window.webContents, 'Appearance');
 }
 
-async function selectTheme(contents, name, {expectPage, mouseClick}) {
-  const picker = await expectPage(contents, 'theme selector', ({point}) =>
-    point([...document.querySelectorAll('dialog[open] label')].find(l => l.textContent.trim() === 'Theme')?.control));
-  mouseClick(contents, picker);
-  mouseClick(contents, await expectPage(contents, name, ({point}, label) =>
-    point([...document.querySelectorAll('[role="option"]')].find(o => o.textContent.trim() === label)), name));
-  await expectTheme(contents, name, expectPage);
+async function selectTheme(contents, name, {click}) {
+  await click(contents, 'theme selector', () =>
+    [...document.querySelectorAll('dialog[open] label')].find(l => l.textContent.trim() === 'Theme')?.control);
+  await click(contents, name, (_, label) =>
+    [...document.querySelectorAll('[role="option"]')].find(o => o.textContent.trim() === label),
+    {args: [name], until: themeChosen});
 }
 
+const themeChosen = ({visible}, label) => [...document.querySelectorAll('dialog[open] [role="combobox"]')]
+  .some(c => visible(c) && c.innerText.trim() === label);
+
 function expectTheme(contents, name, expectPage) {
-  return expectPage(contents, `${name} theme choice`, ({visible}, label) =>
-    [...document.querySelectorAll('dialog[open] [role="combobox"]')].some(c => visible(c) && c.innerText.trim() === label), name);
+  return expectPage(contents, `${name} theme choice`, themeChosen, name);
 }
 
 function settledPaint(contents) {
@@ -78,7 +78,7 @@ async function measureProfile(contents, {rect, color}, theme) {
 
 export async function exerciseProfileContrast(window, data, ui) {
   const contents = window.webContents;
-  const {clickButton, expectPage, screenshot} = ui;
+  const {expectPage, screenshot} = ui;
   const profile = name => expectPage(contents, `active workspace profile ${name}`, ({visible}, name) => {
     const label = [...document.querySelectorAll('dialog[open][aria-label="Settings"] p[role="status"]')]
       .find(element => visible(element) && element.innerText === `Active profile: ${name}`);
@@ -89,7 +89,7 @@ export async function exerciseProfileContrast(window, data, ui) {
     const x = Math.floor(left), y = Math.floor(top);
     return {color: getComputedStyle(label).color, rect: {x, y, width: Math.ceil(right) - x, height: Math.ceil(bottom) - y}};
   }, name);
-  await openAppearance(window, clickButton);
+  await openAppearance(window, ui);
   const backgrounds = [];
   for (const theme of ['Light', 'Dark']) {
     await selectTheme(contents, theme, ui);
@@ -109,40 +109,38 @@ export async function exerciseProfileContrast(window, data, ui) {
 
 export async function exerciseAurora(window, ui) {
   const main = window.webContents;
-  await openAppearance(window, ui.clickButton);
+  await openAppearance(window, ui);
   await selectTheme(main, 'Aurora Glass', ui);
   await settledPaint(main);
   await ui.expectPage(main, 'frosted settings over a shared gradient', () =>
     getComputedStyle(document.querySelector('dialog[open].preferences-dialog')).backdropFilter.includes('blur') &&
     getComputedStyle(document.querySelector('.workspace')).backgroundImage.includes('radial-gradient'));
   await ui.screenshot(main, 'aurora-settings');
-  ui.pressKey(main, 'Escape');
-  await ui.expectPage(main, 'frosted panes with a clear transcript', () =>
-    !document.querySelector('dialog[open]') &&
-    [...document.querySelectorAll('.tile-pane')].every(pane =>
-      getComputedStyle(pane, pane.dataset.activeTile === 'chat' ? '::before' : null).backdropFilter.includes('blur')) &&
-    getComputedStyle(document.querySelector('.astryx-chat-message-list')).backdropFilter === 'none');
+  await ui.press(main, 'Escape', {in: ({settings}) => settings?.contains(document.activeElement) && document.activeElement,
+    until: () =>
+      !document.querySelector('dialog[open]') &&
+      [...document.querySelectorAll('.tile-pane')].every(pane =>
+        getComputedStyle(pane, pane.dataset.activeTile === 'chat' ? '::before' : null).backdropFilter.includes('blur')) &&
+      getComputedStyle(document.querySelector('.astryx-chat-message-list')).backdropFilter === 'none',
+  });
   await settledPaint(main);
   await ui.screenshot(main, 'aurora');
 
-  const wheel = await ui.expectPage(main, 'scrollable chat with session todos', ({main}) => {
+  const behindDock = ({main, transcript}, open) => {
+    const todos = main.querySelector('.session-todos');
+    if (todos.open !== open) return null;
+    const band = (open ? todos : main.querySelector('.composer-toolbar')).getBoundingClientRect();
+    const reply = [...transcript.querySelectorAll('[data-transcript-message]')].at(-1).getBoundingClientRect();
+    if (reply.top > band.top || reply.bottom < band.bottom) return null;
+    return {x: Math.round(band.left + band.width / 2) - 40, y: Math.ceil(band.top),
+      width: 80, height: Math.floor(band.height)};
+  };
+  let rect = await ui.wheel(main, 'scrollable chat with session todos', ({main, point}) => {
     const layout = main.querySelector('.chat-layout');
     if (!layout.querySelector('.session-todos[open]') || layout.scrollHeight <= layout.clientHeight) return null;
-    const {left, top, width} = layout.getBoundingClientRect();
-    return {x: Math.round(left + width / 2), y: Math.round(top + 40)};
-  });
-  main.sendInputEvent({type: 'mouseWheel', ...wheel, deltaX: 0, deltaY: 480});
+    return point(layout, ({left, top, width}) => ({x: left + width / 2, y: top + 40}));
+  }, {deltaY: -480}, {until: behindDock, untilArgs: [true]});
   for (const open of [true, false]) {
-    const {rect, toggle} = await ui.expectPage(main, 'text behind the glass dock', ({main, transcript, point}, open) => {
-      const todos = main.querySelector('.session-todos');
-      if (todos.open !== open) return null;
-      const band = (open ? todos : main.querySelector('.composer-toolbar')).getBoundingClientRect();
-      const reply = [...transcript.querySelectorAll('[data-transcript-message]')].at(-1).getBoundingClientRect();
-      if (reply.top > band.top || reply.bottom < band.bottom) return null;
-      const rect = {x: Math.round(band.left + band.width / 2) - 40, y: Math.ceil(band.top),
-        width: 80, height: Math.floor(band.height)};
-      return {rect, toggle: point(todos.querySelector('summary'))};
-    }, open);
     await settledPaint(main);
     await ui.screenshot(main, open ? 'aurora-todos' : 'aurora-toolbar');
     const pixels = (await main.capturePage(rect)).toBitmap();
@@ -153,7 +151,8 @@ export async function exerciseAurora(window, ui) {
       high = Math.max(high, light);
     }
     assert.ok(pixels.length && contrast(low, high) < 2, `Sharp transcript behind ${open ? 'todos' : 'toolbar'}`);
-    if (open) ui.mouseClick(main, toggle);
+    if (open) rect = await ui.click(main, 'collapse todos', ({main}) => main.querySelector('.session-todos summary'),
+      {until: behindDock, untilArgs: [false]});
   }
 }
 
@@ -170,7 +169,7 @@ export async function exerciseThemeFallback(window, data, draft, ui) {
   await mkdir(folder, {recursive: true});
   await writeFile(parent, copper);
   await writeFile(join(folder, 'apricot.toml'), 'name = "Apricot"\nextends = "copper"\n');
-  await openAppearance(window, ui.clickButton);
+  await openAppearance(window, ui);
   const pid = main.getOSProcessId();
   const sidebarColor = (_page, expected) => {
     const sidebar = document.querySelector('.session-sidebar');
@@ -242,13 +241,15 @@ export async function exerciseThemeFallback(window, data, draft, ui) {
     preference = await saveTheme('Apricot', 'apricot', inherited);
   }
   await capture('reselected', saved);
-  ui.pressKey(main, 'Escape');
-  await ui.expectPage(main, 'original unsent draft after both recoveries and reselection',
-    ({composer, settings}, text) => !settings && composer?.value === text, draft);
+  await ui.press(main, 'Escape', {in: ({settings}) => settings?.contains(document.activeElement) && document.activeElement,
+    until: ({composer, settings}, text) => !settings && composer?.value === text,
+    untilArgs: [draft],
+  });
   console.log(`Theme fallback smoke: sidebar ${inherited} → ${system} → ${inherited} for both failures; no stale success; notices, unchanged preference, retained draft and new saves confirmed`);
 }
 
-export async function exerciseTheme(window, detached, data, draft, {clickButton, expectPage, mouseClick, pressKey, screenshot}) {
+export async function exerciseTheme(window, detached, data, draft, ui) {
+  const {expectPage, focusWindow, press, screenshot} = ui;
   const main = window.webContents, child = detached.webContents;
   await expectPage(child, 'glass and draft carried to the detached composer', ({composer}, draft) =>
     composer?.value === draft && getComputedStyle(document.querySelector('.detached-tile-body')).backdropFilter.includes('blur'), draft);
@@ -261,14 +262,15 @@ export async function exerciseTheme(window, detached, data, draft, {clickButton,
   await writeFile(parent, draw('#16324a', '#23374d'));
   await writeFile(join(folder, 'smoke-child.toml'), 'name = "Smoke child"\nextends = "smoke-parent"\n');
   async function select(name) {
-    await openAppearance(window, clickButton);
-    await selectTheme(main, name, {expectPage, mouseClick});
+    await openAppearance(window, ui);
+    await selectTheme(main, name, ui);
     if (name === 'Smoke child') {
       await settledPaint(main);
       await screenshot(main, 'appearance');
     }
-    pressKey(main, 'Escape');
-    await expectPage(main, 'dismissed appearance settings', () => !document.querySelector('dialog[open][aria-label="Settings"]'));
+    await press(main, 'Escape', {in: ({settings}) => settings?.contains(document.activeElement) && document.activeElement,
+      until: () => !document.querySelector('dialog[open][aria-label="Settings"]'),
+    });
   }
   async function colors(side, composer) {
     await expectPage(main, `sidebar ${side}`, (_p, color) => [...document.querySelectorAll('.session-sidebar, .tile-bar')].some(e => getComputedStyle(e).backgroundColor === color), side);
@@ -284,7 +286,7 @@ export async function exerciseTheme(window, detached, data, draft, {clickButton,
   await writeFile(parent, draw('#3b2052', '#4c265e'));
   await colors('rgb(59, 32, 82)', 'rgb(76, 38, 94)');
   await screenshot(main, 'theme-after');
-  detached.focus();
+  await focusWindow(detached);
   await settledPaint(child);
   await screenshot(child, 'theme-detached');
   assert.equal(main.getOSProcessId(), mainPid);

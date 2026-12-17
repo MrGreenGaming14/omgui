@@ -171,7 +171,7 @@ fn map_project_session(row: SessionRow) -> ProjectSessionDto {
 
 fn settings_revision(settings: &ProjectSettings) -> String {
     let fields = (&settings.instructions, &settings.pinned, &settings.digest_model);
-    digest(&serde_json::to_string(&fields).expect("project settings contain only strings and lists"))
+    digest(serde_json::to_string(&fields).expect("project settings contain only strings and lists"))
 }
 
 fn map_project_overview(overview: ProjectOverview) -> ProjectOverviewDto {
@@ -589,8 +589,7 @@ mod tests {
 
     #[test]
     fn applying_settings_edit_normalizes_fields_and_preserves_folder_notes_and_jam() {
-        let mut jam = JamOverrides::default();
-        jam.model = Some("claude-sonnet".into());
+        let jam = JamOverrides { model: Some("claude-sonnet".into()), ..Default::default() };
         let current = ProjectSettings {
             instructions: "Old".into(),
             pinned: vec![],

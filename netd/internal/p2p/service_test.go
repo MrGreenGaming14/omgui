@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MrGreenGaming14/omp-gui/netd/internal/ipc"
+	"github.com/Security-Society-at-LSU/omgui/netd/internal/ipc"
 )
 
 const authSignTlsVerify = "auth.sign_tls_verify"

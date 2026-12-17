@@ -151,7 +151,7 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error && error.message ? error.message : String(error);
 }
 
-export type AgentPresenceCounts = Record<AgentPresence, number>;
+type AgentPresenceCounts = Record<AgentPresence, number>;
 
 export function agentCountsByPresence(agents: readonly AgentItem[]): AgentPresenceCounts {
   const counts: AgentPresenceCounts = {live: 0, idle: 0, asleep: 0};
@@ -184,7 +184,7 @@ export function runningJobCount(jobs: readonly BackgroundJobItem[]): number {
   return count;
 }
 
-export interface OutputTailView {
+interface OutputTailView {
   shown: string;
   totalLines: number;
   truncated: boolean;

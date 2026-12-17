@@ -169,7 +169,7 @@ test('an unreadable or unsavable choice stays off and serves nothing', async t =
   assert.deepEqual(await readdir(dir), [WEB_APP_FLAG], 'no temporary marker is left behind');
 });
 
-test('turning on replaces a symlinked marker without writing through it', {skip: process.platform === 'win32'}, async t => {
+if (process.platform !== 'win32') test('turning on replaces a symlinked marker without writing through it', async t => {
   const dir = await folder(t);
   const elsewhere = await folder(t);
   const target = join(elsewhere, 'precious');

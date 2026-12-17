@@ -1,7 +1,3 @@
-export type {
-  AccountAuth, AccountCredential, AccountLoginPhase, AccountLoginPrompt, AccountLoginState,
-  AccountProviderEntry, AccountProviderKey, AccountRemovalKind, AccountSignOutResult,
-} from '../../features/accounts/shared/accounts';
 import type {BusySendMode} from '../../features/preferences/shared/preferences';
 import type {MermaidPreview} from '../../features/mermaid/shared/mermaid';
 import type {FeatureApi} from './features';
@@ -195,7 +191,7 @@ export type DeliveryOutcome =
 
 export type SendOutcome = Exclude<DeliveryOutcome, {state: 'withdrawn'}> | {state: 'queued'; receipt: string; rowId: string};
 
-export type {WebAccessApi, WebState} from '../../features/web/shared/webAccess';
+export type {WebAccessApi} from '../../features/web/shared/webAccess';
 
 export interface OmguiApi extends FeatureApi {
   readonly webAccess?: WebAccessApi;
