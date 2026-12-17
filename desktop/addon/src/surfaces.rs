@@ -1039,7 +1039,12 @@ pub(crate) async fn surfaces_open_available(data_dir: String, session: Option<St
     let surfaces = surfaces(data_dir).await?;
     surfaces.ensure_running()?;
     if surfaces.hub.opened(&uri).is_some() {
-        return surfaces.entry_json(&surfaces.visible(&uri, session.as_deref())?);
+        let opened = surfaces.visible(&uri, session.as_deref())?;
+        if uri.server() != peer_docker::SERVER || opened.surface.frames().is_ok() {
+            return surfaces.entry_json(&opened);
+        }
+        let _ = surfaces.hub.close(&uri).await;
+        surfaces.prune();
     }
     if uri.server() == peer_docker::SERVER {
         let node = surfaces.peers.get().and_then(omgui_p2p::NodeSlot::get).ok_or_else(|| invalid("The peer node is not running"))?;
@@ -1175,13 +1180,12 @@ pub(crate) async fn surfaces_finish_input(data_dir: String, ticket: String, allo
     let surfaces = surfaces(data_dir).await?;
     let pending = {
         let mut confirmations = surfaces.confirmations.locked();
-        let uri = confirmations.iter().find(|(_, pending)| pending.ticket == ticket)
-            .map(|(uri, _)| uri.clone()).ok_or_else(|| invalid("That Docker confirmation is no longer waiting"))?;
-        confirmations.remove(&uri).expect("registered confirmation")
+        let uri = confirmations.iter().find(|(_, pending)| pending.ticket == ticket).map(|(uri, _)| uri.clone());
+        uri.and_then(|uri| confirmations.remove(&uri))
     };
-    if !allowed {
-        return Ok(());
-    }
+    let Some(pending) = pending.filter(|_| allowed) else {
+        return if allowed { Err(invalid("That Docker confirmation is no longer waiting")) } else { Ok(()) };
+    };
     if pending.deadline <= Instant::now() {
         return Err(invalid("That Docker confirmation expired"));
     }

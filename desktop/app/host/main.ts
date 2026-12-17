@@ -578,7 +578,7 @@ async function start(): Promise<void> {
     confirmInput: async (window, message, detail) => {
       const {response} = await dialog.showMessageBox(window, {
         type: "warning", title: "Docker", message, detail,
-        buttons: ["Cancel", "Allow once"], cancelId: 0, defaultId: 0, noLink: true,
+        buttons: ["Cancel", "Allow once"], cancelId: 0, defaultId: 0, noLink: true, signal: AbortSignal.timeout(60_000),
       });
       return response === 1;
     },
