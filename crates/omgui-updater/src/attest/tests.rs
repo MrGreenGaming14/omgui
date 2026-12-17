@@ -40,7 +40,7 @@ fn the_repository_id_trusts_a_nightly_signed_before_the_repository_moved() {
 #[test]
 fn the_repository_id_rejects_other_repositories_workflows_and_refs() {
     let error = verify(NIGHTLY_BUNDLE, NIGHTLY_TARBALL, &[Attester::github_repository("1", "nightly.yml", "refs/heads/main")]).unwrap_err();
-    assert!(error.msg.contains("another repository (1463545861)"), "{}", error.msg);
+    assert!(error.message.contains("another repository (1463545861)"), "{error}");
     assert!(verify(NIGHTLY_BUNDLE, NIGHTLY_TARBALL, &[Attester::github_repository(OMGUI_REPOSITORY_ID, "release.yml", "refs/heads/main")]).is_err());
     assert!(verify(NIGHTLY_BUNDLE, NIGHTLY_TARBALL, &[Attester::github_repository(OMGUI_REPOSITORY_ID, "nightly.yml", "refs/heads/evil")]).is_err());
     assert!(verify(NIGHTLY_BUNDLE, NIGHTLY_TARBALL, &[Attester { issuer: "https://accounts.google.com".into(), ..omgui_nightly() }]).is_err());
