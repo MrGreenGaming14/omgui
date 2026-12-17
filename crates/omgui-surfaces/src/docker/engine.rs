@@ -197,7 +197,7 @@ async fn select_endpoint(config_dir: Option<&Path>, host: Option<&str>, context:
     match context.or(saved.as_deref()) {
         None | Some("" | "default") => Endpoint::parse(DEFAULT_HOST),
         Some(name) => {
-            let digest = format!("{:x}", Sha256::digest(name.as_bytes()));
+            let digest = Sha256::digest(name.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
             let path = config_dir.join("contexts").join("meta").join(digest).join("meta.json");
             let meta = config_json::<ContextMetadata>(&path).await?
                 .ok_or_else(|| Error::new(Errc::NotFound, "The selected Docker context was not found"))?;

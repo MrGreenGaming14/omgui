@@ -21,7 +21,7 @@ async fn docker_context_precedence_rejects_remote_and_missing_contexts_without_f
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     for (name, host) in [("saved", DEFAULT_HOST), ("remote", "ssh://agent@daemon.example")] {
-        let metadata = root.join("contexts/meta").join(format!("{:x}", Sha256::digest(name.as_bytes())));
+        let metadata = root.join("contexts/meta").join(Sha256::digest(name.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect::<String>());
         tokio::fs::create_dir_all(&metadata).await.unwrap();
         tokio::fs::write(metadata.join("meta.json"), json!({"Name":name,"Endpoints":{"docker":{"Host":host}}}).to_string()).await.unwrap();
     }
