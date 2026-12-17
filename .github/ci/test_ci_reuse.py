@@ -49,7 +49,6 @@ class JobReuse(unittest.TestCase):
                     jobs={name: {'key': key} for name, key in keys.items()})
         linux = f'backend / Rust backend ({LINUX}) / '
         windows = f'backend / Rust backend ({WINDOWS}) / '
-        macos = f'backend / Rust backend ({MACOS}) / '
         receipt = {
             'formal': ['Inputs formal-key'],
             linux + 'Compile': ['Inputs rust-linux'],
@@ -62,11 +61,7 @@ class JobReuse(unittest.TestCase):
             f'Desktop ({WINDOWS})': ['Inputs desktop-windows'],
             f'backend / Go ({LINUX})': ['Inputs go-linux'],
             f'backend / Go ({WINDOWS})': ['Inputs go-linux'],
-            macos + 'Compile': ['Inputs rust-macos'],
-            macos + 'Unit and binary tests': ['Inputs rust-macos'],
-            macos + 'Integration tests': ['Inputs rust-macos'],
-            f'Desktop ({MACOS})': ['Inputs desktop-macos'],
-            f'backend / Go ({MACOS})': ['Inputs go-macos'],
+            f'macOS ({MACOS})': ['Inputs go-macos', 'Inputs rust-macos', 'Inputs desktop-macos'],
         }
         older = {linux + 'Compile': ['Inputs rust-windows'], linux + 'Integration tests': []}
         verified = {'formal': 'formal-key', f'rust:{LINUX}:units': 'rust-linux', f'rust:{WINDOWS}:units': 'rust-windows',
@@ -79,16 +74,28 @@ class JobReuse(unittest.TestCase):
         self.assertEqual(outputs['rust_sources'], {LINUX: [7]})
         self.assertEqual(outputs['go_os'], [WINDOWS])
         self.assertEqual(outputs['desktop'], [linux_desktop | {'key': 'desktop-linux'}])
+        self.assertIsNone(outputs['macos'])
         self.assertTrue(outputs['lint'])
         self.assertFalse(outputs['theme'])
+        partial = verified | {f'go:{MACOS}': 'stale'}
+        partial_out, _ = reuse.schedule(plan, [(7, receipt, partial)])
+        self.assertEqual(partial_out['macos'], {
+            'os': MACOS, 'go': True, 'go_key': 'go-macos',
+            'rust': False, 'rust_key': '', 'rust_plan': None, 'rust_done': [], 'desktop': None,
+        })
         cold, _ = reuse.schedule(plan, [(7, receipt, {})])
         self.assertFalse(outputs['formal'])
         self.assertTrue(cold['formal'])
         self.assertEqual(cold['formal_key'], 'formal-key')
-        self.assertEqual(cold['rust_os'], [LINUX, WINDOWS, MACOS])
+        self.assertEqual(cold['rust_os'], [LINUX, WINDOWS])
         self.assertEqual(cold['rust_plan'], plan['rust'])
-        self.assertEqual(cold['go_os'], plan['go'])
-        self.assertEqual([row['os'] for row in cold['desktop']], [LINUX, WINDOWS, MACOS])
+        self.assertEqual(cold['go_os'], [LINUX, WINDOWS])
+        self.assertEqual([row['os'] for row in cold['desktop']], [LINUX, WINDOWS])
+        self.assertEqual(cold['macos'], {
+            'os': MACOS, 'go': True, 'go_key': 'go-macos',
+            'rust': True, 'rust_key': 'rust-macos', 'rust_plan': linux_rust, 'rust_done': [],
+            'desktop': macos_desktop | {'key': 'desktop-macos'},
+        })
         self.assertEqual(cold['rust_done'], [])
 
     def test_a_platform_absent_from_the_plan_does_not_get_a_fallback_rust_job(self):
@@ -100,3 +107,4 @@ class JobReuse(unittest.TestCase):
         self.assertEqual(outputs['rust_key'], {LINUX: 'rust-linux'})
         self.assertEqual(outputs['go_os'], [])
         self.assertEqual(outputs['desktop'], [])
+        self.assertIsNone(outputs['macos'])

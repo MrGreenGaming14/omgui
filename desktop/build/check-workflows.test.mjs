@@ -123,6 +123,8 @@ function checkDocuments(documents, goMod) {
   assert.equal(ci.jobs.coverage.if, `always() && (${verify})`);
   assert.ok(ci.jobs.coverage.needs.includes('formal') && ci.jobs.history.needs.includes('formal'));
   assert.equal(ci.jobs.formal.if, "needs.setup.outputs.formal == 'true'");
+  assert.ok(ci.jobs.coverage.needs.includes('macos'));
+  assert.ok(ci.jobs.history.needs.includes('macos'));
   assert.equal(ci.jobs.required.needs, 'coverage');
   assert.equal(ci.jobs.required.if, `always() && (${verify})`);
   assert.equal(ci.jobs.required.name, "${{ " + metadata + " && 'Metadata only' || 'setup' }}");
