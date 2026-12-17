@@ -32,25 +32,43 @@ def inventory(root, platforms):
                         yield dict(platform=platform, path=path, suite=f"go:{tags}:{pkg['ImportPath']}")
 
 
-def applicable(root, tags, scope, source):
+def applicable_many(root, tags, scope, sources):
+    source_set = {Path(source).resolve() for source in sources}
     packages = subprocess.check_output([
-        'go', 'list', '-race', '-tags', tags, '-test',
+        'go', 'list', '-race', '-trimpath', '-tags', tags, '-test',
         '-json=Dir,ImportPath,GoFiles,CgoFiles,ForTest,Deps,TestGoFiles,XTestGoFiles', scope,
     ], cwd=root, encoding='utf-8')
     decoder = json.JSONDecoder()
     offset = 0
-    target = None
+    matched = set()
     tests = []
     while offset < len(packages):
         pkg, offset = decoder.raw_decode(packages, offset)
         while offset < len(packages) and packages[offset].isspace():
             offset += 1
         name = pkg['ImportPath']
-        if not pkg.get('ForTest') and any(Path(pkg['Dir'], file) == source for field in ('GoFiles', 'CgoFiles') for file in pkg.get(field, ())):
-            target = name
+        if not pkg.get('ForTest') and any(Path(pkg['Dir'], file).resolve() in source_set for field in ('GoFiles', 'CgoFiles') for file in pkg.get(field, ())):
+            matched.add(name)
         if pkg.get('TestGoFiles') or pkg.get('XTestGoFiles') or pkg.get('ForTest'):
             tests.append((pkg.get('ForTest', name), pkg.get('Deps', ())))
-    return sorted({name for name, deps in tests if target and (target == name or target in deps)})
+    return sorted({name for name, deps in tests if matched and (name in matched or any(dep in matched for dep in deps))})
+
+
+def applicable(root, tags, scope, source):
+    return applicable_many(root, tags, scope, (source,))
+
+
+def prewarm(root, sources=()):
+    noop = 'cmd /c exit 0' if os.name == 'nt' else 'true'
+    for tags, scope in suites(root):
+        targets = applicable_many(root, tags, scope, sources) if sources else [scope]
+        if not targets:
+            continue
+        subprocess.run(
+            ['go', 'test', '-race', '-trimpath', '-buildvcs=false', '-vet=off', '-tags', tags, '-exec', noop, *targets],
+            cwd=root,
+            check=True,
+        )
 
 
 def run(root, source=None):
@@ -60,7 +78,7 @@ def run(root, source=None):
         targets = applicable(root, tags, scope, source) if source else [scope]
         if not targets:
             continue
-        args = ['go', 'test', '-race', '-count=1', '-bench=.', '-benchtime=1x', '-json', '-tags', tags, *targets]
+        args = ['go', 'test', '-race', '-trimpath', '-buildvcs=false', '-count=1', '-bench=.', '-benchtime=1x', '-json', '-tags', tags, *targets]
         broken = failed = False
         passed = set()
         with subprocess.Popen(args, cwd=root, stdout=subprocess.PIPE, encoding='utf-8') as proc:
@@ -104,5 +122,7 @@ if __name__ == '__main__':
         run(root)
     elif sys.argv[1] == 'mutation':
         print(run(root, Path.cwd() / sys.argv[2]))
+    elif sys.argv[1] == 'prewarm':
+        prewarm(root, [Path.cwd() / path for path in sys.argv[2:]])
     else:
         print(json.dumps(list(inventory(root, sys.argv[1:]))))

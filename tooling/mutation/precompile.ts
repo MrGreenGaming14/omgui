@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {cargoWorkspace} from '../verification/discovery-cargo.ts';
 import type {Workspace} from '../verification/discovery-cargo.ts';
 import {git} from '../verification/discovery-git.ts';
+import {python} from '../verification/platforms.ts';
 import {language} from './discover.ts';
 import {rustSuite} from './run.ts';
 
@@ -21,6 +22,15 @@ export interface PrecompilePlan {
 }
 
 const stubPackage = 'omgui-sandbox-stub';
+const daemon = fileURLToPath(new URL('../../.github/ci/ci_go.py', import.meta.url));
+
+export function goPrewarmFiles(files: Iterable<string>) {
+  const selected = new Set<string>();
+  for (const file of files) {
+    if (language(file) === 'go') selected.add(file);
+  }
+  return [...selected].sort();
+}
 
 export function runtimeArchive(
   archive = process.env.OMGUI_MUTATION_RUNTIME,
@@ -78,9 +88,13 @@ export function precompilePlan(cargo: Workspace, files: Iterable<string>, runtim
 
 function precompile(root: string, baseRef: string) {
   const base = git(root, 'merge-base', baseRef, 'HEAD').trim();
-  const paths = git(root, 'ls-files', '-z').split('\0').filter(Boolean);
+  const untracked = git(root, 'ls-files', '--others', '--exclude-standard', '-z', '--', ':!desktop/node_modules').split('\0').filter(Boolean);
+  const paths = [...git(root, 'ls-files', '-z').split('\0').filter(Boolean), ...untracked];
   const cargo = cargoWorkspace(root, paths);
-  const changed = git(root, 'diff', '--name-only', '-z', '--diff-filter=AMRT', base, '--').split('\0').filter(Boolean);
+  const changed = [...new Set([
+    ...git(root, 'diff', '--name-only', '-z', '--diff-filter=AMRT', base, '--').split('\0').filter(Boolean),
+    ...untracked,
+  ])];
   const target = resolve(root, process.env.OMGUI_MUTATION_TARGET || process.env.CARGO_TARGET_DIR || 'target');
   const plan = precompilePlan(cargo, changed, runtimeArchive(process.env.OMGUI_MUTATION_RUNTIME, target, changed));
   const options = {cwd: root, stdio: 'inherit', env: {...process.env, CARGO_TARGET_DIR: target}} as const;
@@ -93,6 +107,10 @@ function precompile(root: string, baseRef: string) {
     const netd = join(target, 'backend-runtime', `omgui-netd${exe}`);
     mkdirSync(dirname(netd), {recursive: true});
     execFileSync('go', ['build', '-C', 'netd', '-buildvcs=false', '-tags', 'omgui_netd_test', '-o', netd, './cmd/omgui-netd'], options);
+  }
+  const goFiles = goPrewarmFiles(changed);
+  if (goFiles.length) {
+    execFileSync(python, [daemon, 'prewarm', ...goFiles], {cwd: root, stdio: 'inherit', env: process.env});
   }
 }
 

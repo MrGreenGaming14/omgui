@@ -1,6 +1,6 @@
 import {execFileSync, spawnSync} from 'node:child_process';
 import {constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync} from 'node:fs';
-import {dirname, join, resolve} from 'node:path';
+import {basename, dirname, extname, isAbsolute, join, relative, resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {discover, select} from '../verification/catalog.ts';
 import type {Catalog} from '../verification/catalog.ts';
@@ -20,7 +20,23 @@ interface Suite {
   checks: string[];
   costMs: number;
   unmeasuredMutant?: boolean;
+  compiledFile?(): boolean;
   run(baseline: boolean): Outcome;
+}
+
+export function parseDepInfo(text: string, normalize: (path: string) => string | undefined, out: Set<string>) {
+  const joined = text.replace(/\\\r?\n/g, ' ');
+  for (const line of joined.split(/\r?\n/)) {
+    const index = line.search(/:(?:\s|$)/);
+    if (index === -1) continue;
+    const deps = line.slice(index + 1).trim();
+    if (!deps) continue;
+    for (const raw of deps.split(/(?<!\\)\s+/)) {
+      if (!raw) continue;
+      const file = normalize(raw.replace(/\\([ #$])|\$\$/g, (_, ch) => ch ?? '$'));
+      if (file && file.endsWith('.rs')) out.add(file);
+    }
+  }
 }
 
 export interface RustTarget {
@@ -155,7 +171,69 @@ export function exercise(root: string, work: string, paths: string[], files: Map
   let nextest: boolean | undefined;
   let docInfo: CargoDocInfo | undefined;
   const doctestUsed = new Map<string, boolean>();
+  const compiledBySuite = new Map<string, Set<string>>();
+  const docCompiledChecked = new Set<string>();
+  const roots = [...new Set([work, root, realpathSync(root)])];
   const cargoBuildError = /^error(?:\[E\d+\]|: (?:could not compile|linking with |failed to run custom build command))/m;
+  function normalizeRepoPath(filePath: string) {
+    if (!isAbsolute(filePath)) {
+      const rel = filePath.replaceAll('\\', '/').replace(/^\.\//, '');
+      return rel && !rel.startsWith('../') ? rel : undefined;
+    }
+    for (const base of roots) {
+      const rel = relative(base, filePath).split(sep).join('/');
+      if (rel && !rel.startsWith('../') && !isAbsolute(rel)) return rel;
+    }
+  }
+  function collectCompiledArtifacts(args: string[], compiled: Set<string>) {
+    const {error, status, stdout, stderr} = spawnSync('cargo', args, options);
+    if (error) throw error;
+    if (status !== 0) {
+      throw new Error(`Unmodified tests failed: cargo ${args.join(' ')}\n${stderr.slice(-2000)}${stdout.slice(-2000)}`);
+    }
+    let artifacts = 0;
+    let depFilesRead = 0;
+    for (const row of stdout.split('\n')) {
+      if (!row.startsWith('{')) continue;
+      const msg = JSON.parse(row) as {reason?: string; target?: {src_path?: string}; filenames?: string[]};
+      if (msg.reason !== 'compiler-artifact' || !msg.target?.src_path) continue;
+      const srcPath = normalizeRepoPath(msg.target.src_path);
+      if (!srcPath) continue;
+      artifacts++;
+      compiled.add(srcPath);
+      for (const artifactPath of msg.filenames ?? []) {
+        const dir = dirname(artifactPath);
+        const stem = basename(artifactPath, extname(artifactPath));
+        const candidates = [join(dir, `${stem}.d`), ...(stem.startsWith('lib') ? [join(dir, `${stem.slice(3)}.d`)] : [])];
+        const depPath = candidates.find(candidate => existsSync(candidate));
+        if (depPath) {
+          parseDepInfo(readFileSync(depPath, 'utf8'), normalizeRepoPath, compiled);
+          depFilesRead++;
+          break;
+        }
+      }
+    }
+    if (artifacts > 0 && depFilesRead === 0) {
+      throw new Error('Could not read Cargo dep-info files to determine compiled Rust targets');
+    }
+  }
+  function compiledRustFiles(packages: string[], docPackages: string[], profile: string[], reuse: boolean, file: string) {
+    const key = JSON.stringify([packages, docPackages]);
+    let compiled = compiledBySuite.get(key);
+    if (!compiled) {
+      compiled = new Set<string>();
+      const args = reuse
+        ? ['check', '--locked', ...profile, '--tests', '--message-format=json', ...packages]
+        : ['test', '--locked', ...profile, '--no-run', '--message-format=json', ...packages];
+      collectCompiledArtifacts(args, compiled);
+      compiledBySuite.set(key, compiled);
+    }
+    if (!compiled.has(file) && docPackages.length && !docCompiledChecked.has(key)) {
+      docCompiledChecked.add(key);
+      collectCompiledArtifacts(['check', '--locked', ...profile, '--lib', '--message-format=json', ...docPackages], compiled);
+    }
+    return compiled;
+  }
   function hasNextest() {
     return (nextest ??= spawnSync('cargo', ['nextest', '--version'], options).status === 0);
   }
@@ -245,7 +323,14 @@ export function exercise(root: string, work: string, paths: string[], files: Map
         const nextestProfile = profile.length ? ['--cargo-profile', 'ci'] : [];
         const docPackages = useNextest ? rustDocPackages(checks, cargoDocInfo(), cargo.packages.has('omgui-ci-features')) : [];
         const docKey = JSON.stringify(docPackages);
-        return {checks, costMs: 0, unmeasuredMutant: reuse || Boolean(precompiled), run(baseline) {
+        let compiled: Set<string> | undefined;
+        let activeFile: boolean | undefined;
+        return {checks, costMs: 0, unmeasuredMutant: reuse || Boolean(precompiled),
+          compiledFile() {
+            compiled ??= compiledRustFiles(packages, docPackages, profile, reuse, file);
+            return (activeFile ??= compiled.has(file));
+          },
+          run(baseline) {
           delete env.OMGUI_NETD;
           delete env.OMGUI_SANDBOX_STUB;
           delete env.NEXTEST_EXPERIMENTAL_LIBTEST_JSON;
@@ -342,12 +427,23 @@ export function exercise(root: string, work: string, paths: string[], files: Map
       suites.set(file, suite);
       report.checks = suite.checks;
     }
-    const id = JSON.stringify([language(file), language(file) === 'go' ? file : '', ...suite.checks]);
-    let baseline = measured.get(id);
-    if (!baseline && !fitsBaseline(report, reports, state.results, until - since)) continue;
     const attempt = {file, key, line};
     state.active = {attempt, since, deadline: until, phase: 'baseline'};
     process.send!(state);
+    if (suite.compiledFile?.() === false) {
+      report.checks = [];
+      state.results.push({...attempt, status: 'inactive', durationMs: 0});
+      state.active = undefined;
+      process.send!(state);
+      continue;
+    }
+    const id = JSON.stringify([language(file), language(file) === 'go' ? file : '', ...suite.checks]);
+    let baseline = measured.get(id);
+    if (!baseline && !fitsBaseline(report, reports, state.results, until - since)) {
+      state.active = undefined;
+      process.send!(state);
+      continue;
+    }
     if (!baseline) {
       const begun = Date.now();
       const outcome = suite.checks.length ? suite.run(true) : 'unexercised';
