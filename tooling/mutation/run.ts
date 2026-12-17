@@ -45,10 +45,15 @@ export function rustDocPackages(checks: string[], info: CargoDocInfo, hasFeature
 }
 
 export function rustSuite(cargo: Workspace, file: string) {
+  const selected = selectRust(cargo, [file], false, []);
+  if (!selected) throw new Error(`Planner did not select a package for ${file}`);
   const owner = cargo.owner(file);
-  const library = owner && cargo.packages.get(owner)!.targets.some(target => target.kind.some(kind => kind.endsWith('lib') || kind === 'proc-macro'));
-  const job = library ? requirements(cargo, [owner]) : selectRust(cargo, [file], false, []);
-  if (!job) throw new Error(`Planner did not select a package for ${file}`);
+  const kinds = (name: string) => cargo.packages.get(name)!.targets.flatMap(target => target.kind);
+  const library = owner !== undefined && kinds(owner).some(kind => kind.endsWith('lib') || kind === 'proc-macro') &&
+    !(cargo.packages.has('omgui-sandbox-stub') && cargo.closure(['omgui-sandbox-stub'], false).has(owner));
+  const unifiers = selected.packages === 'all' || cargo.packages.has('omgui-ci-features') ? []
+    : selected.packages.filter(name => name !== owner && kinds(name).includes('cdylib'));
+  const job = library && selected.packages !== 'all' ? requirements(cargo, [owner, ...unifiers].sort()) : selected;
   const checks = job.packages === 'all' ? [...cargo.packages.keys()].sort() : job.packages;
   const packages = checks.flatMap(name => ['-p', name]);
   if (cargo.packages.has('omgui-ci-features') && !checks.includes('omgui-ci-features')) packages.push('-p', 'omgui-ci-features');
