@@ -515,9 +515,14 @@ jobs:
           key: desktop-timings-v1-${{ runner.os }}-${{ github.run_id }}
           restore-keys: desktop-timings-v1-${{ runner.os }}-
           path: ${{ runner.temp }}/omgui-timings.json
+      - name: Precompile Rust mutation suites
+        if: needs.setup.outputs.mutation_rust == 'true'
+        working-directory: desktop
+        run: npx --no-install tsx --tsconfig ../tooling/tsconfig.json ../tooling/mutation/precompile.ts "$BASE"
       - name: Check changed lines
         shell: bash
         env:
+          OMGUI_MUTATION_TARGET: ${{ github.workspace }}/target
           OMGUI_TIMINGS: ${{ runner.temp }}/omgui-timings.json
         run: |
           set -euo pipefail
@@ -533,7 +538,10 @@ jobs:
           if [[ -s "$RUNNER_TEMP/mutation.json" ]]; then
             jq -r 'if .error then "Mutation: infrastructure failure" else
               "Mutation: \(.viable)/\(.total) exercised; \(.survivors) survived; \(.unsampled) unsampled; evidence: \(.evidence); timeout: \(.timeout)",
-              (.results | group_by(.status)[] | "- \(.[0].status): \(length)") end' "$RUNNER_TEMP/mutation.json" >> "$GITHUB_STEP_SUMMARY"
+              (.results | group_by(.status)[] | "- \(.[0].status): \(length)"),
+              (.results as $results | .files[] | .file as $file |
+                (.total - ([$results[] | select(.file == $file)] | length)) as $left |
+                select($left > 0) | "- Unsampled: `\($file)` (\($left), estimated cost: \(.costMs) ms)") end' "$RUNNER_TEMP/mutation.json" >> "$GITHUB_STEP_SUMMARY"
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()

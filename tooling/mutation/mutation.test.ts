@@ -10,6 +10,7 @@ import {analyze} from '../verification/plan.ts';
 import {check, repository} from '../verification/repository.ts';
 import {policy} from './discover.ts';
 import {mutate} from './index.ts';
+import {fitsBaseline} from './run.ts';
 
 const input = 'desktop/app/compare.ts';
 const unit = 'desktop/app/compare.test.ts';
@@ -176,6 +177,19 @@ test('a skipped baseline fails and a mutant causing a skip is not a kill', async
   assert.equal(skipped.ok, false);
   assert.equal(skipped.viable, 0);
   assert.equal(skipped.results[0].status, 'skipped');
+});
+
+test('a fresh suite defers only when overlapping exercised work exhausts the PR tail', () => {
+  const first = {file: 'first', checks: ['app', 'addon'], total: 1, sampled: 1, viable: 1, costMs: 6000, elapsedMs: 19000};
+  const next = {...first, file: 'next', checks: ['models', 'addon'], sampled: 0, viable: 0, costMs: 0, elapsedMs: 0};
+  const reports = new Map([[first.file, first], [next.file, next]]);
+  const result = {key: 'a', line: 1, file: first.file, durationMs: first.elapsedMs, status: 'killed' as const};
+  assert.ok(fitsBaseline(next, reports, [result], 19001));
+  assert.ok(fitsBaseline({...next, checks: ['netd']}, reports, [result], 11000));
+  assert.ok(fitsBaseline(next, reports, [{...result, status: 'timeout'}], 11000));
+  assert.equal(fitsBaseline(next, reports, [result], 11000), false);
+  assert.equal(next.costMs, 19000);
+  assert.equal(next.sampled, 0);
 });
 
 test('a stuck baseline is bounded', async t => {
