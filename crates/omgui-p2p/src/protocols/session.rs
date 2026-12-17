@@ -174,7 +174,11 @@ async fn subscription(node: &Node, peer: NodeId, subscribe: Subscribe, stream: &
                 None => break Some("the session closed"),
             },
             request = requests.recv() => match request {
-                Some(Body::Drive(drive)) => Body::DriveResult(driven(&writer, &projection, &access, key, drive)),
+                Some(Body::Drive(drive)) => {
+                    #[cfg(test)]
+                    test_hooks::pause_drive(&subscribe.session).await;
+                    Body::DriveResult(driven(&writer, &projection, &access, key, drive))
+                }
                 Some(Body::Prompt(prompt)) if prompt.session != subscribe.session => refusal("a prompt on this stream must name its session"),
                 Some(Body::Prompt(prompt)) => ack(prompted(node, peer, &writer, prompt)),
                 Some(Body::Answer(answer)) => ack(answered(node, peer, &subscribe.session, &projection, &writer, answer)),
@@ -431,6 +435,36 @@ impl RemoteView {
 
     pub async fn answer(&self, decision: DomNodeId, values: Vec<String>, reason: Option<String>) -> Result<()> {
         self.call(Body::Answer(Answer { session: self.session.clone(), decision: decision.0, values, reason })).await.map(drop)
+    }
+}
+
+#[cfg(test)]
+mod test_hooks {
+    use omgui_util::LockExt;
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use tokio::sync::oneshot;
+
+    type DriveBarrier = (oneshot::Sender<()>, oneshot::Receiver<()>);
+
+    fn drive_barriers() -> &'static Mutex<HashMap<String, DriveBarrier>> {
+        static BARRIERS: OnceLock<Mutex<HashMap<String, DriveBarrier>>> = OnceLock::new();
+        BARRIERS.get_or_init(Default::default)
+    }
+
+    pub(super) fn install_drive_barrier(session: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        drive_barriers().locked().insert(session.to_owned(), (entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+
+    pub(super) async fn pause_drive(session: &str) {
+        let barrier = drive_barriers().locked().remove(session);
+        if let Some((entered_tx, release_rx)) = barrier {
+            let _ = entered_tx.send(());
+            let _ = release_rx.await;
+        }
     }
 }
 

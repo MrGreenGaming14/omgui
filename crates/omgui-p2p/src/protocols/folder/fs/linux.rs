@@ -11,6 +11,27 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path};
 
+fn open_proc_descriptors() -> Result<OwnedFd, FsError> {
+    let proc = open("/proc/self/fd", OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())
+        .map_err(map_errno)?;
+    if fstatfs(&proc).map_err(map_errno)?.f_type != PROC_SUPER_MAGIC {
+        return Err(FsError::Io(io::ErrorKind::Unsupported.into()));
+    }
+    Ok(proc)
+}
+
+#[cfg(test)]
+#[test]
+fn proc_descriptor_directory_uses_a_path_only_noninheritable_handle() {
+    use rustix::io::{FdFlags, fcntl_getfd};
+    use rustix::fs::fcntl_getfl;
+
+    let proc = open_proc_descriptors().unwrap();
+    assert_eq!(FileType::from_raw_mode(fstat(&proc).unwrap().st_mode), FileType::Directory);
+    assert!(fcntl_getfl(&proc).unwrap().contains(OFlags::PATH));
+    assert!(fcntl_getfd(&proc).unwrap().contains(FdFlags::CLOEXEC));
+}
+
 pub(super) struct Root {
     fd: OwnedFd,
 }
@@ -222,11 +243,7 @@ impl Root {
             FileType::RegularFile => return Err(FsError::Outside),
             _ => return Err(FsError::NotFile),
         }
-        let proc = open("/proc/self/fd", OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())
-            .map_err(map_errno)?;
-        if fstatfs(&proc).map_err(map_errno)?.f_type != PROC_SUPER_MAGIC {
-            return Err(FsError::Io(io::ErrorKind::Unsupported.into()));
-        }
+        let proc = open_proc_descriptors()?;
         let readable = openat(
             &proc,
             path_fd.as_raw_fd().to_string(),

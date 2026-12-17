@@ -1020,7 +1020,7 @@ async fn idle_deadlines_timeout_stalls_but_allow_active_slow_progress() {
 #[tokio::test]
 async fn detached_blocking_jobs_are_bounded_per_peer_without_starving_unrelated_peers() {
     let h = FolderHarness::new(1_000);
-    h.issue(&[Action::Read], Some(10_000), false);
+    h.issue(&[Action::Read, Action::Write], Some(10_000), false);
 
     let guest_b_id = NodeIdentity::generate().unwrap();
     let guest_b_store = Arc::new(GrantStore::open(&h.outside_dir.join("guest_b_jobs.db")).unwrap());
@@ -1070,6 +1070,15 @@ async fn detached_blocking_jobs_are_bounded_per_peer_without_starving_unrelated_
     assert!(err.msg.contains("blocking work"), "{err:?}");
     drop(client_a2);
     assert!(task_a2.await.unwrap().is_ok());
+
+    let (mut writer, server_writer) = duplex_pair(64 * 1024);
+    let write_hooks = Hooks::with_budgets(limits.clone(), Arc::clone(&transfer_memory), Arc::clone(&blocking_jobs));
+    let write_task = h.spawn_server_with(h.guest_identity.public_key(), server_writer, CancelToken::new(), write_hooks);
+    let err = h.client_request(&mut writer, Op::Write, &folder, "notes.txt", b"updated", |_| Ok(true)).await.unwrap_err();
+    assert_eq!(err.code, Errc::Rejected);
+    assert!(err.msg.contains("blocking work"), "{err:?}");
+    assert!(write_task.await.unwrap().is_ok());
+    assert_eq!(std::fs::read(h.share_dir.join("notes.txt")).unwrap(), b"original");
 
     let (mut client_b, server_b) = duplex_pair(64 * 1024);
     let hooks_b = Hooks::with_budgets(limits, Arc::clone(&transfer_memory), Arc::clone(&blocking_jobs));

@@ -412,9 +412,9 @@ export function exercise(root: string, work: string, paths: string[], files: Map
     if (existsSync(cache)) cpSync(cache, join(target, 'ci'), {recursive: true, preserveTimestamps: true, mode: constants.COPYFILE_FICLONE});
   }
   let viable = state.files.reduce((sum, report) => sum + report.viable, 0);
-  for (const mutant of order) {
+  for (let index = 0; index < order.length; index++) {
     if (viable >= budget.prCount) break;
-    const {file, start, end, replacement, key, line} = mutant;
+    const {file, start, end, replacement, key, line} = order[index];
     const report = reports.get(file)!;
     const since = Date.now();
     if (since >= deadline) break;
@@ -477,6 +477,9 @@ export function exercise(root: string, work: string, paths: string[], files: Map
     if (status === 'survived' || status === 'killed') {
       report.viable++;
       viable++;
+    } else if (status === 'unviable' && !report.viable) {
+      const next = order.findIndex((item, i) => i > index && item.file === file);
+      if (next > index + 1) order.splice(index + 1, 0, ...order.splice(next, 1));
     }
     state.active = undefined;
     process.send!(state);
