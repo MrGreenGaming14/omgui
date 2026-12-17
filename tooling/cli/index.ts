@@ -27,8 +27,9 @@ const help = {
     Runs affected desktop units, planned Cargo packages and daemon suites. Viable survivors fail.
     For genuine equivalents, add {key, reason} to .github/ci/mutation-equivalents.json.`,
   queue: 'queue settings --print — print the stack queue setup commands without applying them',
-  history: `history [--check <id>] [--limit <N>] [--suggest-budgets] [--json]
-    Compare all available attempts of the last N completed main pushes (default 10, max 100). Requires gh.
+  history: `history [--branch <name>] [--check <id>] [--limit <N>] [--suggest-budgets] [--json]
+    Compare all attempts of the last N completed runs (default 10, max 100). Requires gh.
+    Defaults to release pushes on main. Other branches select CI runs by head branch across all events.
     Margin is budget minus maximum. Suggested budgets are p99 × 1.2; nothing is changed.
     Report metric(name, value, {unit, budget?}) via the scenario run context or import metric from
     tooling/driver/metric.mjs in Node tests. Budgets: {lte: 100} or {lt: {default: 200, win32: 350}}.`,
