@@ -253,7 +253,7 @@ fn standalone_face(bytes: &[u8], index: u32) -> Option<Vec<u8>> {
     }
     let head = head?;
     out[head..head + 4].fill(0);
-    let sum = out.chunks_exact(4).fold(0u32, |sum, word| sum.wrapping_add(u32::from_be_bytes(word.try_into().expect("aligned font"))));
+    let sum = out.as_chunks::<4>().0.iter().fold(0u32, |sum, &word| sum.wrapping_add(u32::from_be_bytes(word)));
     out[head..head + 4].copy_from_slice(&0xb1b0afbau32.wrapping_sub(sum).to_be_bytes());
     Some(out)
 }

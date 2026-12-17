@@ -1,6 +1,6 @@
 use super::*;
 use omgui_core::{Attrs, PatchSink, Value, attr};
-use omgui_trust::{Resource, Scope};
+use omgui_trust::{PublicKey, Resource, Scope};
 use std::time::Duration;
 
 async fn next(rx: &mut RecvHalf) -> Body {

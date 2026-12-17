@@ -10,7 +10,7 @@ export type Tone = 'ok' | 'muted' | 'warn' | 'danger';
 export const COLLAPSE_AT = 8;
 export const PREVIEW = 6;
 export const CATALOG_PAGE = 50;
-export const OTHER_CATALOG = 'Other';
+const OTHER_CATALOG = 'Other';
 export const NO_OMP_MARKETPLACES = 'No omp plugin marketplaces are configured.';
 
 export function hit(query: string, ...texts: (string | null | undefined)[]): boolean {
@@ -77,7 +77,7 @@ export function addAllowedPath(paths: readonly string[], input: string): {paths:
   return {paths: [...paths, path]};
 }
 
-export interface PeerMatrixRow {label: string; allowed: boolean[]}
+interface PeerMatrixRow {label: string; allowed: boolean[]}
 
 export function peerMatrix(peers: PeerRow[], builtin: string[], servers: {server: ServerRow; tools: ToolRow[]}[], filter: string | null): {peers: PeerRow[]; rows: PeerMatrixRow[]} {
   const shown = peers.filter(peer => filter === null || peer.key === filter);
@@ -105,7 +105,7 @@ export const COMPONENT_KINDS: [string, string][] = [
   ['hook', 'Hooks'], ['lsp', 'LSP servers'], ['extension', 'Extensions'],
 ];
 
-export interface CatalogGroup {name: string; rows: PluginRow[]}
+interface CatalogGroup {name: string; rows: PluginRow[]}
 
 export function groupCatalogs(rows: PluginRow[]): CatalogGroup[] {
   const groups = new Map<string, PluginRow[]>();
@@ -174,7 +174,7 @@ export function pluginFacts(row: PluginRow): string {
   return metadata.join(' · ');
 }
 
-export function scoped(harness: PluginHarness): boolean {
+function scoped(harness: PluginHarness): boolean {
   return harness !== 'codex' && harness !== 'antigravity';
 }
 

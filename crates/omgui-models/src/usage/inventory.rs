@@ -24,12 +24,11 @@ pub fn merge(usage: &mut Usage, mut accounts: Vec<SubscriptionAccount>) {
                 AccountSource::UnlinkedReport => AccountSource::Report,
                 linked => linked,
             };
-            if report.email.is_none() {
-                if let Some(email) = account.account.as_deref().and_then(email_in) {
+            if report.email.is_none()
+                && let Some(email) = account.account.as_deref().and_then(email_in) {
                     report.label = mask_email(email);
                     report.email = Some(super::Email(email.to_owned()));
                 }
-            }
             false
         });
         for i in 0..provider.accounts.len() {

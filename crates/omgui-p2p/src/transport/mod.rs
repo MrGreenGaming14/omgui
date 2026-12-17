@@ -333,11 +333,10 @@ async fn run_events(
                     Some(link) => _ = link.done.send_replace(Some(reason)),
                     None => {
                         let mut closed = closed_ids.locked();
-                        if !closed.contains_key(&conn_id) && closed.len() >= MAX_CLOSED {
-                            if let Some(&oldest) = closed.keys().next() {
+                        if !closed.contains_key(&conn_id) && closed.len() >= MAX_CLOSED
+                            && let Some(&oldest) = closed.keys().next() {
                                 closed.remove(&oldest);
                             }
-                        }
                         _ = closed.insert(conn_id, reason);
                     }
                 }

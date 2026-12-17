@@ -587,7 +587,7 @@ impl Node {
         let now = self.now_ms();
         let grants = self.0.grants.store.received_all().unwrap_or_default();
         let store = Arc::clone(&self.0.grants.store);
-        grants.into_iter().filter(move |g| g.live(now) && !store.is_revoked(&g.id)).filter_map(|g| Some((g.root, g.scopes().unwrap_or_default())))
+        grants.into_iter().filter(move |g| g.live(now) && !store.is_revoked(&g.id)).map(|g| (g.root, g.scopes().unwrap_or_default()))
     }
 
     pub fn granting_peers(&self, (resource, action): &(Resource, Action)) -> Vec<NodeId> {

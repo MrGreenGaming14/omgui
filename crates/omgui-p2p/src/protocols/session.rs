@@ -6,7 +6,7 @@ use crate::wire::{self, Ack, Answer, Body, Drive, DriveResult, Envelope, Frame, 
 use crate::{NodeId, protocol, refused};
 use omgui_bus::{Authorize, Event, Journal, NodeKey, Persist, Policy, SessionId, SessionWriter, Store, WriterConfig};
 use omgui_core::{Dom, Draft, ElementKind, NodeId as DomNodeId, Patch, attr};
-use omgui_trust::{Action, PublicKey, SessionFacts};
+use omgui_trust::{Action, SessionFacts};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use omgui_util::time::now_ms;
@@ -31,7 +31,7 @@ pub struct RemoteSession {
     pub last_seq: u64,
 }
 
-fn key(peer: NodeId) -> NodeKey { PublicKey::from(peer).into() }
+fn key(peer: NodeId) -> NodeKey { peer.into() }
 
 struct AbortOnDrop(JoinHandle<()>);
 

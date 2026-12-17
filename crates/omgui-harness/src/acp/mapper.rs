@@ -97,7 +97,7 @@ struct PermissionRequest {
 
 #[derive(Deserialize)]
 #[serde(tag = "sessionUpdate", rename_all = "snake_case")]
-enum Update {
+enum SessionEvent {
     AgentMessageChunk {
         #[serde(default)]
         content: Json,
@@ -419,19 +419,19 @@ impl AcpMapper {
 
     fn update(&mut self, w: &DomWriter, update: &Json) -> Result<()> {
         let kind = update["sessionUpdate"].as_str().unwrap_or("malformed");
-        let parsed = match Update::deserialize(update) {
+        let parsed = match SessionEvent::deserialize(update) {
             Ok(parsed) => parsed,
             Err(e) => return self.ext_here(w, kind, &format!("{e}: {update}")),
         };
         match parsed {
-            Update::AgentMessageChunk { content, message_id } => self.chunk(w, MessageKind::Text, &content, message_id, update),
-            Update::AgentThoughtChunk { content, message_id } => self.chunk(w, MessageKind::Thinking, &content, message_id, update),
-            Update::ToolCall(call) | Update::ToolCallUpdate(call) if self.turn_node().is_some() => self.tool_call(w, call).map(drop),
-            Update::Plan { entries } => self.plan(w, entries),
-            Update::CurrentModeUpdate { current_mode_id } => self.mode_changed(w, &current_mode_id),
-            Update::ConfigOptionUpdate { config_options } => self.config_changed(w, config_options),
-            Update::SessionInfoUpdate { title: Some(title) } => w.set(self.root(), attr::TITLE, title),
-            Update::Other => {
+            SessionEvent::AgentMessageChunk { content, message_id } => self.chunk(w, MessageKind::Text, &content, message_id, update),
+            SessionEvent::AgentThoughtChunk { content, message_id } => self.chunk(w, MessageKind::Thinking, &content, message_id, update),
+            SessionEvent::ToolCall(call) | SessionEvent::ToolCallUpdate(call) if self.turn_node().is_some() => self.tool_call(w, call).map(drop),
+            SessionEvent::Plan { entries } => self.plan(w, entries),
+            SessionEvent::CurrentModeUpdate { current_mode_id } => self.mode_changed(w, &current_mode_id),
+            SessionEvent::ConfigOptionUpdate { config_options } => self.config_changed(w, config_options),
+            SessionEvent::SessionInfoUpdate { title: Some(title) } => w.set(self.root(), attr::TITLE, title),
+            SessionEvent::Other => {
                 let mut update = update.clone();
                 update.as_object_mut().map(|o| o.remove("sessionUpdate"));
                 self.ext_here(w, kind, &update)

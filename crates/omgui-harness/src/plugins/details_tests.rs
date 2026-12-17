@@ -92,7 +92,7 @@ async fn symlinks_are_not_followed() {
     write(&outside.join("SKILL.md"), "---\nname: escaped\n---\n");
     std::fs::create_dir_all(root.join("skills")).unwrap();
     symlink(&outside, root.join("skills/escaped")).unwrap();
-    symlink(&outside.join("SKILL.md"), root.join("commands/link.md")).unwrap();
+    symlink(outside.join("SKILL.md"), root.join("commands/link.md")).unwrap();
     let details = details("claude", &plugin).await;
     let components = details.components.unwrap();
     assert!(!components.iter().any(|component| component.name == "escaped" || component.name == "link"), "{components:?}");

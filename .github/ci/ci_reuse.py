@@ -83,36 +83,69 @@ def schedule(plan, receipts):
                 if stage is None or verified.get(key + stage) == keys[key]
                 for step in jobs.get(job, ()) if step == 'Inputs ' + keys[key])
 
-    def needed(key, job, stage=''):
-        run, receipt = next(matching(key, job, stage), (None, None))
+    def needed(key, job, stage='', verify=True):
+        run, receipt = next(matching(key, job, stage if verify else None), (None, None))
         decisions.append((job, run, key + stage, receipt))
         return run is None
 
-    for name in ('lint', 'theme'):
+    for name in ('lint', 'theme', 'formal'):
         outputs[name + '_key'] = keys.get(name, '')
         outputs[name] = plan[name] and needed(name, name)
 
-    outputs['go_key'] = {os: keys[f'go:{os}'] for os in plan['go']}
-    outputs['go_os'] = [os for os in plan['go'] if needed(f'go:{os}', f'backend / Go ({os})')]
-    outputs['rust_key'] = {os: keys[f'rust:{os}'] for os in plan['rust']}
+    def is_macos(os_name):
+        return os_name.startswith('macos')
+
+    macos_os = (next((row['os'] for row in plan['desktop'] if row['platform'] == 'macos'), None)
+                or next((runner for runner in (*plan['go'], *plan['rust']) if is_macos(runner)), None))
+    macos_job = f'macOS ({macos_os})' if macos_os else ''
+
+    outputs['go_key'] = {runner: keys[f'go:{runner}'] for runner in plan['go']}
+    outputs['go_os'] = [runner for runner in plan['go'] if not is_macos(runner) and needed(f'go:{runner}', f'backend / Go ({runner})')]
+    macos_go = bool(macos_os and macos_os in plan['go'] and needed(f'go:{macos_os}', macos_job))
+
+    outputs['rust_key'] = {runner: keys[f'rust:{runner}'] for runner in plan['rust']}
     pending, done, sources = [], [], {}
-    for os in plan['rust']:
-        key = f'rust:{os}'
-        prefix = f'backend / Rust backend ({os}) / '
+    macos_rust, macos_rust_done = False, []
+    for runner in plan['rust']:
+        key = f'rust:{runner}'
         stages = {'units': 'Unit and binary tests', 'integrations': 'Integration tests'}
+        if is_macos(runner):
+            complete = [name for name in stages if not needed(key, macos_job, ':' + name)]
+            if len(complete) < len(stages):
+                macos_rust = True
+                macos_rust_done = complete
+            continue
+        prefix = f'backend / Rust backend ({runner}) / '
         complete = [name for name, stage in stages.items() if not needed(key, prefix + stage, ':' + name)]
-        if len(complete) < len(stages):
-            pending.append(os)
-            done.extend(f'{name}:{os}' for name in complete)
-            sources[os] = [run for run, _ in matching(key, prefix + 'Compile', None)]
+        clippy = not needed(key, prefix + 'Clippy', ':clippy', verify=False)
+        if len(complete) < len(stages) or not clippy:
+            pending.append(runner)
+            done.extend(f'{name}:{runner}' for name in complete)
+            if clippy:
+                done.append(f'clippy:{runner}')
+            sources[runner] = [run for run, _ in matching(key, prefix + 'Compile', None)]
     outputs['rust_os'] = pending
     outputs['rust_done'] = done
     outputs['rust_sources'] = sources
     outputs['desktop'] = []
+    macos_desktop = None
     for row in plan['desktop']:
         key = f"desktop:{row['platform']}"
-        if needed(key, f"Desktop ({row['os']})"):
+        if row['platform'] == 'macos':
+            if needed(key, macos_job):
+                macos_desktop = row | {'key': keys[key]}
+        elif needed(key, f"Desktop ({row['os']})"):
             outputs['desktop'].append(row | {'key': keys[key]})
+    outputs['macos'] = ({
+        'os': macos_os,
+        'go': macos_go,
+        'go_key': keys[f'go:{macos_os}'] if macos_go else '',
+        'rust': macos_rust,
+        'rust_key': keys[f'rust:{macos_os}'] if macos_rust else '',
+        'rust_plan': plan['rust'][macos_os] if macos_rust else None,
+        'rust_done': macos_rust_done,
+        'desktop': macos_desktop,
+    } if macos_os and (macos_go or macos_rust or macos_desktop) else None)
     return outputs, decisions
 
 

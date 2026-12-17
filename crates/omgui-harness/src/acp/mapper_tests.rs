@@ -101,7 +101,7 @@ fn usage_lines(temp: &std::path::Path) -> Vec<Json> {
         .collect()
 }
 
-fn turn_mapper<'a>(temp: &std::path::Path, w: &'a DomWriter<'_>) -> AcpMapper {
+fn turn_mapper(temp: &std::path::Path, w: &DomWriter<'_>) -> AcpMapper {
     let root = insert_root(w, HARNESS, &SessionConfig { session_id: "session".into(), ..SessionConfig::default() }).unwrap();
     let mut mapper = AcpMapper::new(root, Some("gemini-3.1-pro".into()), Host::new(temp).unwrap());
     mapper.load("native-1");

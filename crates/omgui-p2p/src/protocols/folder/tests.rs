@@ -263,7 +263,7 @@ async fn list_refuses_data_release_when_grant_expires_or_is_revoked_before_reply
     let h = FolderHarness::new(1_000);
     h.issue(&[Action::Read], Some(5_000), false);
 
-    let barrier = stage_barrier(Stage::BeforeListRelease);
+    let barrier = stage_barrier(Stage::ListRelease);
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
     let folder = h.folder();
@@ -289,7 +289,7 @@ async fn list_refuses_data_release_when_grant_expires_or_is_revoked_before_reply
 
     let h = FolderHarness::new(1_000);
     let id = h.issue(&[Action::Read], Some(5_000), false);
-    let barrier = stage_barrier(Stage::BeforeListRelease);
+    let barrier = stage_barrier(Stage::ListRelease);
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
     let folder = h.folder();
@@ -320,7 +320,7 @@ async fn read_refuses_data_release_when_grant_expires_before_first_chunk_or_empt
     for path in ["empty.txt", "notes.txt"] {
         let h = FolderHarness::new(1_000);
         h.issue(&[Action::Read], Some(5_000), false);
-        let barrier = stage_barrier(Stage::BeforeReadRelease(0));
+        let barrier = stage_barrier(Stage::ReadRelease(0));
         let (mut client, server) = duplex_pair(64 * 1024);
         let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
         let folder = h.folder();
@@ -356,7 +356,7 @@ async fn read_stops_releasing_chunks_when_grant_expires_or_revokes_between_chunk
     std::fs::write(h.share_dir.join("docs/big.bin"), &big).unwrap();
     h.issue(&[Action::Read], Some(5_000), false);
 
-    let barrier = stage_barrier(Stage::BeforeReadRelease(1));
+    let barrier = stage_barrier(Stage::ReadRelease(1));
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
     let folder = h.folder();
@@ -385,7 +385,7 @@ async fn read_stops_releasing_chunks_when_grant_expires_or_revokes_between_chunk
     let h = FolderHarness::new(1_000);
     std::fs::write(h.share_dir.join("docs/big.bin"), &big).unwrap();
     let id = h.issue(&[Action::Read], Some(5_000), false);
-    let barrier = stage_barrier(Stage::BeforeReadRelease(1));
+    let barrier = stage_barrier(Stage::ReadRelease(1));
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
     let folder = h.folder();
@@ -428,7 +428,7 @@ async fn revoking_root_grant_of_reshared_chain_stops_read_release() {
         .unwrap();
     h.guest_grants.receive(mid_identity.public_key(), &reshared.token, h.owner_identity.public_key().as_bytes()).unwrap();
 
-    let barrier = stage_barrier(Stage::BeforeReadRelease(0));
+    let barrier = stage_barrier(Stage::ReadRelease(0));
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
     let folder = h.folder();
@@ -459,7 +459,7 @@ async fn write_refuses_commit_when_grant_expires_or_revokes_without_partial_muta
     let payload: Vec<u8> = (0..700_000u32).map(|i| (i % 239) as u8).collect();
     h.issue(&[Action::Write], Some(5_000), false);
 
-    let barrier = stage_barrier(Stage::BeforeWriteCommit);
+    let barrier = stage_barrier(Stage::WriteCommit);
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
     let folder = h.folder();
@@ -490,7 +490,7 @@ async fn write_refuses_commit_when_grant_expires_or_revokes_without_partial_muta
 
     let h = FolderHarness::new(1_000);
     let id = h.issue(&[Action::Write], Some(5_000), false);
-    let barrier = stage_barrier(Stage::BeforeWriteCommit);
+    let barrier = stage_barrier(Stage::WriteCommit);
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
     let folder = h.folder();
@@ -524,7 +524,7 @@ async fn cancellation_aborts_list_and_read_before_data_release() {
     h.issue(&[Action::Read], Some(10_000), false);
 
     let cancel = CancelToken::new();
-    let barrier = stage_barrier(Stage::BeforeListRelease);
+    let barrier = stage_barrier(Stage::ListRelease);
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, cancel.clone(), Some(barrier.hook));
     let folder = h.folder();
@@ -547,7 +547,7 @@ async fn cancellation_aborts_list_and_read_before_data_release() {
     assert_eq!(task.await.unwrap().unwrap_err().code, Errc::Cancelled);
 
     let cancel = CancelToken::new();
-    let barrier = stage_barrier(Stage::BeforeReadRelease(1));
+    let barrier = stage_barrier(Stage::ReadRelease(1));
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, cancel.clone(), Some(barrier.hook));
     let folder = h.folder();
@@ -592,7 +592,7 @@ async fn cancellation_and_abort_prevent_write_commit_without_partial_mutation() 
 
     let (close_tx, closed) = watch::channel(None);
     let cancel = CancelToken { closed: Some(closed), ..CancelToken::new() };
-    let barrier = stage_barrier(Stage::BeforeWriteCommit);
+    let barrier = stage_barrier(Stage::WriteCommit);
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, cancel.clone(), Some(barrier.hook));
     let client_task = tokio::spawn({
@@ -613,7 +613,7 @@ async fn cancellation_and_abort_prevent_write_commit_without_partial_mutation() 
     assert_eq!(task.await.unwrap().unwrap_err().code, Errc::Cancelled);
     assert!(!h.share_dir.join("new_sub").exists());
 
-    let barrier = stage_barrier(Stage::BeforeWriteCommit);
+    let barrier = stage_barrier(Stage::WriteCommit);
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
     let folder = h.folder();
@@ -653,7 +653,7 @@ async fn cancellation_and_abort_prevent_write_commit_without_partial_mutation() 
 async fn write_rejects_symlink_introduced_before_commit_without_mutating_target() {
     let h = FolderHarness::new(1_000);
     h.issue(&[Action::Write], Some(10_000), false);
-    let barrier = stage_barrier(Stage::BeforeWriteCommit);
+    let barrier = stage_barrier(Stage::WriteCommit);
     let (mut client, server) = duplex_pair(64 * 1024);
     let task = h.spawn_server(server, CancelToken::new(), Some(barrier.hook));
     let folder = h.folder();

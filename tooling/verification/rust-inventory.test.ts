@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {test, type TestContext} from 'node:test';
+import {runners} from './platforms.ts';
 import {repository} from './repository.ts';
 import {rustInventory} from './rust-inventory.ts';
 
@@ -29,8 +30,11 @@ test('integration binaries require evidence only where at least one automatic te
   });
   const targets = Object.fromEntries(rust.targets.filter(target => target.stage === 'integrations')
     .map(target => [target.name, target.platforms.slice().sort()]));
-  assert.deepEqual(targets, {mixed: ['linux'], union: ['macos', 'windows'], unknown: ['linux', 'macos']});
-  assert.deepEqual(rust.unsupported.sort(), ['tests/never.rs::elsewhere', 'tests/other.rs']);
+  const apple = runners.macos ? ['macos'] : [];
+  assert.deepEqual(targets, {mixed: ['linux'], union: [...apple, 'windows'], unknown: ['linux', ...apple]});
+  const unsupported = ['tests/never.rs::elsewhere', 'tests/other.rs'];
+  if (!runners.macos) unsupported.push('tests/union.rs::apple');
+  assert.deepEqual(rust.unsupported.sort(), unsupported);
   assert.deepEqual(rust.manual, [{path: 'tests/mixed.rs::manual', reason: 'Manual: needs [foo]'}]);
 });
 

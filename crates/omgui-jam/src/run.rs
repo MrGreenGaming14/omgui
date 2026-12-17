@@ -1036,13 +1036,12 @@ impl Run {
         loop {
             while let Some(group) = self.settled.pop_front() { self.settle(group, &mut actions); }
             let running = self.status == RunStatus::Running;
-            if running {
-                if let Some(index) = self.queue.iter().position(|job| self.can_launch(job)) {
+            if running
+                && let Some(index) = self.queue.iter().position(|job| self.can_launch(job)) {
                     let job = self.queue.remove(index).unwrap();
                     if let Some(action) = self.launch(job) { actions.push(action); }
                     continue;
                 }
-            }
             let stalled = (1..self.scopes.len()).rev().find(|&id| {
                 let scope = &self.scopes[id];
                 !scope.closed && scope.live == 0 && !self.has_faulted(id) && ((running && self.scopes[0].live == 0) || !self.queue.iter().any(|job| {
@@ -1123,7 +1122,9 @@ fn qualify(prefix: &str, name: &str) -> String {
     if prefix.is_empty() { name.to_owned() } else { format!("{prefix}/{name}") }
 }
 
-pub fn render(template: &str, args: &BTreeMap<String, String>, item: Option<&str>, outputs: &dyn Fn(&str) -> Option<(String, Vec<String>)>) -> String {
+type OutputLookup<'a> = dyn Fn(&str) -> Option<(String, Vec<String>)> + 'a;
+
+pub fn render(template: &str, args: &BTreeMap<String, String>, item: Option<&str>, outputs: &OutputLookup<'_>) -> String {
     render_with(template, args, item, outputs)
 }
 

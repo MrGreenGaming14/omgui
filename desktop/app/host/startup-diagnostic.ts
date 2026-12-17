@@ -26,7 +26,7 @@ export interface StartupBuild {
   arch: string;
 }
 
-export interface StartupDiagnosticRecord {
+interface StartupDiagnosticRecord {
   schema: 1;
   build: {
     name: string;

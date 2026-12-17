@@ -117,12 +117,11 @@ impl State {
                     for wire in blocked { self.cancel(wire, true); }
                 }
             }
-            "workspace/didChangeWatchedFiles" | "workspace/didRenameFiles" | "workspace/didCreateFiles" | "workspace/didDeleteFiles" => {
-                if self.documents.scoped(params).await {
+            "workspace/didChangeWatchedFiles" | "workspace/didRenameFiles" | "workspace/didCreateFiles" | "workspace/didDeleteFiles"
+                if self.documents.scoped(params).await => {
                     self.documents.watched(params, &mut self.upstream).await;
                     self.upstream.push(message);
                 }
-            }
             _ => {}
         }
     }

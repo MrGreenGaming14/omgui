@@ -51,7 +51,7 @@ test('pins follow the module toolchain and reject floating versions', t => {
   assert.equal(readPins(root).go, '1.2.4');
   writeFileSync(join(root, data.goMod), 'go 1.2.5\n');
   assert.equal(readPins(root).go, '1.2.5');
-  for (const key of ['rust', 'nodeCI', 'nodeRelease', 'nextest', 'sccache', 'golangciLint', 'lean', 'xauth']) {
+  for (const key of ['rust', 'nodeCI', 'nodeRelease', 'nextest', 'sccache', 'golangciLint', 'lean', 'java', 'tla', 'xauth']) {
     writeFileSync(file, JSON.stringify({...data, [key]: 'stable'}));
     assert.throws(() => readPins(root), new RegExp(`Invalid pin for ${key}`));
   }
@@ -165,6 +165,30 @@ test('empty APT indexes use a checksum-verified snapshot without the Debian epoc
       writeFileSync(path, 'untrusted snapshot');
     },
   }), /SHA256 mismatch/);
+});
+
+test('a standalone tool file is checked by content, never executed or accepted after tampering', t => {
+  const root = fixture(t);
+  const target = join(root, 'omgui-dev', `tla-${pins.tla}`);
+  const contents = 'standalone jar';
+  const tla = createHash('sha256').update(contents).digest('hex');
+  const versions = {...pins, linuxX64Sha256: {...pins.linuxX64Sha256, tla}};
+  install('tla', versions, target, () => false, {...linux, fetcher: (_, path) => writeFileSync(path, contents)});
+  const {XDG_CACHE_HOME} = process.env;
+  try {
+    process.env.XDG_CACHE_HOME = root;
+    const probe = () => toolchains(versions, ['tla'], false, {
+      ...linux, systemBin: root, run: () => assert.fail('executed jar'),
+    })[0];
+    const tool = probe();
+    assert.ok(tool.ok, tool.problem ?? '');
+    assert.equal(tool.path, join(target, 'tla2tools.jar'));
+    writeFileSync(tool.path, 'tampered');
+    assert.equal(probe().ok, false);
+  } finally {
+    if (XDG_CACHE_HOME === undefined) delete process.env.XDG_CACHE_HOME;
+    else process.env.XDG_CACHE_HOME = XDG_CACHE_HOME;
+  }
 });
 
 test('a valid concurrent publication wins without replacement', t => {

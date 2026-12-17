@@ -1,5 +1,5 @@
 export type KeyModifier = 'primary' | 'ctrl' | 'alt' | 'shift' | 'meta';
-export type ShortcutScope = 'workspace' | 'layout' | 'conversation';
+type ShortcutScope = 'workspace' | 'layout' | 'conversation';
 
 export interface KeyChord {
   readonly key: string;
@@ -7,7 +7,7 @@ export interface KeyChord {
   readonly modifiers: readonly KeyModifier[];
 }
 
-export interface KeymapEntry<Id extends string = string, Scope extends ShortcutScope = ShortcutScope> {
+interface KeymapEntry<Id extends string = string, Scope extends ShortcutScope = ShortcutScope> {
   readonly id: Id;
   readonly label: string;
   readonly keys: KeyChord;
@@ -66,7 +66,6 @@ export function isPaneShortcut(id: string): id is (typeof paneShortcuts)[number]
 }
 
 export type ShortcutEntry = (typeof KEYMAP)[number];
-export type ShortcutId = ShortcutEntry['id'];
 export type WorkspaceShortcutId = Extract<ShortcutEntry, {scope: 'workspace'}>['id'];
 export type LayoutShortcutId = Extract<ShortcutEntry, {scope: 'layout'}>['id'];
 
@@ -103,7 +102,7 @@ export interface ShortcutEvent {
   readonly target?: EventTarget | ShortcutTarget | null;
 }
 
-export interface MatchShortcutOptions {
+interface MatchShortcutOptions {
   readonly platform?: string;
   readonly dialogOpen?: boolean;
   readonly workspacePage?: ShortcutDialog | null;

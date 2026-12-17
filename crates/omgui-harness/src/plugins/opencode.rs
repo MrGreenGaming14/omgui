@@ -425,7 +425,7 @@ impl<'a> Entry<'a> {
 }
 
 fn row_id(path: &Path, spec: &str, mode: &str) -> String {
-    let origin = Url::from_file_path(path).map(|url| String::from(url)).unwrap_or_else(|()| path.display().to_string());
+    let origin = Url::from_file_path(path).map(String::from).unwrap_or_else(|()| path.display().to_string());
     format!("opencode:{mode}:{origin}#{spec}")
 }
 

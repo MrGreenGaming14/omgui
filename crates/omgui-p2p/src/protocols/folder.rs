@@ -108,9 +108,9 @@ impl Drop for DropCancelGuard {
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stage {
-    BeforeListRelease,
-    BeforeReadRelease(usize),
-    BeforeWriteCommit,
+    ListRelease,
+    ReadRelease(usize),
+    WriteCommit,
 }
 
 #[cfg(test)]
@@ -189,7 +189,7 @@ impl Hooks {
     async fn hit_list(&self) {
         #[cfg(test)]
         if let Some(hook) = &self.on_stage {
-            hook(Stage::BeforeListRelease).await;
+            hook(Stage::ListRelease).await;
         }
     }
 
@@ -197,14 +197,14 @@ impl Hooks {
         let _ = chunk;
         #[cfg(test)]
         if let Some(hook) = &self.on_stage {
-            hook(Stage::BeforeReadRelease(chunk)).await;
+            hook(Stage::ReadRelease(chunk)).await;
         }
     }
 
     async fn hit_write(&self) {
         #[cfg(test)]
         if let Some(hook) = &self.on_stage {
-            hook(Stage::BeforeWriteCommit).await;
+            hook(Stage::WriteCommit).await;
         }
     }
 

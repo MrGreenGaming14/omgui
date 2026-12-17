@@ -214,6 +214,23 @@ test('a dropped stream retries with bounded backoff while visible and recovers',
   assert.equal(page.pendingTimers(), 1, 'only the heartbeat watchdog remains');
 });
 
+test('wake deduplicates completed failures for one second without delaying a later reconnect', async () => {
+  const page = setup({statuses: ['fail', 'fail', 'approved']});
+  await page.web.revalidate();
+  await page.advance(999);
+  assert.deepEqual(page.calls, ['/status']);
+  await page.advance(1);
+  assert.deepEqual(page.calls, ['/status', '/status']);
+  await page.advance(999);
+  page.web.wake();
+  await page.settle();
+  assert.deepEqual(page.calls, ['/status', '/status']);
+  await page.advance(1);
+  page.web.wake();
+  await page.settle();
+  assert.deepEqual(page.calls, ['/status', '/status', '/status', '/events']);
+});
+
 test('the backoff waits while hidden and resumes immediately on wake, once for duplicate signals', async () => {
   const page = setup({statuses: ['fail', 'fail', 'approved']});
   await page.web.revalidate();

@@ -77,27 +77,28 @@ def artifact_key(package, profile, *extra_inputs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("backend", "doctests", "addon"))
+    parser.add_argument("suite", choices=("backend", "clippy", "doctests", "addon"))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-only", action="store_true", help="check dependencies without building")
     mode.add_argument("--cache-key", action="store_true", help="emit the native addon cache key for Actions")
     mode.add_argument("--prepare", action="store_true", help="emit backend build inputs for Actions")
     mode.add_argument("--archive-to", type=Path, help="compile backend tests to a nextest archive")
     mode.add_argument("--run-from", type=Path, help="run a backend test stage from a nextest archive")
+    mode.add_argument("--run", action="store_true", help="compile and run a backend test stage in the workspace")
     parser.add_argument("--stage", choices=("unit", "integration"))
     parser.add_argument("--skip-dependency-check", action="store_true",
                         help="the Linux workspace job checks all targets and features separately")
     args = parser.parse_args()
-    if (args.prepare or args.archive_to or args.run_from) and args.suite != "backend":
+    if (args.prepare or args.archive_to or args.run_from or args.run) and args.suite != "backend":
         parser.error("archive options require the backend suite")
-    if (args.run_from is None) != (args.stage is None):
-        parser.error("--run-from and --stage must be used together")
+    if (args.run_from is None and not args.run) != (args.stage is None):
+        parser.error("--run-from or --run and --stage must be used together")
     if args.cache_key and args.suite != "addon":
         parser.error("--cache-key requires the addon suite")
     if args.skip_dependency_check and (args.check_only or args.suite == "addon"):
         parser.error("cannot skip the only requested dependency check")
-    if args.suite == "backend" and not (args.check_only or args.prepare or args.archive_to or args.run_from):
-        parser.error("backend requires --check-only, --prepare, --archive-to or --run-from")
+    if args.suite == "backend" and not (args.check_only or args.prepare or args.archive_to or args.run_from or args.run):
+        parser.error("backend requires --check-only, --prepare, --archive-to, --run-from or --run")
 
     os.chdir(backend.ROOT)
     if args.cache_key:
@@ -105,6 +106,8 @@ def main():
         return
     if not args.skip_dependency_check and not args.run_from:
         check_dependencies(["-p", "omgui-app-node"] if args.suite == "addon" else ["--workspace"])
+    if args.check_only and args.suite == "backend":
+        raise SystemExit(subprocess.call(["cargo", "machete"]))
     if args.check_only or args.suite == "addon":
         return
 
@@ -112,6 +115,12 @@ def main():
     packages = plan["packages"]
     if args.run_from:
         backend.run_archive(args.run_from, args.stage, plan)
+    elif args.run:
+        backend.run_workspace(["--locked", "--cargo-profile", "ci", *package_args(packages)], args.stage, plan)
+    elif args.suite == "clippy":
+        command = ("cargo", "clippy", "--color", "never", "--locked", "--profile", "ci",
+                   "--all-targets", *package_args(packages), "--", "-D", "warnings")
+        raise SystemExit(subprocess.call(command))
     elif args.suite == "doctests":
         if packages != "all":
             selected = set(packages)

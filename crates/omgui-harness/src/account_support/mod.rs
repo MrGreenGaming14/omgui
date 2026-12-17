@@ -1,4 +1,5 @@
 pub mod cli;
+#[cfg(any(test, feature = "claude", feature = "codex"))]
 pub mod configdoc;
 pub mod process;
 
@@ -6,6 +7,7 @@ use omgui_contracts_account::UrlOpener;
 use omgui_util::error::{Context, Errc, Result, fail};
 use std::path::Path;
 
+#[cfg(any(test, feature = "claude", feature = "codex"))]
 pub(crate) fn validate_model_name(field: &str, name: &str) -> Result<()> {
     if name.is_empty() {
         return fail(Errc::InvalidArgument, format!("{field}: model name is empty"));
@@ -16,6 +18,7 @@ pub(crate) fn validate_model_name(field: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(feature = "claude", feature = "codex"))]
 pub(crate) fn validate_effort(field: &str, effort: Option<&str>, allowed: &[&str]) -> Result<()> {
     match effort.filter(|e| !allowed.contains(e)) {
         Some(effort) => fail(Errc::InvalidArgument, format!("{field}: {effort:?} is not one of {}", allowed.join(", "))),

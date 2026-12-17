@@ -44,14 +44,7 @@ fn entry(path: &Path, directory: bool) -> Result<Option<fs::Metadata>> {
 }
 
 fn linked(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() { return true; }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 { return true; }
-    }
-    false
+    meta.file_type().is_symlink()
 }
 
 const REVIEW_LIMIT: u64 = 64 * 1024;

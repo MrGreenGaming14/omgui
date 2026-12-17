@@ -14,10 +14,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/MrGreenGaming14/omp-gui/netd/internal/ipc"
-	"github.com/MrGreenGaming14/omp-gui/netd/internal/p2p"
-	netssh "github.com/MrGreenGaming14/omp-gui/netd/internal/ssh"
-	"github.com/MrGreenGaming14/omp-gui/netd/internal/web"
+	"github.com/Security-Society-at-LSU/omgui/netd/internal/ipc"
+	"github.com/Security-Society-at-LSU/omgui/netd/internal/p2p"
+	netssh "github.com/Security-Society-at-LSU/omgui/netd/internal/ssh"
+	"github.com/Security-Society-at-LSU/omgui/netd/internal/web"
 )
 
 const (

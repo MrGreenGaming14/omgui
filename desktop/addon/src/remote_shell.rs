@@ -21,10 +21,12 @@ const MAX_INPUT: usize = 16 * 1024;
 const DEFAULT_COLS: u16 = 120;
 const DEFAULT_ROWS: u16 = 32;
 
+type HostSnapshot = (BTreeMap<String, RemoteHost>, Vec<String>, Vec<String>);
+
 #[derive(Default)]
 pub(crate) struct Slot {
     shells: Mutex<Shells>,
-    hosts: Mutex<Option<(BTreeMap<String, RemoteHost>, Vec<String>, Vec<String>)>>,
+    hosts: Mutex<Option<HostSnapshot>>,
 }
 
 #[derive(Default)]

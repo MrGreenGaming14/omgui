@@ -22,7 +22,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/ci.yml
   setup:
-    if: github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main'
+    if: github.repository == 'Security-Society-at-LSU/omgui' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
       pull-requests: read
@@ -156,7 +156,7 @@ jobs:
 
   publish:
     needs: [checks, setup, package]
-    if: github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main' && needs.setup.outputs.channel != ''
+    if: github.repository == 'Security-Society-at-LSU/omgui' && github.ref == 'refs/heads/main' && needs.setup.outputs.channel != ''
     permissions:
       contents: write
       id-token: write

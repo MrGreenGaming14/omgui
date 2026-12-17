@@ -60,9 +60,9 @@ mod slash_path {
 
     pub mod required {
         use serde::{Deserialize, Deserializer, Serializer};
-        use std::path::PathBuf;
+        use std::path::{Path, PathBuf};
 
-        pub fn serialize<S: Serializer>(file: &PathBuf, serializer: S) -> Result<S::Ok, S::Error> {
+        pub fn serialize<S: Serializer>(file: &Path, serializer: S) -> Result<S::Ok, S::Error> {
             serializer.serialize_str(&super::slash(file))
         }
 

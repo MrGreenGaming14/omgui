@@ -934,7 +934,7 @@ mod tests {
             set_session_pinned(dir.into(), name.clone(), true).await.unwrap();
             set_session_pinned(dir.into(), name.clone(), false).await.unwrap();
             assert!(list_session_pins(dir.into()).await.unwrap().is_empty());
-            assert_eq!(list_project_pins(dir.into()).await.unwrap(), [name.clone()]);
+            assert_eq!(list_project_pins(dir.into()).await.unwrap(), std::slice::from_ref(&name));
             set_session_pinned(dir.into(), name.clone(), true).await.unwrap();
             set_project_pinned(dir.into(), name.clone(), false).await.unwrap();
             assert!(list_project_pins(dir.into()).await.unwrap().is_empty());

@@ -662,7 +662,7 @@ impl Mapper {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn decide(&mut self, (parent, call): (NodeId, Option<NodeId>), rpc_id: &Json, kind: DecisionKind, mut attrs: Attrs, text: String, pending: Pending, w: &DomWriter) -> Result<()> {
         attrs.extend([(attr::KIND, kind.into()), (attr::STATUS, DecisionStatus::Waiting.into()), (attr::REQUEST_ID, id_key(rpc_id).into()), (attr::CREATED, now_ms().into())]);
         attrs.extend(call.map(|c| (attr::CALL, c.into())));

@@ -3,7 +3,7 @@ import type {BuiltinTile} from '../shared/layout';
 
 export type TileIcon = IconName | 'chat' | 'notes' | 'folder' | 'script';
 
-export type TileLifecycle = 'own' | 'slots' | 'retain' | 'pause';
+type TileLifecycle = 'own' | 'slots' | 'retain' | 'pause';
 
 export const TILE_CATALOG = {
   sidebar: {title: 'Sidebar', icon: 'viewColumns', lifecycle: 'retain'},

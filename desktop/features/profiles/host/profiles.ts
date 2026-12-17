@@ -66,7 +66,7 @@ interface ButtonPlan {
   used: Set<number>;
 }
 
-export interface ProfilesController {
+interface ProfilesController {
   watchWindow(window: BrowserWindow): void;
 }
 

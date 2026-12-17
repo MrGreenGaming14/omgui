@@ -66,11 +66,13 @@ pub enum Approvals {
     Deny,
 }
 
+type AdmissionCheck = Arc<dyn Fn(&CallCtx) -> Result<()> + Send + Sync>;
+
 pub struct Admission {
     pub kinds: Option<Vec<SandboxKind>>,
     pub lock_options: bool,
     pub approvals: Approvals,
-    pub check: Option<Arc<dyn Fn(&CallCtx) -> Result<()> + Send + Sync>>,
+    pub check: Option<AdmissionCheck>,
     pub cancel: Option<Cancel>,
 }
 
@@ -288,7 +290,7 @@ struct Task {
     events: broadcast::Sender<SandboxEvent>,
     observer: Option<Observer>,
     approvals: Approvals,
-    check: Option<Arc<dyn Fn(&CallCtx) -> Result<()> + Send + Sync>>,
+    check: Option<AdmissionCheck>,
     cancel: Option<Cancel>,
     lock_options: bool,
     admitted: bool,
