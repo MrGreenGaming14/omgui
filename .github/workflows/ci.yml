@@ -5,7 +5,7 @@ on:
   push:
     branches: [tai-dev]
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
   merge_group:
     types: [checks_requested]
   workflow_call:
@@ -70,6 +70,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Enforce lint policy and exception counts
+        run: python3 tooling/lint/policy.py
       - name: Resolve the last green ancestor and completed jobs
         id: diff
         env:

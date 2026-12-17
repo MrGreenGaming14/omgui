@@ -29,6 +29,30 @@ test('different numbers', () => assert.equal(greater(3, 2), true));`;
 const strong = `${weak}\ntest('boundary', () => assert.equal(greater(2, 2), false));`;
 const modules = fileURLToPath(new URL('../../desktop/node_modules', import.meta.url));
 
+test('a loosened lint rule survives until its rejection case is exercised', async t => {
+  const rule = 'tooling/lint/rule.ts';
+  const suite = 'tooling/lint/rule.test.ts';
+  const test = `import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {reject} from './rule.ts';
+test('allowed', () => assert.equal(reject('shared'), false));`;
+  const {root, base, commit} = repository(t, {
+    'desktop/package.json': '{}', 'tooling/tsconfig.json': '{}',
+    [rule]: `export const reject = (layer: string) => layer === 'host';`, [suite]: test,
+  });
+  commit({[rule]: `export const reject = (layer: string) => layer === 'host' && enabled;
+const enabled = true;`});
+  symlinkSync(modules, join(root, 'desktop/node_modules'), 'junction');
+  const weak = await mutate(root, base);
+  assert.equal(weak.ok, false);
+  assert.ok(weak.results.some(result => result.status === 'survived' && result.line === 2));
+  writeFileSync(join(root, suite), `${test}\ntest('host', () => assert.equal(reject('host'), true));`);
+  const strong = await mutate(root, base);
+  assert.equal(strong.ok, true);
+  assert.deepEqual(strong.files.map(file => file.checks), [[suite]]);
+  assert.ok(strong.results.every(result => result.status === 'killed'));
+});
+
 test('a surviving changed operator requires a matching reason; a killed one cannot use it', async t => {
   const {root, base, commit} = repository(t, {
     [input]: source.replace('a > b', 'a < b'), [unit]: weak, [policy]: '[]',

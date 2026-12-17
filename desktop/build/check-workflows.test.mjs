@@ -117,6 +117,9 @@ function checkDocuments(documents, goMod) {
   const ci = documents.get('.github/workflows/ci.yml');
   assert.deepEqual(ci.on.merge_group, { types: ['checks_requested'] });
   assert.ok(ci.on.pull_request.types.includes('edited'));
+  for (const event of ['labeled', 'unlabeled']) assert.ok(ci.on.pull_request.types.includes(event));
+  const policy = ci.jobs.setup.steps.find(step => step.run === 'python3 tooling/lint/policy.py');
+  assert.ok(policy && !policy.if && !policy['continue-on-error']);
   const verify = "github.event.action != 'edited' || github.event.changes.base != null";
   const metadata = "github.event.action == 'edited' && !github.event.changes.base";
   assert.equal(ci.jobs.setup.if, verify);

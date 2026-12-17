@@ -38,6 +38,31 @@ function repository(t: TestContext) {
   };
 }
 
+test('deleting lint cases even with a rewritten snapshot requires fresh removal reasons', t => {
+  const {root, write, commit} = repository(t);
+  const suite = 'tooling/lint/imports.test.ts';
+  const api = 'crates/omgui-api-lint/tests/fixtures/reject.rs';
+  const snapshot = '.github/ci/lint-fixtures.json';
+  const key = ['lint-fixture', suite, 'forbidden'];
+  write({
+    [suite]: "test('forbidden', reject);", [api]: 'use implementation::Type;',
+    [snapshot]: JSON.stringify({[suite]: ['forbidden'], 'omgui-api-lint': [api]}),
+    [policy]: JSON.stringify([{key, reason: 'Previous removal'}]),
+  });
+  const base = commit();
+  const audit = () => drift(root, discover(root), base);
+  assert.deepEqual(audit().violations, []);
+  write({[suite]: `const text = "test('forbidden', reject)";`});
+  assert.ok(audit().violations.some(message => message.includes(snapshot)));
+  rmSync(join(root, api));
+  write({[snapshot]: JSON.stringify({[suite]: []})});
+  const removed = audit();
+  assert.deepEqual(removed.requiredJustifications.map(change => change.key),
+    [key, ['lint-fixture', 'omgui-api-lint', api]]);
+  write({[policy]: JSON.stringify(removed.requiredJustifications.map(({key}) => ({key, reason: 'Retired rule'})))});
+  assert.deepEqual(audit().violations, []);
+});
+
 test('uses the merge base and gates only platform and still-relevant desktop coverage losses', t => {
   const {root, git, write, commit} = repository(t);
   const sentinel = join(root, 'executed');
