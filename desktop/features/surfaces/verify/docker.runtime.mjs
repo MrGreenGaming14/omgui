@@ -238,7 +238,7 @@ async function exerciseDocker(window, dialog, engine, renderer, ui) {
     measured('live_log_write_to_paint_ms', logAt);
     assert.equal(follow().length, 1, 'The new line must arrive on the existing follow request');
     await screenshot(contents, 'logs');
-    await wheel(contents, `${logs} canvas`, inspectFrame, {deltaY: 600}, {args: [logs, {at: [360, 320]}]});
+    await wheel(contents, `${logs} canvas`, inspectFrame, {deltaY: -600}, {args: [logs, {at: [360, 320]}]});
     await patch(logs, 'earlier Docker log lines after scrolling', logArea, appended);
     await screenshot(contents, 'logs-scrolled');
     await closeSurface(logs, `surface://docker/logs/${engine.apiId}`, () => engine.activeLogs === 0);
