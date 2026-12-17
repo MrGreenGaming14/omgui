@@ -199,6 +199,7 @@ type svcTestNode struct {
 	secret [32]byte
 	tokens *ipc.Tokens
 	client *ipc.Peer
+	svc    *Service
 	fb     *frameBuf
 	pub    ed25519.PublicKey
 	priv   ed25519.PrivateKey
@@ -206,6 +207,11 @@ type svcTestNode struct {
 }
 
 func startNode(t *testing.T) *svcTestNode {
+	return startNodeWithLimits(t, DefaultLimits())
+}
+
+func startNodeWithLimits(t *testing.T, limits Limits) *svcTestNode {
+	t.Helper()
 	n := &svcTestNode{tokens: ipc.NewTokens(), fb: &frameBuf{}}
 	n.pub, n.priv, n.der = testIdentity(t)
 	if _, err := rand.Read(n.secret[:]); err != nil {
@@ -218,10 +224,12 @@ func startNode(t *testing.T) *svcTestNode {
 	n.addr = ln.Addr().String()
 	ctx, cancel := context.WithCancel(context.Background())
 	serveErr := make(chan error, 1)
+	svcCh := make(chan *Service, 1)
 	go func() {
 		serveErr <- ipc.Serve(ctx, ln, n.secret, func(peer *ipc.Peer) {
-			svc := NewService(peer, n.tokens)
+			svc := newServiceWithLimits(peer, n.tokens, limits)
 			svc.Register()
+			svcCh <- svc
 			go func() {
 				<-peer.Done()
 				svc.Close()
@@ -252,6 +260,7 @@ func startNode(t *testing.T) *svcTestNode {
 	n.client = p
 	go p.Run(context.Background())
 	t.Cleanup(func() { p.Close() })
+	n.svc = <-svcCh
 	return n
 }
 
@@ -528,5 +537,337 @@ func TestServiceStopRunsHookWhenUnbound(t *testing.T) {
 	s.OnStop(func() { stopped = true })
 	if _, err := s.handleStop(context.Background(), nil); err != nil || !stopped {
 		t.Fatalf("p2p.stop without a bind: err %v, hook ran %v", err, stopped)
+	}
+}
+
+func (s *Service) epochSnapshot() (connCount int, inboundTotal, outboundTotal int) {
+	s.mu.Lock()
+	ep := s.epoch
+	if ep == nil {
+		s.mu.Unlock()
+		return 0, 0, 0
+	}
+	connCount = len(ep.conns)
+	s.mu.Unlock()
+	inboundTotal, _ = ep.inboundConns.snapshot()
+	outboundTotal, _ = ep.outboundConns.snapshot()
+	return connCount, inboundTotal, outboundTotal
+}
+
+func countEvents(fb *frameBuf, name string) int {
+	n := 0
+	for _, ev := range fb.eventsSnapshot() {
+		if ev.Event == name {
+			n++
+		}
+	}
+	return n
+}
+
+func waitUntil(t *testing.T, desc string, fn func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if fn() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", desc)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestServiceInboundConnAdmissionAndRecordCleanup(t *testing.T) {
+	lim := DefaultLimits()
+	lim.MaxInboundConnsPerPeer = 1
+	lim.MaxInboundConnsGlobal = 2
+
+	srv := startNodeWithLimits(t, lim)
+	sb := srv.bind(t)
+	hints := []string{sb.UDP[0], sb.TCP}
+	srvHex := hex.EncodeToString(srv.pub)
+
+	peerA := startNode(t)
+	peerB := startNode(t)
+	peerC := startNode(t)
+	peerA.bind(t)
+	peerB.bind(t)
+	peerC.bind(t)
+
+	drA1 := peerA.dial(t, srvHex, hints)
+	srvConnA1 := eventConnID(t, waitEventWhere(t, srv.fb, "p2p.inbound_conn", func(json.RawMessage) bool { return true }))
+
+	drA2 := peerA.dial(t, srvHex, hints)
+	waitEventWhere(t, peerA.fb, "p2p.conn_closed", func(d json.RawMessage) bool {
+		return eventConnID(t, d) == drA2.ConnID
+	})
+	if got := countEvents(srv.fb, "p2p.inbound_conn"); got != 1 {
+		t.Fatalf("inbound_conn count after per-peer reject = %d, want 1", got)
+	}
+
+	drB := peerB.dial(t, srvHex, hints)
+	_ = drB
+	waitEventWhere(t, srv.fb, "p2p.inbound_conn", func(d json.RawMessage) bool {
+		return eventConnID(t, d) != srvConnA1
+	})
+
+	drC1 := peerC.dial(t, srvHex, hints)
+	waitEventWhere(t, peerC.fb, "p2p.conn_closed", func(d json.RawMessage) bool {
+		return eventConnID(t, d) == drC1.ConnID
+	})
+	if got := countEvents(srv.fb, "p2p.inbound_conn"); got != 2 {
+		t.Fatalf("inbound_conn count after global reject = %d, want 2", got)
+	}
+
+	peerA.closeConn(t, drA1.ConnID, 0, "done")
+	waitEventWhere(t, srv.fb, "p2p.conn_closed", func(d json.RawMessage) bool {
+		return eventConnID(t, d) == srvConnA1
+	})
+	waitUntil(t, "server epoch record cleanup", func() bool {
+		conns, inUsed, _ := srv.svc.epochSnapshot()
+		return conns == 1 && inUsed == 1
+	})
+
+	peerC.dial(t, srvHex, hints)
+	waitUntil(t, "peer C inbound admission after release", func() bool {
+		return countEvents(srv.fb, "p2p.inbound_conn") == 3
+	})
+}
+
+func TestServiceOutboundConnAdmissionAndReleaseOnAbort(t *testing.T) {
+	lim := DefaultLimits()
+	lim.MaxOutboundConnsPerPeer = 1
+	lim.MaxOutboundConnsGlobal = 2
+
+	dialer := startNodeWithLimits(t, lim)
+	dialer.bind(t)
+
+	targetA := startNode(t)
+	targetB := startNode(t)
+	targetC := startNode(t)
+	ta := targetA.bind(t)
+	tb := targetB.bind(t)
+	tc := targetC.bind(t)
+
+	err := dialer.call(t, "p2p.dial", map[string]any{
+		"peer_hex": hex.EncodeToString(targetA.pub),
+		"hints":    []string{ta.UDP[0], ta.TCP},
+		"alpn":     "no/such",
+	}, nil)
+	if err == nil {
+		t.Fatal("expected failed dial on unsupported ALPN")
+	}
+	if conns, _, outUsed := dialer.svc.epochSnapshot(); conns != 0 || outUsed != 0 {
+		t.Fatalf("after failed dial conns=%d outUsed=%d, want 0, 0", conns, outUsed)
+	}
+
+	drA := dialer.dial(t, hex.EncodeToString(targetA.pub), []string{ta.UDP[0], ta.TCP})
+	err = dialer.call(t, "p2p.dial", map[string]any{
+		"peer_hex": hex.EncodeToString(targetA.pub),
+		"hints":    []string{ta.UDP[0], ta.TCP},
+		"alpn":     "app/v1",
+	}, nil)
+	if re, ok := err.(*ipc.RPCError); !ok || re.Code != rpcBusy {
+		t.Fatalf("2nd outbound dial to same peer err = %v, want Busy", err)
+	}
+
+	dialer.dial(t, hex.EncodeToString(targetB.pub), []string{tb.UDP[0], tb.TCP})
+
+	err = dialer.call(t, "p2p.dial_any", map[string]any{
+		"addr": tc.UDP[0],
+		"alpn": "app/v1",
+	}, nil)
+	if re, ok := err.(*ipc.RPCError); !ok || re.Code != rpcBusy {
+		t.Fatalf("global outbound overflow err = %v, want Busy", err)
+	}
+
+	dialer.closeConn(t, drA.ConnID, 0, "done")
+	waitEventWhere(t, dialer.fb, "p2p.conn_closed", func(d json.RawMessage) bool {
+		return eventConnID(t, d) == drA.ConnID
+	})
+	err = dialer.call(t, "p2p.open_stream", map[string]any{"conn_id": drA.ConnID}, nil)
+	if re, ok := err.(*ipc.RPCError); !ok || re.Code != rpcNotFound {
+		t.Fatalf("open_stream on closed conn err = %v, want NotFound", err)
+	}
+
+	dialer.dial(t, hex.EncodeToString(targetA.pub), []string{ta.UDP[0], ta.TCP})
+}
+
+func TestServiceOutboundStreamAdmissionAndRelease(t *testing.T) {
+	lim := DefaultLimits()
+	lim.MaxPendingOutboundStreamsPerPeer = 1
+	lim.MaxPendingOutboundStreamsGlobal = 2
+	lim.MaxOutboundStreamsPerPeer = 2
+	lim.MaxOutboundStreamsGlobal = 3
+
+	client := startNodeWithLimits(t, lim)
+	client.bind(t)
+
+	peerA := startNode(t)
+	peerB := startNode(t)
+	ba := peerA.bind(t)
+	bb := peerB.bind(t)
+
+	drA := client.dial(t, hex.EncodeToString(peerA.pub), []string{ba.UDP[0], ba.TCP})
+	drB := client.dial(t, hex.EncodeToString(peerB.pub), []string{bb.UDP[0], bb.TCP})
+
+	tokA1 := client.openStream(t, drA.ConnID)
+
+	err := client.call(t, "p2p.open_stream", map[string]any{"conn_id": drA.ConnID}, nil)
+	if re, ok := err.(*ipc.RPCError); !ok || re.Code != rpcBusy {
+		t.Fatalf("2nd pending outbound stream to peerA err = %v, want Busy", err)
+	}
+
+	tokB1 := client.openStream(t, drB.ConnID)
+	bPipeClient := dialDataPipe(t, client.addr, tokB1)
+	defer bPipeClient.Close()
+
+	aPipe1 := dialDataPipe(t, client.addr, tokA1)
+	if _, err := aPipe1.Write([]byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	srvTok1 := eventStreamToken(t, waitEventWhere(t, peerA.fb, "p2p.inbound_stream", func(json.RawMessage) bool { return true }))
+	sPipe1 := dialDataPipe(t, peerA.addr, srvTok1)
+	var one [1]byte
+	if _, err := io.ReadFull(sPipe1, one[:]); err != nil {
+		t.Fatal(err)
+	}
+
+	tokA2 := client.openStream(t, drA.ConnID)
+	aPipe2 := dialDataPipe(t, client.addr, tokA2)
+	defer aPipe2.Close()
+	if _, err := aPipe2.Write([]byte("2")); err != nil {
+		t.Fatal(err)
+	}
+	srvTok2 := eventStreamToken(t, waitEventWhere(t, peerA.fb, "p2p.inbound_stream", func(d json.RawMessage) bool {
+		return eventStreamToken(t, d) != srvTok1
+	}))
+	sPipe2 := dialDataPipe(t, peerA.addr, srvTok2)
+	defer sPipe2.Close()
+	if _, err := io.ReadFull(sPipe2, one[:]); err != nil {
+		t.Fatal(err)
+	}
+
+	err = client.call(t, "p2p.open_stream", map[string]any{"conn_id": drA.ConnID}, nil)
+	if re, ok := err.(*ipc.RPCError); !ok || re.Code != rpcBusy {
+		t.Fatalf("3rd active outbound stream to peerA err = %v, want Busy", err)
+	}
+
+	_ = aPipe1.Close()
+	_ = sPipe1.Close()
+	waitUntil(t, "outbound stream quota release", func() bool {
+		client.svc.mu.Lock()
+		ep := client.svc.epoch
+		client.svc.mu.Unlock()
+		return ep.outboundStreams.peerUsed(hex.EncodeToString(peerA.pub)) == 1
+	})
+	tokA3 := client.openStream(t, drA.ConnID)
+	aPipe3 := dialDataPipe(t, client.addr, tokA3)
+	_ = aPipe3.Close()
+}
+
+func TestServiceInboundStreamAdmissionAndRelease(t *testing.T) {
+	lim := DefaultLimits()
+	lim.MaxPendingInboundStreamsPerPeer = 1
+	lim.MaxPendingInboundStreamsGlobal = 2
+	lim.MaxInboundStreamsPerPeer = 2
+	lim.MaxInboundStreamsGlobal = 3
+
+	srv := startNodeWithLimits(t, lim)
+	sb := srv.bind(t)
+	hints := []string{sb.UDP[0], sb.TCP}
+	srvHex := hex.EncodeToString(srv.pub)
+
+	peerA := startNode(t)
+	peerB := startNode(t)
+	peerA.bind(t)
+	peerB.bind(t)
+
+	drA := peerA.dial(t, srvHex, hints)
+	srvConnA := eventConnID(t, waitEventWhere(t, srv.fb, "p2p.inbound_conn", func(json.RawMessage) bool { return true }))
+	drB := peerB.dial(t, srvHex, hints)
+	srvConnB := eventConnID(t, waitEventWhere(t, srv.fb, "p2p.inbound_conn", func(d json.RawMessage) bool {
+		return eventConnID(t, d) != srvConnA
+	}))
+
+	tokA1 := peerA.openStream(t, drA.ConnID)
+	aPipe1 := dialDataPipe(t, peerA.addr, tokA1)
+	if _, err := aPipe1.Write([]byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	srvTok1 := eventStreamToken(t, waitEventWhere(t, srv.fb, "p2p.inbound_stream", func(d json.RawMessage) bool {
+		return eventConnID(t, d) == srvConnA
+	}))
+
+	tokA2 := peerA.openStream(t, drA.ConnID)
+	aPipe2 := dialDataPipe(t, peerA.addr, tokA2)
+	if _, err := aPipe2.Write([]byte("2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := aPipe2.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := io.ReadAll(aPipe2); err != nil || len(got) != 0 {
+		t.Fatalf("rejected stream read = (%q, %v), want empty EOF", got, err)
+	}
+	_ = aPipe2.Close()
+
+	tokB1 := peerB.openStream(t, drB.ConnID)
+	bPipe1 := dialDataPipe(t, peerB.addr, tokB1)
+	defer bPipe1.Close()
+	if _, err := bPipe1.Write([]byte("b")); err != nil {
+		t.Fatal(err)
+	}
+	srvTokB := eventStreamToken(t, waitEventWhere(t, srv.fb, "p2p.inbound_stream", func(d json.RawMessage) bool {
+		return eventConnID(t, d) == srvConnB
+	}))
+	sPipeB := dialDataPipe(t, srv.addr, srvTokB)
+	defer sPipeB.Close()
+
+	sPipe1 := dialDataPipe(t, srv.addr, srvTok1)
+	var one [1]byte
+	if _, err := io.ReadFull(sPipe1, one[:]); err != nil {
+		t.Fatal(err)
+	}
+
+	tokA3 := peerA.openStream(t, drA.ConnID)
+	aPipe3 := dialDataPipe(t, peerA.addr, tokA3)
+	defer aPipe3.Close()
+	if _, err := aPipe3.Write([]byte("3")); err != nil {
+		t.Fatal(err)
+	}
+	srvTok3 := eventStreamToken(t, waitEventWhere(t, srv.fb, "p2p.inbound_stream", func(d json.RawMessage) bool {
+		return eventConnID(t, d) == srvConnA && eventStreamToken(t, d) != srvTok1
+	}))
+	sPipe3 := dialDataPipe(t, srv.addr, srvTok3)
+	defer sPipe3.Close()
+	if _, err := io.ReadFull(sPipe3, one[:]); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = aPipe1.Close()
+	_ = sPipe1.Close()
+	waitUntil(t, "inbound stream quota release", func() bool {
+		srv.svc.mu.Lock()
+		ep := srv.svc.epoch
+		srv.svc.mu.Unlock()
+		return ep.inboundStreams.peerUsed(hex.EncodeToString(peerA.pub)) == 1
+	})
+
+	tokA4 := peerA.openStream(t, drA.ConnID)
+	aPipe4 := dialDataPipe(t, peerA.addr, tokA4)
+	defer aPipe4.Close()
+	if _, err := aPipe4.Write([]byte("4")); err != nil {
+		t.Fatal(err)
+	}
+	srvTok4 := eventStreamToken(t, waitEventWhere(t, srv.fb, "p2p.inbound_stream", func(d json.RawMessage) bool {
+		tok := eventStreamToken(t, d)
+		return eventConnID(t, d) == srvConnA && tok != srvTok1 && tok != srvTok3
+	}))
+	sPipe4 := dialDataPipe(t, srv.addr, srvTok4)
+	defer sPipe4.Close()
+	if _, err := io.ReadFull(sPipe4, one[:]); err != nil {
+		t.Fatal(err)
 	}
 }

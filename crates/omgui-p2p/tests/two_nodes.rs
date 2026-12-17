@@ -502,3 +502,88 @@ async fn an_inbound_sighting_saves_a_dial_back_address() {
     b.node.refresh_presence().await;
     assert!(b.node.peers().iter().any(|p| p.key == a.node.key() && p.online));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn per_peer_stream_overload_does_not_starve_unrelated_peers_and_reclaims_on_disconnect() {
+    let owner = peer_with("owner", |cfg| {
+        cfg.limits.max_streams_per_peer = 2;
+        cfg.limits.max_streams_global = 4;
+        cfg.limits.max_inbound_conns_per_peer = 8;
+        cfg.limits.max_inbound_conns_global = 16;
+    })
+    .await;
+    let guest_a = peer("guest-a").await;
+    let guest_b = peer("guest-b").await;
+    meet(&owner.node, &guest_a.node).await;
+    meet(&owner.node, &guest_b.node).await;
+
+    let session_id = "s-overload";
+    session(&owner, session_id);
+    let dir = tempfile::tempdir().unwrap();
+    let share = omgui_util::fs::canonicalize(dir.path()).unwrap();
+    std::fs::write(share.join("hello.txt"), "hi").unwrap();
+    let folder = share.to_str().unwrap().to_owned();
+
+    for g in [&guest_a.node, &guest_b.node] {
+        grant(&owner.node, g, Resource::Session { id: session_id.into() }, Action::View).await;
+        grant(&owner.node, g, Resource::Folder { path: folder.clone() }, Action::Read).await;
+    }
+
+    let owner_key = owner.node.key().to_string();
+    let view1 = guest_a.node.open_remote(&owner_key, session_id).await.unwrap();
+    let view2 = guest_a.node.open_remote(&owner_key, session_id).await.unwrap();
+
+    assert!(guest_a.node.list_folder(&owner_key, &folder, "").await.is_err());
+
+    let view_b = guest_b.node.open_remote(&owner_key, session_id).await.unwrap();
+    let listed_b = guest_b.node.list_folder(&owner_key, &folder, "").await.unwrap();
+    assert_eq!(listed_b.len(), 1);
+    drop(view_b);
+
+    drop((view1, view2));
+    let mut recovered = false;
+    for _ in 0..100 {
+        if guest_a.node.list_folder(&owner_key, &folder, "").await.is_ok() {
+            recovered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(recovered, "stream slots were not reclaimed after disconnect");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn folder_list_frame_and_entry_caps_work_end_to_end() {
+    let owner = peer_with("owner", |cfg| {
+        cfg.limits.max_folder_list_frame_bytes = 512;
+        cfg.limits.max_folder_list_entries = 8;
+    })
+    .await;
+    let guest = peer("guest").await;
+    meet(&owner.node, &guest.node).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let share = omgui_util::fs::canonicalize(dir.path()).unwrap();
+    for i in 0..8 {
+        std::fs::write(share.join(format!("item_{i:02}_long_filename.txt")), b"data").unwrap();
+    }
+    let folder = share.to_str().unwrap().to_owned();
+    grant(&owner.node, &guest.node, Resource::Folder { path: folder.clone() }, Action::Read).await;
+
+    let owner_key = owner.node.key().to_string();
+    let entries = guest.node.list_folder(&owner_key, &folder, "").await.unwrap();
+    assert_eq!(entries.len(), 8);
+
+    let wide = share.join("wide");
+    std::fs::create_dir(&wide).unwrap();
+    for i in 0..3 {
+        std::fs::write(wide.join(format!("item_{i}_{}.txt", "x".repeat(180))), b"data").unwrap();
+    }
+    let err = guest.node.list_folder(&owner_key, &folder, "wide").await.unwrap_err();
+    assert!(err.msg.contains("frame budget"), "{err:?}");
+
+    std::fs::remove_dir_all(wide).unwrap();
+    std::fs::write(share.join("item_08_long_filename.txt"), b"overflow").unwrap();
+    let err = guest.node.list_folder(&owner_key, &folder, "").await.unwrap_err();
+    assert_eq!(err.code, Errc::Rejected);
+}
