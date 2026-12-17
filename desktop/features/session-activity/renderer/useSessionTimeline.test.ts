@@ -11,22 +11,23 @@ const compaction: ActivityRow = {id: '12', kind: 'compaction', chat: '12', ances
 const update: TimelineUpdate = {revision: '20', rows: [], removed: [], reset: false, harness: 'omp', live: true};
 
 test('timeline changes share the remaining read interval and idle changes read immediately', async t => {
-  t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 100});
+  t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 0});
   t.mock.method(performance, 'now', Date.now);
   const reads: number[] = [];
   const reader = createTimelineReader(async () => { reads.push(Date.now()); });
-  reader.readNow();
+  reader.schedule();
+  assert.deepEqual(reads, [0]);
   await setImmediate();
   t.mock.timers.tick(79);
   reader.schedule();
   reader.schedule();
-  assert.deepEqual(reads, [100]);
+  assert.deepEqual(reads, [0]);
   t.mock.timers.tick(1);
-  assert.deepEqual(reads, [100, 180]);
+  assert.deepEqual(reads, [0, 80]);
   await setImmediate();
   t.mock.timers.tick(80);
   reader.schedule();
-  assert.deepEqual(reads, [100, 180, 260]);
+  assert.deepEqual(reads, [0, 80, 160]);
 });
 
 test('timeline reads serialize changes during slow requests and discard cancelled work', async t => {
@@ -45,6 +46,12 @@ test('timeline reads serialize changes during slow requests and discard cancelle
   reader.cancel();
   t.mock.timers.tick(100);
   assert.deepEqual(reads, [100, 200]);
+  reader.readNow();
+  reader.schedule();
+  reader.cancel();
+  await setImmediate();
+  t.mock.timers.tick(100);
+  assert.deepEqual(reads, [100, 200, 300]);
 });
 
 test('projection patches update one canonical row and do not duplicate replayed entries', () => {
