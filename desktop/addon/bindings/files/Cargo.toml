@@ -1,0 +1,31 @@
+[package]
+name = "omgui-node-files"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+napi.workspace = true
+napi-derive.workspace = true
+omgui-project-files = { path = "../../../../crates/omgui-project-files" }
+tokio.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+omgui-node-workspace = { path = "../workspace" }
+windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_WindowsProgramming",
+] }
+
+[dev-dependencies]
+omgui-node-workspace = { path = "../workspace", features = ["testing"] }
+serde_json.workspace = true
+tempfile.workspace = true

@@ -9,66 +9,20 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-bytes.workspace = true
-futures.workspace = true
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
-mermaid-rs-renderer = { version = "=0.3.1", default-features = false }
-napi = { version = "3", features = ["tokio_rt"] }
-napi-derive = "3"
-omgui-app = { path = "../../crates/omgui-app" }
-omgui-bus = { path = "../../crates/omgui-bus" }
-omgui-bus-api = { path = "../../crates/omgui-bus-api" }
-omgui-button-script = { path = "../../crates/omgui-button-script" }
-omgui-contracts-account.workspace = true
-omgui-contracts-base.workspace = true
-omgui-contracts-harness.workspace = true
-omgui-core.workspace = true
-omgui-core-api.workspace = true
-omgui-harness = { workspace = true, features = ["omp", "acp", "claude", "codex", "opencode", "omp2"] }
-omgui-mcp = { path = "../../crates/omgui-mcp" }
-omgui-models = { path = "../../crates/omgui-models" }
-omgui-p2p = { path = "../../crates/omgui-p2p" }
-omgui-project-files = { path = "../../crates/omgui-project-files" }
-omgui-projects = { path = "../../crates/omgui-projects" }
-omgui-remote = { path = "../../crates/omgui-remote" }
-omgui-sandbox = { path = "../../crates/omgui-sandbox", features = ["vm", "ovnfs"] }
-omgui-session = { path = "../../crates/omgui-session" }
-omgui-settings = { path = "../../crates/omgui-settings" }
-omgui-settings-api = { path = "../../crates/omgui-settings-api" }
-omgui-surfaces = { path = "../../crates/omgui-surfaces" }
-omgui-theme = { path = "../../crates/omgui-theme" }
-omgui-tile-runtime = { path = "../../crates/omgui-tile-runtime" }
-omgui-trust = { path = "../../crates/omgui-trust" }
-omgui-updater = { path = "../../crates/omgui-updater" }
-omgui-util.workspace = true
-omgui-util-api.workspace = true
-roxmltree = "0.20"
-semver = "1"
-serde.workspace = true
-serde_json.workspace = true
-sha2 = "0.11"
-tempfile.workspace = true
-tokio.workspace = true
-toml_edit = { version = "0.25", features = ["serde"] }
-
-[target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs"] }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
-    "Wdk_Foundation",
-    "Wdk_Storage_FileSystem",
-    "Win32_Foundation",
-    "Win32_Graphics_Dwm",
-    "Win32_Security",
-    "Win32_Storage_FileSystem",
-    "Win32_System_IO",
-    "Win32_System_WindowsProgramming",
-] }
+omgui-node-accounts = { path = "bindings/accounts" }
+omgui-node-files = { path = "bindings/files" }
+omgui-node-mermaid = { path = "bindings/mermaid" }
+omgui-node-peers = { path = "bindings/peers" }
+omgui-node-profiles = { path = "bindings/profiles" }
+omgui-node-runtime = { path = "bindings/runtime" }
+omgui-node-sessions = { path = "bindings/sessions" }
+omgui-node-settings = { path = "bindings/settings" }
+omgui-node-surfaces = { path = "bindings/surfaces" }
+omgui-node-theme = { path = "bindings/theme" }
+omgui-node-tools = { path = "bindings/tools" }
+omgui-node-transcript = { path = "bindings/transcript" }
+omgui-node-updates = { path = "bindings/updates" }
+omgui-node-workspace = { path = "bindings/workspace" }
 
 [build-dependencies]
 napi-build = "2"
-
-[dev-dependencies]
-async-trait.workspace = true
-omgui-harness = { workspace = true, features = ["testing"] }

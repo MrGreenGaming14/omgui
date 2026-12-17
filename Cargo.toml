@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "desktop/addon"]
+members = ["crates/*", "desktop/addon", "desktop/addon/bindings/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -20,6 +20,8 @@ omgui-net = { path = "crates/omgui-net" }
 async-trait = "0.1"
 bytes = "1"
 futures = "0.3"
+napi = { version = "3", features = ["tokio_rt"] }
+napi-derive = "3"
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 prost = "0.14"
