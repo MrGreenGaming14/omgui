@@ -125,7 +125,7 @@ class QueueSetup(unittest.TestCase):
         scenario = r'''
 gh() {
   case "$*" in
-    'api repos/{owner}/{repo} '*) echo MrGreenGaming14/omgui ;;
+    'api repos/{owner}/{repo} '*) echo Security-Society-at-LSU/omgui ;;
     'secret list '*) ;;
     'api --paginate '*/environments\ *) echo queue ;;
     'api '*/environments/queue\ *) echo true ;;
@@ -134,7 +134,7 @@ gh() {
     'api --paginate '*/rulesets\?*) echo 10 ;;
     'api '*/rulesets/10) cat current ;;
     'api --method PUT '*/rulesets/10\ *) cat >current ;;
-    'api --method PATCH repos/MrGreenGaming14/omgui '*) ;;
+    'api --method PATCH repos/Security-Society-at-LSU/omgui '*) ;;
     'label list '*) echo automerge ;;
     'secret set QUEUE_TOKEN --env queue '*) echo rotation >>rotations ;;
     *) echo "Unexpected setup operation: $*" >&2; exit 1 ;;

@@ -18,7 +18,7 @@ permissions:
   contents: read
 jobs:
   publish:
-    if: github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main'
+    if: github.repository == 'Security-Society-at-LSU/omgui' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -104,6 +104,8 @@ jobs:
             header="Last 20 commits:"
           fi
           {
+            echo "Builds published before the repository moved to Security-Society-at-LSU/omgui (December 17, 2026) can't update to this release in the app. Download and install it from this page once; later releases update in the app again."
+            echo
             echo "$header"
             echo
             git log --no-merges --format='- %s (%h)' "${range[@]}"

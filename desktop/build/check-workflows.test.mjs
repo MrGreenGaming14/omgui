@@ -10,7 +10,7 @@ export const verificationInputs = ['.github/workflows/', '.github/actions/', '.g
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const sha = /^[\w.-]+\/[\w.-]+(?:\/[\w./-]+)?@[0-9a-f]{40}$/;
 const pin = name => '${{ steps.pins.outputs.' + name + ' }}';
-const gate = "github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main'";
+const gate = "github.repository == 'Security-Society-at-LSU/omgui' && github.ref == 'refs/heads/main'";
 const publication = { contents: 'write', 'id-token': 'write', attestations: 'write' };
 const release = '.github/workflows/release.yml';
 const nightly = '.github/workflows/nightly.yml';

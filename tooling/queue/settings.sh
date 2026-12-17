@@ -1,7 +1,7 @@
 set -eu
 repo=$(gh api 'repos/{owner}/{repo}' --jq .full_name)
-test "$repo" = MrGreenGaming14/omgui
-printf '%s\n' 'Personal repository: native GitHub merge queues are unavailable. Merge main PRs manually after setup passes.' \
+test "$repo" = Security-Society-at-LSU/omgui
+printf '%s\n' 'This repository uses the custom queue workflow, not a native GitHub merge queue. Merge main PRs manually after setup passes.' \
   'A writer must apply automerge. Changes to verification inputs require manual merges; sync workflow changes manually.'
 repo_secret=$(gh secret list --repo "$repo" --json name --jq '.[] | select(.name == "QUEUE_TOKEN") | .name')
 if [ -n "$repo_secret" ]; then
