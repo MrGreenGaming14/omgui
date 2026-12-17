@@ -94,7 +94,7 @@ function buildInputs(cargo: Workspace, names: Set<string>, dev: boolean) {
   };
 }
 
-function requirements(cargo: Workspace, names: string[] | 'all'): RustJob {
+export function requirements(cargo: Workspace, names: string[] | 'all'): RustJob {
   const selected = names === 'all' ? cargo.packages.keys() : names;
   let omp = false;
   for (const name of selected) omp ||= cargo.packages.get(name)!.omp;

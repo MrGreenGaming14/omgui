@@ -453,6 +453,10 @@ fn catalog_maps_installations_to_harness_ids() {
     assert_eq!(id("omp"), Some(omgui_harness::omp::HARNESS));
     assert_eq!(id("app"), None);
     assert_eq!(id("agy"), Some(omgui_harness::antigravity::HARNESS));
+    let attesters = |product| &products.iter().find(|p| p.id == product).unwrap().attesters;
+    let nightly = omgui_updater::attest::Attester::github_repository(omgui_updater::attest::OMGUI_REPOSITORY_ID, "nightly.yml", "refs/heads/main");
+    assert_eq!(attesters("app").as_slice(), [nightly]);
+    assert!(attesters("omp").is_empty() && attesters("claude").is_empty());
 }
 
 #[tokio::test]

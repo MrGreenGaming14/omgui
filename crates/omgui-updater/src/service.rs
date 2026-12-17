@@ -86,9 +86,7 @@ pub fn default_products(app_version: Version) -> Vec<Product> {
         };
         let platformed = |s: &str| s.replace("{platform}", &platform).replace("{exe}", std::env::consts::EXE_SUFFIX);
         let attesters = match kind {
-            App => vec![
-                Attester::github_workflow("Security-Society-at-LSU/omgui", "nightly.yml", "refs/heads/main"),
-            ],
+            App => vec![Attester::github_repository(crate::attest::OMGUI_REPOSITORY_ID, "nightly.yml", "refs/heads/main")],
             _ => Vec::new(),
         };
         let (asset, executable) = (asset.map(platformed), executable.map(platformed));
