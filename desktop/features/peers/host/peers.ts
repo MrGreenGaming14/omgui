@@ -3,7 +3,7 @@ import type {BrowserWindow} from 'electron';
 import {
   CHOSEN_FOLDER, parseFolderFileText, parsePeersFork, parsePeersScan, parsePeersSnapshot, parseRemoteTranscript, peersRequests as requests,
 } from '../shared/peers';
-import type {DesktopHandle} from '../../../app/host/feature-host';
+import type {DesktopHandle} from '../../../app/host/api';
 
 export interface PeersNative {
   peersSnapshot(dataDir: string): Promise<string>;

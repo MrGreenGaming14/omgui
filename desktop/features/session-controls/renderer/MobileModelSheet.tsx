@@ -10,7 +10,7 @@ import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/Segment
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {ComposerIcon} from '../../../ui/ComposerIcons';
-import {SheetTitle} from '../../navigation/renderer/MobileNav';
+import {SheetTitle} from '../../navigation/renderer/api';
 import {modelMark} from './ModelMarks';
 import type {ModelPickerOptionPlan} from './modelIdentity';
 

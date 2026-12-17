@@ -9,15 +9,14 @@ import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Text} from '@astryxdesign/core/Text';
 import type {SessionRow} from '../../../app/shared/api';
-import {sessionTitle, type HistoryState, type SessionSections} from '../../sessions/renderer/history';
-import {formatRelativeTime} from '../../sessions/renderer/sessionsScreenModel';
+import {
+  formatRelativeTime, SessionActionDialog, sessionTitle, type HistoryState, type SessionAction, type SessionSections,
+} from '../../sessions/renderer/api';
 import {MobileHost} from './MobileNav';
-import {NotesPanel} from '../../notes/renderer/NotesPanel';
-import {ProjectActionDialog, type ProjectAction} from '../../projects/renderer/ProjectActionDialog';
-import {SessionActionDialog, type SessionAction} from '../../sessions/renderer/SessionActionDialog';
-import {UsageSummary} from '../../usage/renderer/Usage';
-import type {UsageSelection} from '../../usage/renderer/usageModel';
-import {UpdatesButton} from '../../updates/renderer/Updates';
+import {NotesPanel} from '../../notes/renderer/api';
+import {ProjectActionDialog, type ProjectAction} from '../../projects/renderer/api';
+import {UsageSummary, type UsageSelection} from '../../usage/renderer/api';
+import {UpdatesButton} from '../../updates/renderer/api';
 
 // Lucide glyphs (ISC).
 function ConfigsIcon(props: SVGProps<SVGSVGElement>) {

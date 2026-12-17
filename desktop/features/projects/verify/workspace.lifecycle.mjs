@@ -3,7 +3,7 @@ import {join} from 'node:path';
 import {ready, tileUI, focusButtonByKeyboard} from '../../../../tooling/driver/ui.mjs';
 import {protocolFrames} from '../../../../tooling/driver/fixtures/journal.mjs';
 import {protocolLog} from '../../../../tooling/driver/fixtures/codex.mjs';
-import {interceptSessionConsent} from '../../user-tiles/verify/user-tile.mjs';
+import {interceptSessionConsent} from '../../user-tiles/verify/api.ts';
 import {exerciseProjectWorkspace, projectReplacement, seedProjectWorktrees} from './project-workspace.mjs';
 
 export const platforms = ['linux', 'win32'];

@@ -1,10 +1,10 @@
 import type { IpcRenderer, IpcRendererEvent } from 'electron';
-import type { OmguiApi } from './api';
-import { DETACHED_GESTURE_ACTIONS } from '../../features/tiling/shared/detachedGesture';
+import type { OmguiApi } from '../shared/api';
+import {DETACHED_GESTURE_ACTIONS} from '../../features/tiling/shared/api';
+import type {AsyncApi, SessionChangesMessage} from '../shared/ipc';
 import {features} from './features';
 import {
   bridgeRequests, isNotesCloseId, NOTES_CLOSE_CHANNEL, RENDERER_URL_ARG, requests, SESSION_CHANGES_CHANNEL,
-  type AsyncApi, type SessionChangesMessage,
 } from './ipc';
 
 const operations = {...requests, ...features};

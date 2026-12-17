@@ -4,12 +4,11 @@ import {Button} from '@astryxdesign/core/Button';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import {HStack} from '@astryxdesign/core/Layout';
 import {ComposerIcon} from '../../../ui/ComposerIcons';
-import {Elapsed} from '../../composer/renderer/ComposerStatus';
+import {Elapsed, useGlowSettings, type VoiceSignal} from '../../composer/renderer/api';
 import {Text} from '@astryxdesign/core/Text';
 import type {VoicePhase, VoiceStatus} from '../shared/voice';
 import type {VoiceBlock} from './liveVoiceTranscript';
-import {useGlowSettings} from '../../composer/renderer/composerGlowSettings';
-import {VoicePeer, type VoiceSignal} from './voicePeer';
+import {VoicePeer} from './voicePeer';
 import './liveVoice.css';
 
 const labels: Record<Exclude<VoicePhase, 'ended'>, string> = {

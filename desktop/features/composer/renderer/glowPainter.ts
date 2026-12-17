@@ -1,5 +1,9 @@
-import type {ComposerGlowSettings} from '../../preferences/shared/preferences';
-import type {VoiceSignal} from '../../voice/renderer/voicePeer';
+import type {ComposerGlowSettings} from '../../preferences/shared/api';
+
+export type Spectrum = {level: number; low: number; mid: number; high: number};
+export interface VoiceSignal {
+  sample(source: ComposerGlowSettings['source']): Spectrum;
+}
 
 export type GlowState = 'working' | 'waiting' | 'voice';
 export type GlowBounds = {width: number; height: number; w: number; h: number; r: number};

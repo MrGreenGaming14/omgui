@@ -1,3 +1,5 @@
+import {MAIN_WINDOW_TILE_KEY} from '../shared/window';
+import {parseStoredTileKey, tilePlacementKey} from '../composition/tilePlacement';
 import assert from 'node:assert/strict';
 import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -8,13 +10,10 @@ import {
   createWindowPlacement,
   DETACHED_WINDOW_MIN_SIZE,
   MAIN_WINDOW_MIN_SIZE,
-  MAIN_WINDOW_TILE_KEY,
   MAX_WINDOW_PLACEMENT_BYTES,
-  parseStoredTileKey,
   parseWindowPlacementStore,
   platformMinimumSize,
   stableProfileSlug,
-  tilePlacementKey,
   WINDOW_PLACEMENT_FILE,
   writePlacementFile,
   type DisplayWorkArea,
@@ -348,7 +347,7 @@ test('restoring clamped normal bounds sets minimum size and normal bounds before
       },
     }));
 
-    const controller = createWindowPlacement({dataDir: dir, screen, debounceMs: 0});
+    const controller = createWindowPlacement({parseStoredTileKey, dataDir: dir, screen, debounceMs: 0});
     await controller.load();
 
     const restored = controller.getRestoredPlacement(MAIN_WINDOW_TILE_KEY, MAIN_WINDOW_MIN_SIZE);
@@ -375,7 +374,7 @@ test('restoring clamped normal bounds sets minimum size and normal bounds before
 test('persists normal bounds across maximize, minimize, unmaximize, and detached user tiles without reopening tiles', async () => {
   await withTempDir(async dir => {
     const screen = makeScreen([{workArea: {x: 0, y: 0, width: 1920, height: 1040}}]);
-    const first = createWindowPlacement({dataDir: dir, screen, debounceMs: 0});
+    const first = createWindowPlacement({parseStoredTileKey, dataDir: dir, screen, debounceMs: 0});
     await first.load();
 
     const mainWin = new FakeWindow({x: 140, y: 90, width: 1120, height: 760});
@@ -409,7 +408,7 @@ test('persists normal bounds across maximize, minimize, unmaximize, and detached
     const files = await readdir(dir);
     assert.deepEqual(files, [WINDOW_PLACEMENT_FILE]);
 
-    const second = createWindowPlacement({dataDir: dir, screen, debounceMs: 0});
+    const second = createWindowPlacement({parseStoredTileKey, dataDir: dir, screen, debounceMs: 0});
     await second.load();
 
     assert.deepEqual(second.getRestoredPlacement(MAIN_WINDOW_TILE_KEY, MAIN_WINDOW_MIN_SIZE), {
@@ -448,7 +447,7 @@ test('keeps profile switches isolated, cancels stale debounced writes, and clean
       },
     }));
 
-    const controller = createWindowPlacement({dataDir: dir, screen, initialProfileSlug: 'default', debounceMs: 500});
+    const controller = createWindowPlacement({parseStoredTileKey, dataDir: dir, screen, initialProfileSlug: 'default', debounceMs: 500});
     await controller.load();
 
     const mainWin = new FakeWindow({x: 100, y: 100, width: 1200, height: 800});
@@ -508,7 +507,7 @@ test('missing and corrupt placement files are handled safely without discarding 
     const screen = makeScreen([{workArea: {x: 0, y: 0, width: 1920, height: 1040}}]);
     const filePath = join(dir, WINDOW_PLACEMENT_FILE);
 
-    const missing = createWindowPlacement({dataDir: dir, screen, warn: msg => warnings.push(msg)});
+    const missing = createWindowPlacement({parseStoredTileKey, dataDir: dir, screen, warn: msg => warnings.push(msg)});
     await missing.load();
     assert.equal(missing.hasSavedPlacement(MAIN_WINDOW_TILE_KEY), false);
     assert.equal(warnings.length, 0);
@@ -522,7 +521,7 @@ test('missing and corrupt placement files are handled safely without discarding 
       Buffer.alloc(MAX_WINDOW_PLACEMENT_BYTES + 1, 0x20),
     ]) {
       await writeFile(filePath, badContent);
-      const loader = createWindowPlacement({dataDir: dir, screen, warn: msg => warnings.push(msg)});
+      const loader = createWindowPlacement({parseStoredTileKey, dataDir: dir, screen, warn: msg => warnings.push(msg)});
       await loader.load();
       assert.equal(loader.hasSavedPlacement(MAIN_WINDOW_TILE_KEY), false);
     }
@@ -540,7 +539,7 @@ test('missing and corrupt placement files are handled safely without discarding 
       `"bad-key":{"bounds":{"x":0,"y":0,"width":500,"height":400},"maximized":false},` +
       `"tile:diff":{"bounds":{"x":10,"y":20,"width":500,"height":400},"maximized":true,"extra":1}` +
       `}}}`,
-    ));
+    ), parseStoredTileKey);
 
     assert.deepEqual([...partial.keys()], ['default']);
     assert.deepEqual([...partial.get('default')!.keys()], ['main', 'tile:notes']);
@@ -567,7 +566,7 @@ test('missing and corrupt placement files are handled safely without discarding 
 test('deleteProfile retires detached trackers pinned to the deleted profile so closing them never recreates records', async () => {
   await withTempDir(async dir => {
     const screen = makeScreen([{workArea: {x: 0, y: 0, width: 1920, height: 1040}}]);
-    const controller = createWindowPlacement({dataDir: dir, screen, initialProfileSlug: 'work', debounceMs: 500});
+    const controller = createWindowPlacement({parseStoredTileKey, dataDir: dir, screen, initialProfileSlug: 'work', debounceMs: 500});
     await controller.load();
 
     const mainWin = new FakeWindow({x: 100, y: 100, width: 1200, height: 800});
@@ -598,7 +597,7 @@ test('deleteProfile retires detached trackers pinned to the deleted profile so c
     assert.equal(controller.hasSavedPlacement('tile:notes', 'work'), false);
     assert.equal(controller.hasSavedPlacement(MAIN_WINDOW_TILE_KEY, 'work'), false);
 
-    const reloaded = createWindowPlacement({dataDir: dir, screen, initialProfileSlug: 'work', debounceMs: 0});
+    const reloaded = createWindowPlacement({parseStoredTileKey, dataDir: dir, screen, initialProfileSlug: 'work', debounceMs: 0});
     await reloaded.load();
     assert.equal(reloaded.hasSavedPlacement('tile:terminal', 'work'), false);
     assert.equal(reloaded.hasSavedPlacement('tile:notes', 'work'), false);
@@ -621,7 +620,7 @@ test('switching to maximized placement while hidden defers native maximize until
       },
     }));
 
-    const controller = createWindowPlacement({dataDir: dir, screen, initialProfileSlug: 'default', debounceMs: 0});
+    const controller = createWindowPlacement({parseStoredTileKey, dataDir: dir, screen, initialProfileSlug: 'default', debounceMs: 0});
     await controller.load();
 
     const mainWin = new FakeWindow({x: 120, y: 80, width: 1000, height: 700});
@@ -697,6 +696,7 @@ test('bounded writer never replaces a good store with oversized unreadable data'
 
     const testByteLimit = 1_024;
     const controller = createWindowPlacement({
+      parseStoredTileKey,
       dataDir: dir,
       screen,
       initialProfileSlug: 'default',
@@ -720,7 +720,7 @@ test('bounded writer never replaces a good store with oversized unreadable data'
     const writtenBytes = await readFile(filePath);
     assert.ok(writtenBytes.byteLength > 0 && writtenBytes.byteLength <= testByteLimit);
 
-    const reloaded = createWindowPlacement({dataDir: dir, screen, initialProfileSlug: 'default', debounceMs: 0});
+    const reloaded = createWindowPlacement({parseStoredTileKey, dataDir: dir, screen, initialProfileSlug: 'default', debounceMs: 0});
     await reloaded.load();
     assert.deepEqual(reloaded.getRestoredPlacement(MAIN_WINDOW_TILE_KEY, MAIN_WINDOW_MIN_SIZE), {
       bounds: {x: 150, y: 110, width: 1100, height: 720},

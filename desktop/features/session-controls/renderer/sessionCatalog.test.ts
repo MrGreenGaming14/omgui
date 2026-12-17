@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {setImmediate} from 'node:timers/promises';
 import type {SessionControlState} from '../shared/sessionControls';
-import {modelErrorText} from '../../domain-screens/renderer/modelError';
+import {modelErrorText} from './modelError';
 import {buildModelControlPlan} from './modelIdentity';
 import {createSessionCatalogWatch, mergeSessionCatalog} from './sessionCatalog';
 

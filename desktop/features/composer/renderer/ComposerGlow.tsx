@@ -1,7 +1,6 @@
 import {useLayoutEffect, useRef, useState} from 'react';
-import {painter, type GlowState, type GlowUpdate} from './glowPainter';
+import {painter, type GlowState, type GlowUpdate, type VoiceSignal} from './glowPainter';
 import {useGlowSettings} from './composerGlowSettings';
-import type {VoiceSignal} from '../../voice/renderer/voicePeer';
 
 type Props = {state: Exclude<GlowState, 'voice'> | undefined; voice: VoiceSignal | null};
 

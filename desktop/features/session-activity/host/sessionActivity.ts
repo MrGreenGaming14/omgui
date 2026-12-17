@@ -1,6 +1,6 @@
 import type {BrowserWindow} from 'electron';
 import {stat} from 'node:fs/promises';
-import {parseSessionId} from '../../sessions/shared/sessionId';
+import {parseSessionId} from '../../../app/shared/sessionId';
 import {
   parseAgentTranscriptPayload,
   parseAgentTranscriptPreview,
@@ -13,7 +13,7 @@ import {
   sessionActivityRequests,
 } from '../shared/sessionActivity';
 import {parseTimelineUpdate} from '../shared/sessionTimeline';
-import type {DesktopHandle} from '../../../app/host/feature-host';
+import type {DesktopHandle} from '../../../app/host/api';
 
 export interface SessionActivityNative {
   sessionActivity(dataDir: string, sessionId: string): Promise<string>;

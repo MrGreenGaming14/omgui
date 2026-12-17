@@ -11,7 +11,7 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import type {PendingDecision} from '../../../app/shared/api';
-import {MessageContent} from '../../transcript/renderer/ConversationContent';
+import {MessageContent} from '../../transcript/renderer/api';
 
 type DecisionProps = {
   decision: PendingDecision;

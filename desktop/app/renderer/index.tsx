@@ -12,66 +12,61 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {PlusIcon} from '../../ui/SidebarIcons';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import {FilesPanel} from '../../features/files/renderer/FilesPanel';
-import {TerminalPanel} from '../../features/terminal/renderer/TerminalPanel';
-import {DiffPanel} from '../../features/diff/renderer/DiffPanel';
-import {JamPanel} from '../../features/jam/renderer/JamPanel';
-import {BackgroundJobsPanel, LiveAgentsPanel} from '../../features/session-activity/renderer/AgentsJobsPanels';
-import {SideQuestionsPanel} from '../../features/session-activity/renderer/BtwPanel';
-import {HarnessesPanel} from '../../features/session-activity/renderer/HarnessesPanel';
-import {SessionTreePanel} from '../../features/session-activity/renderer/SessionTreePanel';
-import {SessionActivityPanel} from '../../features/session-activity/renderer/SessionActivityPanel';
+import {FilesPanel} from '../../features/files/renderer/api';
+import {TerminalPanel} from '../../features/terminal/renderer/api';
+import {DiffPanel} from '../../features/diff/renderer/api';
+import {JamPanel} from '../../features/jam/renderer/api';
+import {BackgroundJobsPanel, LiveAgentsPanel, SideQuestionsPanel, HarnessesPanel, SessionTreePanel, SessionActivityPanel} from '../../features/session-activity/renderer/api';
 import type {HarnessChoice, SessionRow, UserTileCatalog} from '../shared/api';
-import {ConversationTile, ConversationTilesProvider, type ActivityChatJump} from '../../features/chat/renderer/Conversation';
-import {createSessionOperations, explain, type SessionActionResult} from '../../features/chat/renderer/sessionOperations';
+import {
+  ConversationTile, ConversationTilesProvider, type ActivityChatJump, createSessionOperations, explain,
+  type SessionActionResult,
+} from '../../features/chat/renderer/api';
 import {ComposerIcon} from '../../ui/ComposerIcons';
-import type {BusySendMode} from '../../features/preferences/shared/preferences';
-import type {ProjectWorkspace} from '../../features/projects/shared/projects';
-import {changeDraftText, emptyDraft, hasDraftContent, type Draft} from '../../features/composer/renderer/promptDraft';
-import {createDraftStore} from '../../features/composer/renderer/draftStore';
-import {outgoingMessage} from '../../features/composer/renderer/outgoing';
-import {createTranscriptStore} from '../../features/transcript/renderer/transcriptModel';
-import {createSessionHistoryLoader, groupSessions, sessionSections, sessionTitle, showSession, type HistoryState} from '../../features/sessions/renderer/history';
+import type {BusySendMode} from '../../features/preferences/shared/api';
+import type {ProjectWorkspace} from '../../features/projects/shared/api';
+import {
+  changeDraftText, emptyDraft, hasDraftContent, type Draft, createDraftStore, outgoingMessage,
+  applyHarnessProbe, draftHarness, draftLaunchReadiness, draftModelReady, recordDraftModelReady,
+  type DraftHarnessCheck, type DraftModelReady, type DraftScope,
+} from '../../features/composer/renderer/api';
+import {createTranscriptStore} from '../../features/transcript/renderer/api';
+import {
+  createSessionHistoryLoader, groupSessions, sessionSections, sessionTitle, showSession, type HistoryState,
+  createSessionChangeFeed, SessionFeed, sessionDestination, SessionsScreen,
+} from '../../features/sessions/renderer/api';
 import {formatShortcut, KEYMAP, matchCustomShortcut, matchShortcut, type WorkspaceShortcutId} from '../../ui/keymap';
-import {createSessionChangeFeed, SessionFeed} from '../../features/sessions/renderer/sessionChanges';
-import {sessionDestination} from '../../features/sessions/renderer/sessionNavigation';
-import {Sidebar, type SidebarPage} from '../../features/navigation/renderer/Sidebar';
-import {NotesPanel} from '../../features/notes/renderer/NotesPanel';
-import {AppearanceSettings, PreferencesPanel, useDesktopPreferences, type ChatRulesContext, type SettingsLeaveGuard} from '../../features/preferences/renderer/PreferencesPanel';
-import {SandboxPanel, ToolsPanel} from '../../features/tools/renderer/ToolsPanel';
-import {sessionLaunchChoices, clearSessionLaunchChoices, effortLabel, type ComposerControlAccess} from '../../features/session-controls/renderer/SessionControls';
-import {applyHarnessProbe, draftHarness, draftLaunchReadiness, draftModelReady, recordDraftModelReady, type DraftHarnessCheck, type DraftModelReady, type DraftScope} from '../../features/composer/renderer/draftLaunch';
-import {UsagePanel} from '../../features/usage/renderer/Usage';
-import type {UsageSelection} from '../../features/usage/renderer/usageModel';
-import {UpdatesPanel} from '../../features/updates/renderer/Updates';
-import {ProcessManagerTile} from '../../features/process-manager/renderer/ProcessManagerTile';
-import {SurfacesTile} from '../../features/surfaces/renderer/SurfacesTile';
-import {MobileInbox} from '../../features/navigation/renderer/MobileNav';
-import {ChatSurfaces} from '../../features/surfaces/renderer/SurfacePreviews';
+import {Sidebar, type SidebarPage, MobileInbox} from '../../features/navigation/renderer/api';
+import {NotesPanel} from '../../features/notes/renderer/api';
+import {
+  AppearanceSettings, ModelRoles, PreferencesPanel, useDesktopPreferences, type ChatRulesContext,
+  type SettingsLeaveGuard,
+} from '../../features/preferences/renderer/api';
+import {SandboxPanel, ToolsPanel} from '../../features/tools/renderer/api';
+import {sessionLaunchChoices, clearSessionLaunchChoices, effortLabel, type ComposerControlAccess} from '../../features/session-controls/renderer/api';
+import {UsagePanel, type UsageSelection} from '../../features/usage/renderer/api';
+import {UpdatesPanel} from '../../features/updates/renderer/api';
+import {ProcessManagerTile} from '../../features/process-manager/renderer/api';
+import {SurfacesTile, ChatSurfaces} from '../../features/surfaces/renderer/api';
 import {useCompact, useTabletSidebar} from '../../ui/responsive';
-import {SessionsScreen} from '../../features/sessions/renderer/SessionsScreen';
-import {ProjectsScreen} from '../../features/projects/renderer/ProjectsScreen';
-import {PeersTile} from '../../features/peers/renderer/PeersPanel';
-import {RemoteShellPanel} from '../../features/remote-shell/renderer/RemoteShellPanel';
-import {TileWorkbench, type TileAuthorStart, type TileRenderers, type TileView, type TileWorkbenchCommands} from '../../features/tiling/renderer/TileWorkbench';
-import {LayoutTemplates} from '../../features/tiling/renderer/LayoutTemplates';
-import type {PickerAction} from '../../features/tiling/renderer/CommandPicker';
-import {electronLayoutToProfileLayout, profileLayoutForSave, profileLayoutToElectronLayout} from '../../features/tiling/renderer/profileLayout';
-import type {ProfileButtonContext, ProfileLayout} from '../../features/profiles/shared/profiles';
-import {ProfilesPanel} from '../../features/profiles/renderer/ProfilesPanel';
-import {ButtonsPanel} from '../../features/buttons/renderer/ButtonsPanel';
-import {ProfileButtonBar, useButtonRunner} from '../../features/buttons/renderer/ProfileButtons';
-import {buttonShortcuts, type RendererActionHost} from '../../features/buttons/renderer/buttonActions';
-import {buildButtonContext} from '../../features/buttons/renderer/buttonContext';
-import {createActionSession} from '../../features/buttons/renderer/actionSession';
-import {placedButtons} from '../../features/profiles/renderer/profilesModel';
-import {profilesStore, useProfiles} from '../../features/profiles/renderer/profilesStore';
-import {ModelsScreen, AgentDefinitionsScreen, WorkflowsScreen} from '../../features/domain-screens/renderer/DomainScreens';
-import {UserTileBody} from '../../features/user-tiles/renderer/UserTile';
-import {UserTileAuthor} from '../../features/user-tiles/renderer/UserTileAuthor';
+import {ProjectsScreen} from '../../features/projects/renderer/api';
+import {PeersTile} from '../../features/peers/renderer/api';
+import {RemoteShellPanel} from '../../features/remote-shell/renderer/api';
+import {
+  TileWorkbench, type TileAuthorStart, type TileRenderers, type TileView, type TileWorkbenchCommands,
+  LayoutTemplates, type PickerAction, electronLayoutToProfileLayout, profileLayoutForSave,
+  profileLayoutToElectronLayout,
+} from '../../features/tiling/renderer/api';
+import type {ProfileButtonContext, ProfileLayout} from '../../features/profiles/shared/api';
+import {ProfilesPanel, placedButtons, profilesStore, useProfiles} from '../../features/profiles/renderer/api';
+import {
+  ButtonsPanel, ProfileButtonBar, useButtonRunner, buttonShortcuts, type RendererActionHost, buildButtonContext,
+  createActionSession,
+} from '../../features/buttons/renderer/api';
+import {ModelsScreen, AgentDefinitionsScreen, WorkflowsScreen} from '../../features/domain-screens/renderer/api';
+import {UserTileBody, UserTileAuthor} from '../../features/user-tiles/renderer/api';
 import './workspace.css';
-import '../../features/theme/renderer/theme.css';
-import {activeThemeId, editTheme, refreshTheme} from '../../features/theme/renderer/liveTheme';
+import {activeThemeId, editTheme, refreshTheme} from '../../features/theme/renderer/api';
 
 type SessionKey = string | null;
 type TileCatalog = Pick<UserTileCatalog, 'definitions' | 'unavailable' | 'notices'> & {status: 'loading' | 'ready' | 'error'};
@@ -939,7 +934,7 @@ export function Workspace() {
     usage: () => <section className="standalone-usage" aria-label="Usage"><UsagePanel session={id} revision={operation?.revision} /></section>,
     'screen.updates': () => <section className="standalone-updates" aria-label="Updates"><UpdatesPanel /></section>,
     appearance: () => <section className="standalone-appearance" aria-label="Appearance"><AppearanceSettings /></section>,
-    'screen.models': ({detached}) => <ModelsScreen session={id} isDetached={detached} project={newProject}
+    'screen.models': ({detached}) => <ModelsScreen ModelRoles={ModelRoles} session={id} isDetached={detached} project={newProject}
       harness={id ? active?.harness ?? null : harness}
       onOpenAccounts={() => changePage({name: 'Settings', accounts: true})} />,
     'screen.agents': () => <AgentDefinitionsScreen session={id} />,

@@ -5,9 +5,9 @@ import {Icon, type IconName} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {useToast} from '@astryxdesign/core/Toast';
-import type {ButtonAction, PreparedButton, ProfileButton, ProfileButtonContext} from '../../profiles/shared/profiles';
+import type {ButtonAction, PreparedButton, ProfileButton, ProfileButtonContext} from '../../profiles/shared/api';
 import {analyzePreparedButton, executeMappedActions, type RendererActionHost} from './buttonActions';
-import {profileError} from '../../profiles/renderer/profilesStore';
+import {profileError} from '../../profiles/renderer/api';
 
 const BUTTON_ICONS: Readonly<Record<string, IconName>> = {
   'arrow-up': 'arrowUp', check: 'check', 'chevron-down': 'chevronDown', 'chevron-left': 'chevronLeft',

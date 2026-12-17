@@ -1,12 +1,11 @@
-import {useCallback, useId, useRef, useState} from 'react';
+import {useCallback, useId, useRef, useState, type ComponentType} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Icon} from '@astryxdesign/core/Icon';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import {AccountsPanel} from '../../accounts/renderer/AccountsPanel';
-import {ModelRoles} from '../../preferences/renderer/PreferencesPanel';
-import {modelErrorText} from './modelError';
+import {AccountsPanel} from '../../accounts/renderer/api';
+import {modelErrorText} from '../../session-controls/renderer/api';
 import {Feedback, loadCatalog, ResourceStatus, splitSelectors, useApplyModel, useDomainResource, type PollTarget, type SessionTarget} from './domainScreenControls';
 import {ComposerIcon} from '../../../ui/ComposerIcons';
 import {PlusIcon} from '../../../ui/SidebarIcons';
@@ -295,7 +294,9 @@ function HarnessForm({item, busy, change, revision}: {item: HarnessDefault; busy
   </form>;
 }
 
-function Settings({screen, providers, editor, edit, view}: {
+type RolesSlot = {ModelRoles: ComponentType<{settings?: ModelSettings}>};
+
+function Settings({screen, providers, editor, edit, view, ModelRoles}: RolesSlot & {
   screen: PollTarget; providers: boolean; editor?: Editor; edit: (item?: Editor, saved?: boolean) => void; view: (id: string) => void;
 }) {
   const resource = useDomainResource(loadSettings, screen, settingsStamp);
@@ -360,7 +361,9 @@ function Settings({screen, providers, editor, edit, view}: {
   </>;
 }
 
-export function ModelsScreen({session, harness, project, onOpenAccounts, isDetached}: SessionTarget & {onOpenAccounts: () => void; isDetached: boolean}) {
+export function ModelsScreen({session, harness, project, onOpenAccounts, isDetached, ModelRoles}: SessionTarget & RolesSlot & {
+  onOpenAccounts: () => void; isDetached: boolean;
+}) {
   const screen = useRef<HTMLElement>(null);
   const [page, setPage] = useState<'Catalog' | 'Providers' | 'Model settings' | 'Accounts'>('Catalog');
   const [editor, setEditor] = useState<Editor>();
@@ -392,7 +395,8 @@ export function ModelsScreen({session, harness, project, onOpenAccounts, isDetac
     </VStack>}
     {page === 'Catalog' && !editor ? <Catalog {...{session, harness, project, screen, search, setSearch}} />
       : page === 'Accounts' ? <AccountsPanel />
-      : <Settings key={editor ? 'Providers' : page} screen={screen} providers={!!editor || page === 'Providers'} editor={editor} edit={edit}
+      : <Settings key={editor ? 'Providers' : page} ModelRoles={ModelRoles} screen={screen}
+          providers={!!editor || page === 'Providers'} editor={editor} edit={edit}
           view={id => { setSearch(`${id}/`); navigate('Catalog'); }} />}
   </VStack>;
 }

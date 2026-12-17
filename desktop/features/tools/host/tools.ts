@@ -4,7 +4,7 @@ import {
   type PluginDetails, type PluginListing, type PluginOutcome, type PluginPreview, type SandboxRunDetail, type SandboxSettings,
   type SandboxSnapshot, type ToolsSnapshot,
 } from '../shared/tools';
-import type {DesktopHandle} from '../../../app/host/feature-host';
+import type {DesktopHandle} from '../../../app/host/api';
 import {addPlan, cancelPlan, claimPlan, prunePlans, type PendingPlan} from './toolsPlans';
 
 const AGY_MARKETPLACE = 'https://antigravity.google/docs/marketplace/#browse-marketplace-plugins';

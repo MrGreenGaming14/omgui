@@ -1,7 +1,7 @@
 import type {BrowserWindow, MessageBoxOptions, MessageBoxReturnValue} from 'electron';
 import {domainScreensRequests as requests, type AgentTarget} from '../shared/domainScreens';
-import type {DesktopHandle} from '../../../app/host/feature-host';
-import type {ProjectToolsNative} from '../../projects/host/projectTools';
+import type {DesktopHandle} from '../../../app/host/api';
+import type {ProjectToolsNative} from '../../projects/host/api';
 
 export interface DomainScreensNative extends Pick<ProjectToolsNative, 'sessionProjectRoot'> {
   modelsCatalog(dataDir: string): Promise<string>;

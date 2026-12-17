@@ -6,7 +6,8 @@ import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {RewindResult, SessionTreeRow} from '../shared/sessionActivity';
-import {errorMessage, toggleSessionCollapsed, usePanelNavigationGuard, useSessionSnapshot, visibleTreeRows} from './sessionActivityModel';
+import {errorMessage} from '../../../app/shared/errorMessage';
+import {toggleSessionCollapsed, usePanelNavigationGuard, useSessionSnapshot, visibleTreeRows} from './sessionActivityModel';
 import './sessionActivity.css';
 
 const loadTree = (id: string) => window.omgui.sessionTree(id);

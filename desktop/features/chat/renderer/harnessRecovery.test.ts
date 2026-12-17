@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
-import {applyHarnessProbe, draftHarness, draftLaunchReadiness, draftModelReady, recordDraftModelReady, type DraftScope} from '../../composer/renderer/draftLaunch';
+import {
+  applyHarnessProbe, draftHarness, draftLaunchReadiness, draftModelReady, recordDraftModelReady, type DraftScope,
+} from '../../composer/renderer/api';
 
 const readyOmp = {id: 'omp', unavailableReason: null};
 const incompatibleOmp2 = {id: 'omp2', unavailableReason: "/bin/omp: doesn't stream omp2's DOM: Unknown command: set_dom_subscription"};

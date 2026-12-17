@@ -1,4 +1,4 @@
-import {useLayoutEffect, useState, useSyncExternalStore} from 'react';
+import {useLayoutEffect, useState, useSyncExternalStore, type Context} from 'react';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
@@ -8,15 +8,19 @@ import {Selector} from '@astryxdesign/core/Selector';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Text} from '@astryxdesign/core/Text';
 import {Workspace} from '../renderer/index';
-import {attachTheme} from '../../features/theme/renderer/liveTheme';
 import {projectChoice, type ProjectChoice} from './api';
-import {connection, pair, retry, type WebConnection} from './connection';
+import type {WebClient, WebConnection} from './connection';
 import {useMobileWeb} from '../../ui/responsive';
-import {WebConnected} from '../../features/navigation/renderer/MobileNav';
+
+interface WebAppProps {
+  web: WebClient;
+  WebConnected: Context<boolean>;
+  attachTheme(root: HTMLElement): () => void;
+}
 
 const standalone = matchMedia('(display-mode: standalone)');
 
-function MountedWorkspace() {
+function MountedWorkspace({attachTheme}: Pick<WebAppProps, 'attachTheme'>) {
   const mobile = useMobileWeb();
   useLayoutEffect(() => {
     const view = window.visualViewport;
@@ -43,7 +47,7 @@ function MountedWorkspace() {
       detach();
       projectChoice.get()?.resolve(null);
     };
-  }, []);
+  }, [attachTheme]);
   return <Workspace />;
 }
 
@@ -57,7 +61,7 @@ function InstallHint() {
   </Text>;
 }
 
-function Access({state}: {state: WebConnection}) {
+function Access({state, web: {pair, retry}}: {state: WebConnection; web: WebClient}) {
   switch (state.phase) {
     case 'checking':
       return <Spinner label="Connecting to Oh My GUI…" />;
@@ -127,12 +131,13 @@ function ProjectChooser({choice}: {choice: ProjectChoice}) {
   </Dialog>;
 }
 
-export function WebApp() {
+export function WebApp({web, WebConnected, attachTheme}: WebAppProps) {
+  const {connection} = web;
   const state = useSyncExternalStore(connection.subscribe, connection.get);
   const choice = useSyncExternalStore(projectChoice.subscribe, projectChoice.get);
   const blocked = state.phase !== 'connected' && state.phase !== 'reconnecting';
   return <>
-    {state.workspace && <WebConnected value={state.phase === 'connected'}><MountedWorkspace /></WebConnected>}
+    {state.workspace && <WebConnected value={state.phase === 'connected'}><MountedWorkspace attachTheme={attachTheme} /></WebConnected>}
     {state.workspace && choice && <ProjectChooser key={choice.id} choice={choice} />}
     {state.phase === 'reconnecting' &&
       <div className="web-status"><Banner status="warning" role="status" title="Reconnecting to Oh My GUI…" /></div>}
@@ -140,7 +145,7 @@ export function WebApp() {
       width="min(90vw, 30rem)" onOpenChange={() => {}}>
       <DialogHeader title={titles[state.phase] ?? 'Connect this browser'} />
       <VStack gap={3} padding={3} align="start">
-        <Access state={state} />
+        <Access state={state} web={web} />
       </VStack>
     </Dialog>}
   </>;

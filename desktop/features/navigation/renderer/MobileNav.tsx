@@ -6,8 +6,8 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {SessionRow} from '../../../app/shared/api';
-import {sessionTitle} from '../../sessions/renderer/history';
-import {DiffPanel} from '../../diff/renderer/DiffPanel';
+import {sessionTitle} from '../../sessions/renderer/api';
+import {DiffPanel} from '../../diff/renderer/api';
 import type {SidebarPage} from './Sidebar';
 import {FolderIcon} from '../../../ui/SidebarIcons';
 

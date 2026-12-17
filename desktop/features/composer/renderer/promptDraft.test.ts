@@ -4,8 +4,8 @@ import {
   activeImages, addFiles, changeDraftText, emptyDraft, hasDraftContent, isPngFile, pasteImages,
   removeFile, removeImage, restoreDraft, sendDraft, unavailableOmpSessionCommand, type Draft,
 } from './promptDraft';
-import {MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES} from '../shared/promptImages';
-import {describePromptFileType, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES} from '../shared/promptFiles';
+import {MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES} from '../../../app/shared/attachments';
+import {describePromptFileType} from '../shared/promptFiles';
 
 const file = (name: string) => new File([name], `${name}.png`, {type: 'image/png'});
 

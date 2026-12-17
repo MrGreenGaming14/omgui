@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type {ProfileLayout} from '../../profiles/shared/profiles';
+import type {ProfileLayout} from '../../profiles/shared/api';
 import {
   BUILTIN_TILES, decodeLayout, defaultLayout, findNode, isBuiltinTile, LEGACY_TILE_IDS, MAX_LAYOUT_TILES, parseLayout,
   type LayoutState, type Pane, type Split, type Tile, type Tree,

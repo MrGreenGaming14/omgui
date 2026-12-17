@@ -14,11 +14,10 @@ import {
   type FolderEntry, type GrantRow, type PeerRow, type PeersScreen, type PeersSnapshot, type Permission,
   type ResourceRow, type RemoteSessionRow, type SharedFolderRow, type StatusLine,
 } from '../shared/peers';
-import {DecisionCards} from '../../decisions/renderer/DecisionCard';
-import {MessageContent} from '../../transcript/renderer/ConversationContent';
-import {isLatestNotice} from '../../transcript/renderer/transcriptModel';
+import {DecisionCards} from '../../decisions/renderer/api';
+import {isLatestNotice, MessageContent} from '../../transcript/renderer/api';
 import {remoteFeed} from './remoteFeed';
-import {errorMessage} from '../../session-activity/renderer/sessionActivityModel';
+import {errorMessage} from '../../session-activity/renderer/api';
 import {
   arrangeContacts, chosenFolderResource, emptyGrantForm, formatBytes, folderCrumbs, grantRequest, joinFolderPath,
   keyProblem, PEER_SORTS, scanNotice, selectResource, type GrantForm, type PeerSort,

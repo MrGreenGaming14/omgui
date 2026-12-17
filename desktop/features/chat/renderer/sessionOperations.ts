@@ -1,9 +1,7 @@
 import type {DeliveryOutcome, OmguiApi} from '../../../app/shared/api';
-import type {BusySendMode} from '../../preferences/shared/preferences';
-import type {DraftStore} from '../../composer/renderer/draftStore';
-import {outgoingMessage, type Outgoing} from '../../composer/renderer/outgoing';
-import {hasDraftContent, sendDraft, type Draft} from '../../composer/renderer/promptDraft';
-import type {TranscriptStore} from '../../transcript/renderer/transcriptModel';
+import type {BusySendMode} from '../../preferences/shared/api';
+import {type DraftStore, outgoingMessage, type Outgoing, hasDraftContent, sendDraft, type Draft} from '../../composer/renderer/api';
+import type {TranscriptStore} from '../../transcript/renderer/api';
 
 type SessionKey = string | null;
 export type QueuedAction = 'edit' | 'cancel';

@@ -5,15 +5,14 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {Switch} from '@astryxdesign/core/Switch';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import {AccountsPanel} from '../../accounts/renderer/AccountsPanel';
-import {AgentDefinitionsScreen} from '../../domain-screens/renderer/AgentDefinitionsScreen';
-import {publishGlowSettings} from '../../composer/renderer/composerGlowSettings';
-import {splitSelectors, useDomainResource} from '../../domain-screens/renderer/domainScreenControls';
-import {remoteFeed} from '../../peers/renderer/remoteFeed';
-import {ThemeAppearance} from '../../theme/renderer/ThemeAppearance';
-import {ToolsPanel} from '../../tools/renderer/ToolsPanel';
-import {WebAppPanel} from '../../web/renderer/WebAppPanel';
-import type {ModelSettings} from '../../domain-screens/shared/domainScreens';
+import {AccountsPanel} from '../../accounts/renderer/api';
+import {AgentDefinitionsScreen, splitSelectors, useDomainResource} from '../../domain-screens/renderer/api';
+import {publishGlowSettings} from '../../composer/renderer/api';
+import {remoteFeed} from '../../peers/renderer/api';
+import {ThemeAppearance} from '../../theme/renderer/api';
+import {ToolsPanel} from '../../tools/renderer/api';
+import {WebAppPanel} from '../../web/renderer/api';
+import type {ModelSettings} from '../../domain-screens/shared/api';
 import {CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN,
   CHAT_TEXT_SIZE_STEP, MAX_RULE_BYTES, parseInteropLimit, type BusySendMode, type ComposerGlowSettings, type DocumentKey, type DocumentRow,
   type DocumentTab, type InteropLimits, type RoleInventory, type PreferencesDocument, type PreferencesProject,

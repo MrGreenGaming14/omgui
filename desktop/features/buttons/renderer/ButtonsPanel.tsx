@@ -13,15 +13,13 @@ import {Switch} from '@astryxdesign/core/Switch';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import {isValidControlId, type ProfileBar, type ProfileButton, type ProfilePlace} from '../../profiles/shared/profiles';
+import {isValidControlId, type ProfileBar, type ProfileButton, type ProfilePlace} from '../../profiles/shared/api';
 import {buttonEligibility, buttonShortcuts, mapButtonStep} from './buttonActions';
 import {parseShortcut} from '../../../ui/keymap';
 import {ProfileButtonBar} from './ProfileButtons';
 import {
-  BAR_PLACE_LABELS, buttonBarIds, buttonSourceKind, deriveControlId, PINNED_COMPOSER_BAR, unassignedButtons,
-} from '../../profiles/renderer/profilesModel';
-import {profilesStore, useProfileEditor} from '../../profiles/renderer/profilesStore';
-import '../../profiles/renderer/profiles.css';
+  BAR_PLACE_LABELS, buttonBarIds, buttonSourceKind, deriveControlId, PINNED_COMPOSER_BAR, profilesStore, unassignedButtons, useProfileEditor,
+} from '../../profiles/renderer/api';
 
 type SourceKind = 'steps' | 'script' | 'file';
 

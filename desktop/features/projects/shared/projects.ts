@@ -1,6 +1,6 @@
-import {parseSessionId} from '../../sessions/shared/sessionId';
+import {parseSessionId} from '../../../app/shared/sessionId';
 import {requestsFor} from '../../../app/shared/request';
-import {parseNoteProject} from '../../notes/shared/notes';
+import {parseNoteProject} from '../../notes/shared/api';
 import {
   type Decoded, exactRecord, fitsUtf8, flag, hexToken, int, oneOf, project, record, stringOrNull, text, utf8Text,
 } from '../../../app/shared/validation';

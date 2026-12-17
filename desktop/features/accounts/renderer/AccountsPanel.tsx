@@ -5,7 +5,7 @@ import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import type {AccountLoginPrompt, AccountLoginState, AccountProviderEntry, AccountsApi} from '../shared/accounts';
-import {errorMessage} from '../../session-activity/renderer/sessionActivityModel';
+import {errorMessage} from '../../../app/shared/errorMessage';
 import {
   AccountsStore, groupProviders, providerKeyId, providerPresentation,
   removalActionLabel, reviewingSignOut, signInActionLabel, type AccountFlow,

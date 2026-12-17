@@ -1,8 +1,8 @@
-import type {ProjectDiff} from '../../diff/shared/projectDiff';
-import {isProjectFilePath, isProjectFileSearchQuery, type ProjectDirectoryResult, type ProjectFileResult, type ProjectFileSearchResult} from '../../files/shared/projectFiles';
-import {assertTerminalCommand, type TerminalSnapshot} from '../../terminal/shared/projectTerminal';
-import {parseNoteProject} from '../../notes/shared/notes';
-import {parseSessionId} from '../../sessions/shared/sessionId';
+import type {ProjectDiff} from '../../diff/shared/api';
+import {isProjectFilePath, isProjectFileSearchQuery, type ProjectDirectoryResult, type ProjectFileResult, type ProjectFileSearchResult} from '../../files/shared/api';
+import {assertTerminalCommand, type TerminalSnapshot} from '../../terminal/shared/api';
+import {parseNoteProject} from '../../notes/shared/api';
+import {parseSessionId} from '../../../app/shared/sessionId';
 import {requestsFor} from '../../../app/shared/request';
 
 export interface ProjectToolsApi {

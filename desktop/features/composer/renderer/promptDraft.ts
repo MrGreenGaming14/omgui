@@ -1,10 +1,10 @@
 import type {OmguiApi, PromptFile, SendOutcome} from '../../../app/shared/api';
-import {parseSend} from '../../../app/shared/ipc';
-import type {BusySendMode} from '../../preferences/shared/preferences';
-import {MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES} from '../shared/promptImages';
+import {parseSend} from '../shared/send';
+import type {BusySendMode} from '../../preferences/shared/api';
 import {
-  hasPngSignature, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, PNG_SIGNATURE, validatePromptFileName,
-} from '../shared/promptFiles';
+  hasPngSignature, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES,
+  PNG_SIGNATURE, validatePromptFileName,
+} from '../../../app/shared/attachments';
 
 export type DraftImage = {number: number; file: File};
 export type DraftFile = {id: number; file: File};

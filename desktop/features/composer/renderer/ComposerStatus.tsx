@@ -6,7 +6,7 @@ import {Tooltip} from '@astryxdesign/core/Tooltip';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import type {Transcript} from '../../../app/shared/api';
 import {useReducedMotion} from '../../../ui/motion';
-import type {TranscriptStore} from '../../transcript/renderer/transcriptModel';
+import type {TranscriptStore} from '../../transcript/renderer/api';
 
 const labels = {
   starting: 'Starting session…',

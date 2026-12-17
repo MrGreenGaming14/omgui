@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {DeliveryOutcome, SendOutcome} from '../../../app/shared/api';
-import {createDraftStore} from '../../composer/renderer/draftStore';
-import {emptyDraft} from '../../composer/renderer/promptDraft';
+import {createDraftStore, emptyDraft} from '../../composer/renderer/api';
 import {createSessionOperations} from './sessionOperations';
 
 function deferred<T>() {

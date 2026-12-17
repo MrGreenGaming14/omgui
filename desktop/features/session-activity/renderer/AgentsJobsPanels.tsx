@@ -15,14 +15,12 @@ import type {
   AgentTranscriptPayload,
   BackgroundJobItem,
 } from '../shared/sessionActivity';
-import {MessageContent} from '../../transcript/renderer/ConversationContent';
-import {FullOutputAction} from '../../full-output/renderer/FullOutputAction';
-import {isLatestNotice, isNotice, latestToolIndex} from '../../transcript/renderer/transcriptModel';
+import {isLatestNotice, isNotice, latestToolIndex, MessageContent} from '../../transcript/renderer/api';
+import {FullOutputAction} from '../../full-output/renderer/api';
 import {
   AGENT_TAIL_LINES,
   agentCountsByPresence,
   chooseInitialAgentPresence,
-  errorMessage,
   filterAgentsByPresence,
   formatDurationMs,
   formatTimestampMs,
@@ -32,8 +30,8 @@ import {
   usePanelNavigationGuard,
   useSessionActivity,
 } from './sessionActivityModel';
-import {paintTerminalRange} from '../../terminal/renderer/terminalOutputText';
-import {parseTerminalOutput, type TerminalOutput} from '../../terminal/renderer/terminalPalette';
+import {errorMessage} from '../../../app/shared/errorMessage';
+import {paintTerminalRange, parseTerminalOutput, type TerminalOutput} from '../../terminal/renderer/api';
 import './sessionActivity.css';
 
 function toggleId(set: React.Dispatch<React.SetStateAction<ReadonlySet<number>>>, nodeId: number) {

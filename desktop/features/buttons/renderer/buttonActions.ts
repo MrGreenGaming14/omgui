@@ -1,11 +1,11 @@
 import {
   importedPolicyViolation, isShellStep,
   isValidControlId, isValidProfileSlug, type ButtonAction, type PreparedButton, type ProfileButton, type ProfileOrigin,
-} from '../../profiles/shared/profiles';
+} from '../../profiles/shared/api';
 import {builtinShortcutFor, isPaneShortcut, parseShortcut, sameShortcut, type KeyChord, type LayoutShortcutId} from '../../../ui/keymap';
-import {resolveTileId, type Tile} from '../../tiling/shared/layout';
-import type {NavigationCommand} from '../../sessions/renderer/sessionNavigation';
-import type {SessionActionResult} from '../../chat/renderer/sessionOperations';
+import {resolveTileId, type Tile} from '../../tiling/shared/api';
+import type {NavigationCommand} from '../../sessions/renderer/api';
+import type {SessionActionResult} from '../../chat/renderer/api';
 
 const UNARY_STEP_KINDS = [
   'prompt', 'insert', 'shell', 'open', 'close', 'focus', 'theme', 'profile', 'notify', 'copy',

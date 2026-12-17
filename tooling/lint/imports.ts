@@ -62,7 +62,9 @@ export function references(file: ts.SourceFile, check: (line: number, name: stri
 }
 
 const featureApi = /^desktop\/features\/[^/]+\/(?:renderer|host|shared|native|verify)\/api\.ts$/;
-const entry = /^desktop\/app\/(?:host\/main\.ts|renderer\/(?:index|bootstrap)\.tsx|web\/main\.tsx)$/;
+const entry = /^desktop\/app\/(?:host\/(?:main|preload)\.ts|renderer\/(?:index|bootstrap)\.tsx|web\/main\.tsx)$/;
+
+const composition = 'desktop/app/composition';
 
 function feature(path: string) {
   return path.startsWith('desktop/features/') ? path.split('/')[2] : undefined;
@@ -202,7 +204,7 @@ export function importRules(root: string, paths: string[], policy: Policy) {
       if (other && other !== owner) {
         if (name === 'desktop/app/shared') {
           violation(problems, path, line, 'app-shared', `app/shared cannot import ${target}`);
-        } else if (name.startsWith('desktop/app/') && !entry.test(path)) {
+        } else if (name.startsWith('desktop/app/') && name !== composition && !entry.test(path)) {
           violation(problems, path, line, 'app-composition', `only app entry files may import ${target}`);
         } else if (!featureApi.test(target)) {
           violation(problems, path, line, 'feature-api', `import ${dest.name}/api instead of ${target}`);
@@ -210,6 +212,12 @@ export function importRules(root: string, paths: string[], policy: Policy) {
       }
       if (owner && dest.name === 'desktop/app/host' && target !== 'desktop/app/host/api.ts') {
         violation(problems, path, line, 'app-host-api', `feature cannot import ${target}`);
+      }
+      if (dest.name === composition && name !== composition) {
+        if (!entry.test(path) && !posix.basename(path).includes('.test.')) {
+          report(line, `only app entries and tests can import ${composition}`);
+        }
+        return;
       }
       if (dest.name === 'tooling/driver' && posix.basename(path).includes('.test.')) return;
       if (!policy.layers[layer].includes(dest.layer) &&
@@ -219,6 +227,7 @@ export function importRules(root: string, paths: string[], policy: Policy) {
       if (name === dest.name || (name.startsWith('desktop/features/') && dest.name.startsWith(posix.dirname(name) + '/'))) return;
       if (!observed.has(name)) observed.set(name, new Set());
       observed.get(name)!.add(dest.name);
+      if (featureApi.test(target) || dest.name === 'desktop/app/shared') return;
       const parts = dest.name.split('/');
       if (!allow.get(name)?.some(pattern => pattern.length === parts.length && matches(pattern, parts))) {
         report(line, `${name} cannot import ${dest.name}: '${specifier}' (not in allow)`);

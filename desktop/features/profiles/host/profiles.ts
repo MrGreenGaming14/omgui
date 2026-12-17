@@ -13,7 +13,7 @@ import {
   profilesRequests,
   type PreparedButton,
 } from '../shared/profiles';
-import type {DesktopHandle} from '../../../app/host/feature-host';
+import type {DesktopHandle} from '../../../app/host/api';
 
 export interface ProfileDialogs {
   showSaveDialog(window: BrowserWindow, options: SaveDialogOptions): Promise<SaveDialogReturnValue>;

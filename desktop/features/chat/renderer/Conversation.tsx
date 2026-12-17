@@ -13,51 +13,48 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {Token} from '@astryxdesign/core/Token';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import type {HarnessChoice, Transcript} from '../../../app/shared/api';
-import type {BusySendMode} from '../../preferences/shared/preferences';
-import type {ProjectWorkspace} from '../../projects/shared/projects';
-import type {AgentItem} from '../../session-activity/shared/sessionActivity';
-import {describePromptFileType, formatFileSize} from '../../composer/shared/promptFiles';
-import type {VoiceTurn} from '../../voice/shared/voice';
-import {MessageContent} from '../../transcript/renderer/ConversationContent';
-import {DecisionCards} from '../../decisions/renderer/DecisionCard';
-import {JamProgramReviews} from '../../jam/renderer/JamProgramReviews';
-import type {Tile} from '../../tiling/shared/layout';
-import {SessionControls, type ComposerControlAccess} from '../../session-controls/renderer/SessionControls';
-import {LiveVoice} from '../../voice/renderer/LiveVoice';
-import {ComposerGlow} from '../../composer/renderer/ComposerGlow';
-import type {VoiceSignal} from '../../voice/renderer/voicePeer';
-import {createVoiceTranscriptStore, voiceAnchors, type VoiceBlock, type VoiceTranscriptStore} from '../../voice/renderer/liveVoiceTranscript';
-import {AttachedImagePreview, PastedImage} from '../../composer/renderer/PastedImage';
-import {ChatImage} from '../../images/renderer/ImageInspector';
-import {activeImages, addFiles, changeDraftText, hasDraftContent, imageColor, imageTokens, isPngFile, pasteImages, removeFile, removeImage, unavailableOmpSessionCommand, type Draft} from '../../composer/renderer/promptDraft';
-import type {DraftStore} from '../../composer/renderer/draftStore';
+import type {BusySendMode} from '../../preferences/shared/api';
+import type {ProjectWorkspace} from '../../projects/shared/api';
+import type {AgentItem} from '../../session-activity/shared/api';
+import {describePromptFileType, formatFileSize} from '../../composer/shared/api';
+import type {VoiceTurn} from '../../voice/shared/api';
+import {
+  MessageContent, activityHistory, activityPageStart, createTranscriptStore, isLatestNotice, latestToolIndex,
+  type TranscriptRead, type TranscriptStore, copyTranscriptMath,
+} from '../../transcript/renderer/api';
+import {DecisionCards} from '../../decisions/renderer/api';
+import {JamProgramReviews} from '../../jam/renderer/api';
+import type {Tile} from '../../tiling/shared/api';
+import {SessionControls, type ComposerControlAccess} from '../../session-controls/renderer/api';
+import {
+  LiveVoice, createVoiceTranscriptStore, voiceAnchors, type VoiceBlock, type VoiceTranscriptStore,
+} from '../../voice/renderer/api';
+import {
+  ComposerGlow, type VoiceSignal, AttachedImagePreview, PastedImage, activeImages, addFiles, changeDraftText,
+  hasDraftContent, imageColor, imageTokens, isPngFile, pasteImages, removeFile, removeImage,
+  unavailableOmpSessionCommand, type Draft, type DraftStore, harnessIsReady, type DraftHarnessCheck,
+  type DraftReadiness, type DraftScope, ComposerTextarea, commandSuggestions, completionInsertion,
+  draftModelCommand, draftModelCommands, draftModelSelection, modelArgumentSuggestions, modelRoleCommand,
+  sameCompletion, slashCompletion, type CompletionToken, mentionCompletion, mentionTrigger, projectMention,
+  useProjectSuggestions, useComposerSuggestions, type ComposerSuggestion, AttachFiles, reconcileOutgoing,
+  type Outgoing, ComposerStatus, Elapsed, WorkingIndicator,
+} from '../../composer/renderer/api';
+import {ChatImage} from '../../images/renderer/api';
 import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
-import {harnessIsReady, type DraftHarnessCheck, type DraftReadiness, type DraftScope} from '../../composer/renderer/draftLaunch';
-import {ComposerTextarea} from '../../composer/renderer/ComposerTextarea';
-import {commandSuggestions, completionInsertion, draftModelCommand, draftModelCommands, draftModelSelection,
-  modelArgumentSuggestions, modelRoleCommand, sameCompletion, slashCompletion, type CompletionToken} from '../../composer/renderer/composerCompletion';
-import {mentionCompletion, mentionTrigger, projectMention, useProjectSuggestions} from '../../composer/renderer/composerMentions';
-import {useComposerSuggestions, type ComposerSuggestion} from '../../composer/renderer/ComposerSuggestions';
-import '../../composer/renderer/composerSuggestions.css';
-import {AttachFiles} from '../../composer/renderer/AttachImages';
+import './composerKeywords.css';
+import './composerSuggestions.css';
 import {FolderIcon} from '../../../ui/SidebarIcons';
-import {useSessionFeed} from '../../sessions/renderer/sessionChanges';
+import {useSessionFeed} from '../../sessions/renderer/api';
 import type {QueuedAction} from './sessionOperations';
-import {activityHistory, activityPageStart, createTranscriptStore, isLatestNotice, latestToolIndex, type TranscriptRead, type TranscriptStore} from '../../transcript/renderer/transcriptModel';
-import {reconcileOutgoing, type Outgoing} from '../../composer/renderer/outgoing';
-import {ComposerStatus, Elapsed, WorkingIndicator} from '../../composer/renderer/ComposerStatus';
 import {ComposerIcon} from '../../../ui/ComposerIcons';
 import {useConversationFind} from './ConversationFind';
-import {MobileChanges, MobileHost, MobileNav, type MobileActions} from '../../navigation/renderer/MobileNav';
-import {copyTranscriptMath} from '../../transcript/renderer/transcriptMathCopy';
-import {errorMessage, useSessionActivity} from '../../session-activity/renderer/sessionActivityModel';
-import {PreviewScope, SurfaceGallery} from '../../surfaces/renderer/SurfacePreviews';
-import {turnSurfaceReferences, type SurfaceReferenceItem} from '../../surfaces/renderer/surfaceReferenceModel';
+import {MobileChanges, MobileHost, MobileNav, type MobileActions} from '../../navigation/renderer/api';
+import {errorMessage, useSessionActivity} from '../../session-activity/renderer/api';
+import {PreviewScope, SurfaceGallery, turnSurfaceReferences, type SurfaceReferenceItem} from '../../surfaces/renderer/api';
 import {useToast} from '@astryxdesign/core/Toast';
-import {bindTileZoom} from '../../tiling/renderer/tileZoom';
-import {stepChatTextSize} from '../../preferences/renderer/PreferencesPanel';
-import {useThoughtStreamMode} from '../../theme/renderer/liveTheme';
-import {visibleActivity, type ThoughtStreamMode} from '../../theme/renderer/thoughtStream';
+import {bindTileZoom} from '../../tiling/renderer/api';
+import {stepChatTextSize} from '../../preferences/renderer/api';
+import {useThoughtStreamMode, visibleActivity, type ThoughtStreamMode} from '../../theme/renderer/api';
 
 const emptyGalleries: ReadonlyMap<string, readonly SurfaceReferenceItem[]> = new Map();
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {LayoutState, Pane, Tile} from '../../tiling/shared/layout';
+import type {LayoutState, Pane, Tile} from '../../tiling/shared/api';
 import {buildButtonContext, shownTileIds} from './buttonContext';
 
 function pane(id: string, tabs: Tile[], active: Tile): Pane {

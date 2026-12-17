@@ -6,8 +6,7 @@ import {VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import type {TranscriptActivityPreview} from '../../../app/shared/api';
 import {useReducedMotion} from '../../../ui/motion';
-import {paintTerminalRange} from '../../terminal/renderer/terminalOutputText';
-import {parseTerminalOutput, type TerminalOutput} from '../../terminal/renderer/terminalPalette';
+import {paintTerminalRange, parseTerminalOutput, type TerminalOutput} from '../../terminal/renderer/api';
 import {previewFollowPosition, type PreviewReveal, updatePreviewReveal} from './toolPreviewModel';
 
 const revealIntervalMs = 42;

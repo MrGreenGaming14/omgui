@@ -3,8 +3,7 @@ import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {ModelCatalog} from '../shared/domainScreens';
-import {setLaunchModelChoice} from '../../session-controls/renderer/SessionControls';
-import '../../preferences/renderer/preferences.css';
+import {setLaunchModelChoice} from '../../session-controls/renderer/api';
 
 export type SessionTarget = {session: string | null; harness: string | null; project?: string | null};
 export const POLL_MS = 1_500;

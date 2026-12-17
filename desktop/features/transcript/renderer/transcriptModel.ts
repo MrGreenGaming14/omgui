@@ -1,6 +1,7 @@
-import type {Transcript, TranscriptDelta} from '../../../app/shared/api';
+import type {SessionChanges, Transcript, TranscriptDelta} from '../../../app/shared/api';
 import {utf8Length} from '../../../app/shared/validation';
-import type {SessionInvalidation} from '../../sessions/renderer/sessionChanges';
+
+type SessionInvalidation = Pick<SessionChanges, 'resync' | 'changed' | 'removed' | 'deltas'>;
 
 function sameCommands(before: Transcript['commands'], after: Transcript['commands']) {
   if (before === after) return true;

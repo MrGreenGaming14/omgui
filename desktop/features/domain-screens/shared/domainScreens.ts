@@ -1,5 +1,5 @@
-import {parseNoteProject} from '../../notes/shared/notes';
-import {parseSessionId} from '../../sessions/shared/sessionId';
+import {parseNoteProject} from '../../notes/shared/api';
+import {parseSessionId} from '../../../app/shared/sessionId';
 import {requestsFor} from '../../../app/shared/request';
 
 export interface ModelCatalog {

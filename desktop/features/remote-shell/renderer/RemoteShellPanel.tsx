@@ -5,12 +5,12 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Selector} from '@astryxdesign/core/Selector';
 import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
-import {assertTerminalCommand} from '../../terminal/shared/projectTerminal';
+import {assertTerminalCommand} from '../../terminal/shared/api';
 import {parseNativeId, REMOTE_SHELL_POLL_MS, REMOTE_SHELL_STATE_MS, type RemoteHostKey, type RemoteShellOverview, type RemoteShellRead,
 } from '../shared/remoteShell';
-import {TerminalOutput} from '../../terminal/renderer/TerminalPanel';
-import {remoteFeed} from '../../peers/renderer/remoteFeed';
-import {errorMessage} from '../../session-activity/renderer/sessionActivityModel';
+import {TerminalOutput} from '../../terminal/renderer/api';
+import {remoteFeed} from '../../peers/renderer/api';
+import {errorMessage} from '../../session-activity/renderer/api';
 
 const SCROLLBACK = 256 * 1024;
 

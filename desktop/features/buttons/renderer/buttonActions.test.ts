@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {ButtonAction, PreparedButton, ProfileButton} from '../../profiles/shared/profiles';
+import type {ButtonAction, PreparedButton, ProfileButton} from '../../profiles/shared/api';
 import {createActionSession} from './actionSession';
 import {
   analyzePreparedButton, buttonEligibility, buttonShortcuts, executeMappedActions, mapButtonStep,

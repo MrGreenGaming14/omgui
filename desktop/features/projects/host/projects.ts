@@ -1,9 +1,9 @@
 import type {BrowserWindow} from 'electron';
 import {randomBytes} from 'node:crypto';
-import {parseNoteProject} from '../../notes/shared/notes';
+import {parseNoteProject} from '../../notes/shared/api';
 import {parseProjectOverview, parseProjectSummaries, projectsRequests} from '../shared/projects';
-import type {DesktopHandle} from '../../../app/host/feature-host';
-import type {SessionStartNative} from '../../sessions/host/sessionStart';
+import type {DesktopHandle} from '../../../app/host/api';
+import type {SessionStartNative} from '../../sessions/host/api';
 
 export interface ProjectsNative extends Pick<SessionStartNative, 'projectSessionFolder'> {
   listProjects(dataDir: string): Promise<string>;

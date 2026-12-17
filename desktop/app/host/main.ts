@@ -1,6 +1,7 @@
-import type {BusySendMode} from '../../features/preferences/shared/preferences';
-import {workspaceBranch} from '../../features/projects/host/workspaceBranch';
-import {createDetachedGestureGate} from '../../features/tiling/host/detachedGesture';
+import {MAIN_WINDOW_TILE_KEY} from '../shared/window';
+import type {BusySendMode} from '../../features/preferences/shared/api';
+import {workspaceBranch, registerProjectTools, type ProjectToolsNative, registerProjects, type ProjectsNative} from '../../features/projects/host/api';
+import {createDetachedGestureGate} from '../../features/tiling/host/api';
 import {applyAppIdentity, handoffArguments, stableLauncher, windowAppDetails} from './appIdentity';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, screen, session, shell, Tray, utilityProcess, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
@@ -11,53 +12,53 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {allowRendererRequest} from './rendererRequests';
-import type {LayoutState, Tile} from '../../features/tiling/shared/layout';
+import type {LayoutState, Tile} from '../../features/tiling/shared/api';
 import type {DeliveryOutcome, HarnessChoice, SendOutcome} from '../shared/api';
-import type {MermaidPreview} from '../../features/mermaid/shared/mermaid';
-import type {DesktopHandle} from './feature-host';
+import type {MermaidPreview} from '../../features/mermaid/shared/api';
+import type {DesktopHandle} from './api';
 import {
-  assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionRows, parseStoredLayout,
-  bridgeRequests, parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
+  assertRendererSender, MAX_LAYOUT_BYTES, parseStoredLayout,
+  bridgeRequests, parseTileNode, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
   NOTES_CLOSE_CHANNEL, SESSION_CHANGES_CHANNEL, SOURCE_RENDERER_ARG, SOURCE_RENDERER_CHANNEL, tileWindowPolicy,
-} from "../shared/ipc";
+} from '../composition/ipc';
+import {parseHarnesses, parseSessionRows} from '../../features/sessions/shared/api';
+import {parseTranscript} from '../../features/transcript/shared/api';
 import type {AsyncApi} from '../shared/ipc';
 import type {Request} from '../shared/request';
 import { resolveDataDir } from "./data-dir";
 import { buildStartupDiagnostic, writeStartupDiagnostic, type StartupBuild, type StartupStage } from './startup-diagnostic';
-import {registerAccounts, type AccountsNative} from '../../features/accounts/host/accounts';
-import {registerSessionControls, type SessionControlsNative} from '../../features/session-controls/host/sessionControls';
-import {registerSessionActivity, type SessionActivityNative} from '../../features/session-activity/host/sessionActivity';
-import {startSessionChanges, type SessionChangesNative} from '../../features/sessions/host/sessionChanges';
-import {decisionNotices, systemNotifier, type DecisionNoticesNative} from './notifications';
-import {registerVoice, type VoiceNative} from '../../features/voice/host/voice';
-import {registerUpdates, type UpdatesNative} from '../../features/updates/host/updates';
-import {registerUsage, type UsageNative} from '../../features/usage/host/usage';
-import {registerPreferences, type PreferencesNative} from '../../features/preferences/host/preferences';
-import {registerProfiles, type ProfilesNative} from '../../features/profiles/host/profiles';
-import {registerProcessManager, type ProcessManagerNative} from '../../features/process-manager/host/processManager';
-import {parseNoteProject, parseProjectNote} from '../../features/notes/shared/notes';
-import {createNotesCloseGate} from '../../features/notes/host/notesClose';
-import {registerProjectTools, type ProjectToolsNative} from '../../features/projects/host/projectTools';
-import {localImagePath, type InspectedImage, type LocalImageStatus} from '../../features/images/shared/localImage';
-import {registerJam, type JamNative} from '../../features/jam/host/jam';
-import {registerProjects, type ProjectsNative} from '../../features/projects/host/projects';
-import {registerSessions, type SessionsNative} from '../../features/sessions/host/sessions';
-import {startSessionInWorkspace, type SessionStartNative} from '../../features/sessions/host/sessionStart';
-import {registerSurfaces, type SurfacesNative} from '../../features/surfaces/host/surfaces';
-import {SURFACE_DOCUMENT_EXTENSIONS, SURFACE_HTML_EXTENSIONS} from '../../features/surfaces/shared/surfaces';
-import {registerTheme, type ThemeNative} from '../../features/theme/host/theme';
-import {PEERS_NATIVE_EXPORTS, registerPeers, type PeersNative} from '../../features/peers/host/peers';
-import {REMOTE_SHELL_NATIVE_EXPORTS, registerRemoteShell, type RemoteShellNative} from '../../features/remote-shell/host/remoteShell';
-import {registerDomainScreens, type DomainScreensNative} from '../../features/domain-screens/host/domainScreens';
-import {registerTools, TOOLS_NATIVE_EXPORTS, type ToolsNative} from '../../features/tools/host/tools';
-import {webActions} from '../../features/web/host/webActions';
-import {WebServer, type WebNative} from '../../features/web/host/webServer';
-import {WebServing} from '../../features/web/host/webServing';
+import {registerAccounts, type AccountsNative} from '../../features/accounts/host/api';
+import {registerSessionControls, type SessionControlsNative} from '../../features/session-controls/host/api';
+import {registerSessionActivity, type SessionActivityNative} from '../../features/session-activity/host/api';
 import {
-  createWindowPlacement, DETACHED_WINDOW_MIN_SIZE, MAIN_WINDOW_MIN_SIZE, MAIN_WINDOW_TILE_KEY,
-  stableProfileSlug, tilePlacementKey, type WindowPlacementController,
+  startSessionChanges, type SessionChangesNative, registerSessions, type SessionsNative,
+  startSessionInWorkspace, type SessionStartNative,
+} from '../../features/sessions/host/api';
+import {decisionNotices, systemNotifier, type DecisionNoticesNative} from './notifications';
+import {registerVoice, type VoiceNative} from '../../features/voice/host/api';
+import {registerUpdates, type UpdatesNative} from '../../features/updates/host/api';
+import {registerUsage, type UsageNative} from '../../features/usage/host/api';
+import {registerPreferences, type PreferencesNative} from '../../features/preferences/host/api';
+import {registerProfiles, type ProfilesNative} from '../../features/profiles/host/api';
+import {registerProcessManager, type ProcessManagerNative} from '../../features/process-manager/host/api';
+import {parseNoteProject, parseProjectNote} from '../../features/notes/shared/api';
+import {createNotesCloseGate} from '../../features/notes/host/api';
+import {localImagePath, type InspectedImage, type LocalImageStatus} from '../../features/images/shared/api';
+import {registerJam, type JamNative} from '../../features/jam/host/api';
+import {registerSurfaces, type SurfacesNative} from '../../features/surfaces/host/api';
+import {SURFACE_DOCUMENT_EXTENSIONS, SURFACE_HTML_EXTENSIONS} from '../../features/surfaces/shared/api';
+import {registerTheme, type ThemeNative} from '../../features/theme/host/api';
+import {PEERS_NATIVE_EXPORTS, registerPeers, type PeersNative} from '../../features/peers/host/api';
+import {REMOTE_SHELL_NATIVE_EXPORTS, registerRemoteShell, type RemoteShellNative} from '../../features/remote-shell/host/api';
+import {registerDomainScreens, type DomainScreensNative} from '../../features/domain-screens/host/api';
+import {registerTools, TOOLS_NATIVE_EXPORTS, type ToolsNative} from '../../features/tools/host/api';
+import {webActions, WebServer, type WebNative, WebServing} from '../../features/web/host/api';
+import {
+  createWindowPlacement, DETACHED_WINDOW_MIN_SIZE, MAIN_WINDOW_MIN_SIZE,
+  stableProfileSlug, type WindowPlacementController,
 } from './window-placement';
-import {features} from '../shared/features';
+import {features} from '../composition/features';
+import {parseStoredTileKey, tilePlacementKey} from '../composition/tilePlacement';
 
 interface NativeBinding extends WebNative, AccountsNative, DecisionNoticesNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, SessionStartNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
   listSessions(dataDir: string): Promise<string>;
@@ -334,7 +335,7 @@ async function start(): Promise<void> {
       signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
     });
     return answer.response === 1;
-  });
+  }, {features, requests, bridgeRequests});
   actions.register(requests.copyFullOutput, async (_, session, call) => (await native.readFullOutput(dataDir, session, call)) ?? null);
   actions.register(features.themeRead, async (_, ...args) => JSON.parse(await native.themeRead(dataDir, ...args)));
   function webChanged() {
@@ -592,6 +593,7 @@ async function start(): Promise<void> {
     console.warn("Unable to read the active profile for window placement:", error);
   }
   placement = createWindowPlacement({
+    parseStoredTileKey,
     dataDir,
     screen,
     initialProfileSlug,

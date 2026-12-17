@@ -5,8 +5,8 @@ import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import type {ProfileLayoutTile} from '../../profiles/shared/profiles';
-import {profilesStore, useProfileEditor} from '../../profiles/renderer/profilesStore';
+import type {ProfileLayoutTile} from '../../profiles/shared/api';
+import {profilesStore, useProfileEditor} from '../../profiles/renderer/api';
 import {isBuiltinTile, type BuiltinTile} from '../shared/layout';
 import {TILE_CATALOG} from './catalog';
 

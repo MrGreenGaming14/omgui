@@ -1,5 +1,5 @@
 import {useEffect, useMemo, useState} from 'react';
-import {isProjectFileSearchQuery, type ProjectFileSearchResult} from '../../files/shared/projectFiles';
+import {isProjectFileSearchQuery, type ProjectFileSearchResult} from '../../files/shared/api';
 import type {ComposerSuggestion} from './ComposerSuggestions';
 
 const maxMentionQuery = 256;

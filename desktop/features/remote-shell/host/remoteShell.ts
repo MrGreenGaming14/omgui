@@ -1,7 +1,7 @@
 import {
   parseRemoteShellOverview, parseRemoteShellRead, REMOTE_SHELL_KEYS, remoteShellRequests as requests,
 } from '../shared/remoteShell';
-import type {DesktopHandle} from '../../../app/host/feature-host';
+import type {DesktopHandle} from '../../../app/host/api';
 
 export interface RemoteShellNative {
   remoteShellState(dataDir: string): Promise<string>;

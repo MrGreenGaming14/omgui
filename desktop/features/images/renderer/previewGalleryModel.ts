@@ -2,14 +2,16 @@ import type {
   BlockNodeWithMath, InlineNodeWithMath, MarkdownAstBlockContent, MarkdownAstExtensionNode, MarkdownAstPhrasingContent,
 } from '@astryxdesign/core/Markdown/parser';
 import {isRasterLink, localImagePath} from '../shared/localImage';
-import {surfaceTarget} from '../../surfaces/renderer/surfaceTarget';
+import {resolveSurfaceTarget} from '../../surfaces/shared/api';
 
 export type PreviewItem = {url: string; label: string; image: boolean};
 
 const separator = /^[\s.,·]*$/u;
 
+const surfaceOptions = {isRasterLink};
+
 function previewable(url: string, windows: boolean): boolean {
-  const target = surfaceTarget(url);
+  const target = resolveSurfaceTarget(url, surfaceOptions);
   if (target) return target.kind !== 'url';
   if (!isRasterLink(url)) return false;
   const path = localImagePath(url, windows);

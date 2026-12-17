@@ -1,5 +1,5 @@
 import {createContext, useContext} from 'react';
-import type {SessionActivitySnapshot} from '../../session-activity/shared/sessionActivity';
+import type {SessionActivitySnapshot} from '../../session-activity/shared/api';
 import {sessionStateIds, type SessionChanges} from '../../../app/shared/api';
 
 export type SessionInvalidation = Pick<SessionChanges, 'resync' | 'changed' | 'removed' | 'deltas'>;

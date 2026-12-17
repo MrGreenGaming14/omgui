@@ -5,7 +5,7 @@ import {waitFor, clickButton, clickTab, evaluate, expectPage, press, type, choos
 import {protocolFrames} from '../../../../tooling/driver/fixtures/journal.mjs';
 import {selectOrchard, prepareOrchard} from './orchard.mjs';
 import {protocolLog} from '../../../../tooling/driver/fixtures/codex.mjs';
-import {interceptSessionConsent} from '../../user-tiles/verify/user-tile.mjs';
+import {interceptSessionConsent} from '../../user-tiles/verify/api.ts';
 
 async function exerciseProjectToolKeys(window, consent) {
   const contents = window.webContents;

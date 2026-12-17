@@ -1,4 +1,5 @@
 import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
+import {errorMessage} from '../../../app/shared/errorMessage';
 import type {
   ActivityTone,
   AgentItem,
@@ -11,7 +12,7 @@ import type {
   SessionActivitySnapshot,
   SessionTreeRow,
 } from '../shared/sessionActivity';
-import {sessionStateChanged, useSessionFeed} from '../../sessions/renderer/sessionChanges';
+import {sessionStateChanged, useSessionFeed} from '../../sessions/renderer/api';
 
 export const AGENT_TAIL_LINES = 200;
 const FEED_REFRESH_MS = 200;
@@ -145,10 +146,6 @@ export function usePanelNavigationGuard() {
     return () => { active.current = false; };
   }, []);
   return active;
-}
-
-export function errorMessage(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : String(error);
 }
 
 type AgentPresenceCounts = Record<AgentPresence, number>;

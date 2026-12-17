@@ -166,6 +166,42 @@ test('app shared contracts cannot depend on features and only composition entrie
   ]);
 });
 
+test('feature APIs and shared contracts need no legacy allow entries', t => {
+  const {check} = fixture(t, true);
+  assert.deepEqual(check({
+    [path]: `import '../../beta/shared/api';
+import '../../../app/shared/request';`,
+    [`${shared}/api.ts`]: '',
+    'desktop/app/shared/request.ts': '',
+  }).problems, []);
+});
+
+test('only app entries and tests can use composition, which consumes public shared APIs', t => {
+  const {check, policy} = fixture(t, true);
+  const composition = 'desktop/app/composition';
+  policy.allow[composition] = [shared];
+  policy.allow[renderer] = [composition];
+  const registry = `${composition}/registry.ts`;
+  const source = "import '../../../app/composition/registry';";
+  const problems = check({
+    [registry]: `import '../../features/beta/shared/api';
+import '../../features/beta/shared/private';`,
+    [`${shared}/api.ts`]: '',
+    [`${shared}/private.ts`]: '',
+    'desktop/app/host/preload.ts': "import '../composition/registry';",
+    'desktop/app/web/main.tsx': "import '../composition/registry';",
+    'desktop/app/shared/request.ts': "import '../composition/registry';",
+    [`${renderer}/index.test.ts`]: source,
+    [path]: source,
+  }).problems;
+  const rejected = `only app entries and tests can import ${composition}`;
+  assert.deepEqual(problems, [
+    [registry, 2, `feature-api: import ${shared}/api instead of ${shared}/private.ts`],
+    ['desktop/app/shared/request.ts', 1, rejected],
+    [path, 1, rejected],
+  ]);
+});
+
 test('features can consume host contracts but not private host modules', t => {
   const {check, policy} = fixture(t, true);
   policy.allow[host] = ['desktop/app/host', 'desktop/app/shared'];

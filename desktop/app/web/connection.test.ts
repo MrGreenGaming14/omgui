@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {setImmediate} from 'node:timers/promises';
-import {encodeWire} from '../../features/web/shared/webWire';
-import {bridgeRequests} from '../shared/ipc';
+import {webProtocol} from '../composition/web';
 import {createWebConnection, HEARTBEAT_GRACE_MS, RETRY_BASE_MS, WAKE_PROBE_MS, type WebEvents} from './connection';
 
 class FakeEvents implements WebEvents {
@@ -38,7 +37,7 @@ function setup({statuses = [] as Status[], rpc = (() => null) as Rpc} = {}) {
         calls.push(`rpc ${channel}`);
         const value = rpc(channel);
         if (value instanceof Error) throw value;
-        return new Response(encodeWire({value}));
+        return new Response(webProtocol.encodeWire({value}));
       }
       calls.push(url);
       if (url === '/pair') return Response.json({approved: false, code: '123456'});
@@ -61,7 +60,7 @@ function setup({statuses = [] as Status[], rpc = (() => null) as Rpc} = {}) {
     visible: () => state.visible,
     online: () => state.online,
     workspaceChanged: () => { state.workspaceChanges++; },
-  });
+  }, webProtocol);
   const settle = () => setImmediate();
   return {
     web,
@@ -102,7 +101,7 @@ async function connected(statuses: Status[] = [], rpc?: Rpc) {
 
 test('a silent "connected" stream is replaced and the mounted workspace resyncs from a snapshot', async () => {
   const snapshot = {revision: 1, sessions: []};
-  const page = await connected(['approved'], channel => channel === bridgeRequests.sessionChangesSnapshot.channel ? snapshot : null);
+  const page = await connected(['approved'], channel => channel === webProtocol.snapshot ? snapshot : null);
   const received: unknown[] = [];
   page.web.sessionChanges.add(message => received.push(message));
   const first = page.stream();
@@ -119,7 +118,7 @@ test('a silent "connected" stream is replaced and the mounted workspace resyncs 
   page.stream().emit('approved');
   await page.settle();
   assert.equal(page.phase(), 'connected');
-  assert.deepEqual(page.calls, ['/status', '/events', `rpc ${bridgeRequests.sessionChangesSnapshot.channel}`]);
+  assert.deepEqual(page.calls, ['/status', '/events', `rpc ${webProtocol.snapshot}`]);
   assert.equal(received.length, 1);
   first.emit('revoked');
   assert.equal(page.phase(), 'connected', 'events from a replaced stream are ignored');

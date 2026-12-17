@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {projectToolsRequests} from '../../projects/shared/projectTools';
+import {projectToolsRequests} from '../../projects/shared/api';
 
 const {listProjectFiles, readProjectFile} = projectToolsRequests;
 

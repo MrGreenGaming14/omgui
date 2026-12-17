@@ -11,17 +11,14 @@ import {createMarkdownFenceTransform, createMarkdownPlugin, type MarkdownExtensi
 import {Text} from '@astryxdesign/core/Text';
 import Temml from 'temml';
 import type {TranscriptActivity} from '../../../app/shared/api';
-import {isRasterLink, localImagePath, type LocalImageStatus, referenceName} from '../../images/shared/localImage';
-import {parseTranscriptFileLink} from '../../files/shared/transcriptFileLink';
-import {FullOutputAction} from '../../full-output/renderer/FullOutputAction';
-import {ImageInspector} from '../../images/renderer/ImageInspector';
-import {MermaidPreview} from '../../mermaid/renderer/MermaidPreview';
-import {groupPreviews, isSettledPreview, mayGroupPreviews, type PreviewItem} from '../../images/renderer/previewGalleryModel';
-import {SurfaceReference} from '../../surfaces/renderer/SurfacePreviews';
-import {surfaceTarget} from '../../surfaces/renderer/surfaceTarget';
-import {ProjectFileLink} from '../../files/renderer/ProjectFileLink';
-import {ToolPreview} from '../../tools/renderer/ToolPreview';
-import {filePreviewLineCounts} from '../../tools/renderer/toolPreviewModel';
+import {isRasterLink, localImagePath, type LocalImageStatus, referenceName} from '../../images/shared/api';
+import {parseTranscriptFileLink} from '../../files/shared/api';
+import {FullOutputAction} from '../../full-output/renderer/api';
+import {ImageInspector, groupPreviews, isSettledPreview, mayGroupPreviews, type PreviewItem} from '../../images/renderer/api';
+import {MermaidPreview} from '../../mermaid/renderer/api';
+import {SurfaceReference, surfaceTarget} from '../../surfaces/renderer/api';
+import {ProjectFileLink} from '../../files/renderer/api';
+import {ToolPreview, filePreviewLineCounts} from '../../tools/renderer/api';
 import {createTranscriptFootnotes} from './transcriptFootnoteModel';
 import {jamNoticeLabel} from './transcriptModel';
 

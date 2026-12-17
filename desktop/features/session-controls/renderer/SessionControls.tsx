@@ -12,18 +12,18 @@ import {createPortal} from 'react-dom';
 import type {SessionChatMode, SessionControlSelection, SessionControlState, SessionLaunchChoices} from '../shared/sessionControls';
 import {ComposerIcon} from '../../../ui/ComposerIcons';
 import {isOmpModelId, ompDraftReadiness} from './draftModel';
-import {modelErrorText} from '../../domain-screens/renderer/modelError';
+import {modelErrorText} from './modelError';
 import {buildModelControlPlan} from './modelIdentity';
 import {modelMark} from './ModelMarks';
-import {createSessionCatalogWatch, mergeSessionCatalog} from './sessionCatalog';
-import {sessionStateChanged, useSessionFeed} from '../../sessions/renderer/sessionChanges';
+import {createSessionCatalogWatch, mergeSessionCatalog, type SessionCatalogWatch} from './sessionCatalog';
+import {sessionStateChanged, useSessionFeed} from '../../sessions/renderer/api';
 import {MobileModelSheet} from './MobileModelSheet';
 import {useMobileWeb} from '../../../ui/responsive';
 import './sessionControls.css';
 
 const emptyChoice = '\0';
 const resetChoice = '\0reset-model';
-const watchCatalog = createSessionCatalogWatch(window, async () => window.omgui.modelsSettingsStamp());
+let sharedCatalogWatch: SessionCatalogWatch | undefined;
 const draftChoices = new Map<string, SessionLaunchChoices>();
 const draftListeners = new Set<() => void>();
 const subscribe = (callback: () => void) => {
@@ -292,14 +292,16 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
       void read(true);
     };
     refreshControls.current = read;
-    const catalogWatch = isOmp && !session && project
-      ? createSessionCatalogWatch(window, async () => window.omgui.modelsSettingsStamp(project), {projectScoped: true})
-      : watchCatalog;
-    const unwatchCatalog = isOmp ? catalogWatch(settingsHost.ownerDocument, error => {
-      setWatchError(error);
-      void read(true);
-    }) : undefined;
-    if (!isOmp) void read(true);
+    let unwatchCatalog: (() => void) | undefined;
+    if (isOmp) {
+      const catalogWatch = !session && project
+        ? createSessionCatalogWatch(window, async () => window.omgui.modelsSettingsStamp(project), {projectScoped: true})
+        : sharedCatalogWatch ??= createSessionCatalogWatch(window, async () => window.omgui.modelsSettingsStamp());
+      unwatchCatalog = catalogWatch(settingsHost.ownerDocument, error => {
+        setWatchError(error);
+        void read(true);
+      });
+    } else void read(true);
     const unwatch = session ? feed.subscribe(changes => {
       if (sessionStateChanged(changes, session)) refresh();
     }) : undefined;

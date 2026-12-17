@@ -1,5 +1,5 @@
-import type {ProfileButtonContext} from '../../profiles/shared/profiles';
-import type {LayoutState, Pane, Tree} from '../../tiling/shared/layout';
+import type {ProfileButtonContext} from '../../profiles/shared/api';
+import type {LayoutState, Pane, Tree} from '../../tiling/shared/api';
 
 interface ButtonContextInput {
   session: string | null;

@@ -1,60 +1,60 @@
 import type {BrowserWindow} from 'electron';
-import {features} from '../../../app/shared/features';
-import {bridgeRequests, requests} from '../../../app/shared/ipc';
+import type {IpcRegistry} from '../../../app/shared/features';
 import type {Request} from '../../../app/shared/request';
-import {parseVoiceStatus} from '../../voice/shared/voice';
-import {ProjectTerminalHost} from '../../terminal/host/projectTerminal';
-import type {ProjectToolsNative} from '../../projects/host/projectTools';
-import type {VoiceNative} from '../../voice/host/voice';
-
-const available = new Set<Request<unknown[]>>([
-  requests.listSessions, bridgeRequests.sessionChangesSnapshot, requests.listSessionPins, requests.setSessionPinned,
-  requests.listProjectPins, requests.setProjectPinned, requests.renameProject, requests.deleteProject,
-  requests.renameSession, requests.moveSession, requests.deleteSession, requests.transcript, requests.renderMermaidPreview,
-  requests.sentImage, requests.harnesses, requests.reconnectSession, requests.interrupt,
-  requests.answer, requests.userTiles, requests.userTilePreview, requests.runUserTile,
-  requests.probeSessionImage, requests.readSessionImage, requests.listNoteProjects,
-  requests.loadProjectNote, requests.saveProjectNote,
-  features.listProjects, features.projectWorkspace, features.projectOverview,
-  features.saveProjectSettings, features.setProjectSessionIncluded,
-  features.listProjectFiles, features.readProjectFile, features.searchProjectFiles, features.projectDiff,
-  features.sessionActivity, features.sessionAgentTranscript, features.sessionAgentTranscriptPreview, features.sessionAgentDetach,
-  features.sessionJobStop, features.sessionTree, features.sessionTreeFork, features.sessionTreeRewind, features.sessionBtw,
-  features.sessionBtwAsk, features.sessionBtwCancel, features.sessionControls, features.sessionControlsSet,
-  features.harnessesOverview, features.harnessesSetDefault, features.usageReport, features.sessionUsage,
-  features.preferencesSettings, features.preferencesTools,
-  features.preferencesDocuments, features.preferencesReadDocument, features.preferencesModelRoles,
-  features.preferencesEditModelRole, features.profilesSnapshot, features.themeEdit, features.accountsList,
-  features.modelsCatalog, features.modelsSettings, features.modelsSettingsStamp,
-  features.agentDefinitions, features.agentDefinitionChoices, features.workflowDefinitions,
-  features.jamLibrary, features.jamReviews, features.jamSnapshot, features.jamAction,
-  features.surfacesSnapshot, features.surfacesOpenUrl, features.surfacesConnect,
-  features.surfacesOpenAvailable, features.surfacesClose, features.surfacesSetCapture, features.surfacesFrame,
-  features.surfacesRelease, features.surfacesInput, features.surfacesDocument, features.surfacesPage,
-  features.surfacesPreview, features.surfacesOpenSessionFile,
-  features.processManagerSnapshot, features.toolsSnapshot, features.toolsAudit, features.toolsPlugins, features.toolsPluginDetails,
-  features.sandboxSnapshot, features.sandboxRunDetail, features.updatesOverview, features.voiceAvailable,
-  features.peersSnapshot, features.peersCheckPresence, features.peersOpenFolder, features.peersListFolder,
-  features.peersOpenFolderFile, features.peersFolderFileText, features.peersSaveFolderFile, features.peersCloseFolderFile,
-  features.peersCloseScreen, features.peersOpenRemoteSession, features.peersRemoteTranscript, features.peersSendRemotePrompt,
-  features.peersAnswerRemoteDecision, features.peersForkRemoteSession, features.remoteShellState, features.remoteShellOpen,
-  features.remoteShellRead, features.remoteShellSubmit, features.remoteShellKey, features.remoteShellClose,
-]);
-
-const confirmation = new Map<Request<unknown[]>, (args: unknown[]) => boolean>();
-function desktopConfirmation<A extends unknown[]>(request: Request<A>, needed: (...args: A) => boolean) {
-  confirmation.set(request, args => needed(...args as A));
-}
-desktopConfirmation(features.preferencesEditRule, (_, edit) => edit.text === null);
-desktopConfirmation(features.preferencesEditSetting, change =>
-  change.kind === 'appRules' && change.harness === 'antigravity' && change.value);
-desktopConfirmation(features.modelsEdit, (_, change) => change.kind === 'removeCustomProvider');
-desktopConfirmation(features.agentDefinitionEdit, (_, change) =>
-  change.kind === 'delete' || (change.kind === 'save' && change.replace !== null));
-desktopConfirmation(features.workflowEdit, (_, change) => change.kind === 'delete');
+import {parseVoiceStatus} from '../../voice/shared/api';
+import {ProjectTerminalHost} from '../../terminal/host/api';
+import type {ProjectToolsNative} from '../../projects/host/api';
+import type {VoiceNative} from '../../voice/host/api';
 
 export function webActions(native: ProjectToolsNative & VoiceNative, dataDir: string, window: () => BrowserWindow,
-  confirmShell: (folder: string, signal: AbortSignal) => Promise<boolean>) {
+  confirmShell: (folder: string, signal: AbortSignal) => Promise<boolean>,
+  {features, requests, bridgeRequests}: IpcRegistry) {
+  const available = new Set<Request<unknown[]>>([
+    requests.listSessions, bridgeRequests.sessionChangesSnapshot, requests.listSessionPins, requests.setSessionPinned,
+    requests.listProjectPins, requests.setProjectPinned, requests.renameProject, requests.deleteProject,
+    requests.renameSession, requests.moveSession, requests.deleteSession, requests.transcript, requests.renderMermaidPreview,
+    requests.sentImage, requests.harnesses, requests.reconnectSession, requests.interrupt,
+    requests.answer, requests.userTiles, requests.userTilePreview, requests.runUserTile,
+    requests.probeSessionImage, requests.readSessionImage, requests.listNoteProjects,
+    requests.loadProjectNote, requests.saveProjectNote,
+    features.listProjects, features.projectWorkspace, features.projectOverview,
+    features.saveProjectSettings, features.setProjectSessionIncluded,
+    features.listProjectFiles, features.readProjectFile, features.searchProjectFiles, features.projectDiff,
+    features.sessionActivity, features.sessionAgentTranscript, features.sessionAgentTranscriptPreview, features.sessionAgentDetach,
+    features.sessionJobStop, features.sessionTree, features.sessionTreeFork, features.sessionTreeRewind, features.sessionBtw,
+    features.sessionBtwAsk, features.sessionBtwCancel, features.sessionControls, features.sessionControlsSet,
+    features.harnessesOverview, features.harnessesSetDefault, features.usageReport, features.sessionUsage,
+    features.preferencesSettings, features.preferencesTools,
+    features.preferencesDocuments, features.preferencesReadDocument, features.preferencesModelRoles,
+    features.preferencesEditModelRole, features.profilesSnapshot, features.themeEdit, features.accountsList,
+    features.modelsCatalog, features.modelsSettings, features.modelsSettingsStamp,
+    features.agentDefinitions, features.agentDefinitionChoices, features.workflowDefinitions,
+    features.jamLibrary, features.jamReviews, features.jamSnapshot, features.jamAction,
+    features.surfacesSnapshot, features.surfacesOpenUrl, features.surfacesConnect,
+    features.surfacesOpenAvailable, features.surfacesClose, features.surfacesSetCapture, features.surfacesFrame,
+    features.surfacesRelease, features.surfacesInput, features.surfacesDocument, features.surfacesPage,
+    features.surfacesPreview, features.surfacesOpenSessionFile,
+    features.processManagerSnapshot, features.toolsSnapshot, features.toolsAudit, features.toolsPlugins, features.toolsPluginDetails,
+    features.sandboxSnapshot, features.sandboxRunDetail, features.updatesOverview, features.voiceAvailable,
+    features.peersSnapshot, features.peersCheckPresence, features.peersOpenFolder, features.peersListFolder,
+    features.peersOpenFolderFile, features.peersFolderFileText, features.peersSaveFolderFile, features.peersCloseFolderFile,
+    features.peersCloseScreen, features.peersOpenRemoteSession, features.peersRemoteTranscript, features.peersSendRemotePrompt,
+    features.peersAnswerRemoteDecision, features.peersForkRemoteSession, features.remoteShellState, features.remoteShellOpen,
+    features.remoteShellRead, features.remoteShellSubmit, features.remoteShellKey, features.remoteShellClose,
+  ]);
+
+  const confirmation = new Map<Request<unknown[]>, (args: unknown[]) => boolean>();
+  function desktopConfirmation<A extends unknown[]>(request: Request<A>, needed: (...args: A) => boolean) {
+    confirmation.set(request, args => needed(...args as A));
+  }
+  desktopConfirmation(features.preferencesEditRule, (_, edit) => edit.text === null);
+  desktopConfirmation(features.preferencesEditSetting, change =>
+    change.kind === 'appRules' && change.harness === 'antigravity' && change.value);
+  desktopConfirmation(features.modelsEdit, (_, change) => change.kind === 'removeCustomProvider');
+  desktopConfirmation(features.agentDefinitionEdit, (_, change) =>
+    change.kind === 'delete' || (change.kind === 'save' && change.replace !== null));
+  desktopConfirmation(features.workflowEdit, (_, change) => change.kind === 'delete');
+
   const handlers = new Map<string, (client: object, args: unknown[]) => Promise<unknown>>();
   function register<A extends unknown[]>(request: Request<A>, run: (client: object, ...args: A) => Promise<unknown>) {
     handlers.set(request.channel, (client, args) => run(client, ...request.parse(args)));

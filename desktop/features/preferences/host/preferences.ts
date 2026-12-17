@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {realpath} from 'node:fs/promises';
 import {preferencesRequests as requests, type ConfiguredTools, type DocumentRow, type RoleInventory,
   type PreferencesDocument, type PreferencesProject, type PreferencesSettings} from '../shared/preferences';
-import type {DesktopHandle} from '../../../app/host/feature-host';
+import type {DesktopHandle} from '../../../app/host/api';
 
 export interface PreferencesNative {
   preferencesDocuments(dataDir: string, project: string | null, tab: string): Promise<string>;

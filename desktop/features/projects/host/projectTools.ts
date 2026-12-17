@@ -1,9 +1,9 @@
 import {dialog, type BrowserWindow} from 'electron';
 import {projectToolsRequests as requests} from '../shared/projectTools';
-import type {DesktopHandle} from '../../../app/host/feature-host';
-import {listProjectFiles, readProjectFile, searchProjectFiles, type ProjectFilesNative} from '../../files/host/projectFiles';
-import {readProjectDiff, type DiffProjectFs} from '../../diff/host/projectDiff';
-import {ProjectTerminalHost} from '../../terminal/host/projectTerminal';
+import type {DesktopHandle} from '../../../app/host/api';
+import {listProjectFiles, readProjectFile, searchProjectFiles, type ProjectFilesNative} from '../../files/host/api';
+import {readProjectDiff, type DiffProjectFs} from '../../diff/host/api';
+import {ProjectTerminalHost} from '../../terminal/host/api';
 
 export interface ProjectToolsNative extends DiffProjectFs, ProjectFilesNative {
   sessionProjectRoot(dataDir: string, session: string, protectData?: boolean, project?: string): Promise<string>;

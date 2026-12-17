@@ -9,7 +9,6 @@ import type {SessionRow} from '../../../app/shared/api';
 import type {SessionExportFormat} from '../shared/sessions';
 import {sessionTitle, type HistoryState} from './history';
 import {HistoryList, ListHeader, ListNotice, PinButton, useHistoryList} from './HistoryList';
-import {errorMessage} from '../../session-activity/renderer/sessionActivityModel';
 import {SessionActionDialog, type SessionAction} from './SessionActionDialog';
 import {
   canExportNativeSession,
@@ -80,7 +79,8 @@ export function SessionsScreen({
       onRefresh();
       onSelectSession(result.id);
     } catch (error) {
-      setNotice({message: `Can't ${target ? 'export' : 'import'}: ${errorMessage(error)}`, error: true});
+      const detail = error instanceof Error && error.message ? error.message : String(error);
+      setNotice({message: `Can't ${target ? 'export' : 'import'}: ${detail}`, error: true});
     } finally {
       setTransfer(null);
     }

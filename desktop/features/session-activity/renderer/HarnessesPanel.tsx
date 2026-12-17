@@ -5,12 +5,9 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {HarnessesOverview} from '../shared/sessionActivity';
+import {errorMessage} from '../../../app/shared/errorMessage';
 import {harnessStatusPresentation, toneClassName} from './sessionActivityModel';
 import './sessionActivity.css';
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : String(error);
-}
 
 const DEFAULT_HARNESS_CHANGED_EVENT = 'omgui-default-harness-changed';
 

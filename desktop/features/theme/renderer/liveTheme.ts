@@ -4,8 +4,10 @@ import {createThemeStore} from './themeStore';
 import {thoughtStreamMode} from './thoughtStream';
 import type {ThemeSnapshot} from '../shared/theme';
 
-const scheme = matchMedia('(prefers-color-scheme: dark)');
-const browser = !window.omgui.webAccess;
+let schemeQuery: MediaQueryList | undefined;
+function systemScheme() {
+  return schemeQuery ??= matchMedia('(prefers-color-scheme: dark)');
+}
 let fullRead = false;
 const store = createThemeStore({
   themeRead: (dark, revision) => {
@@ -14,7 +16,7 @@ const store = createThemeStore({
     return window.omgui.themeRead(dark, full ? undefined : revision);
   },
   themeEdit: edit => window.omgui.themeEdit(edit),
-}, () => scheme.matches);
+}, () => systemScheme().matches);
 const roots = new Set<HTMLElement>();
 let timer: number | undefined;
 let painted: ThemeSnapshot | null = null;
@@ -38,13 +40,13 @@ export function attachTheme(root: HTMLElement) {
   if (painted) applyTheme(painted, root);
   if (roots.size === 1) {
     wake();
-    if (browser) window.addEventListener('omgui-workspace-changed', workspaceChanged);
+    if (!window.omgui.webAccess) window.addEventListener('omgui-workspace-changed', workspaceChanged);
     else timer = window.setInterval(() => {
       for (const root of roots) {
         if (!root.ownerDocument.hidden) { void store.refresh(); break; }
       }
     }, 500);
-    scheme.addEventListener('change', wake);
+    systemScheme().addEventListener('change', wake);
     window.addEventListener('focus', wake);
     document.addEventListener('visibilitychange', onVisibilityChange);
   }
@@ -54,7 +56,7 @@ export function attachTheme(root: HTMLElement) {
     if (!roots.size) {
       clearInterval(timer);
       window.removeEventListener('omgui-workspace-changed', workspaceChanged);
-      scheme.removeEventListener('change', wake);
+      systemScheme().removeEventListener('change', wake);
       window.removeEventListener('focus', wake);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     }

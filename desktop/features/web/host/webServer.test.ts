@@ -5,7 +5,7 @@ import {request, type IncomingMessage} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {parseSend} from '../../../app/shared/ipc';
+import {parseSend} from '../../composer/shared/api';
 import {decodeWire, encodeWire} from '../shared/webWire';
 import {WebServer} from './webServer';
 

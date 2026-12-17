@@ -6,7 +6,7 @@ import {VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import type {InspectedImage} from '../shared/localImage';
 import {pngSize} from '../shared/png';
-import {MAX_PROMPT_IMAGE_BYTES} from '../../composer/shared/promptImages';
+import {MAX_PROMPT_IMAGE_BYTES} from '../../../app/shared/attachments';
 
 type ImageRequest = Promise<InspectedImage | null>;
 type LoadImage = () => ImageRequest;
