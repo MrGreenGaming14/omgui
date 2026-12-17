@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/MrGreenGaming14/omp-gui/netd/internal/ipc"
+	"github.com/Security-Society-at-LSU/omgui/netd/internal/ipc"
 	"tailscale.com/client/local"
 )
 

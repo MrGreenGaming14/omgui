@@ -18,7 +18,7 @@ permissions:
   contents: read
 jobs:
   publish:
-    if: github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main'
+    if: github.repository == 'Security-Society-at-LSU/omgui' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write

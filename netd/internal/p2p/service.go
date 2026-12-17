@@ -13,10 +13,10 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/MrGreenGaming14/omp-gui/netd/internal/discovery"
-	"github.com/MrGreenGaming14/omp-gui/netd/internal/ipc"
-	"github.com/MrGreenGaming14/omp-gui/netd/internal/signer"
-	"github.com/MrGreenGaming14/omp-gui/netd/internal/tailscale"
+	"github.com/Security-Society-at-LSU/omgui/netd/internal/discovery"
+	"github.com/Security-Society-at-LSU/omgui/netd/internal/ipc"
+	"github.com/Security-Society-at-LSU/omgui/netd/internal/signer"
+	"github.com/Security-Society-at-LSU/omgui/netd/internal/tailscale"
 )
 
 const (
