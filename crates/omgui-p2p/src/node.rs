@@ -131,6 +131,7 @@ pub(crate) struct Inner {
     state: Mutex<State>,
     tailscale: tokio::sync::Mutex<TailscaleSettings>,
     events: broadcast::Sender<NodeEvent>,
+    answer_guard: Mutex<Option<crate::protocols::extra::AnswerGuard>>,
 }
 
 struct State {
@@ -192,10 +193,20 @@ impl Node {
             net: Mutex::new(None),
             state: Mutex::new(State { status, added: Vec::new(), tasks: Vec::new() }),
             events: broadcast::channel(256).0,
+            answer_guard: Mutex::new(None),
         })))
     }
 
     pub(crate) fn now_ms(&self) -> i64 { self.0.grants.access.now_ms() }
+
+    pub(crate) fn set_answer_guard(&self, guard: Option<crate::protocols::extra::AnswerGuard>) {
+        *self.0.answer_guard.locked() = guard;
+    }
+
+    pub(crate) fn answer_refusal(&self, peer: NodeId, session: &str, decision: omgui_core::NodeId, values: &[String], reason: Option<&str>) -> Option<String> {
+        let guard = self.0.answer_guard.locked().clone();
+        guard.and_then(|guard| guard(peer, session, decision, values, reason))
+    }
 
     pub fn key(&self) -> NodeId { self.0.key }
     pub fn config(&self) -> &NodeConfig { &self.0.config }

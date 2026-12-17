@@ -572,6 +572,7 @@ impl Application {
     fn bind_slot(&self, id: &str, slot: &Slot, running: Arc<dyn HarnessSession>, creation: Option<Creating>, managed: Option<ManagedLaunch>) -> Result<()> {
         self.start_orchestration();
         self.start_host_prompts();
+        self.install_peer_answer_guard();
         let mut state = slot.state.locked();
         if state.closing {
             return fail(Errc::Closed, "the session is closing");
@@ -640,6 +641,20 @@ impl Application {
         self.publish(AppEvent::Bound { session: id.to_owned() });
         let _ = begin.send(());
         Ok(())
+    }
+
+    fn install_peer_answer_guard(&self) {
+        let weak = Arc::downgrade(&self.0);
+        self.peer_slot().set_answer_guard(Arc::new(move |peer, session, decision, values, reason| {
+            let app = Application(weak.upgrade()?);
+            let reply = omgui_contracts_harness::Answer {
+                values: values.to_vec(),
+                reason: reason.map(str::to_owned),
+                by: peer.to_string(),
+            };
+            (app.local_operator_only(session, decision) || app.refuses_host_answer(session, decision, &reply))
+                .then(|| "Only the local operator can answer this question, once".to_owned())
+        }));
     }
 
     pub fn retire(&self, id: &str, running: &Arc<dyn HarnessSession>) -> Option<Retirement> {
@@ -1412,3 +1427,75 @@ impl BindingObserver {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod peer_local_approval_tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn peer_with_drive_is_refused_before_ack_on_local_operator_only_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner_identity = omgui_trust::NodeIdentity::generate().unwrap();
+        let owner_key = owner_identity.public_key();
+        let owner_app = Application::open_local(dir.path().join("owner"), owner_key.into(), owner_key.to_string()).unwrap();
+        owner_app.register_adapter(Arc::new(omgui_harness::testing::ScriptedAdapter::new("omp").with_question()), &[]);
+        let owner_grants = Arc::new(omgui_trust::GrantStore::open(&dir.path().join("owner-grants.db")).unwrap());
+        let mut owner_cfg = omgui_p2p::NodeConfig::new(dir.path().join("owner-node"), "owner", "0.4.2");
+        owner_cfg.bind = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+        owner_cfg.mdns = false;
+        owner_cfg.presence_interval = Duration::from_secs(3600);
+        owner_app.start_peer_node(owner_cfg, &owner_identity, omgui_trust::KeySource::Keychain, Arc::clone(&owner_grants)).await.unwrap();
+        let owner_node = owner_app.peer_slot().get().unwrap();
+
+        let guest_identity = omgui_trust::NodeIdentity::generate().unwrap();
+        let guest_store = omgui_bus::Store::new(dir.path().join("guest-sessions"), omgui_bus::JournalOptions::default()).unwrap();
+        let guest_library = Arc::new(omgui_session::library::Library::new(
+            guest_store,
+            omgui_bus::NodeKey(guest_identity.public_key().0),
+            Arc::new(omgui_p2p::NodeSlot::default().authorizer()),
+        ));
+        let guest_grants = Arc::new(omgui_trust::GrantStore::open(&dir.path().join("guest-grants.db")).unwrap());
+        let mut guest_cfg = omgui_p2p::NodeConfig::new(dir.path().join("guest-node"), "guest", "0.4.2");
+        guest_cfg.bind = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+        guest_cfg.mdns = false;
+        guest_cfg.presence_interval = Duration::from_secs(3600);
+        let guest_node = omgui_p2p::Node::open(guest_cfg, &guest_identity, omgui_trust::KeySource::Keychain, guest_library, guest_grants).unwrap();
+        guest_node.start().await.unwrap();
+
+        let omgui_p2p::Endpoint::Listening { udp: owner_udp, .. } = owner_node.status().endpoint else { panic!("owner not listening") };
+        let omgui_p2p::Endpoint::Listening { udp: guest_udp, .. } = guest_node.status().endpoint else { panic!("guest not listening") };
+        guest_node.add_peer(&owner_key.to_string(), Some(&owner_udp[0].to_string())).await.unwrap();
+        owner_node.add_peer(&guest_node.key().to_string(), Some(&guest_udp[0].to_string())).await.unwrap();
+
+        owner_app.start("omp", SessionConfig { session_id: "s".into(), cwd: dir.path().to_owned(), ..Default::default() }).await.unwrap();
+        let scope = omgui_trust::Scope::new(omgui_trust::Resource::Session { id: "s".into() }, [omgui_trust::Action::Drive]).unwrap();
+        owner_node.issue_grant(&guest_node.key().to_string(), vec![scope], None, false).await.unwrap();
+
+        let confirm = tokio::spawn({
+            let app = owner_app.clone();
+            async move { app.confirm_local_operation("s".into(), "Docker: restart".into(), "api".into()).await }
+        });
+        let writer = owner_app.library().live("s").unwrap().writer;
+        let local_card = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Some(card) = writer.with_dom(|dom| dom.iter().find(|node| node.is_waiting_approval()).map(|node| node.id)) {
+                    break card;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        assert!(owner_app.local_operator_only("s", local_card));
+
+        let view = guest_node.open_remote(&owner_key.to_string(), "s").await.unwrap();
+        let remote_card = view.writer().with_dom(|dom| dom.iter().find(|node| node.is_waiting_approval()).unwrap().id);
+        let err = view.answer(remote_card, vec![answer::ALLOW_ONCE.into()], None).await.unwrap_err();
+        assert_eq!(err.code, Errc::Rejected);
+        assert!(writer.with_dom(|dom| dom.get(local_card).unwrap().is_waiting_decision()));
+        assert!(!confirm.is_finished());
+
+        owner_app.answer("s", local_card, omgui_contracts_harness::Answer { values: vec![answer::ALLOW_ONCE.into()], ..Default::default() }).await.unwrap();
+        assert!(confirm.await.unwrap());
+        owner_app.shutdown().await.unwrap();
+        guest_node.stop().await;
+    }
+}

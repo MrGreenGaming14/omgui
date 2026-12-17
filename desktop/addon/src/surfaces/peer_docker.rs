@@ -24,12 +24,16 @@ pub(crate) fn register(app: &Application, data_dir: &Path) {
     let data_dir = data_dir.to_path_buf();
     app.peer_slot().add_protocol(AddedProtocol {
         name: PROTOCOL, version: VERSION,
-        handler: ProtocolHandler::SurfaceView { server: docker::SERVER_NAME, serve: Arc::new(move |_, uri, stream| {
+        handler: ProtocolHandler::SurfaceView { server: docker::SERVER_NAME, serve: Arc::new(move |_, uri, allowed, stream| {
             let surfaces = super::existing_workspace(&data_dir);
             async move {
                 let _ = tokio::time::timeout(DEADLINE, async {
                     let opened = surfaces.and_then(|s| s.hub.opened(&uri)).ok_or_else(closed)?;
-                    send(stream, &opened.surface.screenshot().await?).await
+                    let png = opened.surface.screenshot().await?;
+                    if !allowed() {
+                        return Err(closed());
+                    }
+                    send(stream, &png).await
                 }).await;
             }.boxed()
         }) },
@@ -97,6 +101,10 @@ pub(super) async fn open(node: Node, uri: SurfaceUri) -> Result<Arc<dyn Surface>
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let Some(view) = weak.upgrade() else { return };
+            if !node.shared_surfaces().into_iter().any(|(owner, shared)| owner == peer && shared == source) {
+                *view.current.locked() = None;
+                return;
+            }
             let active = view.current.locked().as_ref().is_some_and(|(tx, _)| tx.receiver_count() != 0);
             if !active { continue; }
             drop(view);

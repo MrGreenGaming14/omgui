@@ -5,7 +5,7 @@ use crate::wire::{self, Ack, Body, Envelope, Frame};
 use futures::future::BoxFuture;
 use omgui_bus::Authorize;
 use omgui_contracts_base::surface::SurfaceUri;
-use omgui_trust::{Action, Resource};
+use omgui_trust::{Action, Request, Resource};
 use omgui_util::RwLockExt;
 use omgui_util::error::{Errc, Error, Result};
 use std::pin::Pin;
@@ -14,7 +14,9 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 pub type PeerHandler = Arc<dyn Fn(NodeId, Stream) -> BoxFuture<'static, ()> + Send + Sync>;
-pub type SurfaceViewer = Arc<dyn Fn(NodeId, SurfaceUri, Stream) -> BoxFuture<'static, ()> + Send + Sync>;
+pub type SurfaceAuth = Arc<dyn Fn() -> bool + Send + Sync>;
+pub type SurfaceViewer = Arc<dyn Fn(NodeId, SurfaceUri, SurfaceAuth, Stream) -> BoxFuture<'static, ()> + Send + Sync>;
+pub type AnswerGuard = Arc<dyn Fn(NodeId, &str, omgui_core::NodeId, &[String], Option<&str>) -> Option<String> + Send + Sync>;
 
 #[derive(Clone)]
 pub enum ProtocolHandler {
@@ -35,16 +37,23 @@ impl AddedProtocol {
 
 fn label(name: &str, version: u32) -> Vec<u8> { format!("{name}/{version}").into_bytes() }
 
+type SlotState = (Option<Node>, Vec<AddedProtocol>, Option<AnswerGuard>);
+
+
 #[derive(Clone, Default)]
-pub struct NodeSlot(Arc<RwLock<(Option<Node>, Vec<AddedProtocol>)>>);
+pub struct NodeSlot(Arc<RwLock<SlotState>>);
 
 impl NodeSlot {
     pub fn get(&self) -> Option<Node> { self.0.read_ok().0.clone() }
 
     pub fn set(&self, node: Option<Node>) {
         let mut slot = self.0.write_ok();
+        if let Some(old) = &slot.0 {
+            old.set_answer_guard(None);
+        }
         if let Some(node) = &node {
             slot.1.iter().for_each(|added| node.add_protocol(added.clone()));
+            node.set_answer_guard(slot.2.clone());
         }
         slot.0 = node;
     }
@@ -58,10 +67,18 @@ impl NodeSlot {
         slot.1.push(protocol);
     }
 
+    pub fn set_answer_guard(&self, guard: AnswerGuard) {
+        let mut slot = self.0.write_ok();
+        if let Some(node) = &slot.0 {
+            node.set_answer_guard(Some(Arc::clone(&guard)));
+        }
+        slot.2 = Some(guard);
+    }
+
     pub fn authorizer(&self) -> WeakSlot { WeakSlot(Arc::downgrade(&self.0)) }
 }
 
-pub struct WeakSlot(Weak<RwLock<(Option<Node>, Vec<AddedProtocol>)>>);
+pub struct WeakSlot(Weak<RwLock<SlotState>>);
 
 impl Authorize for WeakSlot {
     fn authorize(&self, session: &omgui_bus::SessionId, requester: &omgui_bus::NodeKey, draft: &omgui_core::Draft, dom: &omgui_core::Dom) -> Result<()> {
@@ -75,7 +92,7 @@ impl Authorize for WeakSlot {
 pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream, protocol: AddedProtocol) -> Result<()> {
     let peer = conn.remote();
     let opening = wire::expect::<Frame>(&mut stream.recv).await?;
-    node.0.grants.challenge(peer, &mut stream).await?;
+    let proven = Arc::new(node.0.grants.challenge(peer, &mut stream).await?);
     let uri = match &protocol.handler {
         ProtocolHandler::SurfaceView { server, .. } => match opening.body {
             Some(Body::ViewSurface(request)) if request.uri.len() <= 512 => {
@@ -85,18 +102,30 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream, prot
         },
         _ => None,
     };
-    let allowed = match &protocol.handler {
-        ProtocolHandler::Fixed { required: (resource, action), .. } => node.0.grants.covers(peer, resource, *action),
-        ProtocolHandler::SurfaceView { .. } => uri.as_ref().is_some_and(|uri| node.allows_surface_view(peer, uri)),
+    let surface_auth = |uri: &SurfaceUri| -> SurfaceAuth {
+        let access = Arc::clone(&node.0.grants.access);
+        let proven = Arc::clone(&proven);
+        let request_uri = uri.to_string();
+        Arc::new(move || access.allows_grants(&proven, &Request::surface(Action::View, &request_uri), access.now_ms()))
     };
-    let error = (!allowed).then(|| format!("no grant for {} on this node", protocol.name));
+    let auth = match &protocol.handler {
+        ProtocolHandler::Fixed { required: (resource, action), .. } => {
+            node.0.grants.covers(peer, resource, *action).then_some(None)
+        }
+        ProtocolHandler::SurfaceView { .. } => uri.as_ref().map(surface_auth).filter(|check| check()).map(Some),
+    };
+    let error = auth.is_none().then(|| format!("no grant for {} on this node", protocol.name));
     wire::send(&mut stream.send, &Frame::ack(error.clone())).await?;
     if let Some(error) = error {
         return Err(refused(error));
     }
     match protocol.handler {
         ProtocolHandler::Fixed { serve, .. } => serve(peer, stream).await,
-        ProtocolHandler::SurfaceView { serve, .. } => serve(peer, uri.ok_or_else(|| crate::protocol("invalid surface scope"))?, stream).await,
+        ProtocolHandler::SurfaceView { serve, .. } => {
+            let uri = uri.ok_or_else(|| crate::protocol("invalid surface scope"))?;
+            let check = auth.flatten().ok_or_else(|| crate::protocol("invalid surface scope"))?;
+            serve(peer, uri, check, stream).await;
+        }
     }
     Ok(())
 }

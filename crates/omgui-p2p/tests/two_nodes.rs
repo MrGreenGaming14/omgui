@@ -451,7 +451,7 @@ async fn docker_surface_views_require_the_exact_unrevoked_grant() {
     let sister: SurfaceUri = "surface://docker/logs/another".parse().unwrap();
     owner.node.add_protocol(AddedProtocol {
         name: "omgui-docker-view", version: 1,
-        handler: omgui_p2p::ProtocolHandler::SurfaceView { server: "docker", serve: Arc::new(|_, uri, mut stream| async move {
+        handler: omgui_p2p::ProtocolHandler::SurfaceView { server: "docker", serve: Arc::new(|_, uri, _, mut stream| async move {
             stream.send.write_all(uri.as_str().as_bytes()).await.unwrap();
             stream.send.shutdown().await.unwrap();
         }.boxed()) },
@@ -540,4 +540,120 @@ async fn an_inbound_sighting_saves_a_dial_back_address() {
     assert_eq!(b.node.peers().into_iter().find(|p| p.key == a.node.key()).unwrap().addresses, vec![a_tcp]);
     b.node.refresh_presence().await;
     assert!(b.node.peers().iter().any(|p| p.key == a.node.key() && p.online));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn docker_surface_views_send_no_frame_bytes_when_revoked_during_pending_capture() {
+    use omgui_contracts_base::surface::SurfaceUri;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (owner, guest) = (peer("owner-box").await, peer("guest-box").await);
+    let uri: SurfaceUri = "surface://docker/containers".parse().unwrap();
+    let (started_tx, mut started_rx) = tokio::sync::watch::channel(false);
+    let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+    owner.node.add_protocol(AddedProtocol {
+        name: "omgui-docker-view",
+        version: 1,
+        handler: omgui_p2p::ProtocolHandler::SurfaceView {
+            server: "docker",
+            serve: Arc::new(move |_, _, allowed, mut stream| {
+                let started_tx = started_tx.clone();
+                let mut release_rx = release_rx.clone();
+                async move {
+                    let _ = started_tx.send(true);
+                    let _ = release_rx.wait_for(|done| *done).await;
+                    if !allowed() {
+                        return;
+                    }
+                    let _ = stream.send.write_all(b"FRAME").await;
+                    let _ = stream.send.shutdown().await;
+                }
+                .boxed()
+            }),
+        },
+    });
+    owner.node.stop().await;
+    owner.node.start().await.unwrap();
+    meet(&owner.node, &guest.node).await;
+
+    let id = grant(&owner.node, &guest.node, Resource::Surface { uri: uri.to_string() }, Action::View).await;
+    eventually("the Docker view grant at the guest", || guest.node.shared_surfaces() == [(owner.node.key(), uri.clone())]).await;
+
+    let guest_node = guest.node.clone();
+    let owner_key = owner.node.key();
+    let open = tokio::spawn(async move { guest_node.open_surface_view(owner_key, "omgui-docker-view", 1, &uri).await });
+    started_rx.wait_for(|started| *started).await.unwrap();
+
+    owner.node.revoke_grant(&id).await.unwrap();
+    let _ = release_tx.send(true);
+
+    let mut view = open.await.unwrap().unwrap();
+    let mut bytes = Vec::new();
+    view.recv.read_to_end(&mut bytes).await.unwrap();
+    assert!(bytes.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn peer_with_session_drive_is_refused_before_ack_when_answer_guard_blocks_card() {
+    let (owner, guest) = pair("owner-box", "guest-box").await;
+    let slot = omgui_p2p::NodeSlot::default();
+    slot.set(Some(owner.node.clone()));
+    let id = "s-local-card";
+    let (writer, _) = session(&owner, id);
+    let turn = writer.with_dom(|dom| dom.iter().find(|n| n.kind == ElementKind::Turn).unwrap().id);
+    let local_card = writer
+        .commit(Draft::insert(
+            turn,
+            ElementKind::Decision,
+            [
+                (attr::KIND, Value::from("approval")),
+                (attr::STATUS, Value::from("waiting")),
+                (attr::OPTIONS, Value::List(vec![Value::from("Allow once"), Value::from("Deny")])),
+            ],
+            "Restart container?",
+        ))
+        .unwrap()
+        .node;
+    slot.set_answer_guard(Arc::new(move |_, sess, decision, _, _| {
+        (sess == id && decision == local_card).then(|| "Only the local operator can answer this question, once".to_owned())
+    }));
+
+    grant(&owner.node, &guest.node, Resource::Session { id: id.into() }, Action::Drive).await;
+    let mut events = owner.node.events();
+    let view = guest.node.open_remote(&owner.node.key().to_string(), id).await.unwrap();
+    let remote_card = view.writer().with_dom(|dom| dom.iter().find(|n| n.kind == ElementKind::Decision).unwrap().id);
+
+    let err = view.answer(remote_card, vec!["Allow once".into()], None).await.unwrap_err();
+    assert_eq!(err.code, Errc::Rejected);
+    assert!(err.msg.contains("local operator"));
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, NodeEvent::AnswerRequested { .. }));
+    }
+
+    let normal_card = writer
+        .commit(Draft::insert(
+            turn,
+            ElementKind::Decision,
+            [
+                (attr::KIND, Value::from("question")),
+                (attr::STATUS, Value::from("waiting")),
+                (attr::OPTIONS, Value::List(vec![Value::from("Yes"), Value::from("No")])),
+            ],
+            "Proceed?",
+        ))
+        .unwrap()
+        .node;
+    eventually("the ordinary decision reaches the guest", || view.source_seq() == writer.seq()).await;
+    let remote_normal = view.writer().with_dom(|dom| dom.iter().filter(|n| n.kind == ElementKind::Decision).last().unwrap().id);
+    view.answer(remote_normal, vec!["Yes".into()], None).await.unwrap();
+    let requested = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(NodeEvent::AnswerRequested { decision, .. }) = events.recv().await {
+                break decision;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(requested, normal_card);
 }
