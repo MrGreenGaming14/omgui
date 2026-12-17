@@ -255,7 +255,7 @@ pub(crate) async fn copy_out_checked(
     unpack_checked(workspace, &archive, base, before_apply).await
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 async fn unpack(workspace: &Path, archive: &[u8], base: &Manifest) -> Result<()> {
     unpack_checked(workspace, archive, base, || Ok(())).await
 }
