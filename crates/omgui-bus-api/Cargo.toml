@@ -1,0 +1,6 @@
+[package]
+name = "omgui-bus-api"
+description = "Session node identity"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true

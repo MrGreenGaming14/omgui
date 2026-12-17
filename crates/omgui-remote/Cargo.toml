@@ -10,7 +10,7 @@ omgui-util.workspace = true
 bytes.workspace = true
 omgui-contracts-base.workspace = true
 omgui-contracts-account.workspace = true
-omgui-settings = { path = "../omgui-settings" }
+omgui-settings-api = { path = "../omgui-settings-api" }
 omgui-core.workspace = true
 omgui-net.workspace = true
 omgui-trust = { path = "../omgui-trust" }

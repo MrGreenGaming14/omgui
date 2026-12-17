@@ -20,57 +20,53 @@ fn portable_script_path(file: &Path) -> bool {
     })
 }
 
-impl Button {
-    pub fn validate(&self) -> std::result::Result<(), String> {
-        if !valid_control_id(&self.id) {
-            return Err(format!("invalid id `{}`: must match [a-z0-9-]+", self.id));
-        }
-        let actions = usize::from(!self.steps.is_empty())
-            + usize::from(self.script.as_deref().is_some_and(|s| !s.trim().is_empty()))
-            + usize::from(self.file.is_some());
-        match actions {
-            0 => return Err("exactly one of steps, script, or file must be set".into()),
-            1 => {}
-            _ => return Err("only one of steps, script, or file may be set".into()),
-        }
-        if let Some(file) = &self.file
-            && !portable_script_path(file) {
-                return Err(format!("script file must be a relative path inside scripts/, found {}", file.display()));
-            }
-        Ok(())
+pub fn validate_button(button: &Button) -> std::result::Result<(), String> {
+    if !valid_control_id(&button.id) {
+        return Err(format!("invalid id `{}`: must match [a-z0-9-]+", button.id));
     }
+    let actions = usize::from(!button.steps.is_empty())
+        + usize::from(button.script.as_deref().is_some_and(|s| !s.trim().is_empty()))
+        + usize::from(button.file.is_some());
+    match actions {
+        0 => return Err("exactly one of steps, script, or file must be set".into()),
+        1 => {}
+        _ => return Err("only one of steps, script, or file may be set".into()),
+    }
+    if let Some(file) = &button.file
+        && !portable_script_path(file) {
+            return Err(format!("script file must be a relative path inside scripts/, found {}", file.display()));
+        }
+    Ok(())
 }
 
-impl TileDef {
-    pub fn validate(&self) -> std::result::Result<(), String> {
-        if !valid_control_id(&self.id) {
-            return Err(format!("invalid id `{}`: must match [a-z0-9-]+", self.id));
-        }
-        if self.api < 1 {
-            return Err("api must be at least 1".into());
-        }
-        if !portable_script_path(&self.file) {
-            return Err(format!("script file must be a relative path inside scripts/, found {}", self.file.display()));
-        }
-        for (name, spec) in &self.params {
-            use serde_json::Value as V;
-            let ok = matches!(
-                (&spec.default, spec.r#type),
-                (None, _) | (Some(V::String(_)), ParamType::String) | (Some(V::Number(_)), ParamType::Number) | (Some(V::Bool(_)), ParamType::Bool)
-            );
-            if !ok {
-                return Err(format!("param `{name}` default doesn't match its type"));
-            }
-        }
-        Ok(())
+pub fn validate_tile(tile: &TileDef) -> std::result::Result<(), String> {
+    if !valid_control_id(&tile.id) {
+        return Err(format!("invalid id `{}`: must match [a-z0-9-]+", tile.id));
     }
+    if tile.api < 1 {
+        return Err("api must be at least 1".into());
+    }
+    if !portable_script_path(&tile.file) {
+        return Err(format!("script file must be a relative path inside scripts/, found {}", tile.file.display()));
+    }
+    for (name, spec) in &tile.params {
+        use serde_json::Value as V;
+        let ok = matches!(
+            (&spec.default, spec.r#type),
+            (None, _) | (Some(V::String(_)), ParamType::String) | (Some(V::Number(_)), ParamType::Number) | (Some(V::Bool(_)), ParamType::Bool)
+        );
+        if !ok {
+            return Err(format!("param `{name}` default doesn't match its type"));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn retain_valid_tiles(tiles: &mut Vec<TileDef>) -> Vec<String> {
     let mut reasons = Vec::new();
     let mut seen = std::collections::HashSet::new();
     tiles.retain(|tile| {
-        let reason = match tile.validate() {
+        let reason = match validate_tile(tile) {
             Err(reason) => reason,
             Ok(()) if !seen.insert(tile.id.clone()) => "duplicate id".into(),
             Ok(()) => return true,
@@ -86,7 +82,7 @@ impl Profile {
         let mut reasons = Vec::new();
         let mut seen = std::collections::HashSet::new();
         self.buttons.retain(|button| {
-            if let Err(reason) = button.validate() {
+            if let Err(reason) = validate_button(button) {
                 reasons.push(format!("Button `{}` skipped: {reason}", button.id));
                 return false;
             }

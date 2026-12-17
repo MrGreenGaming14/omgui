@@ -15,7 +15,8 @@ use omgui_harness::registry::find;
 use omgui_mcp::import::{self, Found, Outcome as ImportOutcome};
 use omgui_mcp::{HttpHost, Manager, Options, Registry, ServerSpec, Status, ToolServer};
 use omgui_sandbox::{Availability, ProviderStatus, SandboxKind};
-use omgui_settings::app::{Config, ConfigStore, ProjectTools, RemoteHost};
+use omgui_settings::app::{Config, ConfigStore, ProjectTools};
+use omgui_settings_api::RemoteHost;
 use omgui_trust::{Action as Right, IssuedRecord, NodeIdentity, Resource, load_app_identity};
 use omgui_util::LockExt;
 use omgui_util::text::first_line;
@@ -101,7 +102,7 @@ pub(crate) struct Runtime {
     host_publication: Mutex<HostPublication>,
     remote_tools: std::sync::OnceLock<Vec<(String, String)>>,
     omp_tools: Mutex<OmpTools>,
-    sandbox: Mutex<Option<(omgui_settings::app::SandboxSettings, Vec<ProviderStatus>)>>,
+    sandbox: Mutex<Option<(omgui_settings_api::SandboxSettings, Vec<ProviderStatus>)>>,
     imports: Mutex<Option<(u64, Vec<Found>)>>,
     listings: Mutex<Listings>,
     preview: Mutex<BTreeMap<u64, (Instant, String, Preview)>>,
@@ -272,11 +273,11 @@ impl Runtime {
 
     fn next(&self) -> u64 { self.stamp.fetch_add(1, Ordering::Relaxed) + 1 }
 
-    pub(crate) fn sandbox_statuses(&self, settings: &omgui_settings::app::SandboxSettings) -> Option<Vec<ProviderStatus>> {
+    pub(crate) fn sandbox_statuses(&self, settings: &omgui_settings_api::SandboxSettings) -> Option<Vec<ProviderStatus>> {
         self.sandbox.locked().as_ref().filter(|(probed, _)| probed == settings).map(|(_, statuses)| statuses.clone())
     }
 
-    pub(crate) fn set_sandbox_statuses(&self, settings: omgui_settings::app::SandboxSettings, statuses: Vec<ProviderStatus>) {
+    pub(crate) fn set_sandbox_statuses(&self, settings: omgui_settings_api::SandboxSettings, statuses: Vec<ProviderStatus>) {
         *self.sandbox.locked() = Some((settings, statuses));
     }
 }
@@ -798,10 +799,9 @@ fn host_entry(form: &HostForm, existing: &BTreeMap<String, RemoteHost>) -> std::
     let errors: BTreeMap<&'static str, String> = [("alias", alias_error), ("hostname", check(hostname)), ("user", check(user).filter(|_| !user.is_empty())), ("port", port.err())]
         .into_iter().filter_map(|(key, error)| Some((key, error?.to_owned()))).collect();
     if !errors.is_empty() { return Err(errors); }
-    let host = RemoteHost {
-        host: hostname.into(), user: (!user.is_empty()).then(|| user.to_owned()), port: port.ok().flatten(), proxy_jump: None,
-        allowed_paths: Vec::new(), read_only: true, commands: false, auto_approve: false,
-    };
+    let mut host = omgui_remote::remote_host(hostname.into());
+    host.user = (!user.is_empty()).then(|| user.to_owned());
+    host.port = port.ok().flatten();
     Ok((alias.to_owned(), host))
 }
 

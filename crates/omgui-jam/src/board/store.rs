@@ -1,7 +1,8 @@
 use super::{AutoState, Board, CONTENT_MAX, Event, MAIN, TITLE_MAX, USER, add_mentions, field, label_byte, mentions, number, strings};
-use omgui_bus::{Authorize, Journal, JournalOptions, Listing, NodeKey, SessionId, SessionWriter, Store, WriterConfig};
+use omgui_bus::{Authorize, Journal, JournalOptions, Listing, SessionId, SessionWriter, Store, WriterConfig};
+use omgui_bus_api::NodeKey;
 use omgui_core::{Dom, Draft, ElementKind as K, Node, NodeId, Value, attr};
-use omgui_settings::app::JamOverrides;
+use omgui_settings_api::JamOverrides;
 use omgui_util::LockExt;
 use omgui_util::error::{Context, Errc, Error, Result, fail};
 use omgui_util::time::now_ms;
@@ -436,8 +437,8 @@ impl Boards {
     }
 
     pub fn set_settings(&self, root: &str, settings: &JamOverrides) -> Result<()> {
-        settings.validate()?;
-        let json = if settings.is_empty() { None } else { Some(serde_json::to_string(settings)?) };
+        omgui_settings::app::validate_jam_overrides(settings)?;
+        let json = if omgui_settings::app::jam_overrides_empty(settings) { None } else { Some(serde_json::to_string(settings)?) };
         self.change(root, |dom, board| {
             if dom.get(board).expect("board root").str_attr(attr::JAM_SETTINGS) == json.as_deref() { return Ok(Change::unchanged(())); }
             let draft = match json.as_deref() {

@@ -501,7 +501,7 @@ impl<'a> Entry<'a> {
             Self::Inline(table) => table.clone(),
         };
         let def = TileDef::deserialize(toml_edit::Value::InlineTable(table).into_deserializer()).map_err(malformed)?;
-        def.validate().map_err(malformed)?;
+        omgui_settings::app::validate_tile(&def).map_err(malformed)?;
         validate_id(&def.id)?;
         validate_script_path(&def.file)?;
         if def.api != 1 || !def.params.is_empty()

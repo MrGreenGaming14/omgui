@@ -1,4 +1,5 @@
-use omgui_settings::app::{ActivityBarPlacement, Appearance, Axis, Bar, Button, Instances, Layout, Origin, ParamSpec, ParamType, Place, Profile, ProfileStore, ThemeRef, Tile, TileDef, TilePresentation, valid_slug};
+use omgui_settings::app::{ActivityBarPlacement, Appearance, Axis, Bar, Layout, Origin, Place, Profile, ProfileStore, ThemeRef, Tile, TilePresentation, valid_slug};
+use omgui_settings::app::{Button, Instances, ParamSpec, ParamType, TileDef};
 use omgui_util::error::Errc;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -51,13 +52,9 @@ fn complex_profile() -> Profile {
             Button { icon: Some("play".into()), icon_only: true, ..button("play", "Play", &[], Some("play.rhai")) },
         ],
         tiles: vec![TileDef {
-            id: "actions".into(),
-            api: 1,
-            title: "GitHub Actions".into(),
-            icon: Some("play".into()),
-            file: "tiles/actions.rhai".into(),
-            instances: Instances::Multi,
-            params: [("limit".to_owned(), ParamSpec { r#type: ParamType::Number, label: "Runs".into(), default: Some(10.into()) })].into(),
+            id: "actions".into(), api: 1, title: "GitHub Actions".into(), file: "tiles/actions.rhai".into(),
+            icon: Some("play".into()), instances: Instances::Multi,
+            params: [("limit".into(), ParamSpec { r#type: ParamType::Number, label: "Runs".into(), default: Some(10.into()) })].into(),
             capabilities: vec!["shell".into(), "timer".into()],
         }],
     }

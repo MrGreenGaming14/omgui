@@ -1,4 +1,5 @@
-use omgui_bus::{Authorize, Event, JournalOptions, Listing, NodeKey, Parent, Persist, Policy, SessionId, SessionWriter, Store, WriterConfig};
+use omgui_bus::{Authorize, Event, JournalOptions, Listing, Parent, Persist, Policy, SessionId, SessionWriter, Store, WriterConfig};
+use omgui_bus_api::NodeKey;
 use omgui_core::{Dom, DomWriter, Draft, ElementKind, NodeId, Op, Patch, PatchSink, Role, TextUpdate, Value, attr};
 use omgui_util::error::{Errc, Result, fail};
 use std::fs::{self, OpenOptions};

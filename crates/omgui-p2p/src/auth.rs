@@ -1,7 +1,8 @@
 use crate::transport::Stream;
 use crate::wire::{self, Body, Challenge as WireChallenge, Frame, Present, PresentedGrant};
 use crate::{NodeId, protocol, refused};
-use omgui_bus::{Authorize, NodeKey, SessionId};
+use omgui_bus::{Authorize, SessionId};
+use omgui_bus_api::NodeKey;
 use omgui_core::{Dom, Draft, NodeId as DomNodeId, schema::is_host_only_field};
 use omgui_trust::{Action, Challenge, GrantId, GrantStore, NodeIdentity, Proof, PublicKey, Request, Resource, Scope, SessionFacts, VerifiedGrant, prove, turn_of};
 use omgui_util::LockExt;

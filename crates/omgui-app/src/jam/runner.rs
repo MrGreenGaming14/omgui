@@ -17,7 +17,7 @@ use omgui_jam::board::{Board, CONTENT_MAX, RunEntry};
 use omgui_jam::graph::{self, Execution, Graph, Loaded, LoadError, NodeKind, Roots};
 use omgui_jam::run::{Action, AgentSettings, Control, Defaults, FaultKind, NodeState, Resolve, ResolvedInvocation, Run, RunStatus, Start};
 use omgui_projects::FileSettingsStore;
-use omgui_settings::app::{InteropSettings, JamSettings};
+use omgui_settings::app::{InteropSettings, JamSettings, jam_overrides_empty};
 use omgui_settings::models::agents::{self, AgentDefinition, AgentSource, ModelSpec};
 use omgui_settings::models::config::OmpConfig;
 use omgui_settings::models::files::OmpFiles;
@@ -282,7 +282,7 @@ pub(super) fn effective_settings(app: &Runtime, root: &str, board: &Board) -> Re
     effective(app, root, &board.settings)
 }
 
-fn effective(app: &Runtime, root: &str, overrides: &omgui_settings::app::JamOverrides) -> Result<Effective, String> {
+fn effective(app: &Runtime, root: &str, overrides: &omgui_settings_api::JamOverrides) -> Result<Effective, String> {
     let config = app.services.config.load().map_err(|e| e.to_string())?;
     let (project, cwd) = interop::session_tools::with_local_dom(app, root, |dom| {
         let Some(root) = dom.root() else { return (None, None) };
@@ -293,9 +293,9 @@ fn effective(app: &Runtime, root: &str, overrides: &omgui_settings::app::JamOver
     let mut jam = config.jam;
     if let Some(project) = project {
         let settings = FileSettingsStore::in_data_dir(app.handle.data_dir()).load(&project).map_err(|e| e.to_string())?;
-        if !settings.jam.is_empty() { jam = jam.with(&settings.jam); }
+        if !jam_overrides_empty(&settings.jam) { jam = jam.with(&settings.jam); }
     }
-    if !overrides.is_empty() { jam = jam.with(overrides); }
+    if !jam_overrides_empty(overrides) { jam = jam.with(overrides); }
     Ok(Effective { jam, cwd, interop: config.interop })
 }
 

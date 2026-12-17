@@ -798,7 +798,8 @@ async fn resume_and_fork_pass_the_native_session_to_the_cli() {
 
 #[tokio::test]
 async fn ordinary_fork_reopens_before_its_first_native_receipt() {
-    use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+    use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
+    use omgui_bus_api::NodeKey;
     use omgui_core::Draft;
     use omgui_session::library::Library;
     use omgui_util::error::Result;

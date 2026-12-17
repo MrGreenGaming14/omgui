@@ -10,7 +10,8 @@ use omgui_contracts_harness::{HarnessSession, SessionConfig};
 use omgui_core::{Dom, Node, SessionMode, attr};
 use omgui_sandbox::isolation::apply_patch_verified;
 use omgui_sandbox::{Admission, Approvals, Availability, CallCtx, Cancel, CancelTrigger, Observer, OpenJournal, ProviderStatus, RunEntry, RunLog, RunState, SandboxEvent, SandboxKind, SandboxService, TOOL};
-use omgui_settings::app::{ConfigStore, SandboxSettings};
+use omgui_settings::app::ConfigStore;
+use omgui_settings_api::SandboxSettings;
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error as AppError, Result as AppResult, fail};
 use serde::{Deserialize, Serialize};
@@ -80,7 +81,7 @@ fn apply(edit: Edit) -> std::result::Result<SandboxSettings, &'static str> {
     if !image.is_empty() && !plain(image) { return Err("The image must be one name without spaces"); }
     if edit.ssh_hosts.len() > MAX_SSH_HOSTS || !edit.ssh_hosts.iter().all(|host| plain(host)) { return Err("Each SSH host must be one alias without spaces"); }
     Ok(SandboxSettings {
-        docker_image: if image.is_empty() { SandboxSettings::default().docker_image } else { image.to_owned() },
+        docker_image: if image.is_empty() { omgui_settings::app::default_sandbox().docker_image } else { image.to_owned() },
         docker_network: edit.docker_network,
         ssh_hosts: edit.ssh_hosts,
         firecracker_kernel: guest_path(edit.firecracker_kernel)?,
@@ -531,7 +532,7 @@ fn snapshot(settings: &SandboxSettings, statuses: &[ProviderStatus], runs: &[Run
             ssh_hosts: &settings.ssh_hosts,
         },
         revision: revision(settings)?,
-        default_image: SandboxSettings::default().docker_image,
+        default_image: omgui_settings::app::default_sandbox().docker_image,
         isolation_backend: omgui_sandbox::isolation::backend_name(),
         statuses: statuses.iter().map(provider_row).collect(),
         runs,
@@ -620,7 +621,8 @@ pub(crate) async fn sandbox_run_apply(data_dir: String, run: u32) -> Result<()> 
 mod tests {
     use super::*;
     use crate::runtime::test_host::{install_local, response, with_workspace};
-    use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+    use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
+    use omgui_bus_api::NodeKey;
     use omgui_contracts_harness::{Answer, Prompt, SessionState};
     use omgui_core::{Dom, Draft, ElementKind, NodeId, PatchSink, Value};
     use omgui_sandbox::isolation::CheckoutIdentity;
@@ -642,7 +644,7 @@ mod tests {
         let mut changes = edit("  ", &["build"]);
         changes.vm_disk = disk.to_str().unwrap().to_owned();
         let saved = apply(changes).unwrap();
-        assert_eq!(saved.docker_image, SandboxSettings::default().docker_image);
+        assert_eq!(saved.docker_image, omgui_settings::app::default_sandbox().docker_image);
         assert_eq!(saved.vm_disk.as_deref(), Some(disk.as_path()));
         let view: serde_json::Value = serde_json::from_str(&snapshot(&saved, &[], &[]).unwrap()).unwrap();
         assert_eq!(view["settings"]["vmDisk"].as_str(), disk.to_str());

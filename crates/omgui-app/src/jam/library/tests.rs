@@ -1,5 +1,5 @@
 use super::*;
-use omgui_bus::NodeKey;
+use omgui_bus_api::NodeKey;
 use omgui_core::{Draft, ElementKind, NodeId, PatchSink, attr};
 use omgui_jam::run::NodeState;
 use serde_json::{Value, json};

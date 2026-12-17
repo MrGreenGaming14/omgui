@@ -71,7 +71,8 @@ pub fn keeps_history(dom: &Dom) -> bool {
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use omgui_bus::{NodeKey, SessionWriter};
+    use omgui_bus::SessionWriter;
+    use omgui_bus_api::NodeKey;
     use omgui_core::{Draft, PatchSink, Value};
 
     fn live_catalog() -> (tempfile::TempDir, Application, Arc<SessionWriter>, NodeId, NodeId) {

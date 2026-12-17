@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use omgui_settings::app::RemoteHost;
+use omgui_settings_api::RemoteHost;
 
 use omgui_util::exec::NoWindow;
 use omgui_util::workload::{Owner, track};
@@ -218,19 +218,23 @@ pub fn load(entries: &BTreeMap<String, RemoteHost>, ssh: &OpenSshCli) -> (Vec<Ho
     (hosts, failed)
 }
 
+pub fn remote_host(host: String) -> RemoteHost {
+    RemoteHost {
+        host,
+        user: None,
+        port: None,
+        proxy_jump: None,
+        allowed_paths: Vec::new(),
+        read_only: true,
+        commands: false,
+        auto_approve: false,
+    }
+}
+
 pub fn import_aliases(entries: &mut BTreeMap<String, RemoteHost>, ssh: &OpenSshCli) -> Vec<String> {
     let added: Vec<String> = ssh.aliases().into_iter().filter(|alias| !entries.contains_key(alias)).collect();
     entries.extend(added.iter().map(|alias| {
-        let entry = RemoteHost {
-            host: alias.clone(),
-            user: None,
-            port: None,
-            proxy_jump: None,
-            allowed_paths: Vec::new(),
-            read_only: true,
-            commands: false,
-            auto_approve: false,
-        };
+        let entry = remote_host(alias.clone());
         (alias.clone(), entry)
     }));
     added

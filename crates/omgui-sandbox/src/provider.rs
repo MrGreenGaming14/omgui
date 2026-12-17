@@ -1,4 +1,4 @@
-use omgui_settings::app::SandboxSettings;
+use omgui_settings_api::SandboxSettings;
 use omgui_util::error::{Errc, Error, Result, fail};
 use omgui_util::exec::{NoWindow, run_checked, shell_quote, which};
 use omgui_util::workload::{Owner, track_tokio};
@@ -81,7 +81,7 @@ pub struct PeerLink {
     pub open: Box<dyn Fn(String) -> Fut<Result<Channel>> + Send + Sync>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Machine {
     pub config: SandboxSettings,
     pub stub: Option<PathBuf>,

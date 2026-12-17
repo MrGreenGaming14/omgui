@@ -14,7 +14,6 @@ mod test_peers;
 
 pub use auth::{GrantDirection, GrantInfo};
 pub use discovery::{Availability, NearbyPeer, NearbySource};
-pub use omgui_settings::app::DEFAULT_PORT;
 pub use omgui_trust::KeySource;
 pub use node::{BuiltinTailscaleState, Endpoint, Node, NodeConfig, NodeEvent, NodeStatus, data_dir, local_protocols, resource_label};
 pub use peers_db::{DiscoverySource, PeerInfo};

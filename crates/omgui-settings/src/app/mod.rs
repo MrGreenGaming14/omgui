@@ -1,19 +1,22 @@
 mod button_validation;
+mod controls;
 mod profile;
 mod schema;
 mod validate;
 
-pub use button_validation::valid_control_id;
+pub use button_validation::{valid_control_id, validate_button, validate_tile};
+pub use controls::{Button, Instances, ParamSpec, ParamType, TileDef};
+pub use validate::validate_jam_overrides;
 
 pub use profile::{
-    ActivityBarPlacement, Axis, Bar, Button, HiddenStack, Instances, Layout, Origin, PINNED_COMPOSER_BAR, ParamSpec, ParamType, Place, Profile, ProfileStamp,
-    ProfileStamps, ProfileStore, Tile, TileDef, TileInstance, TilePresentation, WindowTab, next_tile_tab, parse_tile_tab, tile_tab, valid_slug,
+    ActivityBarPlacement, Axis, Bar, HiddenStack, Layout, Origin, PINNED_COMPOSER_BAR, Place, Profile, ProfileStamp,
+    ProfileStamps, ProfileStore, Tile, TileInstance, TilePresentation, WindowTab, next_tile_tab, parse_tile_tab, tile_tab, valid_slug,
 };
 pub use schema::{
-    ActiveProject, Appearance, ApprovalPreference, BrowserCapture, BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, CHAT_TEXT_SIZE_STEP, CURRENT_VERSION, ColorScheme, Config, DEFAULT_PORT, DecisionDefault, Discovery, HarnessSettings, InteropHarness, InteropSettings,
+    ActiveProject, Appearance, ApprovalPreference, BrowserCapture, BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, CHAT_TEXT_SIZE_STEP, CURRENT_VERSION, ColorScheme, Config, DecisionDefault, Discovery, HarnessSettings, InteropHarness, InteropSettings,
     ComposerGlowPalette, ComposerGlowSettings, ComposerGlowSource,
-    JAM_MAX_DEPTH, JamOverrides, JamSettings,
-    McpServer, NetworkSettings, ProjectTools, Relay, RemoteHost, SandboxSettings, SessionHook, SurfaceSettings, TailscaleMode, TailscaleSettings, ThemeRef, UnattendedSettings, UpdateChannel, UpdaterSettings, valid_chat_text_size,
+    JAM_MAX_DEPTH, JamSettings, default_sandbox, jam_overrides_empty,
+    McpServer, NetworkSettings, ProjectTools, Relay, SessionHook, SurfaceSettings, ThemeRef, UnattendedSettings, UpdateChannel, UpdaterSettings, valid_chat_text_size,
 };
 
 use std::path::{Path, PathBuf};

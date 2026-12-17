@@ -240,7 +240,8 @@ fn claude_links_legacy_rows_when_they_are_first_revised() {
 
 #[test]
 fn claude_task_history_survives_confirmed_rewind_reopen_and_fork() {
-    use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+    use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
+    use omgui_bus_api::NodeKey;
     use omgui_contracts_harness::{RewindBinding, RewindReceipt};
     use omgui_core::{Dom, Draft};
     use omgui_session::{library::Library, rewind};

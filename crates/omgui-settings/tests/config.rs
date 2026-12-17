@@ -1,6 +1,7 @@
 use omgui_contracts_account::McpTransport;
 use omgui_core::DecisionKind;
-use omgui_settings::app::{BusySendMode, CHAT_TEXT_SIZE_DEFAULT, Config, ConfigStore, Relay, TailscaleMode, TailscaleSettings, ThemeRef, UpdateChannel};
+use omgui_settings::app::{BusySendMode, CHAT_TEXT_SIZE_DEFAULT, Config, ConfigStore, Relay, ThemeRef, UpdateChannel};
+use omgui_settings_api::{TailscaleMode, TailscaleSettings};
 use omgui_settings::app::{ComposerGlowPalette, ComposerGlowSettings, ComposerGlowSource};
 use omgui_util::error::Errc;
 use std::fs;
@@ -359,11 +360,7 @@ fn tailscale_settings_preserve_legacy_opt_in_and_explicit_overrides() {
     let settings = "version = 1\n[network.tailscale]\nmode = 'builtin'\nhostname = 'omgui-dev'\nssh_routing = false\nx-future = 42\n";
     let (_dir, store) = store_with(settings);
     let config = store.load().unwrap();
-    let expected = TailscaleSettings {
-        mode: TailscaleMode::Builtin,
-        hostname: "omgui-dev".into(),
-        ssh_routing: false,
-    };
+    let expected = TailscaleSettings { mode: TailscaleMode::Builtin, hostname: "omgui-dev".into(), ssh_routing: false };
     assert_eq!(config.network.effective_tailscale(), expected);
     store.save(&config).unwrap();
     assert_eq!(load_from_disk(&store).network.effective_tailscale(), expected);

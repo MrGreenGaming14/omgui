@@ -1,7 +1,8 @@
 use super::*;
 use crate::auth::{Clock, Refuse};
 use crate::node::{Node, NodeConfig};
-use omgui_bus::{JournalOptions, NodeKey, Store};
+use omgui_bus::{JournalOptions, Store};
+use omgui_bus_api::NodeKey;
 use omgui_session::library::Library;
 use omgui_trust::{GrantId, GrantSpec, GrantStore, KeySource, Narrowing, NodeIdentity, Resource, Scope};
 use std::sync::Mutex;

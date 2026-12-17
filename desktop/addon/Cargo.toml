@@ -17,6 +17,7 @@ napi = { version = "3", features = ["tokio_rt"] }
 napi-derive = "3"
 omgui-app = { path = "../../crates/omgui-app" }
 omgui-bus = { path = "../../crates/omgui-bus" }
+omgui-bus-api = { path = "../../crates/omgui-bus-api" }
 omgui-button-script = { path = "../../crates/omgui-button-script" }
 omgui-contracts-account.workspace = true
 omgui-contracts-base.workspace = true
@@ -32,6 +33,7 @@ omgui-remote = { path = "../../crates/omgui-remote" }
 omgui-sandbox = { path = "../../crates/omgui-sandbox", features = ["vm", "ovnfs"] }
 omgui-session = { path = "../../crates/omgui-session" }
 omgui-settings = { path = "../../crates/omgui-settings" }
+omgui-settings-api = { path = "../../crates/omgui-settings-api" }
 omgui-surfaces = { path = "../../crates/omgui-surfaces" }
 omgui-theme = { path = "../../crates/omgui-theme" }
 omgui-tile-api = { path = "../../crates/omgui-tile-api" }

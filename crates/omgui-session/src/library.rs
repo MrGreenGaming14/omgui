@@ -2,7 +2,8 @@ mod catalog;
 pub use catalog::{Catalog, ProjectMember, SessionRow};
 
 use super::no_session;
-use omgui_bus::{Authorize, Journal, JournalFingerprint, Listing, NodeKey, SessionId, SessionWriter, StagedJournal, Store, WriterConfig};
+use omgui_bus::{Authorize, Journal, JournalFingerprint, Listing, SessionId, SessionWriter, StagedJournal, Store, WriterConfig};
+use omgui_bus_api::NodeKey;
 use omgui_contracts_base::activity_timeline::{self, Change, TimelineUpdate};
 use omgui_contracts_base::session::is_summary_neutral_progress;
 use omgui_contracts_harness::{Adapter, LaunchRewindFork, SessionConfig, VerifiedRewindCheckpoint};

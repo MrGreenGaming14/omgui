@@ -1,6 +1,7 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
-use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
+use omgui_bus_api::NodeKey;
 use omgui_contracts_base::{delegation::AccessLevel, tools::{self, CallCtx}};
 use omgui_contracts_harness::{Answer, Capabilities, LaunchReviewFile, Prompt, SessionConfig};
 use omgui_core::{CallStatus, DecisionStatus, Dom, Draft, ElementKind, NodeId, PatchSink, TurnStatus, Value, answer, attr};

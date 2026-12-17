@@ -1,7 +1,8 @@
 use crate::context::{Candidate, rank_and_pack};
 use crate::digest::{Digest, build_prompt, digest_of, digest_state, parse_answer};
 use crate::*;
-use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, SessionWriter, Store};
+use omgui_bus::{Authorize, JournalOptions, SessionId, SessionWriter, Store};
+use omgui_bus_api::NodeKey;
 use omgui_session::library::Library;
 use omgui_contracts_base::tools::{CallCtx, call};
 use omgui_core::{Dom, Draft, ElementKind as K, NodeId, PatchSink, Value, attr};
@@ -453,7 +454,7 @@ async fn rename_preserves_project_files_and_live_and_closed_sessions() {
         digest_model: Some("digest-model".into()),
         folder: Some(folder.clone()),
         notes_in_context: true,
-        jam: omgui_settings::app::JamOverrides { model: Some("@smol".into()), ..Default::default() },
+        jam: omgui_settings_api::JamOverrides { model: Some("@smol".into()), ..Default::default() },
     };
     svc.create(from, &settings).unwrap();
     let note = "- original note\r\n";

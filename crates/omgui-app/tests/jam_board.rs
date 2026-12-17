@@ -170,7 +170,7 @@ async fn session_settings_limit_unread_lead_notices_and_set_the_default_timeout_
     let (app, lead) = omp_app(dir.path());
     session(&app, LEAD, "jammin").await;
     let boards = app.orchestration_boards().unwrap();
-    boards.set_settings(LEAD, &omgui_settings::app::JamOverrides {
+    boards.set_settings(LEAD, &omgui_settings_api::JamOverrides {
         digest_items: Some(2), program_timeout_secs: Some(17), ..Default::default()
     }).unwrap();
     for title in ["First note", "Second note", "Third note", "Fourth note"] {

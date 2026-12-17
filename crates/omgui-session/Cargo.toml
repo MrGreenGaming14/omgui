@@ -12,6 +12,7 @@ omgui-contracts-base.workspace = true
 omgui-contracts-harness.workspace = true
 omgui-settings = { path = "../omgui-settings" }
 omgui-bus = { path = "../omgui-bus" }
+omgui-bus-api = { path = "../omgui-bus-api" }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

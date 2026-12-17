@@ -216,7 +216,7 @@ fn persisted_key_does_not_inherit_access() {
 fn one_key_for_biscuit_and_the_bus() {
     let id = key(42);
     let public = id.public_key();
-    assert_eq!(PublicKey::from(omgui_bus::NodeKey::from(public)), public);
+    assert_eq!(PublicKey::from(omgui_bus_api::NodeKey::from(public)), public);
     assert_eq!(public.as_bytes(), public.to_string().parse::<PublicKey>().unwrap().as_bytes());
     let b32 = BASE32_NOPAD.encode(public.as_bytes());
     assert_eq!(b32.parse::<PublicKey>().unwrap(), public);

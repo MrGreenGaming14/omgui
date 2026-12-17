@@ -11,6 +11,7 @@ omgui-core.workspace = true
 omgui-contracts-base.workspace = true
 omgui-session = { path = "../omgui-session" }
 omgui-settings = { path = "../omgui-settings" }
+omgui-settings-api = { path = "../omgui-settings-api" }
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
@@ -20,4 +21,5 @@ tracing.workspace = true
 
 [dev-dependencies]
 omgui-bus = { path = "../omgui-bus" }
+omgui-bus-api = { path = "../omgui-bus-api" }
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }

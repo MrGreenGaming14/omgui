@@ -692,7 +692,7 @@ impl Application {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omgui_bus::NodeKey;
+    use omgui_bus_api::NodeKey;
     use omgui_core::{DecisionKind, DecisionStatus, Draft, ElementKind, PatchSink, Role, Value};
     use omgui_harness::testing::ScriptedAdapter;
 

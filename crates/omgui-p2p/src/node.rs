@@ -8,11 +8,11 @@ use crate::protocols::{PROTOCOLS, control, extra, folder, handler, session};
 use crate::sessions::Sessions;
 use crate::transport::{Connection, Discovery, Net, OnDiscovery, Router, Stream, TransportKind};
 use crate::wire::{self, Control, GrantDelivery, GrantRevocation, Hello, ProtocolVersion};
-use crate::{DEFAULT_PORT, NetdSlot, NodeId};
+use crate::{NetdSlot, NodeId};
 use futures::FutureExt;
 use omgui_bus::SessionWriter;
 use omgui_session::library::Library;
-use omgui_settings::app::{TailscaleMode, TailscaleSettings};
+use omgui_settings_api::{DEFAULT_PORT, TailscaleMode, TailscaleSettings};
 use omgui_trust::{Action, GrantId, GrantSpec, GrantStore, KeySource, NodeIdentity, PublicKey, Resource, Scope};
 use omgui_util::LockExt;
 use omgui_util::error::{Context, Errc, Error, Result, fail};
@@ -68,7 +68,7 @@ impl NodeConfig {
             bind: SocketAddr::from((Ipv4Addr::UNSPECIFIED, DEFAULT_PORT)),
             netd: NetdSlot::default(),
             mdns: true,
-            tailscale: TailscaleSettings::default(),
+            tailscale: omgui_settings_api::DEFAULT_TAILSCALE,
             name: name.into(),
             app_version: app_version.into(),
             presence_interval: Duration::from_secs(30),
@@ -161,6 +161,7 @@ fn web_mode(mode: TailscaleMode, builtin: &BuiltinTailscaleState, system_install
         TailscaleMode::Builtin => fail(Errc::Unsupported, "Built-in Tailscale isn't connected; sign in from Peers to serve the web app"),
         TailscaleMode::System if system_installed => Ok("system"),
         TailscaleMode::System => fail(Errc::Unsupported, "tailscale is not installed; install it or choose built-in Tailscale in Peers"),
+        _ => fail(Errc::Unsupported, "Unsupported Tailscale mode"),
     }
 }
 
@@ -451,6 +452,7 @@ impl Node {
             TailscaleMode::System => Some(which("tailscale").ok_or_else(|| Error::new(Errc::Unsupported, "tailscale is not installed"))?),
             TailscaleMode::Builtin => None,
             TailscaleMode::Off => return fail(Errc::Unsupported, "Tailscale discovery is off"),
+            _ => return fail(Errc::Unsupported, "Unsupported Tailscale mode"),
         };
         let port = self.tailscale_port()?;
         let found = self.network()?.scan_tailscale(executable.as_deref(), port).await.map(|found| {

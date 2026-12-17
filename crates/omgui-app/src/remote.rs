@@ -277,7 +277,7 @@ async fn accept_peer_requests(app: Weak<Inner>, events: broadcast::Receiver<Node
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omgui_bus::NodeKey;
+    use omgui_bus_api::NodeKey;
     use omgui_core::{DecisionStatus, attr};
     use omgui_harness::testing::ScriptedAdapter;
 

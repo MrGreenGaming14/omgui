@@ -1,5 +1,6 @@
-use super::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, CHAT_TEXT_SIZE_STEP, Config, DecisionDefault, JAM_MAX_DEPTH, JamOverrides, JamSettings, Relay, invalid, valid_chat_text_size};
+use super::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, CHAT_TEXT_SIZE_STEP, Config, DecisionDefault, JAM_MAX_DEPTH, JamSettings, Relay, invalid, valid_chat_text_size};
 use crate::models::selector::{Selector, THINKING_LEVELS};
+use omgui_settings_api::JamOverrides;
 use omgui_util::error::Result;
 use omgui_util::text::is_http_url;
 use omgui_contracts_account::McpTransport;
@@ -132,22 +133,20 @@ impl JamSettings {
     }
 }
 
-impl JamOverrides {
-    pub fn validate(&self) -> Result<()> {
-        JamCheck {
-            project_dir: self.project_dir.as_deref(),
-            graph_dirs: self.graph_dirs.as_deref(),
-            model: self.model.as_deref(),
-            effort: self.effort.as_deref(),
-            program_timeout_secs: self.program_timeout_secs,
-            concurrency: self.concurrency,
-            max_live: self.max_live,
-            max_depth: self.max_depth,
-            digest_items: self.digest_items,
-            digest_interval_secs: self.digest_interval_secs,
-            first_prompt_titles: self.first_prompt_titles,
-        }.validate()
-    }
+pub fn validate_jam_overrides(jam_overrides: &JamOverrides) -> Result<()> {
+    JamCheck {
+        project_dir: jam_overrides.project_dir.as_deref(),
+        graph_dirs: jam_overrides.graph_dirs.as_deref(),
+        model: jam_overrides.model.as_deref(),
+        effort: jam_overrides.effort.as_deref(),
+        program_timeout_secs: jam_overrides.program_timeout_secs,
+        concurrency: jam_overrides.concurrency,
+        max_live: jam_overrides.max_live,
+        max_depth: jam_overrides.max_depth,
+        digest_items: jam_overrides.digest_items,
+        digest_interval_secs: jam_overrides.digest_interval_secs,
+        first_prompt_titles: jam_overrides.first_prompt_titles,
+    }.validate()
 }
 
 struct JamCheck<'a> {

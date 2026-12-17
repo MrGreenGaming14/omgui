@@ -463,7 +463,8 @@ impl Application {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+    use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
+    use omgui_bus_api::NodeKey;
     use omgui_contracts_harness::{Adapter, Answer, Capabilities, Prompt};
     use omgui_core::{DomWriter, Draft, PatchSink};
     use omgui_session::library::Library;

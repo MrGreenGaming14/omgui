@@ -3047,6 +3047,7 @@ dependencies = [
  "async-trait",
  "futures",
  "omgui-bus",
+ "omgui-bus-api",
  "omgui-contracts-base",
  "omgui-contracts-harness",
  "omgui-core",
@@ -3058,6 +3059,7 @@ dependencies = [
  "omgui-remote",
  "omgui-session",
  "omgui-settings",
+ "omgui-settings-api",
  "omgui-trust",
  "omgui-updater",
  "omgui-util",
@@ -3086,6 +3088,7 @@ dependencies = [
  "napi-derive",
  "omgui-app",
  "omgui-bus",
+ "omgui-bus-api",
  "omgui-button-script",
  "omgui-contracts-account",
  "omgui-contracts-base",
@@ -3101,6 +3104,7 @@ dependencies = [
  "omgui-sandbox",
  "omgui-session",
  "omgui-settings",
+ "omgui-settings-api",
  "omgui-surfaces",
  "omgui-theme",
  "omgui-tile-api",
@@ -3124,6 +3128,7 @@ name = "omgui-bus"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
+ "omgui-bus-api",
  "omgui-core",
  "omgui-util",
  "prost 0.14.6",
@@ -3133,10 +3138,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-bus-api"
+version = "0.1.0"
+
+[[package]]
 name = "omgui-button-script"
 version = "0.1.0"
 dependencies = [
  "omgui-settings",
+ "omgui-settings-api",
  "omgui-util",
  "process-wrap",
  "rhai",
@@ -3301,6 +3311,7 @@ dependencies = [
  "jsonc-parser",
  "libc",
  "omgui-bus",
+ "omgui-bus-api",
  "omgui-contracts-account",
  "omgui-contracts-base",
  "omgui-contracts-harness",
@@ -3334,9 +3345,11 @@ name = "omgui-jam"
 version = "0.1.0"
 dependencies = [
  "omgui-bus",
+ "omgui-bus-api",
  "omgui-contracts-base",
  "omgui-core",
  "omgui-settings",
+ "omgui-settings-api",
  "omgui-util",
  "serde",
  "serde_json",
@@ -3419,13 +3432,14 @@ dependencies = [
  "data-encoding",
  "futures",
  "omgui-bus",
+ "omgui-bus-api",
  "omgui-contracts-base",
  "omgui-contracts-harness",
  "omgui-core",
  "omgui-harness",
  "omgui-net",
  "omgui-session",
- "omgui-settings",
+ "omgui-settings-api",
  "omgui-trust",
  "omgui-util",
  "prost 0.14.6",
@@ -3453,10 +3467,12 @@ name = "omgui-projects"
 version = "0.1.0"
 dependencies = [
  "omgui-bus",
+ "omgui-bus-api",
  "omgui-contracts-base",
  "omgui-core",
  "omgui-session",
  "omgui-settings",
+ "omgui-settings-api",
  "omgui-util",
  "schemars",
  "serde",
@@ -3477,7 +3493,7 @@ dependencies = [
  "omgui-core",
  "omgui-mcp",
  "omgui-net",
- "omgui-settings",
+ "omgui-settings-api",
  "omgui-trust",
  "omgui-util",
  "rusqlite",
@@ -3494,10 +3510,12 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "omgui-bus",
+ "omgui-bus-api",
  "omgui-contracts-base",
  "omgui-contracts-harness",
  "omgui-core",
  "omgui-settings",
+ "omgui-settings-api",
  "omgui-util",
  "postcard",
  "schemars",
@@ -3527,6 +3545,7 @@ dependencies = [
  "async-trait",
  "futures",
  "omgui-bus",
+ "omgui-bus-api",
  "omgui-contracts-base",
  "omgui-contracts-harness",
  "omgui-core",
@@ -3546,6 +3565,7 @@ dependencies = [
  "async-trait",
  "omgui-contracts-account",
  "omgui-core",
+ "omgui-settings-api",
  "omgui-util",
  "serde",
  "serde_ignored",
@@ -3556,6 +3576,13 @@ dependencies = [
  "toml",
  "yaml-rust2",
  "zip 9.7.2",
+]
+
+[[package]]
+name = "omgui-settings-api"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -3636,7 +3663,7 @@ dependencies = [
  "futures",
  "getrandom 0.4.3",
  "keyring",
- "omgui-bus",
+ "omgui-bus-api",
  "omgui-core",
  "omgui-util",
  "proptest",

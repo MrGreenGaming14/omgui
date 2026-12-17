@@ -57,7 +57,7 @@ impl NodeSlot {
 pub struct WeakSlot(Weak<RwLock<(Option<Node>, Vec<AddedProtocol>)>>);
 
 impl Authorize for WeakSlot {
-    fn authorize(&self, session: &omgui_bus::SessionId, requester: &omgui_bus::NodeKey, draft: &omgui_core::Draft, dom: &omgui_core::Dom) -> Result<()> {
+    fn authorize(&self, session: &omgui_bus::SessionId, requester: &omgui_bus_api::NodeKey, draft: &omgui_core::Draft, dom: &omgui_core::Dom) -> Result<()> {
         match self.0.upgrade().and_then(|slot| slot.read_ok().0.clone()) {
             Some(node) => node.authorizer().authorize(session, requester, draft, dom),
             None => Err(Error::new(Errc::PermissionDenied, "this node has issued no grants")),

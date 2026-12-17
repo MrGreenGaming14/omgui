@@ -12,7 +12,7 @@ use std::time::Duration;
 struct Late(OnceLock<Arc<dyn omgui_bus::Authorize>>);
 
 impl omgui_bus::Authorize for Late {
-    fn authorize(&self, session: &SessionId, requester: &omgui_bus::NodeKey, draft: &Draft, dom: &Dom) -> Result<()> {
+    fn authorize(&self, session: &SessionId, requester: &omgui_bus_api::NodeKey, draft: &Draft, dom: &Dom) -> Result<()> {
         self.0.get().expect("the node is open").authorize(session, requester, draft, dom)
     }
 }
@@ -35,7 +35,7 @@ pub(crate) async fn peer_with(name: &str, configure: impl FnOnce(&mut NodeConfig
     configure(&mut config);
     let identity = NodeIdentity::generate().unwrap();
     let (store, late) = (Store::new(dir.path().join("sessions"), JournalOptions::default()).unwrap(), Arc::new(Late::default()));
-    let library = Arc::new(Library::new(store, omgui_bus::NodeKey(identity.public_key().0), Arc::clone(&late) as _));
+    let library = Arc::new(Library::new(store, omgui_bus_api::NodeKey(identity.public_key().0), Arc::clone(&late) as _));
     let grants = Arc::new(GrantStore::open(&dir.path().join("grants.db")).unwrap());
     let node = Node::open(config, &identity, KeySource::Keychain, Arc::clone(&library), Arc::clone(&grants)).unwrap();
     assert!(late.0.set(node.authorizer()).is_ok());

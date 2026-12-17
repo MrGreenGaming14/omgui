@@ -10,7 +10,8 @@ use omgui_p2p::{
     Availability, BuiltinTailscaleState, DiscoverySource, Endpoint, FolderEntry, GrantDirection, GrantInfo, KeySource,
     NearbySource, Node, NodeConfig, NodeId, RemoteSession, TransportKind, data_dir as p2p_data_dir, resource_label,
 };
-use omgui_settings::app::{ConfigStore, Relay, TailscaleMode, TailscaleSettings};
+use omgui_settings::app::{ConfigStore, Relay};
+use omgui_settings_api::{TailscaleMode, TailscaleSettings};
 use omgui_trust::{Action, GrantId, GrantStore, NodeIdentity, Resource, Scope, load_app_identity};
 use omgui_updater::model::Standing;
 use omgui_updater::peers::{parse_version, standing};
@@ -35,7 +36,6 @@ pub(crate) struct Slot {
     inner: AsyncMutex<Inner>,
 }
 
-#[derive(Default)]
 struct Inner {
     next_screen: u64,
     started: bool,
@@ -47,6 +47,23 @@ struct Inner {
     tailscale_notice: Option<String>,
     system_tailscale: bool,
     screen: Screen,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        Self {
+            next_screen: 0,
+            started: false,
+            application: None,
+            grants: None,
+            start_error: None,
+            tailscale: omgui_settings_api::DEFAULT_TAILSCALE,
+            tailscale_applying: false,
+            tailscale_notice: None,
+            system_tailscale: false,
+            screen: Screen::default(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -379,14 +396,6 @@ fn builtin_state(state: Option<&BuiltinTailscaleState>, applying: bool) -> Value
     json!({ "state": kind, "text": text, "tone": tone, "hasAuthUrl": has_auth_url })
 }
 
-fn mode_str(mode: TailscaleMode) -> &'static str {
-    match mode {
-        TailscaleMode::Off => "off",
-        TailscaleMode::System => "system",
-        TailscaleMode::Builtin => "builtin",
-    }
-}
-
 fn transport_label(transport: Option<TransportKind>) -> &'static str {
     match transport {
         Some(TransportKind::Quic) => "direct (QUIC)",
@@ -515,7 +524,7 @@ async fn snapshot(lease: &Lease, app: &Application, slot: &Slot) -> Result<Value
     let notice = matches!(config.network.relay, Relay::Url(_)).then_some(RELAY_NOTICE);
     let applying = inner.tailscale_applying;
     let mut tailscale = json!({
-        "mode": mode_str(inner.tailscale.mode),
+        "mode": inner.tailscale.mode,
         "hostname": inner.tailscale.hostname,
         "sshRouting": inner.tailscale.ssh_routing,
         "applying": applying,

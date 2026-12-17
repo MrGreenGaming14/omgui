@@ -2434,7 +2434,8 @@ async fn live_voice_events_stay_ephemeral() {
 
 #[tokio::test]
 async fn closing_omp_persists_unfinished_work_without_overwriting_completed_work() {
-    use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+    use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
+    use omgui_bus_api::NodeKey;
     use omgui_session::library::Library;
 
     struct LocalOnly;
