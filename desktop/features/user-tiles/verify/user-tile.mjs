@@ -408,7 +408,7 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   await expectNotes(contents, expectPage, transcript, {empty: true, allow: false});
   assert.equal(consent.prompts.length, 2, 'Revocation must not require native confirmation');
 
-  const fixture = await readFile(new URL('../../../../crates/omgui-tile-api/tests/fixtures/v1/checklist/tile.rhai', import.meta.url));
+  const fixture = await readFile(new URL('../../../../crates/omgui-tile-runtime/tests/fixtures/v1/checklist/tile.rhai', import.meta.url));
   const promptsBeforeChecklist = consent.prompts.length;
   await startTile('Counter', checklistTitle);
   await editField('Rhai source', () => fixture.toString('utf8'));

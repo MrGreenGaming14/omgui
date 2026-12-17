@@ -37,7 +37,7 @@ omgui-settings = { path = "../../crates/omgui-settings" }
 omgui-settings-api = { path = "../../crates/omgui-settings-api" }
 omgui-surfaces = { path = "../../crates/omgui-surfaces" }
 omgui-theme = { path = "../../crates/omgui-theme" }
-omgui-tile-api = { path = "../../crates/omgui-tile-api" }
+omgui-tile-runtime = { path = "../../crates/omgui-tile-runtime" }
 omgui-trust = { path = "../../crates/omgui-trust" }
 omgui-updater = { path = "../../crates/omgui-updater" }
 omgui-util.workspace = true

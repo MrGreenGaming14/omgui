@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use omgui_tile_api::{Capability, Ctx, Event, Tile};
+use omgui_tile_runtime::{Capability, Ctx, Event, Tile};
 use serde_json::{json, Value};
 
 #[test]
