@@ -4,7 +4,7 @@ use common::{application, start, until};
 use std::{sync::Arc, time::Duration};
 
 use omgui_app::{Application, delegation::{Delegate, Operation, Reply, task_job, terminal}};
-use omgui_bus::NodeKey;
+use omgui_bus_api::NodeKey;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::{CallCtx, call};
 use omgui_contracts_harness::{Answer, Capabilities, LaunchReviewFile, SessionConfig};

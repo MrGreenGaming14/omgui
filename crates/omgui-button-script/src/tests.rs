@@ -10,13 +10,7 @@ fn button(id: &str) -> Button {
     Button {
         id: id.to_string(),
         label: id.to_string(),
-        icon: None,
-        tooltip: None,
-        keys: None,
-        icon_only: false,
-        steps: Vec::new(),
-        script: None,
-        file: None,
+        ..Default::default()
     }
 }
 

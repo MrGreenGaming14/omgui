@@ -6,7 +6,7 @@ use crate::sync;
 use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{Adapter, Answer, Prompt, SessionConfig};
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
-use omgui_settings::app::SandboxSettings;
+use omgui_settings_api::SandboxSettings;
 use omgui_core::{Dom, Draft, ElementKind, NodeId, Op, Patch, PatchSink, Role, TextUpdate, attr};
 use omgui_core_api::answer;
 use omgui_util::error::fail;

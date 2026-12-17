@@ -340,7 +340,7 @@ mod tests {
         use omgui_core::{DomWriter, ElementKind, NodeId, TurnStatus, Value as Attr, attr};
 
         let dir = tempfile::tempdir().unwrap();
-        let app = Application::open_local(dir.path().into(), omgui_bus::NodeKey([0; 32]), "fixture".into()).unwrap();
+        let app = Application::open_local(dir.path().into(), omgui_bus_api::NodeKey([0; 32]), "fixture".into()).unwrap();
         let writer = app.library().create("s").unwrap().writer;
         let w = DomWriter::new(&*writer).at(1);
         let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
@@ -431,7 +431,7 @@ mod tests {
         use omgui_core::{DomWriter, ElementKind, NodeId, TurnStatus, Value as Attr, attr};
 
         let dir = tempfile::tempdir().unwrap();
-        let app = Application::open_local(dir.path().into(), omgui_bus::NodeKey([0; 32]), "fixture".into()).unwrap();
+        let app = Application::open_local(dir.path().into(), omgui_bus_api::NodeKey([0; 32]), "fixture".into()).unwrap();
         let feed = Feed::new();
         let start = |id: &str| {
             let writer = app.library().create(id).unwrap().writer;

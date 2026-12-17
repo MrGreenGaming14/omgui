@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use futures::future::BoxFuture;
-use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
+use omgui_bus_api::NodeKey;
 use omgui_contracts_base::Summarize;
 use omgui_contracts_harness::{Adapter, Answer, Capabilities, Feature, HarnessSession, Prompt, SessionConfig, SessionState, unsupported};
 use omgui_core::{Dom, Draft, ElementKind as K, NodeId, PatchSink, SessionMode, Value, attr};

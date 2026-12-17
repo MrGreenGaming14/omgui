@@ -9,7 +9,7 @@ publish.workspace = true
 omgui-util.workspace = true
 omgui-util-api.workspace = true
 omgui-core.workspace = true
-omgui-bus = { path = "../omgui-bus" }
+omgui-bus-api = { path = "../omgui-bus-api" }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

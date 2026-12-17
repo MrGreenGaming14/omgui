@@ -6,7 +6,7 @@ mod prompts;
 mod service;
 
 pub use audit::{Action, Audit, AuditRecord, Outcome};
-pub use hosts::{AgentSocket, Endpoint, Host, HostRegistry, OpenSshCli, import_aliases, load};
+pub use hosts::{AgentSocket, Endpoint, Host, HostRegistry, OpenSshCli, import_aliases, load, remote_host};
 pub use http::RemoteHttp;
 pub use netd::{KnownKey, Shell, ShellRead, ShellReader, ShellWriter, host_name};
 pub use prompts::{Approval, ApprovalRequest, HostKeyChange, HostKeyPrompt, Prompt, PromptQueue, PromptView};

@@ -610,7 +610,7 @@ fn validate_button_input(dto: ButtonDto) -> Result<Button> {
         script,
         file,
     };
-    button.validate().map_err(invalid_arg)?;
+    omgui_settings::app::validate_button(&button).map_err(invalid_arg)?;
     Ok(button)
 }
 
@@ -1120,7 +1120,7 @@ mod tests {
         fn authorize(
             &self,
             _: &omgui_bus::SessionId,
-            _: &omgui_bus::NodeKey,
+            _: &omgui_bus_api::NodeKey,
             _: &omgui_core::Draft,
             _: &omgui_core::Dom,
         ) -> omgui_util_api::error::Result<()> {
@@ -1132,7 +1132,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().to_owned();
         let store = omgui_bus::Store::new(data.join("sessions"), omgui_bus::JournalOptions::default()).unwrap();
-        let library = Arc::new(omgui_session::library::Library::new(store, omgui_bus::NodeKey([1; 32]), Arc::new(Allow)));
+        let library = Arc::new(omgui_session::library::Library::new(store, omgui_bus_api::NodeKey([1; 32]), Arc::new(Allow)));
         (dir, Application::new(library, data, "local-node".to_owned()))
     }
 

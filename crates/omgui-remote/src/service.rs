@@ -436,7 +436,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    use omgui_settings::app::RemoteHost;
+    use omgui_settings_api::RemoteHost;
 
     use crate::{AgentSocket, Endpoint, Prompt};
 

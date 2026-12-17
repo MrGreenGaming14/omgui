@@ -11,7 +11,7 @@ use omgui_core::{DecisionStatus, Draft, ElementKind, NodeId, PatchSink, TurnStat
 use omgui_core_api::DecisionKind;
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_jam::{USER, board::Boards, graph, run::{Control, FaultKind, NodeState, Resolution, Run, RunStatus, RunStore}};
-use omgui_settings::app::JamOverrides;
+use omgui_settings_api::JamOverrides;
 use serde_json::{Value, json};
 
 struct Jam {

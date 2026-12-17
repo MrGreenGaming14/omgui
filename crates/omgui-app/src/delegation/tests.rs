@@ -1,5 +1,5 @@
 use super::*;
-use omgui_bus::NodeKey;
+use omgui_bus_api::NodeKey;
 use omgui_harness::testing::ScriptedAdapter;
 
 #[test]

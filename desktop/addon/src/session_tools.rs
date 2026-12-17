@@ -217,7 +217,8 @@ mod tests {
     #[tokio::test]
     async fn contributed_tools_cannot_run_until_the_session_is_bound() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+        use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
+        use omgui_bus_api::NodeKey;
         use omgui_session::library::Library;
 
         struct OnlyLocal;

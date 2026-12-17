@@ -1,5 +1,6 @@
 use super::*;
-use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
+use omgui_bus_api::NodeKey;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Prompt, SessionConfig};
 use omgui_core::{Draft, PatchSink, Value};

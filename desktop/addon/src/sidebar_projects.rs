@@ -426,7 +426,7 @@ mod tests {
     use crate::runtime::test_host::{install_local, response, with_workspace};
     use crate::sidebar_sessions::seed_project_history;
     use omgui_projects::model::DigestContent;
-    use omgui_settings::app::JamOverrides;
+    use omgui_settings_api::JamOverrides;
     use omgui_trust::{Action, GrantSpec, NodeIdentity, Scope};
     use serde_json::json;
 

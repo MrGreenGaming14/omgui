@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use napi::{Error, Result, Status};
 use omgui_app::Application;
-use omgui_bus::NodeKey;
+use omgui_bus_api::NodeKey;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell, OwnedMutexGuard, OwnedRwLockReadGuard, RwLock};
 
 use crate::operation_error;

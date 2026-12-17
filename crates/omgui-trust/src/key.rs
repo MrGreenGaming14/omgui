@@ -215,8 +215,8 @@ impl FromStr for PublicKey {
     }
 }
 
-impl From<omgui_bus::NodeKey> for PublicKey { fn from(key: omgui_bus::NodeKey) -> Self { Self(key.0) } }
-impl From<PublicKey> for omgui_bus::NodeKey { fn from(key: PublicKey) -> Self { Self(key.0) } }
+impl From<omgui_bus_api::NodeKey> for PublicKey { fn from(key: omgui_bus_api::NodeKey) -> Self { Self(key.0) } }
+impl From<PublicKey> for omgui_bus_api::NodeKey { fn from(key: PublicKey) -> Self { Self(key.0) } }
 impl TryFrom<PublicKey> for biscuit_auth::PublicKey {
     type Error = Error;
     fn try_from(key: PublicKey) -> Result<Self> { Self::from_bytes(&key.0, Algorithm::Ed25519).or_code(Errc::InvalidArgument) }

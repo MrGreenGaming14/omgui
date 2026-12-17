@@ -1,6 +1,7 @@
 use super::UnknownKey;
 use omgui_contracts_account::McpTransport;
 use omgui_core_api::DecisionKind;
+use omgui_settings_api::{DEFAULT_PORT, DEFAULT_TAILSCALE, JamOverrides, RemoteHost, SandboxSettings, TailscaleMode, TailscaleSettings};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -8,7 +9,6 @@ use std::time::Duration;
 use toml::Table;
 
 pub const CURRENT_VERSION: u32 = 1;
-pub const DEFAULT_PORT: u16 = 31415;
 pub const CHAT_LINE_LENGTH_MIN: u16 = 20;
 pub const CHAT_LINE_LENGTH_MAX: u16 = 480;
 pub const CHAT_TEXT_SIZE_MIN: u16 = 80;
@@ -35,16 +35,90 @@ macro_rules! serde_default {
         }
     )*};
 }
-serde_default!(SurfaceSettings, HarnessSettings, NetworkSettings, Discovery, UpdaterSettings, ProjectTools, SandboxSettings);
+serde_default!(SurfaceSettings, HarnessSettings, NetworkSettings, Discovery, UpdaterSettings, ProjectTools);
 
 pub(super) fn yes() -> bool { true }
 fn omp() -> String { "omp".to_owned() }
 fn port() -> u16 { DEFAULT_PORT }
 fn default_profile() -> String { "default".to_owned() }
 fn six_hours() -> u64 { 6 * 60 * 60 }
-fn docker_image() -> String { "debian:stable-slim".to_owned() }
 fn chat_text_size() -> u16 { CHAT_TEXT_SIZE_DEFAULT }
 fn is_default_chat_text_size(size: &u16) -> bool { *size == CHAT_TEXT_SIZE_DEFAULT }
+
+pub fn jam_overrides_empty(value: &JamOverrides) -> bool { *value == JamOverrides::default() }
+
+pub fn default_sandbox() -> SandboxSettings {
+    SandboxSettings {
+        docker_image: "debian:stable-slim".to_owned(),
+        docker_network: false,
+        firecracker_kernel: None,
+        firecracker_rootfs: None,
+        vm_disk: None,
+        vm_kernel: None,
+        ssh_hosts: Vec::new(),
+    }
+}
+
+fn is_default_sandbox(value: &SandboxSettings) -> bool { *value == default_sandbox() }
+
+#[derive(Deserialize)]
+#[serde(remote = "SandboxSettings", default = "default_sandbox")]
+struct SandboxConfig {
+    docker_image: String,
+    docker_network: bool,
+    firecracker_kernel: Option<PathBuf>,
+    firecracker_rootfs: Option<PathBuf>,
+    vm_disk: Option<PathBuf>,
+    vm_kernel: Option<PathBuf>,
+    ssh_hosts: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "TailscaleSettings")]
+struct TailscaleConfig {
+    #[serde(default)] mode: TailscaleMode,
+    #[serde(default)] hostname: String,
+    #[serde(default = "yes")] ssh_routing: bool,
+}
+
+fn tailscale<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<TailscaleSettings>, D::Error> {
+    TailscaleConfig::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "RemoteHost")]
+struct HostConfig {
+    host: String,
+    user: Option<String>,
+    port: Option<u16>,
+    proxy_jump: Option<String>,
+    #[serde(default)] allowed_paths: Vec<String>,
+    #[serde(default = "yes")] read_only: bool,
+    #[serde(default)] commands: bool,
+    #[serde(default)] auto_approve: bool,
+}
+
+fn remote_hosts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, RemoteHost>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct Host(#[serde(deserialize_with = "HostConfig::deserialize")] RemoteHost);
+
+    struct Hosts;
+    impl<'de> serde::de::Visitor<'de> for Hosts {
+        type Value = BTreeMap<String, RemoteHost>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("a map") }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut hosts = BTreeMap::new();
+            while let Some((alias, Host(host))) = map.next_entry()? {
+                hosts.insert(alias, host);
+            }
+            Ok(hosts)
+        }
+    }
+    d.deserialize_map(Hosts)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -155,11 +229,11 @@ pub struct Config {
     pub surfaces: SurfaceSettings,
     #[serde(default)]
     pub mcp_servers: BTreeMap<String, McpServer>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "remote_hosts")]
     pub remote_hosts: BTreeMap<String, RemoteHost>,
     #[serde(default)]
     pub projects: BTreeMap<String, ProjectTools>,
-    #[serde(default, skip_serializing_if = "SandboxSettings::is_default")]
+    #[serde(default = "default_sandbox", deserialize_with = "SandboxConfig::deserialize", skip_serializing_if = "is_default_sandbox")]
     pub sandbox: SandboxSettings,
     #[serde(default, skip_serializing_if = "InteropSettings::is_default")]
     pub interop: InteropSettings,
@@ -242,37 +316,6 @@ impl JamSettings {
             first_prompt_titles: overrides.first_prompt_titles.unwrap_or(self.first_prompt_titles),
         }
     }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct JamOverrides {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub project_dir: Option<PathBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub graph_dirs: Option<Vec<PathBuf>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub program_timeout_secs: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub concurrency: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_live: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_depth: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub digest_items: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub digest_interval_secs: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub first_prompt_titles: Option<usize>,
-}
-
-impl JamOverrides {
-    pub fn is_empty(&self) -> bool { *self == Self::default() }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -385,28 +428,6 @@ pub struct InteropHarness {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SandboxSettings {
-    #[serde(default = "docker_image")]
-    pub docker_image: String,
-    #[serde(default)]
-    pub docker_network: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub firecracker_kernel: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub firecracker_rootfs: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vm_disk: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vm_kernel: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ssh_hosts: Vec<String>,
-}
-
-impl SandboxSettings {
-    fn is_default(&self) -> bool { *self == Self::default() }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveProject {
     pub name: String,
     pub cwd: PathBuf,
@@ -496,37 +517,16 @@ pub struct NetworkSettings {
     #[serde(default = "port")] pub port: u16,
     #[serde(default)] pub relay: Relay,
     #[serde(default)] pub discovery: Discovery,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub tailscale: Option<TailscaleSettings>,
+    #[serde(default, deserialize_with = "tailscale", skip_serializing_if = "Option::is_none")] pub tailscale: Option<TailscaleSettings>,
 }
 
 impl NetworkSettings {
     pub fn effective_tailscale(&self) -> TailscaleSettings {
-        self.tailscale.clone().unwrap_or_else(|| TailscaleSettings {
-            mode: if self.discovery.tailscale { TailscaleMode::System } else { TailscaleMode::Off },
-            ..TailscaleSettings::default()
+        self.tailscale.clone().unwrap_or_else(|| {
+            let mut settings = DEFAULT_TAILSCALE;
+            if self.discovery.tailscale { settings.mode = TailscaleMode::System; }
+            settings
         })
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TailscaleMode {
-    #[default]
-    Off,
-    System,
-    Builtin,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TailscaleSettings {
-    #[serde(default)] pub mode: TailscaleMode,
-    #[serde(default, skip_serializing_if = "String::is_empty")] pub hostname: String,
-    #[serde(default = "yes")] pub ssh_routing: bool,
-}
-
-impl Default for TailscaleSettings {
-    fn default() -> Self {
-        Self { mode: TailscaleMode::Off, hostname: String::new(), ssh_routing: true }
     }
 }
 
@@ -639,18 +639,6 @@ impl From<McpServer> for McpServerRepr {
             McpTransport::Http { url, headers } => Self { enabled, url: Some(url), headers, ..Self::default() },
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RemoteHost {
-    pub host: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub user: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub port: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub proxy_jump: Option<String>,
-    #[serde(default)] pub allowed_paths: Vec<String>,
-    #[serde(default = "yes")] pub read_only: bool,
-    #[serde(default)] pub commands: bool,
-    #[serde(default)] pub auto_approve: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

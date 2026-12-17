@@ -1,7 +1,8 @@
 use async_trait::async_trait;
 use omgui_contracts_harness::{Adapter, Answer, Capabilities, HarnessSession, Prompt, SessionConfig, SessionState};
 use omgui_contracts_base::tools::{CallCtx, ToolSpec, call};
-use omgui_bus::{Authorize, NodeKey, Persist, SessionId, SessionWriter, WriterConfig};
+use omgui_bus::{Authorize, Persist, SessionId, SessionWriter, WriterConfig};
+use omgui_bus_api::NodeKey;
 use omgui_core::{Dom, Draft, ElementKind, NodeId, Patch, PatchSink, SessionMode, Value, attr};
 use omgui_sandbox::isolation::{apply_patch, patch_files};
 use omgui_sandbox::proto::ExecRequest;
@@ -76,7 +77,7 @@ fn service() -> SandboxService {
         let key = NodeKey([1; 32]);
         Ok(Arc::new(SessionWriter::new(WriterConfig { session: SessionId::new(id), owner: key, local: key, dom: Dom::new(), persist: Box::new(NoPersist), authorize: Arc::new(AllowAll) })))
     });
-    SandboxService::new(omgui_settings::app::SandboxSettings::default(), journal).with_stub(Some(stub()))
+    SandboxService::new(omgui_settings::app::default_sandbox(), journal).with_stub(Some(stub()))
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -187,7 +188,7 @@ impl HarnessSession for Session {
 
 async fn connect(root: &Path) -> (StubClient, Sandbox) {
     let spec = SandboxSpec { name: "protocol-test".into(), workspace: root.into(), env: Vec::new(), options: Default::default() };
-    let machine = Machine { stub: Some(stub()), ..Machine::default() };
+    let machine = Machine { config: omgui_settings::app::default_sandbox(), stub: Some(stub()), peers: None };
     let mut sandbox = omgui_sandbox::start(&machine, SandboxKind::Local, spec).await.unwrap();
     let client = StubClient::connect(sandbox.channel.take().unwrap()).await.unwrap();
     (client, sandbox)

@@ -1,5 +1,5 @@
 use crate::BuiltinTailscaleState;
-use omgui_settings::app::TailscaleSettings;
+use omgui_settings_api::TailscaleSettings;
 use crate::discovery::{Availability, NearbyPeer, NearbySource};
 use crate::wire;
 use crate::{NodeId, protocol};

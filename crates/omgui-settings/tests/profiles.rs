@@ -51,13 +51,9 @@ fn complex_profile() -> Profile {
             Button { icon: Some("play".into()), icon_only: true, ..button("play", "Play", &[], Some("play.rhai")) },
         ],
         tiles: vec![TileDef {
-            id: "actions".into(),
-            api: 1,
-            title: "GitHub Actions".into(),
-            icon: Some("play".into()),
-            file: "tiles/actions.rhai".into(),
-            instances: Instances::Multi,
-            params: [("limit".to_owned(), ParamSpec { r#type: ParamType::Number, label: "Runs".into(), default: Some(10.into()) })].into(),
+            id: "actions".into(), api: 1, title: "GitHub Actions".into(), file: "tiles/actions.rhai".into(),
+            icon: Some("play".into()), instances: Instances::Multi,
+            params: [("limit".into(), ParamSpec { r#type: ParamType::Number, label: "Runs".into(), default: Some(10.into()) })].into(),
             capabilities: vec!["shell".into(), "timer".into()],
         }],
     }

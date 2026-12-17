@@ -4,7 +4,7 @@ mod common;
 use std::{collections::BTreeMap, fs, path::Path};
 
 use omgui_app::{Application, delegation::record_lineage, jam::JamAction};
-use omgui_bus::NodeKey;
+use omgui_bus_api::NodeKey;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_core::{Draft, ElementKind, NodeId, PatchSink, attr};
 use omgui_jam::{USER, graph::{Roots, load_source_at}, run::{Control, NodeState, Run, RunStatus, RunStore}};
