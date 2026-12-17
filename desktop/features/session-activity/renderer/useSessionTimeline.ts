@@ -32,6 +32,42 @@ interface TimelineView {
 const empty: TimelineView = {};
 const readIntervalMs = 80;
 
+export function createTimelineReader(read: () => Promise<void>) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let nextReadAt = 0;
+  let needsRead = false;
+  let reading = false;
+
+  async function run() {
+    reading = true;
+    nextReadAt = performance.now() + readIntervalMs;
+    try {
+      await read();
+    } finally {
+      reading = false;
+      if (needsRead) schedule();
+    }
+  }
+  function schedule() {
+    needsRead = true;
+    if (reading || timer !== undefined) return;
+    const remaining = nextReadAt - performance.now();
+    if (remaining <= 0) readNow();
+    else timer = setTimeout(readNow, remaining);
+  }
+  function cancel() {
+    needsRead = false;
+    clearTimeout(timer);
+    timer = undefined;
+  }
+  function readNow() {
+    cancel();
+    if (reading) needsRead = true;
+    else void run();
+  }
+  return {schedule, readNow, cancel};
+}
+
 export function useSessionTimeline(id: string | null, shown: boolean) {
   const subscribe = useSessionChanges();
   const source = useMemo(() => ({id, shown}), [id, shown]);
@@ -46,15 +82,7 @@ export function useSessionTimeline(id: string | null, shown: boolean) {
     let generation = 0;
     let revision: string | null = null;
     let view = empty;
-    let timer: number | undefined;
-    let nextReadAt = 0;
-    let needsRead = false;
-    let reading = false;
-
-    async function read() {
-      needsRead = false;
-      reading = true;
-      nextReadAt = performance.now() + readIntervalMs;
+    const {schedule, readNow, cancel} = createTimelineReader(async () => {
       const readingGeneration = generation;
       try {
         const next = await window.omgui.sessionTimeline(sessionId, revision);
@@ -70,33 +98,15 @@ export function useSessionTimeline(id: string | null, shown: boolean) {
         revision = null;
         view = {error: errorMessage(error)};
         setState({source, view});
-      } finally {
-        reading = false;
-        if (active && needsRead) schedule();
       }
-    }
-    function schedule() {
-      needsRead = true;
-      if (reading || timer !== undefined) return;
-      const remaining = nextReadAt - performance.now();
-      if (remaining <= 0) void read();
-      else timer = window.setTimeout(readNow, remaining);
-    }
-    function readNow() {
-      window.clearTimeout(timer);
-      timer = undefined;
-      if (reading) needsRead = true;
-      else void read();
-    }
+    });
     request.current = readNow;
     const unsubscribe = subscribe(change => {
       if (change.removed.includes(sessionId)) {
         generation++;
         revision = null;
         view = {error: 'This session is no longer available.'};
-        needsRead = false;
-        window.clearTimeout(timer);
-        timer = undefined;
+        cancel();
         setState({source, view});
       } else schedule();
     }, sessionId);
@@ -105,7 +115,7 @@ export function useSessionTimeline(id: string | null, shown: boolean) {
       active = false;
       request.current = undefined;
       unsubscribe();
-      window.clearTimeout(timer);
+      cancel();
     };
   }, [subscribe, source]);
 
