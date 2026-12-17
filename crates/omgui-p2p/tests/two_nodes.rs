@@ -162,6 +162,16 @@ async fn drive_preserves_native_file_identity_and_the_owner_payload() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn issuer_renewal_updates_the_deadline_and_replaces_the_holders_token() {
+    let (owner, guest) = pair("owner", "guest").await;
+    let id = grant(&owner.node, &guest.node, Resource::Session { id: "shared".into() }, Action::View).await;
+    let deadline = now_ms() + 60_000;
+    owner.node.renew_grant(&id, Some(deadline)).await.unwrap();
+    assert_eq!(owner.node.grants()[0].until_ms, Some(deadline));
+    assert_eq!(guest.grants.received(&id).unwrap().unwrap().expires_ms, deadline);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_successful_grant_delivery_also_delivers_waiting_grants_without_a_probe() {
     let (owner, guest) = (peer("owner").await, peer("guest").await);
     guest.node.add_peer(&owner.node.key().to_string(), Some(&addresses(&owner.node).0.to_string())).await.unwrap();

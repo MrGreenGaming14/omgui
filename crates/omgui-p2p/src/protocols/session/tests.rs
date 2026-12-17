@@ -8,6 +8,28 @@ async fn next(rx: &mut RecvHalf) -> Body {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_incoming_session_list_delivers_a_waiting_grant_without_a_presence_probe() {
+    use crate::test_peers::{addresses, peer};
+    use crate::{NearbyPeer, NearbySource};
+
+    let (owner, guest) = (peer("owner").await, peer("guest").await);
+    let scope = Scope::new(Resource::Session { id: "shared".into() }, [Action::View]).unwrap();
+    let id = owner.node.issue_grant(&guest.node.key().to_string(), vec![scope], None, false).await.unwrap();
+    assert!(guest.node.grants().is_empty());
+
+    for (local, remote) in [(&owner.node, &guest.node), (&guest.node, &owner.node)] {
+        local.0.peers.found(NearbyPeer::new(remote.key(), NearbySource::Mdns, None, vec![addresses(remote).0]));
+    }
+    let mut events = guest.node.events();
+    guest.node.list_remote(&owner.node.key().to_string()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !guest.node.grants().iter().any(|grant| grant.id == id) {
+            events.recv().await.unwrap();
+        }
+    }).await.expect("the issuer did not deliver the pending grant on session contact");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn legacy_subscription_keeps_decisions_and_updates_after_call_link_changes() {
     let (owner, guest) = crate::test_peers::pair("owner", "legacy").await;
     let session = "legacy-calls";
