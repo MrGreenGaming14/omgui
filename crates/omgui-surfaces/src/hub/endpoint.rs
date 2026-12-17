@@ -88,8 +88,11 @@ impl ServerHandler for Scoped {
         let owner = owner_of(&c);
         if self.scope == docker::SERVER_NAME {
             self.check_access(owner, "surface_screenshot").await?;
-            docker::approve_read(self.approval.as_ref(), owner.unwrap_or_default(), &uri).await
-                .map_err(|e| ErrorData::invalid_request(e.msg, None))?;
+            self.hub.docker.approve_read(self.approval.as_ref(), owner.unwrap_or_default(), &uri).await
+                .map_err(|e| match e.code {
+                    omgui_util::error::Errc::NotFound => not_found(),
+                    _ => ErrorData::invalid_request(e.msg, None),
+                })?;
             self.hub.check_docker_owner(owner).map_err(|_| not_found())?;
         }
         let opened = self.hub.open(&uri, owner.map(str::to_owned)).await.map_err(|_| not_found())?;

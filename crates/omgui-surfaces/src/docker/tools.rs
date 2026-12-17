@@ -31,9 +31,12 @@ impl Tools {
         })
     }
 
+    fn require_approval(&self) -> Result<&Approve> {
+        self.approval.as_ref().ok_or_else(not_approved)
+    }
+
     async fn approve(&self, owner: String, title: &str, detail: String) -> Result<()> {
-        let ask = self.approval.as_ref().ok_or_else(not_approved)?;
-        ask(owner, title.to_owned(), detail).await
+        self.require_approval()?(owner, title.to_owned(), detail).await
     }
 }
 
@@ -80,6 +83,12 @@ fn output(value: impl Serialize) -> Result<ToolOutput> {
     Ok(ToolOutput::text(serde_json::to_string(&value)?))
 }
 
+async fn container_target(engine: &Engine, id: &ContainerId) -> Result<String> {
+    let inspected = engine.inspect(id).await?;
+    let name = super::sanitize_name(&inspected.name);
+    Ok(if name.is_empty() { id.to_string() } else { format!("{name:?} ({id})") })
+}
+
 pub(super) fn specs(engine: Engine, approval: Option<Approve>) -> Vec<ToolSpec> {
     let tools = Tools { engine, approval };
     let limit = |what: &str| format!("List up to {INVENTORY_LIMIT} {what} on the selected local Docker Engine.");
@@ -110,7 +119,9 @@ pub(super) fn specs(engine: Engine, approval: Option<Approve>) -> Vec<ToolSpec> 
         tools.spec("docker_exec", "With local approval, run argv noninteractively as the container's default user. Returns bounded stdout/stderr and exit code. Disconnecting or timing out does not guarantee the command stopped.", |t, owner, a: ExecArgs| async move {
             let id = a.container.parse()?;
             validate_argv(&a.argv)?;
-            t.approve(owner, "Docker: execute a command in a container", format!("Run this argv as the default user in local container {id}:\n{:?}", a.argv)).await?;
+            t.require_approval()?;
+            let target = container_target(&t.engine, &id).await?;
+            t.approve(owner, "Docker: execute a command in a container", format!("Run this argv as the default user in local container {target}:\n{:?}", a.argv)).await?;
             output(t.engine.run_command(&id, &a.argv).await?)
         }).destructive(),
     ];
@@ -122,8 +133,10 @@ pub(super) fn specs(engine: Engine, approval: Option<Approve>) -> Vec<ToolSpec> 
     ] {
         let spec = tools.spec(name, title, move |t, owner, a: ContainerArgs| async move {
             let id = a.container.parse()?;
+            t.require_approval()?;
+            let target = container_target(&t.engine, &id).await?;
             let verb = action.name();
-            t.approve(owner, "Docker: modify container", format!("{verb} local container {id}.")).await?;
+            t.approve(owner, "Docker: modify container", format!("{verb} local container {target}.")).await?;
             t.engine.lifecycle(&id, action).await?;
             output(serde_json::json!({"container": id, "action": action}))
         });
@@ -132,5 +145,5 @@ pub(super) fn specs(engine: Engine, approval: Option<Approve>) -> Vec<ToolSpec> 
     specs
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests;

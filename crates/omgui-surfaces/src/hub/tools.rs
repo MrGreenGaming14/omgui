@@ -61,9 +61,9 @@ impl Ctx {
     }
 
     async fn check_output(&self, uri: &SurfaceUri) -> Result<()> {
-        if self.scope == Some(docker::SERVER_NAME) && uri.name() != "containers" {
+        if self.scope == Some(docker::SERVER_NAME) {
             let owner = self.owner.as_deref().ok_or_else(docker::not_approved)?;
-            docker::approve_read(self.approval.as_ref(), owner, uri).await?;
+            self.hub.docker.approve_read(self.approval.as_ref(), owner, uri).await?;
         }
         Ok(())
     }

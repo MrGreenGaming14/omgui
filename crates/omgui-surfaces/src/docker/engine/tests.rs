@@ -72,20 +72,71 @@ fn multiplex_accepts_partial_headers_and_payloads_without_mixing_channels() {
     assert!(!decoder.take(&mut bytes).unwrap_err().msg.contains("secret"));
 }
 
-#[cfg(target_os = "linux")]
 pub(in crate::docker) fn test_engine(path: PathBuf) -> Engine {
-    Engine { endpoint: Arc::new(Endpoint::Unix(path)), minor: MAX_API_MINOR, os: DaemonOs::Linux }
+    #[cfg(unix)]
+    let endpoint = Endpoint::Unix(path);
+    #[cfg(windows)]
+    let endpoint = Endpoint::Pipe(path);
+    Engine { endpoint: Arc::new(endpoint), minor: MAX_API_MINOR, os: DaemonOs::Linux }
 }
 
-#[cfg(target_os = "linux")]
-mod unix {
+#[cfg(unix)]
+pub(crate) type TestStream = tokio::net::UnixStream;
+#[cfg(windows)]
+pub(crate) type TestStream = tokio::net::windows::named_pipe::NamedPipeServer;
+
+pub(crate) struct TestListener {
+    #[cfg(unix)]
+    listener: tokio::net::UnixListener,
+    #[cfg(windows)]
+    path: PathBuf,
+    #[cfg(windows)]
+    next: tokio::net::windows::named_pipe::NamedPipeServer,
+}
+
+impl TestListener {
+    pub(crate) fn bind(dir: &Path) -> (Self, PathBuf) {
+        #[cfg(unix)]
+        {
+            let path = dir.join("engine.sock");
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            (Self { listener }, path)
+        }
+        #[cfg(windows)]
+        {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            use tokio::net::windows::named_pipe::ServerOptions;
+            let _ = dir;
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = PathBuf::from(format!(r"\\.\pipe\omgui-docker-test-{}-{n}", std::process::id()));
+            let next = ServerOptions::new().first_pipe_instance(true).create(&path).unwrap();
+            (Self { path: path.clone(), next }, path)
+        }
+    }
+
+    pub(crate) async fn accept(&mut self) -> TestStream {
+        #[cfg(unix)]
+        {
+            self.listener.accept().await.unwrap().0
+        }
+        #[cfg(windows)]
+        {
+            use tokio::net::windows::named_pipe::ServerOptions;
+            self.next.connect().await.unwrap();
+            let replacement = ServerOptions::new().create(&self.path).unwrap();
+            std::mem::replace(&mut self.next, replacement)
+        }
+    }
+}
+
+mod socket {
     use super::*;
     use serde_json::Value;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::{UnixListener, UnixStream};
 
-    async fn expect(listener: &UnixListener, route: &str) -> (UnixStream, BTreeMap<String, String>, Vec<u8>) {
-        let (stream, _) = listener.accept().await.unwrap();
+    async fn expect(listener: &mut TestListener, route: &str) -> (TestStream, BTreeMap<String, String>, Vec<u8>) {
+        let stream = listener.accept().await;
         let mut input = BufReader::new(stream);
         let mut line = String::new();
         input.read_line(&mut line).await.unwrap();
@@ -104,28 +155,29 @@ mod unix {
         (input.into_inner(), headers, body)
     }
 
-    async fn respond_json(mut stream: UnixStream, status: &str, value: Value) {
+    async fn respond_json(mut stream: TestStream, status: &str, value: Value) {
         let body = value.to_string();
         let headers = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
         stream.write_all(headers.as_bytes()).await.unwrap();
         stream.write_all(body.as_bytes()).await.unwrap();
+        stream.flush().await.unwrap();
     }
 
     #[tokio::test]
     async fn log_tail_respects_since_and_caps_total_output() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("engine.sock");
-        let listener = UnixListener::bind(&path).unwrap();
+        let (mut listener, path) = TestListener::bind(dir.path());
         let engine = test_engine(path);
         let id: ContainerId = "a".repeat(64).parse().unwrap();
         let server = async {
-            let (stream, _, _) = expect(&listener, &format!("GET /v1.52/containers/{id}/json")).await;
+            let (stream, _, _) = expect(&mut listener, &format!("GET /v1.52/containers/{id}/json")).await;
             respond_json(stream, "200 OK", json!({"Id": id})).await;
             let route = format!("GET /v1.52/containers/{id}/logs?stdout=1&stderr=1&tail=12&follow=0&since=1730000000");
-            let (mut stream, _, _) = expect(&listener, &route).await;
+            let (mut stream, _, _) = expect(&mut listener, &route).await;
             let headers = format!("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.raw-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", OUTPUT_LIMIT + 1);
             stream.write_all(headers.as_bytes()).await.unwrap();
             stream.write_all(&vec![b'x'; OUTPUT_LIMIT + 1]).await.unwrap();
+            stream.flush().await.unwrap();
         };
         let options = Logs { tail: Some(12), since: Some(1730000000) };
         let (result, ()) = tokio::join!(engine.read_logs(&id, options), server);
@@ -137,12 +189,11 @@ mod unix {
     #[tokio::test]
     async fn refuses_a_container_name_that_looks_like_the_requested_full_id() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("engine.sock");
-        let listener = UnixListener::bind(&path).unwrap();
+        let (mut listener, path) = TestListener::bind(dir.path());
         let engine = test_engine(path);
         let id: ContainerId = "a".repeat(64).parse().unwrap();
         let server = async {
-            let (stream, _, _) = expect(&listener, &format!("GET /v1.52/containers/{id}/json")).await;
+            let (stream, _, _) = expect(&mut listener, &format!("GET /v1.52/containers/{id}/json")).await;
             respond_json(stream, "200 OK", json!({"Id": "b".repeat(64)})).await;
             drop(listener);
         };
@@ -153,24 +204,24 @@ mod unix {
     #[tokio::test]
     async fn approved_shell_uses_a_bidirectional_upgrade_and_never_requests_elevation() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("engine.sock");
-        let listener = UnixListener::bind(&path).unwrap();
+        let (mut listener, path) = TestListener::bind(dir.path());
         let engine = test_engine(path);
         let id: ContainerId = "a".repeat(64).parse().unwrap();
         let exec_id = "b".repeat(64);
         let server = async {
-            let (stream, _, _) = expect(&listener, &format!("GET /v1.52/containers/{id}/json")).await;
+            let (stream, _, _) = expect(&mut listener, &format!("GET /v1.52/containers/{id}/json")).await;
             respond_json(stream, "200 OK", json!({"Id": id})).await;
-            let (stream, _, body) = expect(&listener, &format!("POST /v1.52/containers/{id}/exec")).await;
+            let (stream, _, body) = expect(&mut listener, &format!("POST /v1.52/containers/{id}/exec")).await;
             let create: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(create, json!({"Cmd":["/bin/sh"],"AttachStdin":true,"AttachStdout":true,"AttachStderr":true,"Tty":true,"Privileged":false,"Env":["TERM=xterm-256color"],"ConsoleSize":[30,107]}));
             respond_json(stream, "201 Created", json!({"Id":exec_id})).await;
-            let (stream, _, _) = expect(&listener, &format!("GET /v1.52/exec/{exec_id}/json")).await;
+            let (stream, _, _) = expect(&mut listener, &format!("GET /v1.52/exec/{exec_id}/json")).await;
             respond_json(stream, "200 OK", json!({"ContainerID":id,"Running":false,"ExitCode":null})).await;
-            let (mut stream, headers, body) = expect(&listener, &format!("POST /v1.52/exec/{exec_id}/start")).await;
+            let (mut stream, headers, body) = expect(&mut listener, &format!("POST /v1.52/exec/{exec_id}/start")).await;
             assert_eq!(headers["upgrade"], "tcp");
             assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"Detach":false,"Tty":true,"ConsoleSize":[30,107]}));
             stream.write_all(b"HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\nready").await.unwrap();
+            stream.flush().await.unwrap();
             let mut input = [0; 5];
             stream.read_exact(&mut input).await.unwrap();
             assert_eq!(&input, b"hello");
@@ -181,7 +232,43 @@ mod unix {
             stream.read_exact(&mut output).await.unwrap();
             assert_eq!(&output, b"ready");
             stream.write_all(b"hello").await.unwrap();
+            stream.flush().await.unwrap();
         };
         tokio::join!(client, server);
+    }
+
+    #[tokio::test]
+    async fn run_command_polls_exec_inspect_when_running_once_after_stream_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut listener, path) = TestListener::bind(dir.path());
+        let engine = test_engine(path);
+        let id: ContainerId = "a".repeat(64).parse().unwrap();
+        let exec_id = "b".repeat(64);
+        let server = tokio::spawn({
+            let id = id.clone();
+            async move {
+                let (stream, _, _) = expect(&mut listener, &format!("GET /v1.52/containers/{id}/json")).await;
+                respond_json(stream, "200 OK", json!({"Id": id})).await;
+                let (stream, _, _) = expect(&mut listener, &format!("POST /v1.52/containers/{id}/exec")).await;
+                respond_json(stream, "201 Created", json!({"Id": exec_id})).await;
+                let (stream, _, _) = expect(&mut listener, &format!("GET /v1.52/exec/{exec_id}/json")).await;
+                respond_json(stream, "200 OK", json!({"ContainerID": id, "Running": false, "ExitCode": null})).await;
+                let (mut stream, _, _) = expect(&mut listener, &format!("POST /v1.52/exec/{exec_id}/start")).await;
+                stream.write_all(b"HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n\x01\x00\x00\x00\x00\x00\x00\x03ok\n").await.unwrap();
+                stream.flush().await.unwrap();
+                drop(stream);
+                let (stream, _, _) = expect(&mut listener, &format!("GET /v1.52/exec/{exec_id}/json")).await;
+                respond_json(stream, "200 OK", json!({"ContainerID": id, "Running": true, "ExitCode": null})).await;
+                let (stream, _, _) = expect(&mut listener, &format!("GET /v1.52/exec/{exec_id}/json")).await;
+                respond_json(stream, "200 OK", json!({"ContainerID": id, "Running": false, "ExitCode": 7})).await;
+            }
+        });
+        let argv = vec!["echo".to_owned(), "ok".to_owned()];
+        let output = engine.run_command(&id, &argv).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(output.stdout, "ok\n");
+        assert_eq!(output.stderr, "");
+        assert!(!output.truncated);
+        assert_eq!(output.exit_code, 7);
     }
 }

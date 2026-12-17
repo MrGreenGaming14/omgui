@@ -31,6 +31,8 @@ const CHUNK_SIZE: usize = 8 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const OUTPUT_TIMEOUT: Duration = Duration::from_secs(30);
+const EXEC_POLL_ATTEMPTS: usize = 10;
+const EXEC_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Clone)]
 pub(super) struct Engine {
@@ -541,7 +543,7 @@ struct PortBinding {
 #[derive(Serialize)]
 pub(super) struct Inspection {
     id: ContainerId,
-    name: String,
+    pub(super) name: String,
     env_names: Vec<String>,
     state: InspectState,
     mounts: Vec<Mount>,
@@ -735,7 +737,14 @@ impl Engine {
                 let output = if channel == 2 { &mut stderr } else { &mut stdout };
                 truncated |= append_output(output, &chunk, left);
             }
-            let state: ExecInspect = self.json(&format!("/exec/{id}/json")).await?;
+            let mut state: ExecInspect = self.json(&format!("/exec/{id}/json")).await?;
+            for _ in 0..EXEC_POLL_ATTEMPTS {
+                if !state.running {
+                    break;
+                }
+                tokio::time::sleep(EXEC_POLL_INTERVAL).await;
+                state = self.json(&format!("/exec/{id}/json")).await?;
+            }
             let exit_code = state.exit_code.filter(|_| !state.running)
                 .ok_or_else(|| Error::new(Errc::Protocol, "Docker did not report a command exit code"))?;
             Ok(CommandOutput { stdout: into_text(stdout), stderr: into_text(stderr), truncated, exit_code })
