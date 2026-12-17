@@ -8,7 +8,6 @@ export interface Policy {
   modules: Record<string, string>;
   layers: Record<string, string[]>;
   typeOnlyAcross: string[][];
-  allow: Record<string, string[]>;
 }
 
 const excluded = /^desktop\/(?:node_modules|dist|native)(?:\/|$)/;
@@ -105,11 +104,8 @@ function apiCycles(graph: Map<string, Set<string>>, report: (path: string, messa
 
 export function importRules(root: string, paths: string[], policy: Policy) {
   const patterns = Object.entries(policy.modules).map(([pattern, layer]) => ({parts: pattern.split('/'), layer}));
-  const allow = new Map(Object.entries(policy.allow).map(([from, targets]) => [from, targets.map(t => t.split('/'))]));
   const observed = new Map<string, Set<string>>();
   const graph = paths.some(path => featureApi.test(path)) ? new Map<string, Set<string>>() : undefined;
-  const enforce = process.env.OMGUI_ENFORCE_FEATURE_API === '1';
-  const counts = new Map<string, Map<string, number>>();
 
   function locate(path: string) {
     const parts = path.split('/');
@@ -136,17 +132,6 @@ export function importRules(root: string, paths: string[], policy: Policy) {
     if (extensions.some(ext => sources.has(`${target}/index${ext}`))) return {target, directory: true};
   }
 
-  function violation(problems: Problem[], path: string, line: number, rule: string, message: string) {
-    if (enforce) {
-      problems.push([path, line, `${rule}: ${message}`]);
-      return;
-    }
-    const name = sources.get(path)!.name;
-    if (!counts.has(rule)) counts.set(rule, new Map());
-    const modules = counts.get(rule)!;
-    modules.set(name, (modules.get(name) ?? 0) + 1);
-  }
-
   function inspect(file: ts.SourceFile, problems: Problem[]) {
     const path = file.fileName;
     const source = sources.get(path);
@@ -154,6 +139,8 @@ export function importRules(root: string, paths: string[], policy: Policy) {
     if (!source) return report(1, 'file is outside every module; add it to tooling/lint/imports.json');
     const {name, layer} = source;
     const owner = feature(path);
+    const filename = posix.basename(path);
+    const test = filename.includes('.test.');
     if (featureApi.test(path)) {
       for (const statement of file.statements) {
         const star = ts.isExportDeclaration(statement) && !statement.exportClause;
@@ -164,7 +151,7 @@ export function importRules(root: string, paths: string[], policy: Policy) {
               statement.exportClause.name.text === 'default'));
         if (star || defaults) {
           const {line} = file.getLineAndCharacterOfPosition(statement.getStart(file));
-          violation(problems, path, line + 1, 'api-named-exports', 'feature APIs require named exports');
+          report(line + 1, 'api-named-exports: feature APIs require named exports');
         }
       }
     }
@@ -178,7 +165,7 @@ export function importRules(root: string, paths: string[], policy: Policy) {
           return report(line, `import does not resolve: '${specifier}'`);
         }
       } else if (!/^\.{1,2}(?:\/|$)/.test(specifier)) {
-        if (browserLayers.includes(layer) && !typeOnly && !posix.basename(path).includes('.test.') &&
+        if (browserLayers.includes(layer) && !typeOnly && !test &&
           (specifier.startsWith('node:') || isBuiltin(specifier) || /^electron(?:\/|$)/.test(specifier))) {
           report(line, `${layer} cannot import runtime package '${specifier}'`);
         }
@@ -203,23 +190,31 @@ export function importRules(root: string, paths: string[], policy: Policy) {
       const other = feature(target);
       if (other && other !== owner) {
         if (name === 'desktop/app/shared') {
-          violation(problems, path, line, 'app-shared', `app/shared cannot import ${target}`);
+          report(line, `app-shared: app/shared cannot import ${target}`);
         } else if (name.startsWith('desktop/app/') && name !== composition && !entry.test(path)) {
-          violation(problems, path, line, 'app-composition', `only app entry files may import ${target}`);
+          report(line, `app-composition: only app entry files may import ${target}`);
         } else if (!featureApi.test(target)) {
-          violation(problems, path, line, 'feature-api', `import ${dest.name}/api instead of ${target}`);
+          report(line, `feature-api: import ${dest.name}/api instead of ${target}`);
         }
       }
-      if (owner && dest.name === 'desktop/app/host' && target !== 'desktop/app/host/api.ts') {
-        violation(problems, path, line, 'app-host-api', `feature cannot import ${target}`);
+      if (name !== dest.name && dest.name === 'desktop/app/host' && target !== 'desktop/app/host/api.ts') {
+        report(line, `app-host-api: ${name} cannot import ${target}`);
+      }
+      if (name !== dest.name && dest.name === 'desktop/app/renderer' && !(layer === 'web' && entry.test(target))) {
+        report(line, `app-renderer: ${name} cannot import ${target}; only web may reuse renderer entries`);
       }
       if (dest.name === composition && name !== composition) {
-        if (!entry.test(path) && !posix.basename(path).includes('.test.')) {
+        if (!entry.test(path) && !test) {
           report(line, `only app entries and tests can import ${composition}`);
         }
         return;
       }
-      if (dest.name === 'tooling/driver' && posix.basename(path).includes('.test.')) return;
+      if (dest.name === 'tooling/driver' && layer !== 'verify') {
+        if (!test && !(layer === 'native' && filename === 'test.mjs')) {
+          report(line, 'only verification and tests can import tooling/driver');
+        }
+        return;
+      }
       if (!policy.layers[layer].includes(dest.layer) &&
         !(typeOnly && policy.typeOnlyAcross.some(([from, to]) => from === layer && to === dest.layer))) {
         report(line, `${layer} cannot import ${dest.layer}: '${specifier}' (${dest.name})`);
@@ -227,23 +222,13 @@ export function importRules(root: string, paths: string[], policy: Policy) {
       if (name === dest.name || (name.startsWith('desktop/features/') && dest.name.startsWith(posix.dirname(name) + '/'))) return;
       if (!observed.has(name)) observed.set(name, new Set());
       observed.get(name)!.add(dest.name);
-      if (featureApi.test(target) || dest.name === 'desktop/app/shared') return;
-      const parts = dest.name.split('/');
-      if (!allow.get(name)?.some(pattern => pattern.length === parts.length && matches(pattern, parts))) {
-        report(line, `${name} cannot import ${dest.name}: '${specifier}' (not in allow)`);
-      }
     });
   }
   let remaining = sources.size;
   function check(file: ts.SourceFile, problems: Problem[]) {
     inspect(file, problems);
     if (--remaining) return;
-    if (graph) apiCycles(graph, (path, message) => violation(problems, path, 1, 'api-cycle', message));
-    for (const [rule, modules] of counts) {
-      const total = [...modules.values()].reduce((a, b) => a + b);
-      const details = [...modules].sort().map(([name, count]) => `${name}=${count}`);
-      console.error(`[feature API report] ${rule}: ${total} (${details.join(', ')})`);
-    }
+    if (graph) apiCycles(graph, (path, message) => problems.push([path, 1, `api-cycle: ${message}`]));
   }
   return {sources, check, observed};
 }

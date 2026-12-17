@@ -13,28 +13,21 @@ const shared = 'desktop/features/beta/shared';
 const host = 'desktop/features/beta/host';
 const path = `${renderer}/index.ts`;
 
-function fixture(t: TestContext, enforce = false) {
-  const previous = process.env.OMGUI_ENFORCE_FEATURE_API;
-  process.env.OMGUI_ENFORCE_FEATURE_API = enforce ? '1' : '0';
-  t.after(() => {
-    if (previous === undefined) delete process.env.OMGUI_ENFORCE_FEATURE_API;
-    else process.env.OMGUI_ENFORCE_FEATURE_API = previous;
-  });
+function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'omgui-imports-'));
   t.after(() => rmSync(root, {recursive: true, force: true}));
-  const policy: Policy = {...base, allow: {}};
+  const policy: Policy = {...base};
   function check(files: Record<string, string>) {
     return scan(Object.keys(files), path => files[path], {comments: false, policy, root});
   }
   return {check, policy, root};
 }
 
-test('a whitelist entry cannot override layers', t => {
+test('feature APIs respect layers and type-only crossings', t => {
   const {check, policy} = fixture(t);
-  policy.allow[renderer] = [host];
   const files = {
     [path]: "import type {A} from '../../beta/host/api';\nimport '../../beta/host/api';",
-    [`${host}/api/index.ts`]: '',
+    [`${host}/api.ts`]: '',
   };
   const {problems} = check(files);
   assert.deepEqual(problems.map(([p, line]) => [p, line]), [[path, 1], [path, 2]]);
@@ -66,46 +59,41 @@ import {} from 'electron';`,
   ]);
 });
 
-test('only test files can use driver helpers from the renderer', t => {
+test('driver helpers are restricted to verification and tests, including the native test harness', t => {
   const {root, check} = fixture(t);
   mkdirSync(join(root, 'tooling/driver'), {recursive: true});
   writeFileSync(join(root, 'tooling/driver/helper.mjs'), '');
   const source = "import '../../../../tooling/driver/helper.mjs';";
-  const {problems} = check({[path]: source, [`${renderer}/index.test.ts`]: source});
-  assert.deepEqual(problems, [
-    [path, 1, `${renderer} cannot import tooling/driver: '../../../../tooling/driver/helper.mjs' (not in allow)`],
-    [path, 1, "renderer cannot import verify: '../../../../tooling/driver/helper.mjs' (tooling/driver)"],
-  ]);
-});
-
-test('cross-feature edges must be listed', t => {
-  const {check, policy} = fixture(t);
-  const files = {[path]: "import '../../beta/shared/model';", [`${shared}/model.ts`]: ''};
-  const {problems, observed} = check(files);
-  assert.deepEqual(observed, new Map([[renderer, new Set([shared])]]));
-  assert.deepEqual(problems, [[path, 1, `${renderer} cannot import ${shared}: '../../beta/shared/model' (not in allow)`]]);
-  policy.allow[renderer] = ['desktop/features/*/shared'];
-  assert.deepEqual(check(files), {problems: [], observed});
-});
-
-test('report mode counts private imports by module without rejecting allowed edges', t => {
-  const {check, policy} = fixture(t);
-  const other = 'desktop/features/gamma/renderer';
-  policy.allow[renderer] = policy.allow[other] = [shared];
-  const reports: string[] = [];
-  t.mock.method(console, 'error', (message: string) => reports.push(message));
+  const native = 'desktop/features/alpha/native';
+  const harness = "import '../../tooling/driver/helper.mjs';";
   const {problems} = check({
-    [path]: "import '../../beta/shared/model'; import type {X} from '../../beta/shared/model';",
-    [`${other}/view.ts`]: "export {x} from '../../beta/shared/model';",
-    [`${shared}/model.ts`]: '',
+    [path]: source,
+    [`${renderer}/index.test.ts`]: source,
+    [`${native}/image.test.mjs`]: source,
+    [`${native}/image.mjs`]: source,
+    'desktop/features/alpha/verify/image.runtime.mjs': source,
+    'desktop/addon/test.mjs': harness,
+    'desktop/addon/install.mjs': harness,
   });
-  assert.deepEqual(problems, []);
-  assert.deepEqual(reports, [`[feature API report] feature-api: 3 (${renderer}=2, ${other}=1)`]);
+  assert.deepEqual(problems, ['desktop/addon/install.mjs', `${native}/image.mjs`, path]
+    .map(file => [file, 1, 'only verification and tests can import tooling/driver']));
+});
+
+test('renderers and web consume UI, but only web can reuse the app renderer entry', t => {
+  const {check} = fixture(t);
+  const web = 'desktop/app/web/WebApp.tsx';
+  const app = 'desktop/app/renderer';
+  assert.deepEqual(check({
+    'desktop/ui/icon.ts': '',
+    [`${app}/index.tsx`]: "import '../../ui/icon'; import './widget';",
+    [`${app}/widget.tsx`]: '',
+    [path]: "import '../../../ui/icon'; import '../../../app/renderer/index';",
+    [web]: "import '../../ui/icon'; import '../renderer/index'; import '../renderer/widget';",
+  }).problems.map(([file, , message]) => [file, message.split(':')[0]]), [[web, 'app-renderer'], [path, 'app-renderer']]);
 });
 
 test('only a layer api.ts is public, including for dynamic and type imports', t => {
-  const {check, policy} = fixture(t, true);
-  policy.allow[renderer] = [shared];
+  const {check} = fixture(t);
   const {problems} = check({
     [path]: `import type {X} from '../../beta/shared/api';
 import './private';
@@ -121,7 +109,7 @@ export {x} from '../../beta/shared/api.ts';`,
 });
 
 test('feature APIs reject wildcard and default exports but private files may use them', t => {
-  const {check} = fixture(t, true);
+  const {check} = fixture(t);
   const exports = `export * from './model';
 export type * from './model';
 export default class Demo {}
@@ -133,11 +121,10 @@ export {default as demo, type X} from './model';`;
 });
 
 test('API cycles traverse private re-exports and type edges but exclude upstream APIs and local cycles', t => {
-  const {check, policy} = fixture(t, true);
+  const {check} = fixture(t);
   const alpha = `${renderer}/api.ts`;
   const beta = 'desktop/features/beta/renderer';
   const gamma = 'desktop/features/gamma/renderer';
-  for (const module of [renderer, beta, gamma]) policy.allow[module] = ['desktop/features/*/renderer'];
   const files = {
     [`${gamma}/api.ts`]: "import '../../alpha/renderer/api';",
     [alpha]: "export {view} from './index';",
@@ -150,8 +137,7 @@ test('API cycles traverse private re-exports and type edges but exclude upstream
 });
 
 test('app shared contracts cannot depend on features and only composition entries can consume their APIs', t => {
-  const {check, policy} = fixture(t, true);
-  policy.allow['desktop/app/shared'] = policy.allow['desktop/app/renderer'] = [shared];
+  const {check} = fixture(t);
   const source = "import type {X} from '../../features/beta/shared/api';";
   const {problems} = check({
     'desktop/app/shared/ipc.ts': source,
@@ -166,8 +152,8 @@ test('app shared contracts cannot depend on features and only composition entrie
   ]);
 });
 
-test('feature APIs and shared contracts need no legacy allow entries', t => {
-  const {check} = fixture(t, true);
+test('features can consume public APIs and app shared contracts', t => {
+  const {check} = fixture(t);
   assert.deepEqual(check({
     [path]: `import '../../beta/shared/api';
 import '../../../app/shared/request';`,
@@ -177,10 +163,8 @@ import '../../../app/shared/request';`,
 });
 
 test('only app entries and tests can use composition, which consumes public shared APIs', t => {
-  const {check, policy} = fixture(t, true);
+  const {check} = fixture(t);
   const composition = 'desktop/app/composition';
-  policy.allow[composition] = [shared];
-  policy.allow[renderer] = [composition];
   const registry = `${composition}/registry.ts`;
   const source = "import '../../../app/composition/registry';";
   const problems = check({
@@ -203,8 +187,7 @@ import '../../features/beta/shared/private';`,
 });
 
 test('features can consume host contracts but not private host modules', t => {
-  const {check, policy} = fixture(t, true);
-  policy.allow[host] = ['desktop/app/host', 'desktop/app/shared'];
+  const {check} = fixture(t);
   const file = `${host}/register.ts`;
   assert.deepEqual(check({
     [file]: `import '../../../app/host/api';
@@ -213,10 +196,10 @@ import '../../../app/shared/api';`,
     'desktop/app/host/api.ts': '',
     'desktop/app/host/private.ts': '',
     'desktop/app/shared/api.ts': '',
-  }).problems, [[file, 2, 'app-host-api: feature cannot import desktop/app/host/private.ts']]);
+  }).problems, [[file, 2, `app-host-api: ${host} cannot import desktop/app/host/private.ts`]]);
 });
 
-test('same-feature imports require layers but no whitelist', t => {
+test('same-feature imports respect layers', t => {
   const {check} = fixture(t);
   const model = 'desktop/features/alpha/shared/model.ts';
   const {problems, observed} = check({
@@ -259,7 +242,8 @@ test('directory imports and repository fixtures resolve on disk', t => {
   const {problems, observed} = check({[path]: `new URL('../../beta/host/', import.meta.url);
 import '../../../../crates/demo/fixture';
 new URL('../../../../crates/missing/', import.meta.url);`});
-  assert.deepEqual(problems.filter(([, , msg]) => !msg.includes('not in allow')), [
+  assert.deepEqual(problems, [
+    [path, 1, `feature-api: import ${host}/api instead of ${host}`],
     [path, 1, `renderer cannot import host: '../../beta/host/' (${host})`],
     [path, 3, "import does not resolve: '../../../../crates/missing/'"],
   ]);
