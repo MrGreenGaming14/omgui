@@ -9,6 +9,7 @@ import {Text} from '@astryxdesign/core/Text';
 import type {OmguiApi} from '../../../app/shared/api';
 import {DetachedTile, useDetachedTiles} from './detach';
 import {appendMount} from '../../../ui/resizeOwners';
+import {isMobileWeb} from '../../../ui/responsive';
 import {formatShortcut, KEYMAP, matchShortcut, zoomDirection, type LayoutShortcutId, type WorkspaceShortcutId} from '../../../ui/keymap';
 import {CommandPicker, type PickerAction} from './CommandPicker';
 import {
@@ -609,7 +610,7 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
     if (editor && !initialSessionReady) return;
 
     startupFocus.current = 'settled';
-    if (compact && window.omgui.host === 'web') return;
+    if (isMobileWeb(compact, window.omgui.host)) return;
     if (editor) editor.focus({preventScroll: true});
     else if (!compact) document.getElementById(tabId(tile))?.focus();
   }, [allPanes, compact, dialogOpen, initialSessionReady, layout, maximized]);

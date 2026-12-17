@@ -153,9 +153,16 @@ export function localActivitySession(session: string | null) {
   return session?.startsWith('peer:') ? null : session;
 }
 
-export function useSessionActivity(sessionId: string | null, shown: boolean, includeChildState = true) {
-  const {current, refresh} = useSessionSnapshot(localActivitySession(sessionId), shown, readActivity,
-    includeChildState ? affectsAgents : 'selected', includeChildState ? pollDelegatedPresence : undefined);
+const selectedSession = {scope: 'selected', poll: undefined} as const;
+export const activityRefresh = {
+  agents: {scope: affectsAgents, poll: pollDelegatedPresence},
+  jobs: selectedSession,
+  delegated: selectedSession,
+};
+
+export function useSessionActivity(sessionId: string | null, shown: boolean, view: keyof typeof activityRefresh) {
+  const {scope, poll} = activityRefresh[view];
+  const {current, refresh} = useSessionSnapshot(localActivitySession(sessionId), shown, readActivity, scope, poll);
   return {current, refresh};
 }
 
@@ -168,7 +175,7 @@ export function delegatedChildren(agents: readonly AgentItem[]): DelegatedChild[
 }
 
 export function useDelegatedChildren({session, visible}: {session: string | null; visible: boolean}) {
-  const {current, refresh} = useSessionActivity(session, visible, false);
+  const {current, refresh} = useSessionActivity(session, visible, 'delegated');
   const {snapshot} = current;
   const children = useMemo(() => snapshot && delegatedChildren(snapshot.agents), [snapshot]);
   async function stop(nodeId: number) {

@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import {setImmediate} from 'node:timers/promises';
 import type {AgentItem, BackgroundJobItem, BtwRecord, SessionTreeRow} from '../shared/sessionActivity';
 import {
+  activityRefresh,
   agentCountsByPresence,
   btwUnavailableMessage,
   canAskBtw,
@@ -54,6 +55,19 @@ test('peer chats have no local activity target and only delegated children appea
     makeAgent(2, 'live', {delegatedAccess: 'read'}),
   ];
   assert.deepEqual(delegatedChildren(agents).map(child => child.childSessionId), ['three', 'four']);
+});
+
+test('only the agents panel follows child changes and polls for live delegated presence', () => {
+  const agents = [makeAgent(1, 'live', {childSessionId: 'child', delegatedAccess: 'read'})];
+  const snapshot = {sessionId: 'parent', nowMs: 0, agents, jobs: [], waitBlocked: false};
+  const {scope, poll} = activityRefresh.agents;
+  assert.equal(scope(snapshot, ['child'], []), true);
+  assert.equal(scope(snapshot, ['other'], []), false);
+  assert.ok(poll(snapshot));
+  for (const refresh of [activityRefresh.delegated, activityRefresh.jobs]) {
+    assert.equal(refresh.scope, 'selected');
+    assert.equal(refresh.poll, undefined);
+  }
 });
 
 test('panels share in-flight reads until invalidation and stale responses cannot evict the new read', async () => {

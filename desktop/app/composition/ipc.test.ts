@@ -21,6 +21,12 @@ test('requires the exact local renderer URL for the expected main frame', () => 
   }
 });
 
+test('project deletion takes exactly one project name', () => {
+  assert.deepEqual(requests.deleteProject.parse(['Station']), ['Station']);
+  assert.throws(() => requests.deleteProject.parse([]), /arguments/);
+  assert.throws(() => requests.deleteProject.parse(['Station', 'Orchard']), /arguments/);
+});
+
 test('rejects unexpected IPC arguments, including a renderer-supplied project or data directory', () => {
   const unexpected = [
     [requests.listSessions, ['/tmp/session-store']],

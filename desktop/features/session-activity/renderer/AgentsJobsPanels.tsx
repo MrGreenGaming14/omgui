@@ -409,7 +409,7 @@ export function LiveAgentsPanel(props: LiveAgentsProps) {
 
 function LiveAgentsContent({sessionId, shown, onSelectSession}: LiveAgentsProps) {
   const {MessageContent} = useSlots();
-  const {current: {snapshot, error}, refresh} = useSessionActivity(sessionId, shown);
+  const {current: {snapshot, error}, refresh} = useSessionActivity(sessionId, shown, 'agents');
   const canNavigate = usePanelNavigationGuard();
   const [presence, setPresence] = useState<AgentPresence>('live');
   const pickedPresenceRef = useRef(false);
@@ -700,7 +700,7 @@ export function BackgroundJobsPanel(props: BackgroundJobsProps) {
 }
 
 function BackgroundJobsContent({sessionId, shown}: BackgroundJobsProps) {
-  const {current: {snapshot, error}, refresh} = useSessionActivity(sessionId, shown, false);
+  const {current: {snapshot, error}, refresh} = useSessionActivity(sessionId, shown, 'jobs');
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<number>>(() => new Set());
   const [showAllIds, setShowAllIds] = useState<ReadonlySet<number>>(() => new Set());
   const [stoppingIds, setStoppingIds] = useState<ReadonlySet<number>>(() => new Set());

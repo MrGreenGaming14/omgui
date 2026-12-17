@@ -11,6 +11,7 @@ test('model changes lock only the affected session and refresh its catalog for e
   const changes = createControlChanges(async id => id === 'a' ? setImmediate('Effective after resume') : null);
   const updates: string[] = [];
   const watch = (picker: string) => changes.watch('a', (changing, catalog) => {
+    if (changing) assert.equal(catalog, false, 'do not refresh the picker before the save completes');
     updates.push(`${picker}:${changing ? 'busy' : catalog ? 'catalog' : 'state'}`);
   });
   const close = watch('composer');

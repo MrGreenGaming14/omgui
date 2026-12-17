@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {registerBrowserTerminals} from './terminalActions';
 
-if (process.platform === 'linux') test('a stale project cannot prompt for a shell in the new project', async () => {
+test('browser terminals reject unsupported hosts and stale projects before prompting for a shell', async () => {
   const client = {};
   let start!: (project: string) => Promise<unknown>;
   const prompts: string[] = [];
@@ -17,6 +17,11 @@ if (process.platform === 'linux') test('a stale project cannot prompt for a shel
     prompts.push(folder);
     return false;
   });
+  if (process.platform !== 'linux') {
+    await assert.rejects(start('Station'), /unavailable on this platform/);
+    assert.deepEqual(prompts, []);
+    return;
+  }
   await assert.rejects(start('Orchard'), /Project changed/);
   assert.deepEqual(prompts, []);
   assert.deepEqual(await start('Station'), {state: 'cancelled', output: '', truncated: false});
