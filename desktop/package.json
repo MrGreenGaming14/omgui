@@ -20,7 +20,7 @@
     "theme:generate": "node ../crates/omgui-theme/tools/astryx-tokens.mjs",
     "theme:check": "node ../crates/omgui-theme/tools/astryx-tokens.mjs --check",
     "test:tooling": "tsc -p ../tooling && node --experimental-strip-types ../tooling/verification/result-tests.ts tooling quiet",
-    "lint": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts",
+    "lint": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts && knip",
     "lint:comments": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts --comments",
     "lint:imports": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts --imports"
   },
@@ -30,6 +30,7 @@
     "@fontsource/jetbrains-mono": "5.3.1",
     "@fontsource/noto-color-emoji": "5.3.4",
     "@stylexjs/stylex": "0.19.2",
+    "lucide-react": "1.89.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "temml": "0.14.1"
@@ -44,6 +45,7 @@
     "electron": "45.7.0",
     "esbuild": "0.28.2",
     "htmlparser2": "10.1.0",
+    "knip": "5.88.1",
     "resedit": "3.1.1",
     "tsx": "4.23.15",
     "typescript": "5.9.3",

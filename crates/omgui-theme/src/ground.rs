@@ -39,7 +39,7 @@ pub fn decode(bytes: &[u8], path: &Path, max_side: u32) -> Result<Decoded, Strin
     }
     let (width, height) = rgba.dimensions();
     let thumb = image::imageops::thumbnail(&rgba, width.min(SAMPLE), height.min(SAMPLE));
-    let samples = thumb.as_raw().chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]).collect();
+    let samples = thumb.pixels().map(|pixel| pixel.0).collect();
     Ok(Decoded { rgba, format, samples, notice })
 }
 

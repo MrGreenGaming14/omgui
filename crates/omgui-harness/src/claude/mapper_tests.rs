@@ -1,3 +1,26 @@
+use proptest::prelude::*;
+
+proptest! {
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn handles_arbitrary_frames(
+        mut raw in crate::arbitrary_json(),
+        kind in prop::option::of(prop::sample::select(vec![
+            "system", "assistant", "user", "result", "rate_limit_event", "command_lifecycle",
+            "control_request", "control_cancel_request", "stream_event", "tool_progress",
+        ])),
+    ) {
+        if let (Some(kind), Some(fields)) = (kind, raw.as_object_mut()) {
+            fields.insert("type".into(), kind.into());
+        }
+        let config = SessionConfig { session_id: "session".into(), ..Default::default() };
+        let mut mapper = Mapper::create(Arc::new(omgui_core::MemorySink::new()), &config).unwrap();
+        mapper.open_turn(&owner_prompt("prompt"), "turn").unwrap();
+        let _ = mapper.handle(raw);
+    }
+}
+
 #[test]
 fn removal_warnings_respect_native_reason_metadata() {
     let reason = "Dangerous rmdir operation on system root";

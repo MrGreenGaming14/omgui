@@ -13,6 +13,9 @@ outputs:
   nextest:
     description: Cargo Nextest
     value: ${{ steps.read.outputs.nextest }}
+  machete:
+    description: Cargo Machete
+    value: ${{ steps.read.outputs.machete }}
   mutants:
     description: Cargo Mutants
     value: ${{ steps.read.outputs.mutants }}

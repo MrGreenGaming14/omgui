@@ -177,6 +177,21 @@ def add_host_libraries(env, libdir, system):
     env[variable] = os.pathsep.join(filter(None, (str(libdir), env.get(variable))))
 
 
+def run_stage(run, stage, plan, bundle, env, workspace, builds):
+    unit = stage == 'unit'
+    command = (*run, '-E', 'not kind(test)' if unit else 'kind(test)', '--message-format', 'libtest-json-plus',
+               '--no-tests', 'fail' if unit and plan['packages'] == 'all' else 'warn')
+    with subprocess.Popen(command, stdout=subprocess.PIPE, env={**env, 'NEXTEST_EXPERIMENTAL_LIBTEST_JSON': '1'}) as result:
+        passed = set(passed_binaries(result.stdout, stage, report))
+    if result.returncode:
+        raise SystemExit(result.returncode)
+    if unit and plan['omp']:
+        run_omp_smoke(bundle, run, env)
+    if unit:
+        passed.update(empty_units(workspace, builds, passed, env))
+    record(passed)
+
+
 def run_archive(bundle, stage, plan):
     with ZipFile(bundle / NEXTEST_ZIP) as tool:
         exe = Path(tool.extract(NEXTEST_BIN, bundle))
@@ -201,15 +216,28 @@ def run_archive(bundle, stage, plan):
         add_host_libraries(env, libdir, platform.system())
     run = (*nextest, 'run', '--cargo-metadata', cargo, '--binaries-metadata', binaries,
            '--workspace-remap', ROOT, '--target-dir-remap', target, '--no-fail-fast')
-    unit = stage == 'unit'
-    command = (*run, '-E', 'not kind(test)' if unit else 'kind(test)', '--message-format', 'libtest-json-plus',
-               '--no-tests', 'fail' if unit and plan['packages'] == 'all' else 'warn')
-    with subprocess.Popen(command, stdout=subprocess.PIPE, env={**env, 'NEXTEST_EXPERIMENTAL_LIBTEST_JSON': '1'}) as result:
-        passed = set(passed_binaries(result.stdout, stage, report))
-    if result.returncode:
-        raise SystemExit(result.returncode)
-    if unit and plan['omp']:
-        run_omp_smoke(bundle, run, env)
-    if unit:
-        passed.update(empty_units(workspace, builds, passed, env))
-    record(passed)
+    run_stage(run, stage, plan, bundle, env, workspace, builds)
+
+
+def run_workspace(build, stage, plan):
+    nextest = shutil.which(NEXTEST_BIN)
+    if nextest is None:
+        raise ValueError(f'{NEXTEST_BIN} is not on PATH')
+    command = (nextest, 'nextest')
+    env = os.environ.copy()
+    for name, path in runtime_paths(plan).items():
+        require_executable(path)
+        env[name] = str(path)
+    workspace = json.loads(subprocess.check_output(('cargo', 'metadata', '--format-version=1', '--locked', '--no-deps')))
+    builds = json.loads(subprocess.check_output((*command, 'list', '--list-type', 'binaries-only',
+                                                 '--message-format', 'json', *build)))
+    sysroot = Path(subprocess.check_output(('rustc', '--print', 'sysroot'), text=True).strip()) / 'lib'
+    if sysroot.is_dir():
+        add_host_libraries(env, sysroot, platform.system())
+    for relative in builds['rust-build-meta'].get('base-output-directories', ()):
+        libdir = Path(builds['rust-build-meta']['target-directory']) / relative
+        if libdir.is_dir():
+            add_host_libraries(env, libdir, platform.system())
+    run = (*command, 'run', *build, '--no-fail-fast')
+    with tempfile.TemporaryDirectory() as tmp:
+        run_stage(run, stage, plan, Path(tmp), env, workspace, builds)

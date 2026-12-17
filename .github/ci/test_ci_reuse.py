@@ -22,7 +22,7 @@ class JobReuse(unittest.TestCase):
             self.assertFalse(reuse.same_pr(run | change, pr, repo))
 
     def test_pr_receipts_must_match_both_the_group_inputs_and_verified_key(self):
-        plan = dict(lint=True, theme=False, go=[], rust={}, desktop=[], jobs={'lint': {'key': 'group'}})
+        plan = dict(lint=True, theme=False, formal=False, go=[], rust={}, desktop=[], jobs={'lint': {'key': 'group'}})
         for step, verified in [('pr', 'pr'), ('pr', 'group'), ('group', 'pr'), ('group', 'group')]:
             receipt = (1, {'lint': ['Inputs ' + step]}, {'lint': verified})
             outputs, _ = reuse.schedule(plan, [receipt])
@@ -37,19 +37,28 @@ class JobReuse(unittest.TestCase):
         windows_desktop = linux_desktop | dict(os=WINDOWS, platform='windows')
         macos_desktop = linux_desktop | dict(os=MACOS, platform='macos')
         keys = {
+            'formal': 'formal-key',
             'lint': 'lint-key', f'go:{LINUX}': 'go-linux', f'go:{WINDOWS}': 'go-windows',
             f'rust:{LINUX}': 'rust-linux', f'rust:{WINDOWS}': 'rust-windows',
             'desktop:linux': 'desktop-linux', 'desktop:windows': 'desktop-windows',
             f'go:{MACOS}': 'go-macos', f'rust:{MACOS}': 'rust-macos', 'desktop:macos': 'desktop-macos',
         }
-        plan = dict(full=False, reasons=[], lint=True, theme=False, go=[LINUX, WINDOWS, MACOS],
+        plan = dict(full=False, reasons=[], lint=True, theme=False, formal=True, go=[LINUX, WINDOWS, MACOS],
                     rust={LINUX: linux_rust, WINDOWS: windows_rust, MACOS: linux_rust},
                     desktop=[linux_desktop, windows_desktop, macos_desktop],
                     jobs={name: {'key': key} for name, key in keys.items()})
+        active = plan | dict(go=[LINUX, WINDOWS], rust={LINUX: linux_rust, WINDOWS: windows_rust},
+                             desktop=[linux_desktop, windows_desktop])
+        scheduled, decisions = reuse.schedule(active, [])
+        self.assertIsNone(scheduled['macos'])
+        self.assertEqual(scheduled['go_os'], [LINUX, WINDOWS])
+        self.assertEqual(scheduled['rust_os'], [LINUX, WINDOWS])
+        self.assertEqual([row['os'] for row in scheduled['desktop']], [LINUX, WINDOWS])
+        self.assertFalse(any(MACOS in job for job, _, _, _ in decisions))
         linux = f'backend / Rust backend ({LINUX}) / '
         windows = f'backend / Rust backend ({WINDOWS}) / '
-        macos = f'backend / Rust backend ({MACOS}) / '
         receipt = {
+            'formal': ['Inputs formal-key'],
             linux + 'Compile': ['Inputs rust-linux'],
             linux + 'Unit and binary tests': ['Inputs rust-linux'],
             linux + 'Integration tests': ['Inputs rust-windows'],
@@ -60,14 +69,10 @@ class JobReuse(unittest.TestCase):
             f'Desktop ({WINDOWS})': ['Inputs desktop-windows'],
             f'backend / Go ({LINUX})': ['Inputs go-linux'],
             f'backend / Go ({WINDOWS})': ['Inputs go-linux'],
-            macos + 'Compile': ['Inputs rust-macos'],
-            macos + 'Unit and binary tests': ['Inputs rust-macos'],
-            macos + 'Integration tests': ['Inputs rust-macos'],
-            f'Desktop ({MACOS})': ['Inputs desktop-macos'],
-            f'backend / Go ({MACOS})': ['Inputs go-macos'],
+            f'macOS ({MACOS})': ['Inputs go-macos', 'Inputs rust-macos', 'Inputs desktop-macos'],
         }
         older = {linux + 'Compile': ['Inputs rust-windows'], linux + 'Integration tests': []}
-        verified = {f'rust:{LINUX}:units': 'rust-linux', f'rust:{WINDOWS}:units': 'rust-windows',
+        verified = {'formal': 'formal-key', f'rust:{LINUX}:units': 'rust-linux', f'rust:{WINDOWS}:units': 'rust-windows',
                     f'rust:{WINDOWS}:integrations': 'rust-windows', 'desktop:windows': 'desktop-windows',
                     f'rust:{MACOS}:units': 'rust-macos', f'rust:{MACOS}:integrations': 'rust-macos',
                     'desktop:macos': 'desktop-macos', f'go:{MACOS}': 'go-macos', f'go:{LINUX}': 'go-linux'}
@@ -77,21 +82,37 @@ class JobReuse(unittest.TestCase):
         self.assertEqual(outputs['rust_sources'], {LINUX: [7]})
         self.assertEqual(outputs['go_os'], [WINDOWS])
         self.assertEqual(outputs['desktop'], [linux_desktop | {'key': 'desktop-linux'}])
+        self.assertIsNone(outputs['macos'])
         self.assertTrue(outputs['lint'])
         self.assertFalse(outputs['theme'])
+        partial = verified | {f'go:{MACOS}': 'stale'}
+        partial_out, _ = reuse.schedule(plan, [(7, receipt, partial)])
+        self.assertEqual(partial_out['macos'], {
+            'os': MACOS, 'go': True, 'go_key': 'go-macos',
+            'rust': False, 'rust_key': '', 'rust_plan': None, 'rust_done': [], 'desktop': None,
+        })
         cold, _ = reuse.schedule(plan, [(7, receipt, {})])
-        self.assertEqual(cold['rust_os'], [LINUX, WINDOWS, MACOS])
+        self.assertFalse(outputs['formal'])
+        self.assertTrue(cold['formal'])
+        self.assertEqual(cold['formal_key'], 'formal-key')
+        self.assertEqual(cold['rust_os'], [LINUX, WINDOWS])
         self.assertEqual(cold['rust_plan'], plan['rust'])
-        self.assertEqual(cold['go_os'], plan['go'])
-        self.assertEqual([row['os'] for row in cold['desktop']], [LINUX, WINDOWS, MACOS])
+        self.assertEqual(cold['go_os'], [LINUX, WINDOWS])
+        self.assertEqual([row['os'] for row in cold['desktop']], [LINUX, WINDOWS])
+        self.assertEqual(cold['macos'], {
+            'os': MACOS, 'go': True, 'go_key': 'go-macos',
+            'rust': True, 'rust_key': 'rust-macos', 'rust_plan': linux_rust, 'rust_done': [],
+            'desktop': macos_desktop | {'key': 'desktop-macos'},
+        })
         self.assertEqual(cold['rust_done'], [])
 
     def test_a_platform_absent_from_the_plan_does_not_get_a_fallback_rust_job(self):
         entry = dict(packages=['omgui-net'], netd=True, stub=False, omp=False)
-        plan = dict(lint=False, theme=False, go=[], rust={LINUX: entry}, desktop=[],
+        plan = dict(lint=False, theme=False, formal=False, go=[], rust={LINUX: entry}, desktop=[],
                     jobs={f'rust:{LINUX}': {'key': 'rust-linux'}})
         outputs, _ = reuse.schedule(plan, [])
         self.assertEqual(outputs['rust_os'], [LINUX])
         self.assertEqual(outputs['rust_key'], {LINUX: 'rust-linux'})
         self.assertEqual(outputs['go_os'], [])
         self.assertEqual(outputs['desktop'], [])
+        self.assertIsNone(outputs['macos'])

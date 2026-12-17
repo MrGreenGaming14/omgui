@@ -129,7 +129,7 @@ async fn ten_real_omp_delegates_hold_simultaneous_tool_calls() {
             let v = status.borrow();
             assert!(
                 !omgui_app::delegation::terminal(&v),
-                "worker {i} ended early: {}", &*v
+                "worker {i} ended early: {}", *v
             );
         }
         if (0..10).all(|i| cwd.join(format!("active-{i}")).is_file()) {

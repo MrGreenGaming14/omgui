@@ -1,9 +1,9 @@
 import {useEffect, useState, useSyncExternalStore} from 'react';
 import type {ProfilesSnapshot} from '../shared/profiles';
 
-export type ProfilesState = {snapshot?: ProfilesSnapshot; error?: string; loading: boolean; busy: boolean};
+type ProfilesState = {snapshot?: ProfilesSnapshot; error?: string; loading: boolean; busy: boolean};
 
-export interface ProfilesStore {
+interface ProfilesStore {
   subscribe(listener: () => void): () => void;
   getState(): ProfilesState;
   refresh(): Promise<void>;

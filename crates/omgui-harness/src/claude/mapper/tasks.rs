@@ -23,7 +23,7 @@ pub(super) fn root_todos(dom: &Dom, root: NodeId) -> impl Iterator<Item = NodeId
 pub(in crate::claude) fn fork_todos(dom: &Dom, root: NodeId) -> impl Iterator<Item = Draft> + '_ {
     let snapshot = dom.descendants(root).filter(|node| node.kind == E::Result && node.attr(TODO_SNAPSHOT).is_some())
         .max_by_key(|node| node.id).and_then(|node| node.attr(TODO_SNAPSHOT)?.as_list()).unwrap_or_default();
-    root_todos(dom, root).map(Draft::remove).chain(snapshot.chunks_exact(2).filter_map(move |row| {
+    root_todos(dom, root).map(Draft::remove).chain(snapshot.as_chunks::<2>().0.iter().filter_map(move |row| {
         Some(Draft::insert(root, E::Todo, todo_attrs(TodoState::parse(row[1].as_str()?)?), row[0].as_str()?))
     }))
 }

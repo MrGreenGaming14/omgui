@@ -140,6 +140,9 @@ impl Scope {
 
 pub(crate) fn folder_ancestors(path: &str) -> Option<Vec<String>> {
     use std::path::{Component, Path, PathBuf};
+    if path.split(std::path::is_separator).any(|part| part == ".") {
+        return None;
+    }
     let path = Path::new(path);
     let mut out = Vec::new();
     let mut current = PathBuf::new();

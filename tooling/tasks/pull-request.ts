@@ -1,5 +1,8 @@
 import {execFileSync} from 'node:child_process';
 
+const mode = 'auto';
+const request = `${mode}MergeRequest` as const;
+
 type Pull = {
   number: number;
   url: string;
@@ -9,27 +12,26 @@ type Pull = {
   baseRefName: string;
   isCrossRepository: boolean;
   isDraft: boolean;
-  labels: {name: string}[];
+  [request]: object | null;
   statusCheckRollup: {state?: string; status?: string; conclusion?: string}[] | null;
 };
 
-export function gh(cwd: string, ...args: string[]) {
+function gh(cwd: string, ...args: string[]) {
   return execFileSync('gh', ['pr', ...args], {cwd, encoding: 'utf8', stdio: 'pipe'}).trim();
 }
 
 export type Status = Pick<Pull, 'number' | 'url' | 'state' | 'headRefOid' | 'headRefName'> & {
-  base: string; draft: boolean; autoMerge: boolean; conflict: boolean; ci: 'none' | 'failed' | 'passed' | 'pending';
+  base: string; draft: boolean; armed: boolean; ci: 'none' | 'failed' | 'passed' | 'pending';
 };
 
-const fields = 'number,url,state,headRefName,headRefOid,baseRefName,isCrossRepository,isDraft,labels,statusCheckRollup';
+const fields = `number,url,state,headRefName,headRefOid,baseRefName,isCrossRepository,isDraft,${request},statusCheckRollup`;
 
 function status(pr: Pull): Status {
   const checks = (pr.statusCheckRollup ?? []).map(check => check.state || check.conclusion || check.status);
   const ci = !checks.length ? 'none' : checks.some(state => ['FAILURE', 'CANCELLED', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE'].includes(state ?? '')) ? 'failed'
     : checks.every(state => ['SUCCESS', 'SKIPPED', 'NEUTRAL'].includes(state ?? '')) ? 'passed' : 'pending';
   return {number: pr.number, url: pr.url, state: pr.state, headRefOid: pr.headRefOid, headRefName: pr.headRefName,
-    base: pr.baseRefName, draft: pr.isDraft, autoMerge: pr.labels.some(label => label.name === 'automerge'),
-    conflict: pr.labels.some(label => label.name === 'conflict'), ci};
+    base: pr.baseRefName, draft: pr.isDraft, armed: Boolean(pr[request]), ci};
 }
 
 export function pullRequest(path: string, branch: string): Status | null {
@@ -46,8 +48,8 @@ export function view(path: string, selector: string) {
 }
 
 export function pause(path: string, pr: Status) {
-  if (pr.autoMerge) gh(path, 'edit', pr.url, '--remove-label', 'automerge');
   if (pr.state !== 'OPEN') throw new Error('An open PR is required; the PR was closed or merged.');
+  if (pr.armed) gh(path, 'merge', pr.url, '--disable-auto');
 }
 
 export function validate(path: string, pr: Status, branch: string, base: string, head: string) {
@@ -58,6 +60,8 @@ export function validate(path: string, pr: Status, branch: string, base: string,
 }
 
 export function resume(path: string, url: string, branch: string, base: string, head: string, auto: boolean) {
+  const defaultBranch = auto && execFileSync('gh', ['repo', 'view', '--json', 'defaultBranchRef', '--jq', '.defaultBranchRef.name'],
+    {cwd: path, encoding: 'utf8'}).trim();
   let current = view(path, url);
   for (let attempt = 0; attempt < 5 && current.headRefOid !== head; attempt++) {
     validate(path, current, branch, base, current.headRefOid);
@@ -65,20 +69,12 @@ export function resume(path: string, url: string, branch: string, base: string, 
     current = view(path, url);
   }
   validate(path, current, branch, base, head);
-  if (current.base === 'main' || current.draft || !auto) {
+  if (!defaultBranch || current.draft || current.base === defaultBranch) {
     pause(path, current);
-    return {pr: url, draft: current.draft, merge: current.base === 'main' ? 'manual' : 'draft'};
+    return {pr: url, draft: current.draft, merge: current.draft ? 'draft' : 'manual'};
   }
-  if (!current.autoMerge) {
-    gh(path, 'edit', url, '--add-label', 'automerge');
-    const labeled = view(path, url);
-    validate(path, labeled, branch, base, head);
-    if (labeled.draft) {
-      pause(path, labeled);
-      return {pr: url, draft: true, merge: 'draft'};
-    }
-  }
-  return {pr: url, draft: false, merge: 'auto'};
+  if (!current.armed) gh(path, 'merge', url, '--auto', '--merge', '--match-head-commit', head);
+  return {pr: url, draft: false, merge: mode};
 }
 
 export function publish(task: {path: string; base: string; branch: string; issue: number | null},

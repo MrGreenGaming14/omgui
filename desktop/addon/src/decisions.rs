@@ -260,11 +260,10 @@ fn invalid(message: impl Into<String>) -> Error {
 }
 
 fn decision_id(text: &str) -> Result<NodeId> {
-    if text.len() <= 20 && text.bytes().all(|b| b.is_ascii_digit()) && !(text.len() > 1 && text.starts_with('0')) {
-        if let Ok(id) = text.parse() {
+    if text.len() <= 20 && text.bytes().all(|b| b.is_ascii_digit()) && !(text.len() > 1 && text.starts_with('0'))
+        && let Ok(id) = text.parse() {
             return Ok(NodeId(id));
         }
-    }
     Err(invalid("Decision ID must be an unsigned decimal 64-bit integer"))
 }
 

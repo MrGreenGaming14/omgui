@@ -47,8 +47,7 @@ async fn exercise(machine: &Machine, kind: SandboxKind, name: &str) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires a real local Docker daemon, a local image, and an executable Linux sandbox stub"]
 async fn real_provider_docker() {
-    let mut machine = Machine::default();
-    machine.stub = Some(fixture("OMGUI_SANDBOX_STUB"));
+    let mut machine = Machine { stub: Some(fixture("OMGUI_SANDBOX_STUB")), ..Default::default() };
     machine.config.docker_image = std::env::var("OMGUI_TEST_DOCKER_IMAGE").expect("Set OMGUI_TEST_DOCKER_IMAGE to a locally available compatible image");
     let program = program("docker").expect("Docker CLI is required");
     let endpoint = docker_endpoint(&program).await.unwrap();

@@ -2,8 +2,9 @@ use super::*;
 use omgui_util::error::Errc;
 use rust_xlsxwriter::{Format as CellFormat, Formula, Workbook};
 
-#[test]
-fn a_workbook_round_trips_to_sheets_cells_and_a_grid() {
+use proptest::prelude::*;
+
+static WORKBOOK: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
     let mut book = Workbook::new();
     let data = book.add_worksheet().set_name("Data").unwrap();
     data.write_string(0, 0, "Name").unwrap();
@@ -15,7 +16,40 @@ fn a_workbook_round_trips_to_sheets_cells_and_a_grid() {
     let offset = book.add_worksheet().set_name("Offset").unwrap();
     offset.write_string(2, 3, "origin").unwrap();
     offset.write_number(3, 4, 42.0).unwrap();
-    let doc = XlsxDoc::parse(&book.save_to_buffer().unwrap()).unwrap();
+    book.save_to_buffer().unwrap()
+});
+
+proptest! {
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn parses_arbitrary_bytes(bytes in prop::collection::vec(any::<u8>(), 0..4096)) {
+        let _ = XlsxDoc::parse(&bytes);
+    }
+
+    #[test]
+    fn parses_corrupted_workbook(index in 0..WORKBOOK.len(), mask in 1..=u8::MAX) {
+        let mut bytes = WORKBOOK.clone();
+        bytes[index] ^= mask;
+        let _ = XlsxDoc::parse(&bytes);
+    }
+
+    #[test]
+    fn handles_cell_ranges(
+        input in "[A-Za-z0-9:$!']{0,12}",
+        a in prop::sample::select(vec!['A', 'B']), b in prop::sample::select(vec!['A', 'B']),
+        i in 1u8..=4, j in 1u8..=4,
+    ) {
+        let doc = XlsxDoc::parse(&WORKBOOK).unwrap();
+        let _ = doc.cells(None, &input);
+        let range = format!("{}{}:{}{}", a.min(b), i.min(j), a.max(b), i.max(j));
+        prop_assert!(doc.cells(None, &range).is_ok());
+    }
+}
+
+#[test]
+fn a_workbook_round_trips_to_sheets_cells_and_a_grid() {
+    let doc = XlsxDoc::parse(&WORKBOOK).unwrap();
 
     let info = |name: &str, rows, columns, start: &str| SheetInfo { name: name.into(), rows, columns, start: Some(start.into()) };
     assert_eq!(doc.sheets(), [info("Data", 4, 2, "A1"), info("Offset", 2, 2, "D3")]);

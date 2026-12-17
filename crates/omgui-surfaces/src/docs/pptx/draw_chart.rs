@@ -69,7 +69,7 @@ impl Pen<'_, '_> {
         text_layout::measure(self.fonts, FONT, bold, size * self.text_scale, text)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn text(&mut self, text: &str, x: f32, y: f32, ax: f32, ay: f32, size: f32, bold: bool, c: Color) {
         let line = text_layout::label(self.fonts, FONT, bold, size * self.text_scale, c, text, 0.0, 0.0);
         let (dx, dy) = (x - line.width * ax, y - line.height * ay);

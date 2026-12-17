@@ -114,7 +114,7 @@ impl ClaudeAdapter {
             Err(error) => error,
         };
         let Some(config) = retry_config else { return Err(error) };
-        let (mapper, resume, legacy) = match retry {
+        let (mapper, resume, legacy) = match retry.map(|retry| *retry) {
             Some((StartupRetry::FreshSession, mapper)) if matches!(recovery, LaunchRecovery::AllowFreshSession) => (mapper, &[][..], false),
             Some((StartupRetry::FreshSession, _)) => return Err(error),
             Some((StartupRetry::LegacyMcp, mapper)) => (mapper, resume, true),
@@ -127,7 +127,7 @@ impl ClaudeAdapter {
     }
 
     async fn launch_once(&self, config: SessionConfig, mapper: Mapper, resume: &[String], legacy: bool)
-        -> std::result::Result<Box<dyn HarnessSession>, (Error, Option<(StartupRetry, Mapper)>)>
+        -> std::result::Result<Box<dyn HarnessSession>, (Error, Option<Box<(StartupRetry, Mapper)>>)>
     {
         let servers = mcp_servers(&config);
         let mut launch_servers = if legacy { servers.clone() } else { Map::new() };
@@ -192,7 +192,7 @@ impl ClaudeAdapter {
                     let retry = StartupRetry::LegacyMcp.prepare(&session.shared.mapper.locked());
                     session.abort_startup().await;
                     let error = Error::new(Errc::Unsupported, "Claude Code requires MCP configuration at launch.");
-                    return Err((error, Some(retry)));
+                    return Err((error, Some(Box::new(retry))));
                 }
                 Ok(Err(error)) => {
                     let error = session.startup_error(error, !resume.is_empty());
@@ -203,7 +203,7 @@ impl ClaudeAdapter {
                     let retry = StartupRetry::FreshSession.prepare(&session.shared.mapper.locked());
                     session.abort_startup().await;
                     let error = Error::new(Errc::Timeout, "Claude did not finish MCP registration within 90 seconds. Check the configured MCP server commands and endpoints.");
-                    return Err((error, Some(retry)));
+                    return Err((error, Some(Box::new(retry))));
                 }
             }
         }

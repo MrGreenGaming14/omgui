@@ -84,7 +84,7 @@ pub(super) fn launch(app: &mut Runtime, key: &Key, path: &str, args: Delegate, o
                 None
             }
         };
-        observe(app, member, attempt_id, owner, closed, initial, None, Some(settings)).await;
+        observe(app, (member, attempt_id), owner, closed, initial, None, Some(settings)).await;
     }))
 }
 
@@ -101,7 +101,7 @@ pub(super) fn recover(app: &mut Runtime, key: &Key, path: String, owner_session:
         key: key.clone(), path, main, attempt_id: attempt_id.clone(), owner_session,
         owner: owner.clone(), _lease: lease,
     });
-    Effects::job(move |app| observe(app, member, attempt_id, owner, closed, None, worker_id, None))
+    Effects::job(move |app| observe(app, (member, attempt_id), owner, closed, None, worker_id, None))
 }
 
 pub(super) fn stop(app: &mut Runtime, key: &Key, owner_session: String, attempt_id: String) -> Effects {
@@ -150,7 +150,7 @@ fn started(app: &mut Runtime, member: &str, attempt: &str, worker: &str, setting
 }
 
 async fn observe(
-    app: Application, member: String, attempt: String, owner: Arc<dyn HarnessSession>,
+    app: Application, (member, attempt): (String, String), owner: Arc<dyn HarnessSession>,
     mut closed: oneshot::Receiver<()>, mut initial: Option<NativeWorkerStatus>,
     mut worker_id: Option<String>, mut settings: Option<(Option<String>, Option<String>)>,
 ) {

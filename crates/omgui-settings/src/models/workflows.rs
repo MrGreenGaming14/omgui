@@ -92,14 +92,14 @@ fn structured_tail(lines: &[(usize, &str)]) -> Option<(String, ManagedFields)> {
     let mut i = first;
     while i < lines.len() {
         if matches!(lines[i].1, NOTES_FIELD | LEGACY_NOTES_FIELD) {
-            if !notes.is_empty() || lines.get(i + 1)?.1 != "### Notes" || lines.get(i + 2)?.1 != "" { return None; }
+            if !notes.is_empty() || lines.get(i + 1)?.1 != "### Notes" || !lines.get(i + 2)?.1.is_empty() { return None; }
             notes = lines[i + 3..].iter().map(|(_, line)| *line).collect::<Vec<_>>().join("\n");
             break;
         }
         let end = (i + 1..lines.len()).find(|&j| boundary(lines[j].1)).unwrap_or(lines.len());
         let section = &lines[i + 1..end];
         let heading = section.first()?.1.strip_prefix("### ")?;
-        if section.get(1)?.1 != "" { return None; }
+        if !section.get(1)?.1.is_empty() { return None; }
         let content_lines = &section[2..];
         let content_lines = if end < lines.len() && content_lines.last().is_some_and(|(_, line)| line.is_empty()) {
             &content_lines[..content_lines.len() - 1]
@@ -273,7 +273,7 @@ fn render(role: &str, rules: &Rules, crlf: bool) -> Result<String> {
             }
             for block in &fields.blocks { section(&block.heading, &block.text.replace("\r\n", "\n")); }
             if marked_notes {
-                out.push_str("\n");
+                out.push('\n');
                 out.push_str(NOTES_FIELD);
                 out.push_str("\n### Notes\n\n");
                 out.push_str(notes);
@@ -340,15 +340,13 @@ impl WorkflowFiles {
         self.check_snapshot(snapshot)?;
         let old = previous_role.map(|role| config.model_role(role)).transpose()?.flatten();
         if previous_role.is_some() && old.is_none() { return Err(invalid("role", "workflow role no longer exists")); }
-        if previous_role != Some(workflow.role.as_str()) {
-            if config.model_roles()?.iter().any(|r| Some(r.role.as_str()) != previous_role && r.role.eq_ignore_ascii_case(&workflow.role)) || parsed.blocks.iter().any(|b| Some(b.role.as_str()) != previous_role && b.role.eq_ignore_ascii_case(&workflow.role)) {
+        if previous_role != Some(workflow.role.as_str())
+            && (config.model_roles()?.iter().any(|r| Some(r.role.as_str()) != previous_role && r.role.eq_ignore_ascii_case(&workflow.role)) || parsed.blocks.iter().any(|b| Some(b.role.as_str()) != previous_role && b.role.eq_ignore_ascii_case(&workflow.role))) {
                 return Err(invalid("role", "role already exists (case insensitive)"));
             }
-        }
         let existing = previous_role.and_then(|r| parsed.blocks.iter().find(|b| b.role == r));
-        if let Some(block) = existing {
-            if std::mem::discriminant(&block.rules) != std::mem::discriminant(&workflow.rules) { return Err(invalid("rules", "cannot convert between managed and hand-written sections")); }
-        }
+        if let Some(block) = existing
+            && std::mem::discriminant(&block.rules) != std::mem::discriminant(&workflow.rules) { return Err(invalid("rules", "cannot convert between managed and hand-written sections")); }
         let eol = if parsed.crlf { "\r\n" } else { "\n" };
         let mut replacement = if let Rules::External { text: body } = &workflow.rules {
             let block = existing.ok_or_else(|| invalid("rules", "external rules must retain their existing marker"))?;

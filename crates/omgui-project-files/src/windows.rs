@@ -193,10 +193,10 @@ fn enumerate(file: File, mut visit: impl FnMut(Option<String>, bool, bool) -> io
             let length = field(NAME_LEN) as usize;
             let attrs = field(ATTRS);
             let limit = if next == 0 { entry.len() } else { next.min(entry.len()) };
-            if length % 2 != 0 || NAME.checked_add(length).is_none_or(|end| end > limit) {
+            if !length.is_multiple_of(2) || NAME.checked_add(length).is_none_or(|end| end > limit) {
                 return invalid();
             }
-            let units = entry[NAME..NAME + length].chunks_exact(2).map(|pair| u16::from_ne_bytes([pair[0], pair[1]]));
+            let units = entry[NAME..NAME + length].as_chunks::<2>().0.iter().copied().map(u16::from_ne_bytes);
             let name = char::decode_utf16(units).collect::<Result<String, _>>().ok();
             if !visit(name, attrs & FILE_ATTRIBUTE_DIRECTORY != 0, attrs & NOT_ORDINARY != 0)? {
                 return Ok(());

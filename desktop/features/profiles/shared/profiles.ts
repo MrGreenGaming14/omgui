@@ -198,12 +198,12 @@ export function isValidProfileSlug(value: unknown): value is string {
   return isValidControlId(value) && !RESERVED_SLUGS.has(value);
 }
 
-export function parseProfileSlug(value: unknown): string {
+function parseProfileSlug(value: unknown): string {
   if (!isValidProfileSlug(value)) throw new TypeError('Invalid profile slug');
   return value;
 }
 
-export function parsePlanId(value: unknown): string {
+function parsePlanId(value: unknown): string {
   if (typeof value !== 'string' || !PLAN_ID_RE.test(value)) throw new TypeError('Invalid button run ID');
   return value;
 }

@@ -97,6 +97,8 @@ struct Staged {
     btw: Option<tokio::sync::mpsc::UnboundedReceiver<SessionEvent>>,
 }
 
+type BtwHistory = Arc<Mutex<Vec<BtwRecord>>>;
+
 struct Bound {
     running: Arc<dyn HarnessSession>,
     writer: Arc<SessionWriter>,
@@ -107,7 +109,7 @@ struct Bound {
     turn_policy: Arc<Mutex<TurnPolicy>>,
     answer: Arc<AsyncMutex<()>>,
     prompts: PromptQueue,
-    btw: Arc<Mutex<Vec<BtwRecord>>>,
+    btw: BtwHistory,
     btw_observer: Option<AbortHandle>,
     observer: AbortHandle,
     exit_observer: AbortHandle,
@@ -706,7 +708,7 @@ impl Application {
         }
     }
 
-    pub(crate) fn bound_btw_handle(&self, id: &str) -> Option<(Arc<dyn HarnessSession>, Arc<Mutex<Vec<BtwRecord>>>)> {
+    pub(crate) fn bound_btw_handle(&self, id: &str) -> Option<(Arc<dyn HarnessSession>, BtwHistory)> {
         let slot = self.existing_slot(id)?;
         let state = slot.state.locked();
         let bound = state.live()?;
@@ -736,22 +738,22 @@ impl Application {
     }
 
     pub async fn send_with_mode(&self, id: &str, prompt: Prompt, mode: Option<PromptMode>) -> Result<PromptDelivery, DeliveryError> {
-        self.send_inner(id, None, None, true, prompt, None, mode).await
+        self.send_inner(id, (None, None), true, prompt, None, mode).await
     }
 
     pub(super) async fn send_in(&self, id: &str, expected: &Arc<SessionWriter>, prompt: Prompt) -> Result<()> {
-        self.send_inner(id, None, Some(expected), true, prompt, None, None).await.map(drop).map_err(DeliveryError::into_error)
+        self.send_inner(id, (None, Some(expected)), true, prompt, None, None).await.map(drop).map_err(DeliveryError::into_error)
     }
 
     pub async fn send_bound(&self, id: &str, binding: &Arc<dyn HarnessSession>, prompt: Prompt, shell: Option<(String, bool)>) -> Result<()> {
-        self.send_inner(id, Some(binding), None, false, prompt, shell, None).await.map(drop).map_err(DeliveryError::into_error)
+        self.send_inner(id, (Some(binding), None), false, prompt, shell, None).await.map(drop).map_err(DeliveryError::into_error)
     }
 
     pub async fn send_prepared(&self, id: &str, prompt: Prompt, shell: Option<(String, bool)>) -> Result<()> {
-        self.send_inner(id, None, None, false, prompt, shell, None).await.map(drop).map_err(DeliveryError::into_error)
+        self.send_inner(id, (None, None), false, prompt, shell, None).await.map(drop).map_err(DeliveryError::into_error)
     }
 
-    async fn send_inner(&self, id: &str, expected: Option<&Arc<dyn HarnessSession>>, writer: Option<&Arc<SessionWriter>>,
+    async fn send_inner(&self, id: &str, (expected, writer): (Option<&Arc<dyn HarnessSession>>, Option<&Arc<SessionWriter>>),
         orchestrate: bool, prompt: Prompt, shell: Option<(String, bool)>, mode: Option<PromptMode>) -> Result<PromptDelivery, DeliveryError>
     {
         use DeliveryError::Rejected;
@@ -923,7 +925,7 @@ impl Application {
                 _ => plan::Verdict::Reject(answer.reason.unwrap_or_default()),
             };
             drop(answer_guard);
-            return self.finish_plan(id, slot, &running, &live, decision, &answer.by, verdict).await;
+            return self.finish_plan(id, slot, (&running, &live), decision, &answer.by, verdict).await;
         }
         if let Some(result) = self.answer_delegation_card(id, decision, &answer) {
             return result.map_err(|error| Error::new(Errc::Rejected, error));
@@ -931,7 +933,7 @@ impl Application {
         running.answer(decision, answer).await
     }
 
-    async fn finish_plan(&self, id: &str, slot: &Arc<Slot>, running: &Arc<dyn HarnessSession>, live: &Live,
+    async fn finish_plan(&self, id: &str, slot: &Arc<Slot>, (running, live): (&Arc<dyn HarnessSession>, &Live),
         decision: NodeId, by: &str, verdict: plan::Verdict) -> Result<()> {
         let dom = live.writer.with_dom(Dom::clone);
         let reg = self.require_adapter(running.harness())?;

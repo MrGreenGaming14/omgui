@@ -646,7 +646,7 @@ async fn first_claude_recovery_fork_launch_requires_its_own_native_identity() {
             assert_eq!(root_attr(&forked_sink, attr::NATIVE_ID).as_deref(), Some(destination));
         }
         forked.shutdown().await.unwrap();
-        let sent = files.stdin().into_iter().filter(|frame| frame["type"] == "user").last().unwrap();
+        let sent = files.stdin().into_iter().rfind(|frame| frame["type"] == "user").unwrap();
         assert_eq!(sent["session_id"], destination);
     }
     assert!(!std::fs::read_to_string(files.dir.path().join(source)).unwrap().contains("recovered draft"));

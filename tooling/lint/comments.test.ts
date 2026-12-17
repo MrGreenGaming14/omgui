@@ -25,10 +25,20 @@ test('Lean rejects line, nested and documentation comments but not quoted delimi
   assert.match(problems('Proof.lean', '/- unclosed')[0][2], /unterminated block comment/);
 });
 
-test('only attached CI theorem documentation is exempt from the Lean comment ban', () => {
+test('TLA models and configurations distinguish primed variables and strings from comments', () => {
+  for (const path of ['formal/Grants.tla', 'formal/Grants.cfg']) {
+    assert.deepEqual(lines(path, `x' = "\\"(*" \\* note\n(* nested (* block *)\nend *)`), [1, 2]);
+    assert.match(problems(path, '(* (* nested *)')[0][2], /unterminated block comment/);
+  }
+});
+
+test('only attached CI and formal theorem documentation is exempt from the Lean comment ban', () => {
   const proof = '.github/ci/Proof.lean';
   const documented = '/-- Why this holds.\nWhat it does not prove. -/\ntheorem valid : True := by trivial';
   assert.deepEqual(lines(proof, documented), []);
+  assert.deepEqual(lines('formal/Proof.lean', documented), []);
+  assert.deepEqual(lines('formal/Proof.lean', '/-- Detached -/\ndef value := true'), [1]);
+  assert.deepEqual(lines('formal/other/Proof.lean', documented), [1]);
   assert.deepEqual(lines('Proof.lean', documented), [1]);
   assert.deepEqual(lines(proof, '/-- Detached -/\ndef value := true\n-- note\ntheorem ok : True := by trivial'), [1, 3]);
   assert.deepEqual(lines(proof, '/- note -/\ntheorem valid : True := by trivial'), [1]);

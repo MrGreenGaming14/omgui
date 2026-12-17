@@ -1,0 +1,34 @@
+name: Fuzz
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/toolchains
+        id: pins
+      - uses: ./.github/actions/rust
+      - name: Run extended property tests
+        run: PROPTEST_CASES=20000 cargo test --locked --profile ci -p omgui-surfaces -p omgui-harness -p omgui-trust
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: ${{ steps.pins.outputs.goMod }}
+          cache-dependency-path: netd/go.sum
+      - run: go test -C netd -run '^$' -fuzz '^FuzzReadFrame$' -fuzztime 5m ./internal/ipc
+      - run: go test -C netd -run '^$' -fuzz '^FuzzParseStatus$' -fuzztime 5m ./internal/discovery
+      - run: go test -C netd -run '^$' -fuzz '^FuzzReadBootstrap$' -fuzztime 5m ./cmd/omgui-netd
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: fuzz-failures
+          path: netd/**/testdata/fuzz

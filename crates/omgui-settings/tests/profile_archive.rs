@@ -179,7 +179,8 @@ fn import_theme_collisions_rename_or_reuse() {
         OtherBytes,
         Dir,
     }
-    let cases: &[(Dest, &str, &str, usize, &[(&str, &[u8])])] = &[
+    type Files<'a> = &'a [(&'a str, &'a [u8])];
+    let cases: &[(Dest, &str, &str, usize, Files<'_>)] = &[
         (Dest::Missing, "new-theme", "nord", 1, &[]),
         (Dest::SameBytes, "same", "nord", 1, &[]),
         (Dest::OtherBytes, "new-theme", "nord-portable-2", 3, &[("nord.toml", b"existing-theme"), ("nord-portable.toml", b"occupied")]),

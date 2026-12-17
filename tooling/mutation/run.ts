@@ -1,5 +1,5 @@
 import {execFileSync, spawnSync} from 'node:child_process';
-import {constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync} from 'node:fs';
+import {constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {discover, select} from '../verification/catalog.ts';
@@ -12,7 +12,7 @@ import {python} from '../verification/platforms.ts';
 import {timings} from '../verification/result-state.ts';
 import {hash, language} from './discover.ts';
 import type {Mutant} from './discover.ts';
-import type {Budget, Outcome, Progress} from './index.ts';
+import type {Budget, FileReport, Outcome, Progress, Result} from './index.ts';
 
 const runner = fileURLToPath(new URL('../verification/result-tests.ts', import.meta.url));
 const daemon = fileURLToPath(new URL('../../.github/ci/ci_go.py', import.meta.url));
@@ -20,6 +20,28 @@ interface Suite {
   checks: string[];
   costMs: number;
   run(baseline: boolean): Outcome;
+}
+
+export function rustSuite(cargo: Workspace, file: string) {
+  const job = selectRust(cargo, [file], false, []);
+  if (!job) throw new Error(`Planner did not select a package for ${file}`);
+  const checks = job.packages === 'all' ? [...cargo.packages.keys()] : job.packages;
+  const packages = checks.flatMap(name => ['-p', name]);
+  if (cargo.packages.has('omgui-ci-features') && !checks.includes('omgui-ci-features')) packages.push('-p', 'omgui-ci-features');
+  return {job, checks, packages};
+}
+
+export function fitsBaseline(report: FileReport, reports: Map<string, FileReport>, results: Result[], remainingMs: number) {
+  for (const result of results) {
+    if (result.status !== 'killed' && result.status !== 'survived') continue;
+    if (result.durationMs < remainingMs) continue;
+    const previous = reports.get(result.file)!;
+    if (previous.checks.some(check => report.checks.includes(check))) {
+      report.costMs = result.durationMs;
+      return false;
+    }
+  }
+  return true;
 }
 
 function sandbox(root: string, work: string, paths: string[]) {
@@ -35,6 +57,7 @@ function sandbox(root: string, work: string, paths: string[]) {
       dirs.add(dir);
     }
     copyFileSync(input, output, constants.COPYFILE_FICLONE);
+    if (process.env.CARGO_TARGET_DIR) utimesSync(output, stat.atime, stat.mtime);
   }
   const modules = join(root, 'desktop/node_modules');
   if (existsSync(modules)) symlinkSync(realpathSync(modules), join(work, 'desktop/node_modules'), 'junction');
@@ -44,7 +67,8 @@ export function exercise(root: string, work: string, paths: string[], files: Map
     state: Progress, budget: Budget, deadline: number) {
   const suites = new Map<string, Suite>();
   const previous = timings(root);
-  const target = join(work, 'target');
+  const precompiled = process.env.OMGUI_MUTATION_TARGET;
+  const target = precompiled || join(work, 'target');
   const env: NodeJS.ProcessEnv = {...process.env, NODE_TEST_CONTEXT: undefined, CARGO_TARGET_DIR: target, CARGO_TERM_COLOR: 'never'};
   const options = {cwd: work, env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024} as const;
   let cargo: Workspace | undefined;
@@ -53,7 +77,7 @@ export function exercise(root: string, work: string, paths: string[], files: Map
   function invoke(baseline: boolean, cmd: string, args: string[], cwd = work): Outcome {
     const {error, status, stdout, stderr} = spawnSync(cmd, args, {...options, cwd});
     if (error) throw error;
-    if (status !== 0 && baseline) throw new Error(`Unmodified tests failed: ${cmd} ${args.join(' ')}\n${(stdout + stderr).slice(-4000)}`);
+    if (status !== 0 && baseline) throw new Error(`Unmodified tests failed: ${cmd} ${args.join(' ')}\n${stderr.slice(-2000)}${stdout.slice(-2000)}`);
     if (cmd === process.execPath) {
       const rows = stdout.trim().split('\n').map(row => JSON.parse(row));
       if (rows.length !== args.length - 4) throw new Error('Incomplete desktop test results');
@@ -67,6 +91,10 @@ export function exercise(root: string, work: string, paths: string[], files: Map
       const result = stdout.trim();
       if (result === 'killed' || result === 'survived' || result === 'unviable' || result === 'unexercised' || result === 'skipped') return result;
     } else if (cmd === 'cargo') {
+      if (baseline && precompiled) {
+        const hits = stderr.match(/^\s*Fresh /gm)?.length ?? 0;
+        console.error(`Mutation baseline: ${hits} Cargo cache hits in ${target}`);
+      }
       if (status && cargoBuildError.test(stderr)) return 'unviable';
       if (args[0] === 'nextest') {
         const tests = stdout.split('\n').filter(row => row.startsWith('{')).map(row => JSON.parse(row)).filter(row => row.type === 'test');
@@ -93,9 +121,7 @@ export function exercise(root: string, work: string, paths: string[], files: Map
       case 'go': return {checks: ['netd'], costMs: 0, run: baseline => invoke(baseline, python, [daemon, 'mutation', file])};
       case 'rust': {
         cargo ??= cargoWorkspace(root, paths);
-        const job = selectRust(cargo, [file], false, []);
-        if (!job) throw new Error(`Planner did not select a package for ${file}`);
-        const checks = job.packages === 'all' ? [...cargo.packages.keys()] : job.packages;
+        const {job, checks, packages} = rustSuite(cargo, file);
         const profile = /^\[profile.ci\]/m.test(readFileSync(join(root, 'Cargo.toml'), 'utf8')) ? ['--profile', 'ci'] : [];
         const exe = process.platform === 'win32' ? '.exe' : '';
         const stub = 'omgui-sandbox-stub';
@@ -103,8 +129,6 @@ export function exercise(root: string, work: string, paths: string[], files: Map
         const archive = process.env.OMGUI_MUTATION_RUNTIME;
         const archived = archive && JSON.parse(readFileSync(join(archive, 'plan.json'), 'utf8'));
         const reuse = archived && JSON.stringify(archived.packages) === JSON.stringify(job.packages);
-        const packages = checks.flatMap(name => ['-p', name]);
-        if (cargo.packages.has('omgui-ci-features') && !checks.includes('omgui-ci-features')) packages.push('-p', 'omgui-ci-features');
         return {checks, costMs: 0, run(baseline) {
           delete env.OMGUI_NETD;
           delete env.OMGUI_SANDBOX_STUB;
@@ -131,7 +155,7 @@ export function exercise(root: string, work: string, paths: string[], files: Map
             return invoke(false, 'cargo', ['nextest', 'run', '--locked', '--cargo-profile', 'ci', '--no-tests', 'warn', '--message-format', 'libtest-json-plus',
               ...packages]);
           }
-          return invoke(baseline, 'cargo', ['test', '--locked', ...profile, ...packages]);
+          return invoke(baseline, 'cargo', ['test', '--locked', ...baseline && precompiled ? ['--verbose'] : [], ...profile, ...packages]);
         }};
       }
       default: throw new Error(`No mutation suite for ${file}`);
@@ -153,7 +177,7 @@ export function exercise(root: string, work: string, paths: string[], files: Map
   const order = mutants.map(mutant => ({mutant, rank: hash(mutant.key)}))
     .filter(({mutant}) => !completed.has(mutant.key) && !exhausted.has(mutant.file))
     .sort((a, b) => a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0);
-  if (fresh && process.env.CARGO_TARGET_DIR && order.some(({mutant}) => language(mutant.file) === 'rust')) {
+  if (fresh && !precompiled && process.env.CARGO_TARGET_DIR && order.some(({mutant}) => language(mutant.file) === 'rust')) {
     const cache = resolve(root, process.env.CARGO_TARGET_DIR, 'ci');
     if (existsSync(cache)) cpSync(cache, join(target, 'ci'), {recursive: true, preserveTimestamps: true, mode: constants.COPYFILE_FICLONE});
   }
@@ -166,9 +190,6 @@ export function exercise(root: string, work: string, paths: string[], files: Map
     const until = Math.min(deadline, since + budget.fileMs - report.elapsedMs);
     if (report.viable >= budget.fileCount || (report.viable + 1) * report.costMs > budget.fileMs ||
         since + report.costMs >= until) continue;
-    const attempt = {file, key, line};
-    state.active = {attempt, since, deadline: until, phase: 'baseline'};
-    process.send!(state);
     let suite = suites.get(file);
     if (!suite) {
       suite = plan(file);
@@ -177,6 +198,10 @@ export function exercise(root: string, work: string, paths: string[], files: Map
     }
     const id = JSON.stringify([language(file), language(file) === 'go' ? file : '', ...suite.checks]);
     let baseline = measured.get(id);
+    if (!baseline && !fitsBaseline(report, reports, state.results, deadline - since)) continue;
+    const attempt = {file, key, line};
+    state.active = {attempt, since, deadline: until, phase: 'baseline'};
+    process.send!(state);
     if (!baseline) {
       const begun = Date.now();
       const outcome = suite.checks.length ? suite.run(true) : 'unexercised';

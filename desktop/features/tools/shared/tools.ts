@@ -194,7 +194,7 @@ function string(value: unknown, label: string, max: number, empty = false): stri
   return plainText(value, max, label);
 }
 
-export function parseToolsProject(value: unknown): string {
+function parseToolsProject(value: unknown): string {
   if (typeof value !== 'string' || value.length > 1024 || value.includes('\0') || LONE_SURROGATE.test(value)) throw new TypeError('Invalid project');
   return value;
 }
@@ -205,7 +205,7 @@ function harness(value: unknown): string | null {
   return value;
 }
 
-export function parsePluginHarness(value: unknown): PluginHarness {
+function parsePluginHarness(value: unknown): PluginHarness {
   if (!PLUGIN_HARNESSES.includes(value as PluginHarness)) throw new TypeError('Invalid plugin harness');
   return value as PluginHarness;
 }
@@ -225,7 +225,7 @@ function index(value: unknown, label: string): number {
   return int(value, 0, 0xffff_ffff, label);
 }
 
-export function parseToolIds(value: unknown): ToolId[] {
+function parseToolIds(value: unknown): ToolId[] {
   if (!Array.isArray(value) || value.length === 0 || value.length > 1024) throw new TypeError('Choose between 1 and 1024 tools');
   return value.map(item => {
     const entry = formRecord(item, ['server', 'tool'], 'tool');
@@ -233,7 +233,7 @@ export function parseToolIds(value: unknown): ToolId[] {
   });
 }
 
-export function parseServerForm(value: unknown): ServerForm {
+function parseServerForm(value: unknown): ServerForm {
   const form = formRecord(value, ['name', 'http', 'command', 'url'], 'server form');
   return {
     name: string(form.name, 'server name', 255, true),
@@ -243,7 +243,7 @@ export function parseServerForm(value: unknown): ServerForm {
   };
 }
 
-export function parseHostForm(value: unknown): HostForm {
+function parseHostForm(value: unknown): HostForm {
   const form = formRecord(value, ['alias', 'hostname', 'user', 'port'], 'host form');
   return {
     alias: string(form.alias, 'host alias', 255, true),
@@ -263,7 +263,7 @@ export function hostPathError(paths: readonly string[], path: string): string | 
   if (paths.includes(path)) return 'path is already allowed';
 }
 
-export function parseHostLimits(value: unknown): HostLimits {
+function parseHostLimits(value: unknown): HostLimits {
   const limits = formRecord(value, ['readOnly', 'commands', 'autoApprove', 'allowedPaths'], 'host limits');
   const {allowedPaths} = limits;
   if (!Array.isArray(allowedPaths) || allowedPaths.length > MAX_HOST_PATHS) throw new TypeError('Invalid allowed paths');
@@ -282,7 +282,7 @@ export function parseHostLimits(value: unknown): HostLimits {
   };
 }
 
-export function parsePluginAction(value: unknown): PluginAction {
+function parsePluginAction(value: unknown): PluginAction {
   const action = record(value, 'plugin action');
   const harness = parsePluginHarness(action.harness);
   const updatePin = harness === 'opencode' && action.kind === 'update';
@@ -297,7 +297,7 @@ export function parsePluginAction(value: unknown): PluginAction {
   };
 }
 
-export function parseSandboxSettings(value: unknown): SandboxSettings {
+function parseSandboxSettings(value: unknown): SandboxSettings {
   const settings = formRecord(value, ['dockerImage', 'dockerNetwork', 'firecrackerKernel', 'firecrackerRootfs', 'vmDisk', 'vmKernel', 'sshHosts'], 'sandbox settings');
   const {sshHosts} = settings;
   if (!Array.isArray(sshHosts) || sshHosts.length > 64) throw new TypeError('Too many SSH hosts');

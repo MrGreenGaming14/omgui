@@ -13,7 +13,7 @@ export interface ThemeScreen {
   getDisplayMatching(rect: Rectangle): {workAreaSize: Size};
 }
 
-export interface AttachThemeOptions {
+interface AttachThemeOptions {
   hasSavedPlacement?: boolean | (() => boolean);
 }
 

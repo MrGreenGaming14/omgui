@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MrGreenGaming14/omp-gui/netd/internal/ipc"
-	"github.com/MrGreenGaming14/omp-gui/netd/internal/sshtest"
+	"github.com/Security-Society-at-LSU/omgui/netd/internal/ipc"
+	"github.com/Security-Society-at-LSU/omgui/netd/internal/sshtest"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 )

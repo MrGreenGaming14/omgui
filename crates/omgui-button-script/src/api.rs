@@ -78,7 +78,9 @@ impl Serialize for Action {
     }
 }
 
-pub const UNARY_ACTIONS: &[(&str, fn(String) -> Action)] = &[
+type UnaryAction = fn(String) -> Action;
+
+pub const UNARY_ACTIONS: &[(&str, UnaryAction)] = &[
     ("prompt", Action::Prompt),
     ("insert", Action::Insert),
     ("shell", Action::Shell),

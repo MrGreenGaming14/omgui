@@ -7,7 +7,7 @@ import {
 import type {DesktopHandle} from '../../../app/host/feature-host';
 import {addPlan, cancelPlan, claimPlan, prunePlans, type PendingPlan} from './toolsPlans';
 
-export const AGY_MARKETPLACE = 'https://antigravity.google/docs/marketplace/#browse-marketplace-plugins';
+const AGY_MARKETPLACE = 'https://antigravity.google/docs/marketplace/#browse-marketplace-plugins';
 
 export interface ToolsNative {
   toolsSnapshot(dataDir: string, project: string, harness?: string): Promise<string>;
@@ -42,13 +42,13 @@ export const TOOLS_NATIVE_EXPORTS = [
   'sandboxRunDetail', 'sandboxRunApply',
 ] as const satisfies readonly (keyof ToolsNative)[];
 
-export interface Confirmation {title: string; message: string; detail: string; button: string}
+interface Confirmation {title: string; message: string; detail: string; button: string}
 
-export function dialogText(text: string): string {
+function dialogText(text: string): string {
   return text.replace(/[\p{Cf}\p{Zl}\p{Zp}\p{Cc}]/gu, ' ');
 }
 
-export function serverConfirmation(name: string, command: string): Confirmation {
+function serverConfirmation(name: string, command: string): Confirmation {
   return {
     title: 'Add MCP server?',
     message: `Add “${dialogText(name)}” and start it now?`,
@@ -57,7 +57,7 @@ export function serverConfirmation(name: string, command: string): Confirmation 
   };
 }
 
-export function serverStartConfirmation(name: string): Confirmation {
+function serverStartConfirmation(name: string): Confirmation {
   return {
     title: 'Start MCP server?',
     message: `Start “${dialogText(name)}” now?`,
@@ -66,7 +66,7 @@ export function serverStartConfirmation(name: string): Confirmation {
   };
 }
 
-export function hostKeyConfirmation(prompt: Pick<HostPrompt, 'title' | 'body'>): Confirmation {
+function hostKeyConfirmation(prompt: Pick<HostPrompt, 'title' | 'body'>): Confirmation {
   return {
     title: 'Trust this SSH host key?',
     message: dialogText(prompt.title),
@@ -75,11 +75,11 @@ export function hostKeyConfirmation(prompt: Pick<HostPrompt, 'title' | 'body'>):
   };
 }
 
-export function limitsNeedReview(limits: HostLimits): boolean {
+function limitsNeedReview(limits: HostLimits): boolean {
   return !limits.readOnly || limits.commands || limits.autoApprove || limits.allowedPaths.length > 0;
 }
 
-export function limitsConfirmation(alias: string, limits: HostLimits): Confirmation {
+function limitsConfirmation(alias: string, limits: HostLimits): Confirmation {
   const grants = [
     limits.readOnly ? 'read only' : 'read and write',
     limits.commands ? 'commands allowed' : 'no commands',
@@ -94,7 +94,7 @@ export function limitsConfirmation(alias: string, limits: HostLimits): Confirmat
   };
 }
 
-export function sandboxConfirmation(settings: SandboxSettings): Confirmation {
+function sandboxConfirmation(settings: SandboxSettings): Confirmation {
   const file = (path: string) => path ? dialogText(path) : 'not set';
   return {
     title: 'Review sandbox settings',
@@ -113,7 +113,7 @@ export function sandboxConfirmation(settings: SandboxSettings): Confirmation {
   };
 }
 
-export function sandboxApplyConfirmation(detail: SandboxRunDetail): Confirmation {
+function sandboxApplyConfirmation(detail: SandboxRunDetail): Confirmation {
   const shown = detail.files.slice(0, 12).map(file => file.path.length > 200 ? `${file.path.slice(0, 200)}…` : file.path);
   const more = detail.filesTotal > shown.length ? ` and ${detail.filesTotal - shown.length} more` : '';
   return {
@@ -124,7 +124,7 @@ export function sandboxApplyConfirmation(detail: SandboxRunDetail): Confirmation
   };
 }
 
-export function pluginConfirmation(preview: Pick<PluginPreview, 'title' | 'label' | 'operation' | 'command' | 'cwd' | 'effects' | 'warnings' | 'reload'>): Confirmation {
+function pluginConfirmation(preview: Pick<PluginPreview, 'title' | 'label' | 'operation' | 'command' | 'cwd' | 'effects' | 'warnings' | 'reload'>): Confirmation {
   const config = preview.operation === 'config';
   const change = config ? 'Oh My GUI makes this change to the native configuration:' :
     `Oh My GUI runs this command in ${dialogText(preview.cwd)}:`;

@@ -8,6 +8,7 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import type {UnavailableUserTile, UserTileDef} from '../../../app/shared/api';
 import {DetachedTile, useDetachedTiles} from './detach';
+import {appendMount} from '../../../ui/resizeOwners';
 import {formatShortcut, KEYMAP, matchShortcut, zoomDirection, type LayoutShortcutId, type WorkspaceShortcutId} from '../../../ui/keymap';
 import {CommandPicker, type PickerAction} from './CommandPicker';
 import {
@@ -320,7 +321,7 @@ function ArrangeMenu({id, pane, panes, available, reveal, hidden, locked, canAdd
 function TileSlot({tile, mount, tabbed}: {tile: Tile; mount: HTMLElement; tabbed: boolean}) {
   const attach = useCallback((element: HTMLElement | null) => {
     if (!element) return;
-    element.appendChild(mount);
+    appendMount(element, mount);
     return () => { if (mount.parentNode === element) mount.remove(); };
   }, [mount]);
   return <section className="tile-viewport" ref={attach} id={panelId(tile)}
