@@ -7,7 +7,7 @@ import type {Catalog} from '../verification/catalog.ts';
 import {cargoWorkspace} from '../verification/discovery-cargo.ts';
 import type {Workspace} from '../verification/discovery-cargo.ts';
 import {optimize} from '../verification/optimize.ts';
-import {selectRust} from '../verification/plan.ts';
+import {requirements, selectRust} from '../verification/plan.ts';
 import {python} from '../verification/platforms.ts';
 import {timings} from '../verification/result-state.ts';
 import {hash, language} from './discover.ts';
@@ -23,7 +23,9 @@ interface Suite {
 }
 
 export function rustSuite(cargo: Workspace, file: string) {
-  const job = selectRust(cargo, [file], false, []);
+  const owner = cargo.owner(file);
+  const library = owner && cargo.packages.get(owner)!.targets.some(target => target.kind.some(kind => kind.endsWith('lib') || kind === 'proc-macro'));
+  const job = library ? requirements(cargo, [owner]) : selectRust(cargo, [file], false, []);
   if (!job) throw new Error(`Planner did not select a package for ${file}`);
   const checks = job.packages === 'all' ? [...cargo.packages.keys()] : job.packages;
   const packages = checks.flatMap(name => ['-p', name]);
@@ -69,7 +71,7 @@ export function exercise(root: string, work: string, paths: string[], files: Map
   const previous = timings(root);
   const precompiled = process.env.OMGUI_MUTATION_TARGET;
   const target = precompiled || join(work, 'target');
-  const env: NodeJS.ProcessEnv = {...process.env, NODE_TEST_CONTEXT: undefined, CARGO_TARGET_DIR: target, CARGO_TERM_COLOR: 'never'};
+  const env: NodeJS.ProcessEnv = {...process.env, NODE_TEST_CONTEXT: undefined, CARGO_TARGET_DIR: target, CARGO_BUILD_BUILD_DIR: target, CARGO_TERM_COLOR: 'never'};
   const options = {cwd: work, env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024} as const;
   let cargo: Workspace | undefined;
   let catalog: Catalog | undefined;
