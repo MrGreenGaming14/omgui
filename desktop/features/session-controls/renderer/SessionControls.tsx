@@ -15,7 +15,7 @@ import {isOmpModelId, ompDraftReadiness} from './draftModel';
 import {modelErrorText} from './modelError';
 import {buildModelControlPlan} from './modelIdentity';
 import {modelMark} from './ModelMarks';
-import {createSessionCatalogWatch, mergeSessionCatalog, type SessionCatalogWatch} from './sessionCatalog';
+import {createCatalogWatches, mergeSessionCatalog, type CatalogWatches} from './sessionCatalog';
 import {sessionStateChanged, useSessionFeed} from '../../sessions/renderer/api';
 import {MobileModelSheet} from './MobileModelSheet';
 import {useMobileWeb} from '../../../ui/responsive';
@@ -23,7 +23,7 @@ import './sessionControls.css';
 
 const emptyChoice = '\0';
 const resetChoice = '\0reset-model';
-let sharedCatalogWatch: SessionCatalogWatch | undefined;
+let catalogWatches: CatalogWatches | undefined;
 const draftChoices = new Map<string, SessionLaunchChoices>();
 const draftListeners = new Set<() => void>();
 const subscribe = (callback: () => void) => {
@@ -292,16 +292,14 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
       void read(true);
     };
     refreshControls.current = read;
-    let unwatchCatalog: (() => void) | undefined;
-    if (isOmp) {
-      const catalogWatch = !session && project
-        ? createSessionCatalogWatch(window, async () => window.omgui.modelsSettingsStamp(project), {projectScoped: true})
-        : sharedCatalogWatch ??= createSessionCatalogWatch(window, async () => window.omgui.modelsSettingsStamp());
-      unwatchCatalog = catalogWatch(settingsHost.ownerDocument, error => {
-        setWatchError(error);
-        void read(true);
-      });
-    } else void read(true);
+    const catalogWatch = isOmp
+      ? (catalogWatches ??= createCatalogWatches(window, async folder => window.omgui.modelsSettingsStamp(folder)))(session, project)
+      : undefined;
+    const unwatchCatalog = catalogWatch?.(settingsHost.ownerDocument, error => {
+      setWatchError(error);
+      void read(true);
+    });
+    if (!isOmp) void read(true);
     const unwatch = session ? feed.subscribe(changes => {
       if (sessionStateChanged(changes, session)) refresh();
     }) : undefined;

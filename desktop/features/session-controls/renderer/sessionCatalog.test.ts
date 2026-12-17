@@ -4,7 +4,27 @@ import {setImmediate} from 'node:timers/promises';
 import type {SessionControlState} from '../shared/sessionControls';
 import {modelErrorText} from './modelError';
 import {buildModelControlPlan} from './modelIdentity';
-import {createSessionCatalogWatch, mergeSessionCatalog} from './sessionCatalog';
+import {createCatalogWatches, createSessionCatalogWatch, mergeSessionCatalog} from './sessionCatalog';
+
+test('only project drafts reload for local model settings changes', async t => {
+  t.mock.timers.enable({apis: ['setInterval']});
+  let local = 'initial';
+  const watch = createCatalogWatches(new EventTarget(), async project => project === '/repo' ? local : 'global');
+  const changes: string[] = [];
+  const page = {hidden: false};
+  const draft = watch(null, '/repo')(page, () => changes.push('draft'));
+  const live = watch('session', '/repo')(page, () => changes.push('live'));
+  const global = watch(null, null)(page, () => changes.push('global'));
+  await setImmediate();
+  assert.deepEqual(changes.splice(0).sort(), ['draft', 'global', 'live']);
+  local = 'changed';
+  t.mock.timers.tick(1_500);
+  await setImmediate();
+  assert.deepEqual(changes, ['draft']);
+  draft();
+  live();
+  global();
+});
 
 test('chat pickers share visible stamp checks and reload only on change or explicit refresh', async t => {
   t.mock.timers.enable({apis: ['setInterval']});
@@ -117,8 +137,9 @@ test('a project watch ignores global saved revisions and keeps its own stamp bas
   const events = new EventTarget();
   let globalStamp = 'g1';
   let projectStamp = 'p1';
-  const globalWatch = createSessionCatalogWatch(events, async () => globalStamp);
-  const projectWatch = createSessionCatalogWatch(events, async () => projectStamp, {projectScoped: true});
+  const watch = createCatalogWatches(events, async project => project ? projectStamp : globalStamp);
+  const globalWatch = watch(null, null);
+  const projectWatch = watch(null, '/repo');
   const globalChanges: string[] = [];
   const projectChanges: string[] = [];
   const closeGlobal = globalWatch({hidden: false}, error => globalChanges.push(error));

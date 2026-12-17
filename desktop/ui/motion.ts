@@ -26,9 +26,12 @@ function subscribeReducedMotion(change: () => void) {
   };
 }
 
+export function reducedMotion(preference: string | null, system: () => Pick<MediaQueryList, 'matches'>) {
+  return preference === null ? system().matches : preference === 'true';
+}
+
 function readReducedMotion() {
-  const preference = document.documentElement.getAttribute(motionPreference);
-  return preference === null ? systemMotion().matches : preference === 'true';
+  return reducedMotion(document.documentElement.getAttribute(motionPreference), systemMotion);
 }
 
 const ignoreMotionChanges = () => () => {};

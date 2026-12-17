@@ -7,25 +7,15 @@ import {createNotesUnloadGuard} from '../../features/notes/renderer/api';
 import {webActions} from './api';
 import {createRoot} from 'react-dom/client';
 import {ToastViewport} from '@astryxdesign/core/Toast';
-import {createWebConnection, startWebConnection} from './connection';
+import {browserEnvironment, createWebConnection, startWebConnection} from './connection';
+import {Workspace} from '../renderer/index';
 import {WebApp} from './WebApp';
 import {WebConnected} from '../../features/navigation/renderer/api';
 import {attachTheme} from '../../features/theme/renderer/api';
 import './web.css';
 
 type ChangesIpc = Parameters<typeof createSessionChangesBridge>[0];
-const web = createWebConnection({
-  fetch: (url, init) => fetch(url, init),
-  events: url => new EventSource(url),
-  now: () => Date.now(),
-  setTimer(run, ms) {
-    const timer = setTimeout(run, ms);
-    return () => clearTimeout(timer);
-  },
-  visible: () => document.visibilityState === 'visible',
-  online: () => navigator.onLine,
-  workspaceChanged: () => window.dispatchEvent(new Event('omgui-workspace-changed')),
-}, webProtocol);
+const web = createWebConnection(browserEnvironment(document), webProtocol);
 const {sessionChanges} = web;
 const notes = createNotesUnloadGuard(() => location.reload());
 const {invoke, sendSync, detachedGesture} = webActions(web, {
@@ -55,6 +45,6 @@ addEventListener('pageshow', event => { if (event.persisted) notes.restore(); })
 startWebConnection(web);
 createRoot(document.getElementById('root')!).render(
   <ToastViewport position="bottomEnd">
-    <WebApp web={web} WebConnected={WebConnected} attachTheme={attachTheme} />
+    <WebApp web={web} WebConnected={WebConnected} attachTheme={attachTheme}><Workspace /></WebApp>
   </ToastViewport>,
 );

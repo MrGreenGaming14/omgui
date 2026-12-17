@@ -1,4 +1,4 @@
-import {useLayoutEffect, useState, useSyncExternalStore, type Context} from 'react';
+import {useLayoutEffect, useState, useSyncExternalStore, type Context, type ReactNode} from 'react';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
@@ -7,7 +7,6 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Selector} from '@astryxdesign/core/Selector';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Text} from '@astryxdesign/core/Text';
-import {Workspace} from '../renderer/index';
 import {projectChoice, type ProjectChoice} from './api';
 import type {WebClient, WebConnection} from './connection';
 import {useMobileWeb} from '../../ui/responsive';
@@ -15,12 +14,15 @@ import {useMobileWeb} from '../../ui/responsive';
 interface WebAppProps {
   web: WebClient;
   WebConnected: Context<boolean>;
+  children: ReactNode;
   attachTheme(root: HTMLElement): () => void;
 }
 
-const standalone = matchMedia('(display-mode: standalone)');
+export function WebWorkspace({state, WebConnected, children}: Pick<WebAppProps, 'WebConnected' | 'children'> & {state: WebConnection}) {
+  return state.workspace && <WebConnected value={state.phase === 'connected'}>{children}</WebConnected>;
+}
 
-function MountedWorkspace({attachTheme}: Pick<WebAppProps, 'attachTheme'>) {
+function MountedWorkspace({attachTheme, children}: Pick<WebAppProps, 'attachTheme' | 'children'>) {
   const mobile = useMobileWeb();
   useLayoutEffect(() => {
     const view = window.visualViewport;
@@ -48,10 +50,11 @@ function MountedWorkspace({attachTheme}: Pick<WebAppProps, 'attachTheme'>) {
       projectChoice.get()?.resolve(null);
     };
   }, [attachTheme]);
-  return <Workspace />;
+  return children;
 }
 
 function InstallHint() {
+  const [standalone] = useState(() => matchMedia('(display-mode: standalone)'));
   const installed = useSyncExternalStore(listener => {
     standalone.addEventListener('change', listener);
     return () => standalone.removeEventListener('change', listener);
@@ -131,13 +134,15 @@ function ProjectChooser({choice}: {choice: ProjectChoice}) {
   </Dialog>;
 }
 
-export function WebApp({web, WebConnected, attachTheme}: WebAppProps) {
+export function WebApp({web, WebConnected, attachTheme, children}: WebAppProps) {
   const {connection} = web;
   const state = useSyncExternalStore(connection.subscribe, connection.get);
   const choice = useSyncExternalStore(projectChoice.subscribe, projectChoice.get);
   const blocked = state.phase !== 'connected' && state.phase !== 'reconnecting';
   return <>
-    {state.workspace && <WebConnected value={state.phase === 'connected'}><MountedWorkspace attachTheme={attachTheme} /></WebConnected>}
+    <WebWorkspace state={state} WebConnected={WebConnected}>
+      <MountedWorkspace attachTheme={attachTheme}>{children}</MountedWorkspace>
+    </WebWorkspace>
     {state.workspace && choice && <ProjectChooser key={choice.id} choice={choice} />}
     {state.phase === 'reconnecting' &&
       <div className="web-status"><Banner status="warning" role="status" title="Reconnecting to Oh My GUI…" /></div>}

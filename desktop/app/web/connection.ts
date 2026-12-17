@@ -286,6 +286,21 @@ export function createWebConnection(env: WebEnv, protocol: WebProtocol) {
 
 export type WebClient = ReturnType<typeof createWebConnection>;
 
+export function browserEnvironment(page: Pick<Document, 'visibilityState'>): WebEnv {
+  return {
+    fetch: (url, init) => fetch(url, init),
+    events: url => new EventSource(url),
+    now: () => Date.now(),
+    setTimer(run, ms) {
+      const timer = setTimeout(run, ms);
+      return () => clearTimeout(timer);
+    },
+    visible: () => page.visibilityState === 'visible',
+    online: () => navigator.onLine,
+    workspaceChanged: () => window.dispatchEvent(new Event('omgui-workspace-changed')),
+  };
+}
+
 export function startWebConnection(web: WebClient): () => void {
   const wake = () => web.wake();
   const network = () => web.network();

@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {ListNotice} from './HistoryList';
+import {transferFailure} from './SessionsScreen';
 import type {SessionRow} from '../../../app/shared/api';
 import {
   canExportNativeSession,
@@ -9,6 +13,15 @@ import {
   resolveExportTarget,
   sessionStatusLabel,
 } from './sessionsScreenModel';
+
+test('failed transfers announce an alert even when the error has no message', () => {
+  const notice = transferFailure('import', new TypeError());
+  const markup = renderToStaticMarkup(createElement(ListNotice, {error: notice.error, children: notice.message}));
+  assert.match(markup, /role="alert"/);
+  assert.match(markup, /import: TypeError/);
+  assert.equal(transferFailure('export', new Error('disk full')).message, "Can't export: disk full");
+  assert.equal(transferFailure('import', null).message, "Can't import: null");
+});
 
 function makeRow(overrides: Partial<SessionRow> = {}): SessionRow {
   return {

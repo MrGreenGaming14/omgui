@@ -18,7 +18,7 @@ const store = createThemeStore({
   themeEdit: edit => window.omgui.themeEdit(edit),
 }, () => systemScheme().matches);
 const roots = new Set<HTMLElement>();
-let timer: number | undefined;
+let stopUpdates: () => void;
 let painted: ThemeSnapshot | null = null;
 store.subscribe(() => {
   const {snapshot} = store.getSnapshot();
@@ -35,17 +35,25 @@ function onVisibilityChange() {
   if (!document.hidden) wake();
 }
 
+export function watchThemeUpdates(events: EventTarget, hasWebAccess: boolean, onWorkspace: () => void, poll: () => void) {
+  if (!hasWebAccess) {
+    events.addEventListener('omgui-workspace-changed', onWorkspace);
+    return () => events.removeEventListener('omgui-workspace-changed', onWorkspace);
+  }
+  const timer = setInterval(poll, 500);
+  return () => clearInterval(timer);
+}
+
 export function attachTheme(root: HTMLElement) {
   roots.add(root);
   if (painted) applyTheme(painted, root);
   if (roots.size === 1) {
     wake();
-    if (!window.omgui.webAccess) window.addEventListener('omgui-workspace-changed', workspaceChanged);
-    else timer = window.setInterval(() => {
+    stopUpdates = watchThemeUpdates(window, Boolean(window.omgui.webAccess), workspaceChanged, () => {
       for (const root of roots) {
         if (!root.ownerDocument.hidden) { void store.refresh(); break; }
       }
-    }, 500);
+    });
     systemScheme().addEventListener('change', wake);
     window.addEventListener('focus', wake);
     document.addEventListener('visibilitychange', onVisibilityChange);
@@ -54,8 +62,7 @@ export function attachTheme(root: HTMLElement) {
     roots.delete(root);
     applyTheme(null, root);
     if (!roots.size) {
-      clearInterval(timer);
-      window.removeEventListener('omgui-workspace-changed', workspaceChanged);
+      stopUpdates();
       systemScheme().removeEventListener('change', wake);
       window.removeEventListener('focus', wake);
       document.removeEventListener('visibilitychange', onVisibilityChange);

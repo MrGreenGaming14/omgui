@@ -6,7 +6,16 @@ interface SessionCatalogWatchOptions {
   projectScoped?: boolean;
 }
 
-export type SessionCatalogWatch = (page: Pick<Document, 'hidden'>, listener: (watchError: string) => void) => () => void;
+type SessionCatalogWatch = (page: Pick<Document, 'hidden'>, listener: (watchError: string) => void) => () => void;
+
+export type CatalogWatches = (session: string | null, project: string | null) => SessionCatalogWatch;
+
+export function createCatalogWatches(events: EventTarget, stamp: (project?: string) => Promise<string>): CatalogWatches {
+  let shared: SessionCatalogWatch | undefined;
+  return (session, project) => !session && project
+    ? createSessionCatalogWatch(events, () => stamp(project), {projectScoped: true})
+    : shared ??= createSessionCatalogWatch(events, stamp);
+}
 
 export function createSessionCatalogWatch(events: EventTarget, stamp: () => Promise<string>,
   {projectScoped = false}: SessionCatalogWatchOptions = {}): SessionCatalogWatch {
