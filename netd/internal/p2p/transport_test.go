@@ -406,3 +406,86 @@ func TestTransportClose(t *testing.T) {
 		t.Fatalf("second Close returned %v", err)
 	}
 }
+
+func TestPublishOnClosedTransportClosesWithNoError(t *testing.T) {
+	closedNode := bindNode(t, []string{"app/v1"})
+	if err := closedNode.tr.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	srvPub, srvPriv, srvDer := testIdentity(t)
+	srvCfg, err := TLSConfig(srvPub, srvDer, srvPriv, []string{"app/v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ql, err := quic.ListenAddr("127.0.0.1:0", srvCfg, &quic.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ql.Close() })
+
+	clientPub, clientPriv, clientDer := testIdentity(t)
+	clientCfg, err := TLSConfig(clientPub, clientDer, clientPriv, []string{"app/v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientCfg.ServerName = "127.0.0.1"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	type acceptRes struct {
+		conn *quic.Conn
+		err  error
+	}
+	accepted := make(chan acceptRes, 1)
+	go func() {
+		c, err := ql.Accept(ctx)
+		accepted <- acceptRes{conn: c, err: err}
+	}()
+
+	clientQC, err := quic.DialAddr(ctx, ql.Addr().String(), clientCfg, &quic.Config{})
+	if err != nil {
+		t.Fatalf("quic DialAddr: %v", err)
+	}
+	t.Cleanup(func() { _ = clientQC.CloseWithError(0, "cleanup") })
+
+	res := <-accepted
+	if res.err != nil {
+		t.Fatalf("quic Accept: %v", res.err)
+	}
+	t.Cleanup(func() { _ = res.conn.CloseWithError(0, "cleanup") })
+
+	closedNode.tr.publish(&Conn{
+		Peer:   clientPub,
+		ALPN:   "app/v1",
+		Kind:   KindQUIC,
+		Remote: res.conn.RemoteAddr().String(),
+		impl:   &quicConn{c: res.conn},
+	})
+
+	select {
+	case <-clientQC.Context().Done():
+	case <-ctx.Done():
+		t.Fatal("client connection remained open after publish on closed transport")
+	}
+
+	_, err = clientQC.AcceptStream(ctx)
+	if err == nil {
+		t.Fatal("AcceptStream succeeded on rejected connection")
+	}
+	var appErr *quic.ApplicationError
+	if !errors.As(err, &appErr) {
+		t.Fatalf("AcceptStream error = %v, want *quic.ApplicationError", err)
+	}
+	if appErr.ErrorCode != 0 {
+		t.Fatalf("close error code = %d, want 0", appErr.ErrorCode)
+	}
+	if !appErr.Remote {
+		t.Fatal("expected remote close error on rejected connection")
+	}
+
+	if _, err := closedNode.tr.Accept(ctx); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Accept on closed transport = %v, want ErrClosed", err)
+	}
+}
