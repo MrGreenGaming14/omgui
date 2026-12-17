@@ -29,6 +29,21 @@ export interface RustTarget {
   stub?: boolean;
 }
 
+export interface CargoDocInfo {
+  doctest: Set<string>;
+  library: Set<string>;
+}
+
+const libraryKinds = new Set(['lib', 'rlib', 'cdylib', 'dylib', 'staticlib', 'proc-macro']);
+
+export function rustDocPackages(checks: string[], info: CargoDocInfo, hasFeaturesCrate: boolean) {
+  if (!checks.some(name => info.doctest.has(name))) return [];
+  const selected = checks.filter(name => info.library.has(name));
+  const args = selected.flatMap(name => ['-p', name]);
+  if (hasFeaturesCrate && !selected.includes('omgui-ci-features')) args.push('-p', 'omgui-ci-features');
+  return args;
+}
+
 export function rustSuite(cargo: Workspace, file: string) {
   const job = selectRust(cargo, [file], false, []);
   if (!job) throw new Error(`Planner did not select a package for ${file}`);
@@ -131,24 +146,29 @@ export function exercise(root: string, work: string, paths: string[], files: Map
   let cargo: Workspace | undefined;
   let catalog: Catalog | undefined;
   let nextest: boolean | undefined;
-  let doctestCapable: Set<string> | undefined;
+  let docInfo: CargoDocInfo | undefined;
   const doctestUsed = new Map<string, boolean>();
   const cargoBuildError = /^error(?:\[E\d+\]|: (?:could not compile|linking with |failed to run custom build command))/m;
   function hasNextest() {
     return (nextest ??= spawnSync('cargo', ['nextest', '--version'], options).status === 0);
   }
-  function doctestTargets() {
-    if (!doctestCapable) {
+  function cargoDocInfo() {
+    if (!docInfo) {
       const raw = execFileSync('cargo', ['metadata', '--format-version=1', '--no-deps', '--offline', '--locked', '--manifest-path', join(root, 'Cargo.toml')], {
         cwd: root, env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
       });
-      const meta: {workspace_members: string[]; packages: {id: string; name: string; targets: {doctest?: boolean}[]}[]} = JSON.parse(raw);
+      const meta: {workspace_members: string[]; packages: {id: string; name: string; targets: {kind: string[]; doctest?: boolean}[]}[]} = JSON.parse(raw);
       const members = new Set(meta.workspace_members);
-      doctestCapable = new Set(
-        meta.packages.filter(pkg => members.has(pkg.id) && pkg.targets.some(t => t.doctest)).map(pkg => pkg.name),
-      );
+      const doctest = new Set<string>();
+      const library = new Set<string>();
+      for (const pkg of meta.packages) {
+        if (!members.has(pkg.id)) continue;
+        if (pkg.targets.some(t => t.doctest)) doctest.add(pkg.name);
+        if (pkg.targets.some(t => t.kind.some(k => libraryKinds.has(k)))) library.add(pkg.name);
+      }
+      docInfo = {doctest, library};
     }
-    return doctestCapable;
+    return docInfo;
   }
   function invoke(baseline: boolean, cmd: string, args: string[], cwd = work): Outcome {
     const {error, status, stdout, stderr} = spawnSync(cmd, args, {...options, cwd});
@@ -216,11 +236,7 @@ export function exercise(root: string, work: string, paths: string[], files: Map
         const reuse = canReuse(archivedPlan && {...archivedPlan, netd: archivedNetd, stub: archivedStub}, job);
         const useNextest = hasNextest();
         const nextestProfile = profile.length ? ['--cargo-profile', 'ci'] : [];
-        const doctestPackages = useNextest ? checks.filter(name => doctestTargets().has(name)) : [];
-        const docPackages = doctestPackages.flatMap(name => ['-p', name]);
-        if (docPackages.length && cargo.packages.has('omgui-ci-features') && !doctestPackages.includes('omgui-ci-features')) {
-          docPackages.push('-p', 'omgui-ci-features');
-        }
+        const docPackages = useNextest ? rustDocPackages(checks, cargoDocInfo(), cargo.packages.has('omgui-ci-features')) : [];
         const docKey = JSON.stringify(docPackages);
         return {checks, costMs: 0, unmeasuredMutant: reuse || Boolean(precompiled), run(baseline) {
           delete env.OMGUI_NETD;
@@ -348,7 +364,7 @@ export function exercise(root: string, work: string, paths: string[], files: Map
       status = suite.run(false);
       writeFileSync(path, source);
       const runMs = Date.now() - before;
-      if (unmeasured && (status === 'killed' || status === 'survived')) baseline[2] = Math.max(1, runMs);
+      if (unmeasured && status === 'survived') baseline[2] = Math.max(1, runMs);
       report.costMs = Math.max(report.costMs, suite.costMs, runMs);
     }
     const durationMs = Date.now() - since;
