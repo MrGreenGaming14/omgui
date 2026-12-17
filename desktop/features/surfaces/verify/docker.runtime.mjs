@@ -96,16 +96,15 @@ for key in sys.argv[3:]:
 sync(display, 0)
 `;
 
-function inspectFrame({visible}, name, {at, areas, differentFrom}) {
+function inspectFrame({point, visible}, name, {at, areas, differentFrom}) {
   const canvas = [...document.querySelectorAll('.surfaces-tile canvas')].find(element =>
     visible(element) && element.getAttribute('aria-label')?.startsWith(`${name},`) && element.width && element.height);
   if (!canvas) return null;
   if (at) {
-    const {left, top, width, height} = canvas.getBoundingClientRect();
-    const scale = Math.min(width / canvas.width, height / canvas.height);
-    const x = Math.round(left + (width - canvas.width * scale) / 2 + at[0] * scale);
-    const y = Math.round(top + (height - canvas.height * scale) / 2 + at[1] * scale);
-    return document.elementFromPoint(x, y) === canvas ? {x, y} : null;
+    return point(canvas, ({left, top, width, height}) => {
+      const scale = Math.min(width / canvas.width, height / canvas.height);
+      return {x: left + (width - canvas.width * scale) / 2 + at[0] * scale, y: top + (height - canvas.height * scale) / 2 + at[1] * scale};
+    });
   }
   const context = canvas.getContext('2d');
   const signatures = [];
@@ -127,7 +126,7 @@ function inspectFrame({visible}, name, {at, areas, differentFrom}) {
 
 async function exerciseDocker(window, dialog, engine, renderer, ui) {
   const {webContents: contents} = window;
-  const {clickButton, expectPage, mouseClick, pressKey, screenshot, waitFor} = ui;
+  const {click, clickButton, expectPage, press, screenshot, waitFor, wheel} = ui;
   const requests = (method, path) => engine.requests.filter(request => request.method === method && request.path === path);
   const restart = () => requests('POST', `/containers/${engine.apiId}/restart`);
   const exec = () => requests('POST', `/containers/${engine.apiId}/exec`);
@@ -136,19 +135,19 @@ async function exerciseDocker(window, dialog, engine, renderer, ui) {
   const measured = (name, start) => { measurements[name] = Math.round(performance.now() - start); };
   const patch = (name, description, areas, differentFrom) => expectPage(contents, description,
     inspectFrame, name, {areas, differentFrom});
-  const canvasPoint = (name, sx, sy) => expectPage(contents, `${name} canvas at (${sx}, ${sy})`,
-    inspectFrame, name, {at: [sx, sy]});
+  const clickCanvas = (name, sx, sy) => click(contents, `${name} canvas at (${sx}, ${sy})`,
+    inspectFrame, {args: [name, {at: [sx, sy]}]});
   const offer = async name => {
-    mouseClick(contents, await expectPage(contents, `the MCP surface offer ${name}`, ({point}, name) => {
+    await click(contents, `the MCP surface offer ${name}`, ({point}, name) => {
       const group = document.querySelector('.surfaces-tile [aria-label="From MCP servers"]');
       const row = [...(group?.querySelectorAll('li') ?? [])].find(item =>
         [...item.querySelectorAll('*')].some(label => label.textContent.trim() === name));
       return point(row?.querySelector('button, [role="button"]') ?? row);
-    }, name));
+    }, {args: [name]});
   };
   const launcher = async () => {
-    mouseClick(contents, await expectPage(contents, 'the Open… surface tab', ({point}) =>
-      point(document.querySelector('.surfaces-tile button[data-tab-value="launcher"]'))));
+    await click(contents, 'the Open… surface tab', ({point}) =>
+      point(document.querySelector('.surfaces-tile button[data-tab-value="launcher"]')));
   };
   const closeSurface = async (name, uri, released) => {
     await clickButton(contents, `Close ${name}`);
@@ -214,7 +213,7 @@ async function exerciseDocker(window, dialog, engine, renderer, ui) {
     measured('containers_open_to_paint_ms', openAt);
     await screenshot(contents, 'containers');
 
-    const clickRestart = async () => mouseClick(contents, await canvasPoint(inventory, 945, 138));
+    const clickRestart = () => clickCanvas(inventory, 945, 138);
     await approve(clickRestart, /restart/i, false, () => restart().length);
     assert.equal(restart().length, 0, 'Cancel must leave the container untouched');
     const unchanged = await patch(inventory, 'the unchanged uptime after Cancel', [uptime]);
@@ -239,7 +238,7 @@ async function exerciseDocker(window, dialog, engine, renderer, ui) {
     measured('live_log_write_to_paint_ms', logAt);
     assert.equal(follow().length, 1, 'The new line must arrive on the existing follow request');
     await screenshot(contents, 'logs');
-    contents.sendInputEvent({type: 'mouseWheel', ...await canvasPoint(logs, 360, 320), deltaX: 0, deltaY: 600});
+    await wheel(contents, `${logs} canvas`, inspectFrame, {deltaY: 600}, {args: [logs, {at: [360, 320]}]});
     await patch(logs, 'earlier Docker log lines after scrolling', logArea, appended);
     await screenshot(contents, 'logs-scrolled');
     await closeSurface(logs, `surface://docker/logs/${engine.apiId}`, () => engine.activeLogs === 0);
@@ -250,7 +249,7 @@ async function exerciseDocker(window, dialog, engine, renderer, ui) {
     await patch(shell, 'the Docker Open Shell control before any Engine exec', [[23, 62, 145, 40]]);
     console.log('Docker smoke: shell panel opened without an Engine exec');
     assert.equal(exec().length, 0, 'Opening the shell surface must not start a shell');
-    const start = async () => mouseClick(contents, await canvasPoint(shell, 92, 81));
+    const start = () => clickCanvas(shell, 92, 81);
     const shellApprovedAt = await approve(start, /shell|exec/i, true, () => exec().length);
     console.log('Docker smoke: native shell approval allowed once');
     const launch = await waitFor(() => exec()[0]?.body, () => 'The fake Engine did not receive the approved shell request');
@@ -263,10 +262,13 @@ async function exerciseDocker(window, dialog, engine, renderer, ui) {
     console.log('Docker smoke: Engine upgraded the shell stream');
     await patch(shell, 'the connected Docker exec stream and its prompt', [[42, 63, 128, 18], [977, 23, 117, 24]]);
     console.log('Docker smoke: shell prompt painted');
-    mouseClick(contents, await canvasPoint(shell, 360, 320));
-    for (const letter of engine.command) pressKey(contents, letter);
+    await clickCanvas(shell, 360, 320);
+    const terminal = (_, name) => [...document.querySelectorAll('.surfaces-tile canvas')]
+      .find(element => element.getAttribute('aria-label')?.startsWith(`${name},`));
+    const key = (keyCode, options = {}) => press(contents, keyCode, {in: terminal, args: [shell], description: `the ${shell} canvas`, ...options});
+    for (const letter of engine.command) await key(letter);
     const submittedAt = performance.now();
-    pressKey(contents, 'Enter');
+    await key('Enter');
     await waitFor(() => engine.commands.length, () => 'Typed shell input did not reach the Engine exec stream');
     assert.deepEqual(engine.commands, [engine.command]);
     console.log('Docker smoke: fixture received typed command');
