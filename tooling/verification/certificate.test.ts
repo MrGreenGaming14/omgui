@@ -92,7 +92,7 @@ test('unknown test conventions and orphan scenario helpers fail with their paths
 
 test('an import-reachable unit missing on one platform fails selection', t => {
   const {root, base, commit} = repository(t, desktop);
-  commit({[source]: 'export const input = 1;'});
+  commit({[source]: 'export const input = process.platform;'});
   const analysis = analyze(root, base, 'HEAD', pr);
   analysis.plan.desktop.find(row => row.os === windows)!.units = false;
   check(root, certificate(inventory(root), analysis, schedule(analysis.plan)), /Not selected: windows desktop\/app\/panel.test.ts/);
@@ -142,9 +142,18 @@ test('dropping the Rust plan does not erase independent package ownership', t =>
   check(root, cert, /Not selected: linux cargo:omgui-util:units/);
 });
 
-test('a shared Rust change requires Windows on a PR', t => {
+test('portable changes certify on Linux without mutation or Windows evidence', t => {
+  const {root, base, commit} = repository(t, {...cargo, ...desktop});
+  commit({[source]: 'export const input = 1;', 'crates/fresh/src/lib.rs': '#[test] fn portable() {}'});
+  const analysis = analyze(root, base, 'HEAD', pr);
+  const cert = certificate(inventory(root), analysis, schedule(analysis.plan));
+  assert.ok(!cert.obligations.some(o => o.job === 'mutation' || (o.platform === 'windows' && o.selected)));
+  check(root, cert);
+});
+
+test('a platform-specific Rust change requires Windows on a PR', t => {
   const {root, base, commit} = repository(t, cargo);
-  commit({'crates/fresh/src/lib.rs': '#[test] fn portable() {}'});
+  commit({'crates/fresh/src/lib.rs': '#[cfg(windows)] #[test] fn platform() {}'});
   const analysis = analyze(root, base, 'HEAD', pr);
   delete analysis.plan.rust[windows];
   check(root, certificate(inventory(root), analysis, schedule(analysis.plan)), /Not selected: windows cargo:fresh:units/);
