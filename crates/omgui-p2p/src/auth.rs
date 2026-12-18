@@ -6,7 +6,7 @@ use omgui_core::{Dom, Draft, NodeId as DomNodeId, schema::is_host_only_field};
 use omgui_trust::{Action, Challenge, GrantId, GrantStore, NodeIdentity, Proof, PublicKey, Request, Resource, Scope, SessionFacts, VerifiedGrant, prove, turn_of};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Result, fail};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 const SESSION_ACTIONS: [Action; 4] = [Action::View, Action::Fork, Action::Suggest, Action::Drive];
@@ -251,7 +251,7 @@ pub(crate) struct GrantService {
     pub access: Arc<GrantAccess>,
     pub identity: NodeIdentity,
     pub renew_margin_ms: i64,
-    pub undelivered: Mutex<HashSet<GrantId>>,
+    pub undelivered: Mutex<HashMap<GrantId, NodeId>>,
 }
 
 impl GrantService {
