@@ -4,7 +4,7 @@ CONSTANT Starters
 None == "none"
 Directories == Starters \cup {None}
 Phases == {"idle", "staged", "starting", "publishing", "exclusive", "renamed",
-           "rollback", "creating", "created", "opening", "published", "closed", "failed"}
+           "creating", "created", "opening", "published", "closed", "failed"}
 
 VARIABLES phase, visible, writer, gate, child, inherited, inheritedGate
 vars == <<phase, visible, writer, gate, child, inherited, inheritedGate>>
@@ -68,30 +68,20 @@ Cancel(s) ==
 
 Publish(s) ==
     /\ phase[s] = "starting"
-    /\ Step(s, "publishing", visible, None, None)
+    /\ Step(s, "publishing", visible, s, None)
 
 Exclusive(s) ==
     /\ phase[s] = "publishing"
     /\ Gates = {}
-    /\ Step(s, "exclusive", visible, None, "exclusive")
+    /\ Step(s, "exclusive", visible, s, "exclusive")
 
 Rename(s) ==
     /\ phase[s] = "exclusive"
-    /\ IF visible = None THEN Step(s, "renamed", s, None, "exclusive") ELSE Fail(s)
+    /\ IF visible = None THEN Step(s, "renamed", s, s, "exclusive") ELSE Fail(s)
 
-TakeOwnership(s) ==
+FinishPublish(s) ==
     /\ phase[s] = "renamed"
-    /\ Available(s)
     /\ Step(s, "published", visible, s, None)
-
-LockTimeout(s) ==
-    /\ phase[s] = "renamed"
-    /\ ~Available(s)
-    /\ Step(s, "rollback", visible, None, "exclusive")
-
-RenameBack(s) ==
-    /\ phase[s] = "rollback"
-    /\ Step(s, "failed", None, None, None)
 
 Shared(s) ==
     /\ phase[s] = "idle"
@@ -121,13 +111,16 @@ Next ==
     \/ Fork \/ Exec
     \/ \E s \in Starters :
         \/ Stage(s) \/ Start(s) \/ Cancel(s) \/ Publish(s)
-        \/ Exclusive(s) \/ Rename(s) \/ TakeOwnership(s) \/ LockTimeout(s) \/ RenameBack(s)
+        \/ Exclusive(s) \/ Rename(s) \/ FinishPublish(s)
         \/ Shared(s) \/ Create(s) \/ LockCreated(s) \/ Open(s) \/ Close(s)
     \/ /\ child = "exec"
        /\ \A s \in Starters : phase[s] \in {"closed", "failed"}
        /\ UNCHANGED vars
 
 Spec == Init /\ [][Next]_vars
+
+ContinuousOwnership ==
+    \A s \in Starters : phase[s] \in {"staged", "starting", "publishing", "exclusive", "renamed"} => writer[s] = s
 
 UniqueOwner ==
     /\ \A d \in Starters : Cardinality(Writers(d)) <= 1
@@ -144,6 +137,6 @@ AtomicOutcome ==
     \A s \in Starters :
         /\ phase[s] = "failed" => (visible # s /\ writer[s] = None /\ gate[s] = None)
         /\ phase[s] = "published" => (visible # None /\ writer[s] = visible /\ gate[s] = None)
-        /\ phase[s] \in {"renamed", "rollback"} => (visible = s /\ gate[s] = "exclusive")
+        /\ phase[s] = "renamed" => (visible = s /\ gate[s] = "exclusive")
         /\ phase[s] \in {"staged", "starting", "publishing"} => visible # s
 =============================================================================

@@ -558,13 +558,24 @@ impl Journal {
         for draft in drafts {
             fork.append_applied(&dom.commit(draft, ts)?, &dom)?;
         }
-        let options = fork.inner.locked().options.clone();
-        fork.close()?;
+        fork.publish_at(&root.join(new_session_id))?;
+        Ok((fork, dom, prepared))
+    }
 
-        let dir = root.join(new_session_id);
-        let staged = staging.path().join(new_session_id);
-        let journal = publish_directory(&staged, &dir, || Self::open(&dir, options, lock(&dir)?))?;
-        Ok((journal, dom, prepared))
+    fn publish_at(&self, dir: &Path) -> Result<()> {
+        let mut inner = self.live()?;
+        inner.sync()?;
+        let (file, writer) = inner.files.take().unwrap();
+        drop(file);
+        #[cfg(windows)]
+        drop(writer);
+        let mut owned = publish_directory(&inner.dir, dir, || {
+            #[cfg(windows)]
+            let writer = lock(dir)?;
+            Self::open(dir, inner.options.clone(), writer)
+        })?;
+        *inner = std::mem::take(owned.inner.get_mut().unwrap_or_else(PoisonError::into_inner));
+        Ok(())
     }
 
     fn fork_into(&self, at_seq: u64, new_session_id: &str, staging_root: Option<&Path>) -> Result<Journal> {
@@ -992,12 +1003,7 @@ impl StagedJournal {
 
     pub fn publish(mut self) -> Result<Arc<Journal>> {
         let dir = self.staging.path().with_file_name(self.journal.session_id());
-        let mut inner = self.journal.inner.locked();
-        inner.sync()?;
-        inner.files = None;
-        let mut owned = publish_directory(&inner.dir, &dir, || Journal::open(&dir, inner.options.clone(), lock(&dir)?))?;
-        *inner = std::mem::take(owned.inner.get_mut().unwrap_or_else(PoisonError::into_inner));
-        drop(inner);
+        self.journal.publish_at(&dir)?;
         self.published = true;
         Ok(self.journal.clone())
     }
