@@ -1,6 +1,6 @@
 import {execFileSync, spawnSync} from 'node:child_process';
 import {constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync} from 'node:fs';
-import {dirname, join, resolve} from 'node:path';
+import {basename, dirname, extname, isAbsolute, join, relative, resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {discover, select} from '../verification/catalog.ts';
 import type {Catalog} from '../verification/catalog.ts';
@@ -20,7 +20,23 @@ interface Suite {
   checks: string[];
   costMs: number;
   unmeasuredMutant?: boolean;
+  compiledFile?(): boolean;
   run(baseline: boolean): Outcome;
+}
+
+export function parseDepInfo(text: string, normalize: (path: string) => string | undefined, out: Set<string>) {
+  const joined = text.replace(/\\\r?\n/g, ' ');
+  for (const line of joined.split(/\r?\n/)) {
+    const index = line.search(/:(?:\s|$)/);
+    if (index === -1) continue;
+    const deps = line.slice(index + 1).trim();
+    if (!deps) continue;
+    for (const raw of deps.split(/(?<!\\)\s+/)) {
+      if (!raw) continue;
+      const file = normalize(raw.replace(/\\([ #$])|\$\$/g, (_, ch) => ch ?? '$'));
+      if (file && file.endsWith('.rs')) out.add(file);
+    }
+  }
 }
 
 export interface RustTarget {
@@ -123,6 +139,13 @@ export function fitsBaseline(report: FileReport, reports: Map<string, FileReport
   return true;
 }
 
+export function replaceSource(path: string, source: Buffer | string) {
+  const previous = lstatSync(path);
+  if (typeof source === 'string') copyFileSync(source, path);
+  else writeFileSync(path, source);
+  utimesSync(path, previous.atime, new Date(Math.max(previous.mtimeMs, Date.now()) + 1000));
+}
+
 function sandbox(root: string, work: string, paths: string[]) {
   const dirs = new Set<string>();
   for (const path of paths) {
@@ -155,7 +178,69 @@ export function exercise(root: string, work: string, paths: string[], files: Map
   let nextest: boolean | undefined;
   let docInfo: CargoDocInfo | undefined;
   const doctestUsed = new Map<string, boolean>();
+  const compiledBySuite = new Map<string, Set<string>>();
+  const docCompiledChecked = new Set<string>();
+  const roots = [...new Set([work, root, realpathSync(root)])];
   const cargoBuildError = /^error(?:\[E\d+\]|: (?:could not compile|linking with |failed to run custom build command))/m;
+  function normalizeRepoPath(filePath: string) {
+    if (!isAbsolute(filePath)) {
+      const rel = filePath.replaceAll('\\', '/').replace(/^\.\//, '');
+      return rel && !rel.startsWith('../') ? rel : undefined;
+    }
+    for (const base of roots) {
+      const rel = relative(base, filePath).split(sep).join('/');
+      if (rel && !rel.startsWith('../') && !isAbsolute(rel)) return rel;
+    }
+  }
+  function collectCompiledArtifacts(args: string[], compiled: Set<string>) {
+    const {error, status, stdout, stderr} = spawnSync('cargo', args, options);
+    if (error) throw error;
+    if (status !== 0) {
+      throw new Error(`Unmodified tests failed: cargo ${args.join(' ')}\n${stderr.slice(-2000)}${stdout.slice(-2000)}`);
+    }
+    let artifacts = 0;
+    let depFilesRead = 0;
+    for (const row of stdout.split('\n')) {
+      if (!row.startsWith('{')) continue;
+      const msg = JSON.parse(row) as {reason?: string; target?: {src_path?: string}; filenames?: string[]};
+      if (msg.reason !== 'compiler-artifact' || !msg.target?.src_path) continue;
+      const srcPath = normalizeRepoPath(msg.target.src_path);
+      if (!srcPath) continue;
+      artifacts++;
+      compiled.add(srcPath);
+      for (const artifactPath of msg.filenames ?? []) {
+        const dir = dirname(artifactPath);
+        const stem = basename(artifactPath, extname(artifactPath));
+        const candidates = [join(dir, `${stem}.d`), ...(stem.startsWith('lib') ? [join(dir, `${stem.slice(3)}.d`)] : [])];
+        const depPath = candidates.find(candidate => existsSync(candidate));
+        if (depPath) {
+          parseDepInfo(readFileSync(depPath, 'utf8'), normalizeRepoPath, compiled);
+          depFilesRead++;
+          break;
+        }
+      }
+    }
+    if (artifacts > 0 && depFilesRead === 0) {
+      throw new Error('Could not read Cargo dep-info files to determine compiled Rust targets');
+    }
+  }
+  function compiledRustFiles(packages: string[], docPackages: string[], profile: string[], reuse: boolean, file: string) {
+    const key = JSON.stringify([packages, docPackages]);
+    let compiled = compiledBySuite.get(key);
+    if (!compiled) {
+      compiled = new Set<string>();
+      const args = reuse
+        ? ['check', '--locked', ...profile, '--tests', '--message-format=json', ...packages]
+        : ['test', '--locked', ...profile, '--no-run', '--message-format=json', ...packages];
+      collectCompiledArtifacts(args, compiled);
+      compiledBySuite.set(key, compiled);
+    }
+    if (!compiled.has(file) && docPackages.length && !docCompiledChecked.has(key)) {
+      docCompiledChecked.add(key);
+      collectCompiledArtifacts(['check', '--locked', ...profile, '--lib', '--message-format=json', ...docPackages], compiled);
+    }
+    return compiled;
+  }
   function hasNextest() {
     return (nextest ??= spawnSync('cargo', ['nextest', '--version'], options).status === 0);
   }
@@ -250,7 +335,14 @@ export function exercise(root: string, work: string, paths: string[], files: Map
         const nextestProfile = profile.length ? ['--cargo-profile', 'ci'] : [];
         const docPackages = useNextest ? rustDocPackages(checks, cargoDocInfo(), cargo.packages.has('omgui-ci-features')) : [];
         const docKey = JSON.stringify(docPackages);
-        return {checks, costMs: 0, unmeasuredMutant: reuse || Boolean(precompiled), run(baseline) {
+        let compiled: Set<string> | undefined;
+        let activeFile: boolean | undefined;
+        return {checks, costMs: 0, unmeasuredMutant: reuse || Boolean(precompiled),
+          compiledFile() {
+            compiled ??= compiledRustFiles(packages, docPackages, profile, reuse, file);
+            return (activeFile ??= compiled.has(file));
+          },
+          run(baseline) {
           delete env.OMGUI_NETD;
           delete env.OMGUI_SANDBOX_STUB;
           delete env.NEXTEST_EXPERIMENTAL_LIBTEST_JSON;
@@ -332,9 +424,9 @@ export function exercise(root: string, work: string, paths: string[], files: Map
     if (existsSync(cache)) cpSync(cache, join(target, 'ci'), {recursive: true, preserveTimestamps: true, mode: constants.COPYFILE_FICLONE});
   }
   let viable = state.files.reduce((sum, report) => sum + report.viable, 0);
-  for (const mutant of order) {
+  for (let index = 0; index < order.length; index++) {
     if (viable >= budget.prCount) break;
-    const {file, start, end, replacement, key, line} = mutant;
+    const {file, start, end, replacement, key, line} = order[index];
     const report = reports.get(file)!;
     const since = Date.now();
     if (since >= deadline) break;
@@ -347,12 +439,23 @@ export function exercise(root: string, work: string, paths: string[], files: Map
       suites.set(file, suite);
       report.checks = suite.checks;
     }
-    const id = JSON.stringify([language(file), language(file) === 'go' ? file : '', ...suite.checks]);
-    let baseline = measured.get(id);
-    if (!baseline && !fitsBaseline(report, reports, state.results, until - since)) continue;
     const attempt = {file, key, line};
     state.active = {attempt, since, deadline: until, phase: 'baseline'};
     process.send!(state);
+    if (suite.compiledFile?.() === false) {
+      report.checks = [];
+      state.results.push({...attempt, status: 'inactive', durationMs: 0});
+      state.active = undefined;
+      process.send!(state);
+      continue;
+    }
+    const id = JSON.stringify([language(file), language(file) === 'go' ? file : '', ...suite.checks]);
+    let baseline = measured.get(id);
+    if (!baseline && !fitsBaseline(report, reports, state.results, until - since)) {
+      state.active = undefined;
+      process.send!(state);
+      continue;
+    }
     if (!baseline) {
       const begun = Date.now();
       const outcome = suite.checks.length ? suite.run(true) : 'unexercised';
@@ -369,12 +472,12 @@ export function exercise(root: string, work: string, paths: string[], files: Map
       const before = Date.now();
       const unmeasured = Boolean(suite.unmeasuredMutant) && !baseline[2];
       const limit = unmeasured ? until : before + Math.max(3 * baseline[2], baseline[2] + 5_000);
-      writeFileSync(path, Buffer.concat([source.subarray(0, start), Buffer.from(replacement), source.subarray(end)]));
+      replaceSource(path, Buffer.concat([source.subarray(0, start), Buffer.from(replacement), source.subarray(end)]));
       state.active.phase = limit < until ? 'mutant' : 'tail';
       state.active.deadline = Math.min(limit, until);
       process.send!(state);
       status = suite.run(false);
-      writeFileSync(path, source);
+      replaceSource(path, source);
       const runMs = Date.now() - before;
       if (unmeasured && status === 'survived') baseline[2] = Math.max(1, runMs);
       report.costMs = Math.max(report.costMs, suite.costMs, runMs);
@@ -386,6 +489,9 @@ export function exercise(root: string, work: string, paths: string[], files: Map
     if (status === 'survived' || status === 'killed') {
       report.viable++;
       viable++;
+    } else if (status === 'unviable' && !report.viable) {
+      const next = order.findIndex((item, i) => i > index && item.file === file);
+      if (next > index + 1) order.splice(index + 1, 0, ...order.splice(next, 1));
     }
     state.active = undefined;
     process.send!(state);

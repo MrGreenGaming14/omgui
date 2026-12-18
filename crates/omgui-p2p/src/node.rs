@@ -4,9 +4,9 @@ use crate::peers_db::{DiscoverySource, PeerDirectory, PeerInfo};
 use crate::protocols::extra::AddedProtocol;
 use crate::protocols::folder::{FolderEntry, SharedFolder};
 use crate::protocols::session::{RemoteSession, RemoteView};
-use crate::protocols::{PROTOCOLS, control, extra, folder, handler, session};
+use crate::protocols::{OverloadReply, PROTOCOLS, ProtocolState, ResourceLimits, control, extra, folder, handler, session};
 use crate::sessions::Sessions;
-use crate::transport::{Connection, Discovery, Net, OnDiscovery, Router, Stream, TransportKind};
+use crate::transport::{BindOptions, Connection, Discovery, Net, OnDiscovery, Router, Stream, TransportKind};
 use crate::wire::{self, Control, GrantDelivery, GrantRevocation, Hello, ProtocolVersion};
 use crate::{DEFAULT_PORT, NetdSlot, NodeId};
 use futures::FutureExt;
@@ -57,6 +57,7 @@ pub struct NodeConfig {
     pub app_version: String,
     pub presence_interval: Duration,
     pub renew_margin_ms: i64,
+    pub limits: ResourceLimits,
 }
 
 impl NodeConfig {
@@ -73,6 +74,7 @@ impl NodeConfig {
             app_version: app_version.into(),
             presence_interval: Duration::from_secs(30),
             renew_margin_ms: 3 * 60_000,
+            limits: ResourceLimits::default(),
         }
     }
 }
@@ -120,10 +122,11 @@ pub enum NodeEvent {
 pub struct Node(pub(crate) Arc<Inner>);
 
 pub(crate) struct Inner {
-    config: NodeConfig,
+    pub(crate) config: NodeConfig,
     key: NodeId,
     pub(crate) peers: PeerDirectory,
     pub(crate) grants: GrantService,
+    pub(crate) protocols: ProtocolState,
     pub(crate) sessions: Sessions,
     remote: Mutex<HashMap<NodeId, Vec<RemoteSession>>>,
     net: Mutex<Option<Arc<Net>>>,
@@ -180,9 +183,11 @@ impl Node {
         let tailscale = system_tailscale(config.tailscale.mode);
         let mdns = Availability::Off(if config.mdns { "starts with the endpoint" } else { "turned off" }.into());
         let status = NodeStatus { key, name: config.name.clone(), app_version: config.app_version.clone(), key_source, endpoint: Endpoint::Stopped, mdns, tailscale, builtin_tailscale: BuiltinTailscaleState::Stopped };
+        let protocols = ProtocolState::new(&config.limits);
         Ok(Self(Arc::new(Inner {
             peers: PeerDirectory::open(&config.data_dir.join("peers.sqlite"))?,
-            grants: GrantService::with_clock(grants, identity.clone(), config.renew_margin_ms, clock),
+            grants: GrantService::with_limits(grants, identity.clone(), config.renew_margin_ms, clock, config.limits.max_inactive_grant_peers),
+            protocols,
             sessions: Sessions::new(library),
             remote: Mutex::default(),
             tailscale: tokio::sync::Mutex::new(config.tailscale.clone()),
@@ -223,11 +228,11 @@ impl Node {
         let weak = Arc::downgrade(&self.0);
         let mut router = Router::default();
         for protocol in PROTOCOLS {
-            router.0.insert(protocol.label.to_vec(), handler(weak.clone(), protocol.serve));
+            router.0.insert(protocol.label.to_vec(), handler(weak.clone(), protocol.overload, protocol.serve));
         }
         let added = self.0.state.locked().added.clone();
         for protocol in added {
-            let serve = handler(weak.clone(), {
+            let serve = handler(weak.clone(), OverloadReply::Frame, {
                 let protocol = protocol.clone();
                 move |node, conn, stream| extra::serve(node, conn, stream, protocol.clone()).boxed()
             });
@@ -259,7 +264,13 @@ impl Node {
                 }
             }
         });
-        let (net, bound) = match Net::bind(netd, &identity, config.bind, config.mdns, &config.name, router, on_discovery).await {
+        let options = BindOptions {
+            bind: config.bind,
+            mdns: config.mdns,
+            name: &config.name,
+            limits: &config.limits,
+        };
+        let (net, bound) = match Net::bind(netd, &identity, options, router, on_discovery).await {
             Ok(bound) => bound,
             Err(error) => return self.fail_start(error),
         };

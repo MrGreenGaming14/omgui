@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
-import {chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {fork, spawnSync} from 'node:child_process';
+import {once} from 'node:events';
+import {chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync} from 'node:fs';
 import {delimiter, join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
@@ -8,12 +9,14 @@ import {cargoWorkspace} from '../verification/discovery-cargo.ts';
 import {certificate, certify, schedule} from '../verification/certificate.ts';
 import {inventory} from '../verification/inventory.ts';
 import {analyze} from '../verification/plan.ts';
+import {python} from '../verification/platforms.ts';
 import {check, repository} from '../verification/repository.ts';
 import {policy} from './discover.ts';
 import type {Mutant} from './discover.ts';
 import {mutate} from './index.ts';
-import {precompilePlan, runtimeArchive} from './precompile.ts';
-import {canReuse, fitsBaseline, orderMutants, rustDocPackages, rustSuite} from './run.ts';
+import type {Progress} from './index.ts';
+import {goPrewarmFiles, precompilePlan, runtimeArchive} from './precompile.ts';
+import {canReuse, fitsBaseline, orderMutants, parseDepInfo, rustDocPackages, rustSuite} from './run.ts';
 
 const input = 'desktop/app/compare.ts';
 const unit = 'desktop/app/compare.test.ts';
@@ -356,6 +359,38 @@ test('a changed helper is rebuilt before the planned consumer runs', async t => 
   assert.ok(report.results.every(row => row.status === 'killed'));
 });
 
+test('Cargo rebuilds the restored baseline after a killed mutant even when build timestamps tie', async t => {
+  const file = 'crates/consumer/src/lib.rs';
+  const {root, base, commit} = repository(t, {
+    'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n',
+    'crates/consumer/Cargo.toml': '[package]\nname="consumer"\nversion="0.1.0"\nedition="2021"\n[lib]\ndoctest=false\n',
+    [file]: '',
+  });
+  const lock = spawnSync('cargo', ['generate-lockfile', '--offline'], {cwd: root});
+  assert.equal(lock.status, 0, lock.stderr.toString());
+  commit({[file]: `pub fn enabled() -> bool { true }
+#[test] fn check() { assert!(enabled()); }`});
+  const tick = new Date(Date.now() + 60_000);
+  utimesSync(join(root, file), tick, tick);
+  const target = join(root, 'target');
+  const budget = {prCount: 1, fileCount: 1, prMs: 60_000, fileMs: 45_000};
+  const worker = fork(new URL('./worker.ts', import.meta.url), [root, base, root, JSON.stringify(budget), String(Date.now() + budget.prMs)], {
+    cwd: fileURLToPath(new URL('../../desktop/', import.meta.url)), execArgv: ['--import', 'tsx'],
+    env: {...process.env, OMGUI_MUTATION_TARGET: target, OMGUI_MUTATION_RUNTIME: undefined},
+  });
+  let report: Progress | undefined;
+  worker.on('message', (state: Progress) => { report = state; });
+  await once(worker, 'close');
+  assert.equal(report?.results?.[0]?.status, 'killed', report?.error);
+  for (const entry of readdirSync(target, {recursive: true, withFileTypes: true})) {
+    if (entry.isFile()) utimesSync(join(entry.parentPath, entry.name), tick, tick);
+  }
+  const baseline = spawnSync('cargo', ['test', '--locked', '--lib'], {
+    cwd: join(root, 'repo'), env: {...process.env, CARGO_TARGET_DIR: target}, encoding: 'utf8',
+  });
+  assert.equal(baseline.status, 0, baseline.stderr + baseline.stdout);
+});
+
 test('a library mutation runs only its own package, not every consumer', t => {
   const library = 'crates/library/src/lib.rs';
   const {root} = repository(t, {
@@ -552,7 +587,7 @@ pub fn unused(n: u8) -> bool { n == 1 }
   assert.ok(uncoveredRuns.every(line => line === expectedRunner));
 });
 
-test('precompilePlan collapses changed Rust crates into one invocation and tracks stub/netd/runtimeArchive', t => {
+test('precompilePlan preserves each distinct Cargo feature selection and tracks stub/netd/runtimeArchive', t => {
   const {root} = repository(t, {
     'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n',
     'crates/omgui-ci-features/Cargo.toml': '[package]\nname="omgui-ci-features"\nversion="0.1.0"\nedition="2021"\n',
@@ -584,23 +619,30 @@ test('precompilePlan collapses changed Rust crates into one invocation and track
   const cargo = cargoWorkspace(root, paths);
   assert.deepEqual(
     precompilePlan(cargo, ['desktop/app/a.ts', 'netd/a.go', 'crates/alpha/tests/it.rs']),
-    {checks: [], packages: [], stub: false, netd: false},
+    {suites: [], stub: false, netd: false},
   );
   assert.deepEqual(
     precompilePlan(cargo, ['crates/alpha/src/lib.rs', 'crates/alpha/src/extra.rs', 'crates/beta/src/lib.rs', 'crates/gamma/src/lib.rs']),
-    {checks: ['alpha', 'beta', 'gamma'], packages: ['-p', 'alpha', '-p', 'beta', '-p', 'gamma', '-p', 'omgui-ci-features'], stub: true, netd: true},
+    {suites: [
+      ['-p', 'alpha', '-p', 'omgui-ci-features'],
+      ['-p', 'beta', '-p', 'omgui-ci-features'],
+      ['-p', 'gamma', '-p', 'omgui-ci-features'],
+    ], stub: true, netd: true},
   );
   assert.deepEqual(
     precompilePlan(cargo, ['crates/beta/src/lib.rs', 'crates/gamma/src/lib.rs'], {stub: true, netd: true}),
-    {checks: ['beta', 'gamma'], packages: ['-p', 'beta', '-p', 'gamma', '-p', 'omgui-ci-features'], stub: false, netd: false},
+    {suites: [['-p', 'beta', '-p', 'omgui-ci-features'], ['-p', 'gamma', '-p', 'omgui-ci-features']], stub: false, netd: false},
   );
   assert.deepEqual(
     precompilePlan(cargo, ['crates/beta/src/lib.rs', 'crates/stub-dep/src/lib.rs'], {stub: true, netd: true}),
-    {checks: ['beta', 'omgui-sandbox-stub', 'stub-dep'], packages: ['-p', 'beta', '-p', 'omgui-sandbox-stub', '-p', 'stub-dep', '-p', 'omgui-ci-features'], stub: true, netd: false},
+    {suites: [
+      ['-p', 'beta', '-p', 'omgui-ci-features'],
+      ['-p', 'beta', '-p', 'omgui-sandbox-stub', '-p', 'stub-dep', '-p', 'omgui-ci-features'],
+    ], stub: true, netd: false},
   );
   assert.deepEqual(
     precompilePlan(cargo, ['crates/omgui-ci-features/src/lib.rs']),
-    {checks: ['omgui-ci-features'], packages: ['-p', 'omgui-ci-features'], stub: false, netd: false},
+    {suites: [['-p', 'omgui-ci-features']], stub: false, netd: false},
   );
   const archive = join(root, 'archive');
   assert.deepEqual(runtimeArchive(archive), {});
@@ -849,4 +891,152 @@ pub mod slow;
   const report = await mutate(root, base, {prCount: 2, fileCount: 1, prMs: 40000, fileMs: 25000});
   assert.equal(report.results.find(row => row.file === fastFile)?.status, 'killed');
   assert.equal(report.results.find(row => row.file === slowFile)?.status, 'survived');
+});
+
+test('parseDepInfo handles escaped source paths and continuations', () => {
+  const deps = new Set<string>();
+  parseDepInfo(
+    [
+      'target/ci/deps/pkg-123.d: crates/a/src/lib.rs \\',
+      '  crates/a/src/with\\ space.rs C:\\repo\\crates\\a\\src\\win.rs',
+      'crates/a/src/lib.rs:',
+    ].join('\n'),
+    p => p.replaceAll('\\', '/').replace(/^C:\/repo\//, ''),
+    deps,
+  );
+  assert.deepEqual([...deps].sort(), ['crates/a/src/lib.rs', 'crates/a/src/win.rs', 'crates/a/src/with space.rs']);
+});
+
+test('inactive Rust files are not attempted or counted as tested or equivalent', async t => {
+  const fsFile = 'crates/folder/src/fs.rs';
+  const activeFile = 'crates/folder/src/fs/active.rs';
+  const otherFile = 'crates/folder/src/fs/other.rs';
+  const fsSource = `#[cfg(not(target_os = "plan9"))]
+#[path = "fs/active.rs"]
+mod platform;
+#[cfg(target_os = "plan9")]
+#[path = "fs/other.rs"]
+mod platform;
+pub fn read(n: u8) -> bool { platform::enabled(n) }
+#[test] fn checks_active_platform() {
+    if let Some(log) = std::env::var_os("MUTATION_TEST_LOG") {
+        std::fs::write(log, "ran").unwrap();
+    }
+    assert!(read(1));
+    assert!(!read(0));
+}`;
+  const {root, base, commit} = repository(t, {
+    'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n',
+    'crates/folder/Cargo.toml': '[package]\nname="folder"\nversion="0.1.0"\nedition="2021"\n',
+    'crates/folder/src/lib.rs': 'pub mod fs;\n',
+    [fsFile]: fsSource,
+    [activeFile]: 'pub fn enabled(n: u8) -> bool { n != 0 }\n',
+    [otherFile]: 'pub fn enabled(n: u8) -> bool { n == 2 }\n',
+    [policy]: '[]',
+  });
+  const lock = spawnSync('cargo', ['generate-lockfile', '--offline'], {cwd: root});
+  assert.equal(lock.status, 0, lock.stderr.toString());
+  const log = join(root, 'rust-runs.log');
+  const originalLog = process.env.MUTATION_TEST_LOG;
+  t.after(() => {
+    if (originalLog === undefined) delete process.env.MUTATION_TEST_LOG;
+    else process.env.MUTATION_TEST_LOG = originalLog;
+  });
+  process.env.MUTATION_TEST_LOG = log;
+  const onlyOther = commit({[otherFile]: 'pub fn enabled(n: u8) -> bool { n == 3 }\n'});
+  const inactiveOnly = await mutate(root, base, {prCount: 12, fileCount: 12, prMs: 60000, fileMs: 45000});
+  assert.equal(existsSync(log), false);
+  assert.equal(inactiveOnly.ok, false);
+  assert.equal(inactiveOnly.evidence, 'none');
+  assert.equal(inactiveOnly.viable, 0);
+  assert.equal(inactiveOnly.sampled, 0);
+  assert.equal(inactiveOnly.survivors, 0);
+  assert.ok(inactiveOnly.inactive > 0);
+  assert.equal(inactiveOnly.inactive, inactiveOnly.results.length);
+  assert.ok(inactiveOnly.results.every(row => row.status === 'inactive'));
+  assert.deepEqual(inactiveOnly.files.find(file => file.file === otherFile)?.checks, []);
+  writeFileSync(join(root, policy), JSON.stringify([{key: inactiveOnly.results[0].key, reason: 'Inactive target'}]));
+  const waived = await mutate(root, base, {prCount: 12, fileCount: 12, prMs: 60000, fileMs: 45000});
+  assert.ok(waived.violations.includes(`${policy}: unused equivalent ${inactiveOnly.results[0].key}`), waived.violations.join('\n'));
+  writeFileSync(join(root, policy), '[]');
+  commit({
+    [activeFile]: 'pub fn enabled(n: u8) -> bool { n == 1 }\n',
+    [otherFile]: 'pub fn enabled(n: u8) -> bool { n == 4 }\n',
+  });
+  const mixed = await mutate(root, onlyOther, {prCount: 12, fileCount: 12, prMs: 60000, fileMs: 45000});
+  assert.equal(mixed.ok, true, mixed.violations.join('\n'));
+  assert.equal(mixed.evidence, 'exercised');
+  assert.equal(mixed.survivors, 0);
+  assert.ok(mixed.viable > 0);
+  assert.ok(mixed.inactive > 0);
+  assert.ok(mixed.results.filter(row => row.file === activeFile).every(row => row.status === 'killed'));
+  assert.ok(mixed.results.filter(row => row.file === otherFile).every(row => row.status === 'inactive'));
+});
+
+test('ci_go prewarm compiles Go test suites without running tests and preserves GOCACHE across sandboxes', async t => {
+  assert.deepEqual(
+    goPrewarmFiles(['netd/internal/p2p/service.go', 'netd/internal/p2p/bridge.go', 'netd/internal/p2p/service_test.go', 'crates/a/src/lib.rs']),
+    ['netd/internal/p2p/bridge.go', 'netd/internal/p2p/service.go'],
+  );
+  const service = 'netd/internal/p2p/service.go';
+  const bridge = 'netd/internal/p2p/bridge.go';
+  const {root, base, commit} = repository(t, {
+    'netd/go.mod': 'module example.test/netd\n\ngo 1.23\n',
+    [policy]: '[]',
+    [service]: 'package p2p\nfunc ServiceCheck(n int) bool { return n == 1 }\n',
+    [bridge]: 'package p2p\nfunc BridgeCheck(n int) bool { return n == 2 }\n',
+    'netd/internal/p2p/service_test.go': `package p2p
+import (
+\t"os"
+\t"testing"
+)
+func init() {
+\tif os.Getenv("PREWARM_FORBIDDEN") != "" {
+\t\tpanic("prewarm executed test binary init")
+\t}
+}
+func TestServiceAndBridge(t *testing.T) {
+\tif !ServiceCheck(1) || ServiceCheck(2) || !BridgeCheck(2) || BridgeCheck(1) {
+\t\tt.Fatal("unexpected result")
+\t}
+}
+`,
+    'netd/cmd/omgui-netd/main.go': 'package main\nimport "example.test/netd/internal/p2p"\nfunc ready() bool { return p2p.ServiceCheck(1) && p2p.BridgeCheck(2) }\nfunc main() {}\n',
+    'netd/cmd/omgui-netd/main_test.go': 'package main\nimport "testing"\nfunc TestReady(t *testing.T) { if !ready() { t.Fatal() } }\n',
+  });
+  commit({
+    [service]: 'package p2p\nfunc ServiceCheck(n int) bool { return n == 1 && true }\n',
+    [bridge]: 'package p2p\nfunc BridgeCheck(n int) bool { return n == 2 && true }\n',
+  });
+  const gocache = join(root, 'gocache');
+  mkdirSync(gocache, {recursive: true});
+  const originalCache = process.env.GOCACHE;
+  t.after(() => {
+    if (originalCache === undefined) delete process.env.GOCACHE;
+    else process.env.GOCACHE = originalCache;
+  });
+  process.env.GOCACHE = gocache;
+  const daemon = fileURLToPath(new URL('../../.github/ci/ci_go.py', import.meta.url));
+  const prewarm = spawnSync(python, [daemon, 'prewarm', service, bridge], {
+    cwd: root,
+    env: {...process.env, GOCACHE: gocache, PREWARM_FORBIDDEN: '1'},
+    encoding: 'utf8',
+  });
+  assert.equal(prewarm.status, 0, prewarm.stderr + prewarm.stdout);
+  const copy = join(root, 'copy');
+  cpSync(join(root, 'netd'), join(copy, 'netd'), {recursive: true});
+  const listed = spawnSync('go', ['list', '-race', '-trimpath', '-buildvcs=false', '-tags', 'omgui_netd_test', '-json=ImportPath,Stale,StaleReason', './internal/p2p'], {
+    cwd: join(copy, 'netd'),
+    env: {...process.env, GOCACHE: gocache},
+    encoding: 'utf8',
+  });
+  assert.equal(listed.status, 0, listed.stderr);
+  const info = JSON.parse(listed.stdout) as {ImportPath: string; Stale?: boolean; StaleReason?: string};
+  assert.equal(info.ImportPath, 'example.test/netd/internal/p2p');
+  assert.notEqual(info.Stale, true, info.StaleReason);
+  const report = await mutate(root, base, {prCount: 12, fileCount: 12, prMs: 60000, fileMs: 45000});
+  assert.equal(report.ok, true, report.violations.join('\n'));
+  assert.equal(report.evidence, 'exercised');
+  assert.ok(report.results.some(row => row.file === service && row.status === 'killed'));
+  assert.ok(report.results.some(row => row.file === bridge && row.status === 'killed'));
 });

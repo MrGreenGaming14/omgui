@@ -35,6 +35,7 @@ type Service struct {
 	tailnet *tailscale.Manager
 	refresh chan struct{}
 	onStop  func()
+	limits  Limits
 
 	mu     sync.Mutex
 	epoch  *epoch
@@ -50,6 +51,13 @@ type epoch struct {
 	dead   bool
 	conns  map[uint64]*svcConn
 
+	inboundConns           *peerQuota
+	outboundConns          *peerQuota
+	inboundStreams         *peerQuota
+	outboundStreams        *peerQuota
+	pendingInboundStreams  *peerQuota
+	pendingOutboundStreams *peerQuota
+
 	listener           net.Listener
 	listenerGeneration uint64
 	acceptDone         chan struct{}
@@ -62,13 +70,23 @@ type svcConn struct {
 	peerHex string
 	alpn    string
 	kind    string
+	lease   *quotaLease
 
 	mu     sync.Mutex
 	reason string
 }
 
 func NewService(peer *ipc.Peer, tokens *ipc.Tokens) *Service {
-	s := &Service{peer: peer, tokens: tokens, refresh: make(chan struct{}, 1)}
+	return newServiceWithLimits(peer, tokens, DefaultLimits())
+}
+
+func newServiceWithLimits(peer *ipc.Peer, tokens *ipc.Tokens, limits Limits) *Service {
+	s := &Service{
+		peer:    peer,
+		tokens:  tokens,
+		refresh: make(chan struct{}, 1),
+		limits:  limits,
+	}
 	s.tailnet = tailscale.NewManager(func(event string, status any) error {
 		if event == "tsnet.state_changed" {
 			s.requestTailnetRefresh()
@@ -149,6 +167,9 @@ func (s *Service) handleBind(_ context.Context, raw json.RawMessage) (any, error
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return nil, rpcErr(rpcClosed, "service closed")
+	}
 	if s.epoch != nil {
 		return nil, rpcErr(rpcBusy, "already bound")
 	}
@@ -182,7 +203,21 @@ func (s *Service) handleBind(_ context.Context, raw json.RawMessage) (any, error
 		return nil, rpcErr(rpcInvalidArgument, err.Error())
 	}
 
-	ep := &epoch{ctx: epochCtx, cancel: cancel, pub: pub, tr: tr, dead: false, conns: make(map[uint64]*svcConn), acceptDone: make(chan struct{})}
+	ep := &epoch{
+		ctx:                    epochCtx,
+		cancel:                 cancel,
+		pub:                    pub,
+		tr:                     tr,
+		dead:                   false,
+		conns:                  make(map[uint64]*svcConn),
+		inboundConns:           newPeerQuota(s.limits.MaxInboundConnsPerPeer, s.limits.MaxInboundConnsGlobal, "inbound connection"),
+		outboundConns:          newPeerQuota(s.limits.MaxOutboundConnsPerPeer, s.limits.MaxOutboundConnsGlobal, "outbound connection"),
+		inboundStreams:         newPeerQuota(s.limits.MaxInboundStreamsPerPeer, s.limits.MaxInboundStreamsGlobal, "inbound stream"),
+		outboundStreams:        newPeerQuota(s.limits.MaxOutboundStreamsPerPeer, s.limits.MaxOutboundStreamsGlobal, "outbound stream"),
+		pendingInboundStreams:  newPeerQuota(s.limits.MaxPendingInboundStreamsPerPeer, s.limits.MaxPendingInboundStreamsGlobal, "pending inbound stream"),
+		pendingOutboundStreams: newPeerQuota(s.limits.MaxPendingOutboundStreamsPerPeer, s.limits.MaxPendingOutboundStreamsGlobal, "pending outbound stream"),
+		acceptDone:             make(chan struct{}),
+	}
 	s.epoch = ep
 	s.requestTailnetRefresh()
 
@@ -295,22 +330,7 @@ func (s *Service) handleDial(ctx context.Context, raw json.RawMessage) (any, err
 	if err != nil || len(pub) != ed25519.PublicKeySize {
 		return nil, rpcErr(rpcIo, "peer_hex must be 32 bytes")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ep := s.epoch
-	if ep == nil {
-		return nil, rpcErr(rpcClosed, "not bound")
-	}
-	c, err := s.dial(ctx, ep.tr, pub, req.Hints, req.ALPN)
-	if err != nil {
-		return nil, dialErr(err)
-	}
-	if !equalKey(c.Peer, pub) {
-		_ = c.Close(CloseWrongIdentity, "wrong node identity")
-		return nil, rpcErr(rpcAuth, "peer identity does not match peer_hex")
-	}
-	sc := s.registerConnLocked(ep, c)
-	return dialResponse{ConnID: sc.id, PeerHex: sc.peerHex, ALPN: sc.alpn, TransportKind: sc.kind}, nil
+	return s.dialAndRegister(ctx, pub, req.Hints, req.ALPN)
 }
 
 func (s *Service) handleDialAny(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -318,17 +338,66 @@ func (s *Service) handleDialAny(ctx context.Context, raw json.RawMessage) (any, 
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, rpcErr(rpcInvalidArgument, "invalid dial_any params: "+err.Error())
 	}
+	return s.dialAndRegister(ctx, nil, []string{req.Addr}, req.ALPN)
+}
+
+func (s *Service) dialAndRegister(ctx context.Context, expected ed25519.PublicKey, hints []string, alpn string) (any, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	ep := s.epoch
-	if ep == nil {
+	if ep == nil || ep.dead || s.closed {
+		s.mu.Unlock()
 		return nil, rpcErr(rpcClosed, "not bound")
 	}
-	c, err := s.dial(ctx, ep.tr, nil, []string{req.Addr}, req.ALPN)
+	var lease *quotaLease
+	var err error
+	if expected != nil {
+		lease, err = ep.outboundConns.tryReserve(hex.EncodeToString(expected))
+	} else {
+		lease, err = ep.outboundConns.tryReserveGlobal()
+	}
 	if err != nil {
+		s.mu.Unlock()
+		return nil, rpcErr(rpcBusy, err.Error())
+	}
+	s.mu.Unlock()
+
+	committed := false
+	defer func() {
+		if !committed {
+			lease.release()
+		}
+	}()
+
+	dialCtx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(ep.ctx, cancel)
+	c, err := s.dial(dialCtx, ep.tr, expected, hints, alpn)
+	stop()
+	cancel()
+	if err != nil {
+		if ep.ctx.Err() != nil {
+			return nil, rpcErr(rpcClosed, "not bound")
+		}
 		return nil, dialErr(err)
 	}
-	sc := s.registerConnLocked(ep, c)
+	if expected != nil && !equalKey(c.Peer, expected) {
+		_ = c.Close(CloseWrongIdentity, "wrong node identity")
+		return nil, rpcErr(rpcAuth, "peer identity does not match peer_hex")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.epoch != ep || ep.dead || s.closed {
+		_ = c.Close(0, "stopped")
+		return nil, rpcErr(rpcClosed, "not bound")
+	}
+	if expected == nil {
+		if err := lease.assignPeer(hex.EncodeToString(c.Peer)); err != nil {
+			_ = c.Close(CloseBusy, "busy")
+			return nil, rpcErr(rpcBusy, err.Error())
+		}
+	}
+	committed = true
+	sc := s.registerConnLocked(ep, c, lease)
 	return dialResponse{ConnID: sc.id, PeerHex: sc.peerHex, ALPN: sc.alpn, TransportKind: sc.kind}, nil
 }
 
@@ -348,25 +417,61 @@ func (s *Service) handleOpenStream(_ context.Context, raw json.RawMessage) (any,
 		return nil, rpcErr(rpcInvalidArgument, "invalid open_stream params: "+err.Error())
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	ep := s.epoch
 	var sc *svcConn
-	if ep != nil {
+	if ep != nil && !ep.dead && !s.closed {
 		sc = ep.conns[req.ConnID]
 	}
 	if sc == nil {
+		s.mu.Unlock()
 		return nil, rpcErr(rpcNotFound, "unknown connection")
 	}
-	st, err := sc.conn.OpenStream(ep.ctx)
+	streamLease, err := ep.outboundStreams.tryReserve(sc.peerHex)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, rpcErr(rpcBusy, err.Error())
+	}
+	pendingLease, err := ep.pendingOutboundStreams.tryReserve(sc.peerHex)
+	if err != nil {
+		streamLease.release()
+		s.mu.Unlock()
+		return nil, rpcErr(rpcBusy, err.Error())
+	}
+	conn, epCtx := sc.conn, ep.ctx
+	s.mu.Unlock()
+
+	committed := false
+	defer func() {
+		if !committed {
+			pendingLease.release()
+			streamLease.release()
+		}
+	}()
+
+	st, err := conn.OpenStream(epCtx)
 	if err != nil {
 		return nil, rpcErr(rpcIo, err.Error())
+	}
+
+	s.mu.Lock()
+	if s.epoch != ep || ep.dead || s.closed {
+		s.mu.Unlock()
+		_ = st.Close()
+		return nil, rpcErr(rpcClosed, "not bound")
 	}
 	token, ch, err := s.tokens.Register(ep.ctx)
 	if err != nil {
+		s.mu.Unlock()
 		_ = st.Close()
+		if errors.Is(err, ipc.ErrTokensFull) {
+			return nil, rpcErr(rpcBusy, err.Error())
+		}
 		return nil, rpcErr(rpcIo, err.Error())
 	}
-	go waitForDataConn(st, ch)
+	committed = true
+	ep.wg.Add(1)
+	go s.waitForDataConn(ep, st, ch, pendingLease, streamLease)
+	s.mu.Unlock()
 	return map[string]any{"stream_token": hex.EncodeToString(token[:])}, nil
 }
 
@@ -376,12 +481,12 @@ func (s *Service) handleCloseConn(_ context.Context, raw json.RawMessage) (any, 
 		return nil, rpcErr(rpcInvalidArgument, "invalid close_conn params: "+err.Error())
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	ep := s.epoch
 	var sc *svcConn
 	if ep != nil {
 		sc = ep.conns[req.ConnID]
 	}
+	s.mu.Unlock()
 	if sc != nil {
 		sc.mu.Lock()
 		sc.reason = req.Reason
@@ -440,9 +545,16 @@ func (s *Service) handleScanTailscale(ctx context.Context, raw json.RawMessage) 
 	return peers, nil
 }
 
-func (s *Service) registerConnLocked(ep *epoch, c *Conn) *svcConn {
+func (s *Service) registerConnLocked(ep *epoch, c *Conn, lease *quotaLease) *svcConn {
 	s.nextID++
-	sc := &svcConn{id: s.nextID, conn: c, peerHex: hex.EncodeToString(c.Peer), alpn: c.ALPN, kind: c.Kind}
+	sc := &svcConn{
+		id:      s.nextID,
+		conn:    c,
+		peerHex: hex.EncodeToString(c.Peer),
+		alpn:    c.ALPN,
+		kind:    c.Kind,
+		lease:   lease,
+	}
 	ep.conns[sc.id] = sc
 	ep.wg.Add(1)
 	go s.watchConn(ep, sc)
@@ -450,13 +562,19 @@ func (s *Service) registerConnLocked(ep *epoch, c *Conn) *svcConn {
 }
 
 func (s *Service) addAccepted(ep *epoch, c *Conn) bool {
+	peerHex := hex.EncodeToString(c.Peer)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.epoch != ep || ep.dead {
+	if s.epoch != ep || ep.dead || s.closed {
 		_ = c.Close(0, "stopped")
 		return false
 	}
-	sc := s.registerConnLocked(ep, c)
+	lease, err := ep.inboundConns.tryReserve(peerHex)
+	if err != nil {
+		_ = c.Close(CloseBusy, "busy")
+		return true
+	}
+	sc := s.registerConnLocked(ep, c, lease)
 	_ = s.peer.Notify("p2p.inbound_conn", map[string]any{
 		"conn_id":        sc.id,
 		"peer_hex":       sc.peerHex,
@@ -472,6 +590,13 @@ func (s *Service) addAccepted(ep *epoch, c *Conn) bool {
 func (s *Service) watchConn(ep *epoch, sc *svcConn) {
 	defer ep.wg.Done()
 	<-sc.conn.Done()
+
+	s.mu.Lock()
+	delete(ep.conns, sc.id)
+	s.mu.Unlock()
+
+	sc.lease.release()
+
 	sc.mu.Lock()
 	reason := sc.reason
 	sc.mu.Unlock()
@@ -488,26 +613,75 @@ func (s *Service) acceptStreams(ep *epoch, sc *svcConn) {
 		if err != nil {
 			return
 		}
-		token, ch, err := s.tokens.Register(ep.ctx)
-		if err != nil {
-			_ = st.Close()
+		if !s.admitInboundStream(ep, sc, st) {
 			return
 		}
-		_ = s.peer.Notify("p2p.inbound_stream", map[string]any{
-			"conn_id":      sc.id,
-			"stream_token": hex.EncodeToString(token[:]),
-		})
-		go waitForDataConn(st, ch)
 	}
 }
 
-func waitForDataConn(st Stream, ch <-chan net.Conn) {
+func (s *Service) admitInboundStream(ep *epoch, sc *svcConn, st Stream) bool {
+	s.mu.Lock()
+	if s.epoch != ep || ep.dead || s.closed {
+		s.mu.Unlock()
+		_ = st.Close()
+		return false
+	}
+	select {
+	case <-sc.conn.Done():
+		s.mu.Unlock()
+		_ = st.Close()
+		return false
+	default:
+	}
+	streamLease, err := ep.inboundStreams.tryReserve(sc.peerHex)
+	if err != nil {
+		s.mu.Unlock()
+		_ = st.Close()
+		return true
+	}
+	pendingLease, err := ep.pendingInboundStreams.tryReserve(sc.peerHex)
+	if err != nil {
+		streamLease.release()
+		s.mu.Unlock()
+		_ = st.Close()
+		return true
+	}
+	token, ch, err := s.tokens.Register(ep.ctx)
+	if err != nil {
+		pendingLease.release()
+		streamLease.release()
+		s.mu.Unlock()
+		_ = st.Close()
+		return ep.ctx.Err() == nil && !errors.Is(err, ipc.ErrTokensClosed)
+	}
+	if err := s.peer.Notify("p2p.inbound_stream", map[string]any{
+		"conn_id":      sc.id,
+		"stream_token": hex.EncodeToString(token[:]),
+	}); err != nil {
+		s.tokens.Cancel(token)
+		pendingLease.release()
+		streamLease.release()
+		s.mu.Unlock()
+		_ = st.Close()
+		return false
+	}
+	ep.wg.Add(1)
+	go s.waitForDataConn(ep, st, ch, pendingLease, streamLease)
+	s.mu.Unlock()
+	return true
+}
+
+func (s *Service) waitForDataConn(ep *epoch, st Stream, ch <-chan net.Conn, pendingLease, streamLease *quotaLease) {
+	defer ep.wg.Done()
 	conn, ok := <-ch
+	pendingLease.release()
 	if !ok {
 		_ = st.Close()
+		streamLease.release()
 		return
 	}
-	bridge(st, conn)
+	defer streamLease.release()
+	bridge(ep.ctx, st, conn)
 }
 
 func dialErr(err error) error {
