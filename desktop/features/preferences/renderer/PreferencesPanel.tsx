@@ -1,3 +1,5 @@
+import {useSlots} from '../../../app/shared/slots';
+import {useDomainResource} from '../../../ui/useDomainResource';
 import {useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
@@ -5,15 +7,10 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {Switch} from '@astryxdesign/core/Switch';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import {AccountsPanel} from '../../accounts/renderer/AccountsPanel';
-import {AgentDefinitionsScreen} from '../../domain-screens/renderer/AgentDefinitionsScreen';
-import {publishGlowSettings} from '../../composer/renderer/composerGlowSettings';
-import {splitSelectors, useDomainResource} from '../../domain-screens/renderer/domainScreenControls';
-import {remoteFeed} from '../../peers/renderer/remoteFeed';
-import {ThemeAppearance} from '../../theme/renderer/ThemeAppearance';
-import {ToolsPanel} from '../../tools/renderer/ToolsPanel';
-import {WebAppPanel} from '../../web/renderer/WebAppPanel';
-import type {ModelSettings} from '../../domain-screens/shared/domainScreens';
+import {splitSelectors} from '../../domain-screens/renderer/api';
+import {publishGlowSettings} from '../../composer/renderer/api';
+import {remoteFeed} from '../../../ui/remoteFeed';
+import {chooseProjectFolder} from './chooseProjectFolder';
 import {CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN,
   CHAT_TEXT_SIZE_STEP, MAX_RULE_BYTES, parseInteropLimit, type BusySendMode, type ComposerGlowSettings, type DocumentKey, type DocumentRow,
   type DocumentTab, type InteropLimits, type RoleInventory, type PreferencesDocument, type PreferencesProject,
@@ -225,7 +222,7 @@ function DocumentConfigs({tab, chatRules}: {tab: DocumentTab; chatRules?: ChatRu
     setPicking(true);
     setPickError(undefined);
     try {
-      const next = await window.omgui.preferencesChooseProject();
+      const next = await chooseProjectFolder();
       if (next) {
         chosenProject = next;
         setProject(next);
@@ -248,7 +245,7 @@ function DocumentConfigs({tab, chatRules}: {tab: DocumentTab; chatRules?: ChatRu
       <Actions>
         {project && <Button variant="ghost" size="sm" label="Show global files only" isDisabled={picking}
           onClick={() => {chosenProject = null; setProject(null);}} />}
-        {window.omgui.webAccess && <Button variant="secondary" size="sm" label={project ? 'Change project folder…' : 'Choose project folder…'} isDisabled={picking} onClick={() => void chooseProject()} />}
+        {window.omgui.host === 'desktop' && <Button variant="secondary" size="sm" label={project ? 'Change project folder…' : 'Choose project folder…'} isDisabled={picking} onClick={() => void chooseProject()} />}
         {tab === 'rules' && <Button variant="secondary" size="sm" label="New rule" isDisabled={picking} onClick={() => setCreating(true)} />}
         <Button variant="ghost" size="sm" label="Refresh" isDisabled={picking} onClick={reload} />
       </Actions>
@@ -271,17 +268,19 @@ function newRoleDraft(target: string) {
   return {target, before: emptySelectors, candidates: '', fallbacks: ''};
 }
 
-export function ModelRoles({settings}: {settings?: ModelSettings}) {
+export type ModelRolesProps = {settingsStamp?: string};
+
+export function ModelRoles({settingsStamp}: ModelRolesProps) {
   const [value, setValue] = useState<RoleInventory | null>();
   const [error, setError] = useState<string>();
   useEffect(() => rolesFeed.subscribe(setValue, setError), []);
-  const lastSettings = useRef(settings);
+  const lastSettings = useRef(settingsStamp);
   useEffect(() => {
-    if (settings !== lastSettings.current) {
-      lastSettings.current = settings;
+    if (settingsStamp !== lastSettings.current) {
+      lastSettings.current = settingsStamp;
       void rolesFeed.validate(value ?? null);
     }
-  }, [settings, value]);
+  }, [settingsStamp, value]);
   const [role, setRole] = useState('default');
   const [creating, setCreating] = useState(false);
   const [draft, setDraft] = useState<{target: string; before: Selectors; candidates: string; fallbacks: string}>();
@@ -360,6 +359,7 @@ export function ModelRoles({settings}: {settings?: ModelSettings}) {
 }
 
 function Tools() {
+  const {ToolsPanel} = useSlots();
   return <ToolsPanel />;
 }
 
@@ -390,7 +390,6 @@ function useSettingsEditor() {
       if (next) {
         void settingsFeed.commit(started, next);
         setFeedback({field, notice: saved});
-        if (edit.kind === 'defaultHarness') window.dispatchEvent(new Event('omgui-default-harness-changed'));
         onSaved?.();
       }
     } catch (cause) {
@@ -481,6 +480,7 @@ function ComposerGlowControls({glow, busy, save, notice, error}: {
 }
 
 export function AppearanceSettings({leaveGuard}: {leaveGuard?: RefObject<SettingsLeaveGuard | null>} = {}) {
+  const {ThemeAppearance} = useSlots();
   const {value, error, reload, busy, notice, saveError, field, save} = useSettingsEditor();
   const [lengthDraft, setLengthDraft] = useState<string>();
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
@@ -785,12 +785,12 @@ function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance'
     <Heading level={2}>{tab}</Heading>
     <Text as="p" type="supporting">
       {tab === 'General'
-        ? window.omgui.webAccess ? 'Window behavior, default harness and message delivery.' : 'Default harness and message delivery.'
+        ? window.omgui.host === 'desktop' ? 'Window behavior, default harness and message delivery.' : 'Default harness and message delivery.'
         : 'Cross-harness delegation and app-managed rules.'}
     </Text>
     <VStack gap={3} width="100%" className="preferences-groups" aria-busy={busy}>
       {tab === 'General' ? <>
-        {window.omgui.webAccess && <WindowSettings />}
+        {window.omgui.host === 'desktop' && <WindowSettings />}
         <VStack as="section" gap={3} className="preferences-group">
           <Heading level={3}>Sessions</Heading>
           <VStack className="preferences-setting-row">
@@ -864,6 +864,7 @@ function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance'
 }
 
 function Settings({tab, appearanceGuard}: {tab: SettingsTab; appearanceGuard: RefObject<SettingsLeaveGuard | null>}) {
+  const {AccountsPanel, WebAppPanel} = useSlots();
   if (tab === 'Appearance') return <AppearanceSettings leaveGuard={appearanceGuard} />;
   if (tab === 'Accounts') return <AccountsPanel />;
   if (tab === 'Web app') return <WebAppPanel />;
@@ -906,6 +907,7 @@ export function PreferencesPanel({page, initialConfig = 'Model roles', initialSe
   page: 'Configs' | 'Settings'; initialConfig?: ConfigsTab; initialSettings?: SettingsTab; chatRules?: ChatRulesContext;
   leaveRef?: RefObject<SettingsLeaveGuard | null>;
 }) {
+  const {AgentDefinitionsScreen} = useSlots();
   const [config, setConfig] = useState<ConfigsTab>(initialConfig);
   const [settings, setSettings] = useState<SettingsTab>(initialSettings);
   const contentRef = useRef<HTMLElement>(null);

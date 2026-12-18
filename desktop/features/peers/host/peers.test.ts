@@ -22,23 +22,60 @@ function harness(native: Partial<PeersNative>) {
   const handlers = new Map<string, Handler>();
   const clipboard: string[] = [];
   const folders = ['C:\\shared', 'C:\\other'];
-  registerPeers(((request: Request<unknown[]>, run: Handler) => {
+  const handle = (request: Request<unknown[]>, run: Handler) => {
     handlers.set(request.channel, run);
-  }) as never, native as PeersNative, 'C:\\data', {
+  };
+  const release = registerPeers(handle as never, handle as never, native as PeersNative, 'C:\\data', {
     chooseFolder: async () => folders.shift() ?? null,
     openExternal: async () => {},
     writeClipboard: text => { clipboard.push(text); },
   });
   const window = {} as BrowserWindow;
-  const callFrom = (win: BrowserWindow, name: keyof typeof peersRequests, ...args: unknown[]) => {
+  const callFrom = async (win: BrowserWindow, name: keyof typeof peersRequests, ...args: unknown[]) => {
     const handler = handlers.get(peersRequests[name].channel);
     assert.ok(handler, `missing handler for ${name}`);
     return handler(win, ...args);
   };
   const call = (name: keyof typeof peersRequests, ...args: unknown[]) => callFrom(window, name, ...args);
-  return {handlers, clipboard, window, call, callFrom};
+  return {handlers, clipboard, window, call, callFrom, release};
 }
 
+const screen = {kind: 'remote', id: '7', peer: 'peer', peerName: 'Home', session: 's', title: 'Chat',
+  canDrive: true, canFork: true, notice: null};
+
+test('another client cannot see or displace a leased peer screen and disconnect releases it', async () => {
+  const opened = JSON.stringify({...JSON.parse(idleSnapshot), screen});
+  const closed: string[] = [];
+  const {window, call, callFrom, release} = harness({
+    peersOpenRemoteSession: async () => opened,
+    peersSnapshot: async () => opened,
+    peersCloseScreen: async (_, id) => { closed.push(id); return idleSnapshot; },
+  });
+  const other = {} as BrowserWindow;
+  await call('peersOpenRemoteSession', 'peer', 's');
+  assert.deepEqual((await call('peersSnapshot') as {screen: unknown}).screen, screen);
+  assert.deepEqual((await callFrom(other, 'peersSnapshot') as {screen: unknown}).screen, {kind: 'panel'});
+  await assert.rejects(callFrom(other, 'peersOpenRemoteSession', 'peer', 's'), /already open/);
+  await assert.rejects(callFrom(other, 'peersCloseScreen', '7'), /closed/);
+  assert.deepEqual(closed, []);
+  release(window);
+  assert.deepEqual(closed, ['7']);
+  assert.deepEqual((await callFrom(other, 'peersOpenRemoteSession', 'peer', 's') as {screen: unknown}).screen, screen);
+});
+
+test('a late open after disconnect cannot replace a new client screen', async () => {
+  const closed: string[] = [];
+  const {window, call, callFrom, release} = harness({
+    peersOpenRemoteSession: async () => JSON.stringify({...JSON.parse(idleSnapshot), screen}),
+    peersCloseScreen: async (_, id) => { closed.push(id); return idleSnapshot; },
+  });
+  const opening = call('peersOpenRemoteSession', 'peer', 's');
+  release(window);
+  const other = callFrom({} as BrowserWindow, 'peersOpenRemoteSession', 'peer', 's');
+  await assert.rejects(other, /already open/);
+  await assert.rejects(opening, /closed/);
+  assert.deepEqual(closed, ['7']);
+});
 test('peer keys reach the host clipboard through the registered handler', async () => {
   const key = 'a'.repeat(64);
   const {clipboard, call} = harness({});

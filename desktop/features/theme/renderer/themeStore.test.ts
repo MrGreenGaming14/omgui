@@ -1,7 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createThemeStore} from './themeStore';
+import {watchThemeUpdates} from './liveTheme';
 import type {ThemeSnapshot} from '../shared/theme';
+
+test('browser themes refresh from workspace events while desktop themes poll local files', t => {
+  t.mock.timers.enable({apis: ['setInterval']});
+  const events = new EventTarget();
+  const reads: string[] = [];
+  const browser = watchThemeUpdates(events, false, () => reads.push('browser'), () => reads.push('browser poll'));
+  const desktop = watchThemeUpdates(events, true, () => reads.push('desktop event'), () => reads.push('desktop'));
+  events.dispatchEvent(new Event('omgui-workspace-changed'));
+  assert.deepEqual(reads.splice(0), ['browser']);
+  t.mock.timers.tick(500);
+  assert.deepEqual(reads.splice(0), ['desktop']);
+  browser();
+  desktop();
+  events.dispatchEvent(new Event('omgui-workspace-changed'));
+  t.mock.timers.tick(500);
+  assert.deepEqual(reads, []);
+});
 
 function snapshot(revision: string): ThemeSnapshot {
   return {revision, active: 'harbor', profileName: 'Default', variant: 'light', values: {'color.accent': '#556677'},

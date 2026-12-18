@@ -1,5 +1,5 @@
 import {useEffect, useMemo, useState} from 'react';
-import {isProjectFileSearchQuery, type ProjectFileSearchResult} from '../../files/shared/projectFiles';
+import {isProjectFileSearchQuery, type ProjectFileSearchResult} from '../../files/shared/api';
 import type {ComposerSuggestion} from './ComposerSuggestions';
 
 const maxMentionQuery = 256;
@@ -41,7 +41,7 @@ export function useProjectSuggestions(session: string | null, project: string | 
     if (!searchable || !session || !project || !query) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      void window.omgui.searchProjectFiles(session, query)
+      void window.omgui.searchProjectFiles(session, query, project)
         .catch((): ProjectFileSearchResult => ({status: 'unavailable'}))
         .then(result => {
           if (!cancelled) setFinished({session, project, query, result});

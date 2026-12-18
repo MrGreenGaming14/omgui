@@ -1,3 +1,4 @@
+import {useSlots, type MobileActions} from '../../../app/shared/slots';
 import {createContext, useContext, useState, type ReactNode, type RefObject} from 'react';
 import {BottomSheet} from '@astryxdesign/core/BottomSheet';
 import {Button} from '@astryxdesign/core/Button';
@@ -6,9 +7,7 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {SessionRow} from '../../../app/shared/api';
-import {sessionTitle} from '../../sessions/renderer/history';
-import {DiffPanel} from '../../diff/renderer/DiffPanel';
-import type {SidebarPage} from './Sidebar';
+import {sessionTitle} from '../../sessions/renderer/api';
 import {FolderIcon} from '../../../ui/SidebarIcons';
 
 export const WebConnected = createContext(false);
@@ -22,13 +21,6 @@ export function MobileHost({project}: {project?: string}) {
       {project && `${project} · `}{host}{!connected ? ' · Reconnecting…' : !project && ' · Connected'}
     </Text>
   </HStack>;
-}
-
-export interface MobileActions {
-  openPage: (page: SidebarPage) => void;
-  manageTiles: () => void;
-  openCommands: () => void;
-  openRules: () => void;
 }
 
 export function SheetTitle({title, close}: {title: string; close: () => void}) {
@@ -83,6 +75,7 @@ function BranchIcon(props: React.SVGProps<SVGSVGElement>) {
 }
 
 export function MobileChanges({session, project, branch}: {session: string; project: string; branch?: string}) {
+  const {DiffPanel} = useSlots();
   const [open, setOpen] = useState(false);
   return <>
     <Button label="Project changes" className="mobile-branch" size="sm" variant="ghost" aria-haspopup="dialog" aria-expanded={open}

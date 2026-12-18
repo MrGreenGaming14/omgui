@@ -1,4 +1,4 @@
-import {parseSessionId} from '../../sessions/shared/sessionId';
+import {parseSessionId} from '../../../app/shared/sessionId';
 import {requestsFor} from '../../../app/shared/request';
 import {hexToken, nullableString} from '../../../app/shared/validation';
 

@@ -5,14 +5,9 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {HarnessesOverview} from '../shared/sessionActivity';
+import {errorMessage} from '../../../app/shared/errorMessage';
 import {harnessStatusPresentation, toneClassName} from './sessionActivityModel';
 import './sessionActivity.css';
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : String(error);
-}
-
-const DEFAULT_HARNESS_CHANGED_EVENT = 'omgui-default-harness-changed';
 
 export function HarnessesPanel({shown}: {shown: boolean}) {
   const [overview, setOverview] = useState<HarnessesOverview>();
@@ -44,7 +39,6 @@ export function HarnessesPanel({shown}: {shown: boolean}) {
     try {
       const next = await window.omgui.harnessesSetDefault(id);
       setOverview(next);
-      window.dispatchEvent(new CustomEvent(DEFAULT_HARNESS_CHANGED_EVENT, {detail: next.defaultId}));
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -60,7 +54,6 @@ export function HarnessesPanel({shown}: {shown: boolean}) {
         ? await window.omgui.harnessesChooseExecutable(id)
         : await window.omgui.harnessesResetExecutable(id);
       setOverview(next);
-      window.dispatchEvent(new CustomEvent(DEFAULT_HARNESS_CHANGED_EVENT, {detail: next.defaultId}));
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {

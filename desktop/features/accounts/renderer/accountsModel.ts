@@ -2,7 +2,7 @@ import {
   ACCOUNTS_POLL_WAIT_MS, type AccountCredential, type AccountLoginState, type AccountProviderEntry, type AccountsApi,
   type AccountProviderKey,
 } from '../shared/accounts';
-import {errorMessage} from '../../session-activity/renderer/sessionActivityModel';
+import {errorMessage} from '../../../app/shared/errorMessage';
 
 export type AccountFlow =
   | {phase: 'opening'}

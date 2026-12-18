@@ -1,13 +1,13 @@
+import {useSlots} from '../../../app/shared/slots';
 import {Button} from '@astryxdesign/core/Button';
 import {Stack, VStack} from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode} from 'react';
-import {MAX_USER_TILE_SOURCE_BYTES, type TileEvent, type TileNode, type UserTileDef} from '../../../app/shared/api';
-import type {UserTileInstance} from '../../tiling/shared/layout';
-import {fitsTileEventBudget} from '../../../app/shared/ipc';
-import {MessageContent} from '../../transcript/renderer/ConversationContent';
+import {MAX_USER_TILE_SOURCE_BYTES, type TileEvent, type TileNode, type UserTileDef} from '../shared/api';
+import type {UserTileInstance} from '../../tiling/shared/api';
+import {fitsTileEventBudget} from '../shared/tileEvent';
 import './userTile.css';
 
 type View = {node: TileNode} | {error: string};
@@ -172,6 +172,7 @@ interface TileListItem {
 }
 
 function TileView({node, interaction}: TileViewProps): ReactNode {
+  const {MessageContent} = useSlots();
   const emit = interaction?.emit;
   const props = node.props ?? noProps;
   const id = node.id;

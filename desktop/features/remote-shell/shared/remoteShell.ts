@@ -1,5 +1,5 @@
 import {requestsFor} from '../../../app/shared/request';
-import {assertTerminalCommand} from '../../terminal/shared/projectTerminal';
+import {assertTerminalCommand} from '../../terminal/shared/api';
 import {isInt, type Json, record, text} from '../../../app/shared/validation';
 
 export const REMOTE_SHELL_POLL_MS = 200;

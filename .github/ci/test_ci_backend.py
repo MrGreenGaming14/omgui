@@ -40,14 +40,15 @@ class ArchiveMetadataTests(unittest.TestCase):
     def test_preserves_generated_fixtures_of_dependency_only_packages(self):
         harness = 'path+file:///checkout/crates/omgui-harness#0.1.0'
         app = 'path+file:///checkout/crates/omgui-app#0.1.0'
-        binaries = {
-            'rust-build-meta': {'build-script-out-dirs': {
-                harness: 'ci/build/omgui-harness-9ac1/out',
-                app: 'ci/build/omgui-app-5678/out',
-            }},
-            'rust-binaries': {'omgui-app::sessions': {'package-id': app, 'kind': 'test'}},
-        }
-        self.assertEqual(dependency_build_outputs(binaries), {'ci/build/omgui-harness-9ac1/out'})
+        target = Path('checkout/target')
+        messages = [
+            dict(reason='build-script-executed', package_id=harness, out_dir=str(target / 'ci/build/omgui-harness-9ac1/out')),
+            dict(reason='build-script-executed', package_id=app, out_dir=str(target / 'ci/build/omgui-app-5678/out')),
+            dict(reason='build-script-executed', package_id='registry+https://example.org#dep', out_dir=str(target / 'ci/build/dep/out')),
+            dict(reason='build-finished', success=True),
+        ]
+        binaries = {'rust-build-meta': {'build-script-out-dirs': {app: 'ci/build/omgui-app-5678/out'}}}
+        self.assertEqual(dependency_build_outputs(target, messages, binaries), {'ci/build/omgui-harness-9ac1/out'})
 
     def test_rejects_fixture_and_generated_paths_from_another_checkout(self):
         with TemporaryDirectory() as directory:

@@ -11,8 +11,8 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import type {ProfileLayout} from '../shared/profiles';
 import {copyProfileName} from './profilesModel';
-import {profilesStore, useProfileEditor} from './profilesStore';
-import type {Tile} from '../../tiling/shared/layout';
+import {useProfileManagement} from './profilesStore';
+import type {Tile} from '../../tiling/shared/api';
 import './profiles.css';
 
 interface ProfilesPanelProps {
@@ -25,7 +25,7 @@ interface ProfilesPanelProps {
 }
 
 export function ProfilesPanel({switchProfile, applyLayout, currentLayout, openTile, openTemplates, toggleLayoutLock}: ProfilesPanelProps) {
-  const {snapshot, error, loading, busy, notice, mutate} = useProfileEditor();
+  const {snapshot, error, loading, busy, notice, mutate, createProfile, refresh} = useProfileManagement();
   const [newName, setNewName] = useState('');
   const [renaming, setRenaming] = useState<{slug: string; draft: string}>();
   const [deleting, setDeleting] = useState<string>();
@@ -39,39 +39,38 @@ export function ProfilesPanel({switchProfile, applyLayout, currentLayout, openTi
     return `Switched to profile ${nameOf(slug)}.`;
   });
 
-  const create = (source: string, chatFirst: boolean, name?: string) => void mutate(async () => {
+  const create = (source: string, chatFirst: boolean, name?: string) => {
     const layout = !chatFirst && source === snapshot?.activeSlug ? currentLayout() : undefined;
-    const result = await window.omgui.profilesCreate({
+    void createProfile({
       name: name?.trim() || (chatFirst ? `${nameOf(source)} Chat-first Preview` : copyProfileName(snapshot?.profiles ?? [], source)),
       sourceSlug: source,
       chatFirstPreview: chatFirst,
       ...(layout ? {layout} : {}),
+    }, () => {
+      if (name !== undefined) setNewName('');
     });
-    profilesStore().set(result.snapshot);
-    if (name !== undefined) setNewName('');
-    return `Created profile ${result.createdSlug}${chatFirst ? ' — select Switch to try it' : ''}.`;
-  });
+  };
 
   const rename = () => {
     const target = renaming;
     if (!target?.draft.trim()) return;
-    void mutate(async () => {
-      profilesStore().set(await window.omgui.profilesRename(target.slug, target.draft.trim()));
+    void mutate(async commit => {
+      commit(await window.omgui.profilesRename(target.slug, target.draft.trim()));
       setRenaming(undefined);
       return undefined;
     });
   };
 
-  const remove = (slug: string) => void mutate(async () => {
-    profilesStore().set(await window.omgui.profilesDelete(slug));
+  const remove = (slug: string) => void mutate(async commit => {
+    commit(await window.omgui.profilesDelete(slug));
     setDeleting(undefined);
     return `Deleted profile ${slug}.`;
   });
 
-  const importProfile = () => void mutate(async () => {
+  const importProfile = () => void mutate(async commit => {
     const result = await window.omgui.profilesImport();
     if (!result) return undefined;
-    profilesStore().set(result.snapshot);
+    commit(result.snapshot);
     setImported(result.slug);
     return [`Imported profile ${result.slug}`, ...result.warnings].join('; ');
   });
@@ -84,8 +83,8 @@ export function ProfilesPanel({switchProfile, applyLayout, currentLayout, openTi
   const saveLayout = () => {
     const layout = currentLayout();
     if (!layout) return;
-    void mutate(async () => {
-      profilesStore().set(await window.omgui.profilesSaveLayout(layout));
+    void mutate(async commit => {
+      commit(await window.omgui.profilesSaveLayout(layout));
       return 'Saved the current layout to the active profile.';
     });
   };
@@ -107,7 +106,7 @@ export function ProfilesPanel({switchProfile, applyLayout, currentLayout, openTi
           <Button label="Open folder" size="sm" variant="ghost" isDisabled={busy || !active}
             onClick={() => void mutate(async () => { await window.omgui.profilesOpenFolder(); return undefined; })} />
           <Button label="Refresh" size="sm" variant="ghost" isLoading={loading} isDisabled={busy}
-            onClick={() => void profilesStore().refresh()} />
+            onClick={() => void refresh()} />
         </HStack>
       </HStack>
 

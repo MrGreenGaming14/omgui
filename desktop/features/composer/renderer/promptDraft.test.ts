@@ -4,8 +4,8 @@ import {
   activeImages, addFiles, changeDraftText, emptyDraft, hasDraftContent, isPngFile, pasteImages,
   removeFile, removeImage, restoreDraft, sendDraft, unavailableOmpSessionCommand, type Draft,
 } from './promptDraft';
-import {MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES} from '../shared/promptImages';
-import {describePromptFileType, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES} from '../shared/promptFiles';
+import {MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES} from '../../../app/shared/attachments';
+import {describePromptFileType} from '../shared/promptFiles';
 
 const file = (name: string) => new File([name], `${name}.png`, {type: 'image/png'});
 
@@ -102,7 +102,7 @@ test('unreadable attachments fail before sending any portion of the draft', asyn
     }
   }
   const draft = pasteImages(emptyDraft, [new UnreadableFile(['deleted'], 'deleted.png')], 0, 0).draft!;
-  const result = await sendDraft('session', draft, 'queue', undefined, () => assert.fail('Must not send text without the requested PNG'));
+  const result = await sendDraft({session: 'session', draft, mode: 'queue', send: () => assert.fail('Must not send text without the requested PNG')});
   assert.equal(result.state, 'rejected');
   assert.match(result.state === 'rejected' ? result.message : '', /attachment could not be read/i);
 });
@@ -111,10 +111,10 @@ test('a lost acknowledgement is unconfirmed and never replays the prompt with an
   const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
   const draft = pasteImages({...emptyDraft, text: 'Review this'}, [new File([png], 'diagram.png')], 11, 11).draft!;
   const dispatches: unknown[][] = [];
-  const result = await sendDraft('session', draft, 'steer', '42', async (...args) => {
+  const result = await sendDraft({session: 'session', draft, mode: 'steer', turn: '42', send: async (...args) => {
     dispatches.push(args);
     throw new Error('Connection closed before a reply');
-  });
+  }});
   assert.deepEqual(result, {state: 'unconfirmed', message: 'Connection closed before a reply'});
   assert.deepEqual(dispatches, [['session', draft.text, [png], 'steer', undefined, '42']]);
 });
@@ -175,7 +175,7 @@ test('sendDraft rejects nonlocal peer sessions, rejects unreadable files, and se
   const doc = new File(['hello'], 'notes.txt');
   const mixed = addFiles(pasteImages({...emptyDraft, text: 'Review'}, [new File([png], 'shot.png')], 6, 6).draft!, [doc]).draft!;
 
-  const nonlocal = await sendDraft('peer:node-a:session-1', mixed, 'queue', undefined, () => assert.fail('Must not send files to remote peer'));
+  const nonlocal = await sendDraft({session: 'peer:node-a:session-1', draft: mixed, mode: 'queue', send: () => assert.fail('Must not send files to remote peer')});
   assert.deepEqual(nonlocal, {state: 'rejected', message: 'File attachments are only supported in local sessions.'});
 
   class UnreadableFile extends File {
@@ -184,15 +184,15 @@ test('sendDraft rejects nonlocal peer sessions, rejects unreadable files, and se
     }
   }
   const unreadableDraft = addFiles(emptyDraft, [new UnreadableFile(['x'], 'missing.docx')]).draft!;
-  const unreadableOutcome = await sendDraft('local-session', unreadableDraft, 'queue', undefined, () => assert.fail('Must not send without file bytes'));
+  const unreadableOutcome = await sendDraft({session: 'local-session', draft: unreadableDraft, mode: 'queue', send: () => assert.fail('Must not send without file bytes')});
   assert.equal(unreadableOutcome.state, 'rejected');
   assert.match(unreadableOutcome.state === 'rejected' ? unreadableOutcome.message : '', /attached file could not be read/i);
 
   const dispatches: unknown[][] = [];
-  const accepted = await sendDraft('local-session', mixed, 'queue', undefined, async (...args) => {
+  const accepted = await sendDraft({session: 'local-session', draft: mixed, mode: 'queue', send: async (...args) => {
     dispatches.push(args);
     return {state: 'accepted'};
-  });
+  }});
   assert.deepEqual(accepted, {state: 'accepted'});
   assert.deepEqual(dispatches, [['local-session', mixed.text, [png], 'queue', [{name: 'notes.txt', bytes: new TextEncoder().encode('hello')}]]]);
 });

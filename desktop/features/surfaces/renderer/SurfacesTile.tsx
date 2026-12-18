@@ -22,7 +22,7 @@ import {
   mouseButton, nextZoom, placement, tabLabel, toSurface, wheelDelta, ZOOM,
 } from './surfacesModel';
 import {useCompact} from '../../../ui/responsive';
-import {bindTileZoom, stepTileScale} from '../../tiling/renderer/tileZoom';
+import {bindTileZoom, stepTileScale} from '../../tiling/renderer/api';
 import './surfaces.css';
 
 const RETRY_MS = 2_000;
@@ -224,7 +224,7 @@ function Launcher({api, sessionId, snapshot, pending, error, run}: {
           color={capture.warning ? undefined : 'secondary'}>{capture.text}</Text>}
       </VStack>
 
-      {window.omgui.webAccess && <VStack as="section" aria-label="Document" gap={2}>
+      {window.omgui.host === 'desktop' && <VStack as="section" aria-label="Document" gap={2}>
         <Heading level={3}>Document</Heading>
         <HStack gap={2} align="center" wrap="wrap">
           <Button label="Open a file…" size="sm" variant="secondary" isDisabled={busy}

@@ -3,7 +3,7 @@ import {
   parseUpdatesOverview, updateProductNames, updatesRequests,
   type ManagedUpdateProduct, type UpdateChannel,
 } from '../shared/updates';
-import type {DesktopHandle} from '../../../app/host/feature-host';
+import type {DesktopHandle} from '../../../app/host/api';
 
 export interface UpdatesNative {
   updatesOverview(dataDir: string): Promise<string>;

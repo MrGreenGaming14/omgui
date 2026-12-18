@@ -1,13 +1,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type {ProfileLayout} from '../../profiles/shared/profiles';
+import type {ProfileLayout} from '../../profiles/shared/api';
 import {
   BUILTIN_TILES, decodeLayout, defaultLayout, findNode, isBuiltinTile, LEGACY_TILE_IDS, MAX_LAYOUT_TILES, parseLayout,
   type LayoutState, type Pane, type Split, type Tile, type Tree,
 } from '../shared/layout';
 import {TILE_CATALOG} from './catalog';
-import {adjacentPaneInDirection, reducer, revealTileAction, updateLayout, type LayoutAction} from './model';
+import {adjacentPaneInDirection, reducer, revealTileAction, updateLayout, visibleTiles, type LayoutAction} from './model';
 import {electronLayoutToProfileLayout, profileLayoutForSave, profileLayoutToElectronLayout, profileTabToTile} from './profileLayout';
+
+test('visible tiles include detached tabs even when their pane shows a different tab', () => {
+  const files: Pane = {type: 'pane', id: 'a', active: 'files', tabs: ['files', 'notes']};
+  const chat: Pane = {type: 'pane', id: 'b', active: 'chat', tabs: ['chat']};
+  const panes = [files, chat];
+  assert.deepEqual([...visibleTiles(panes, undefined, false, ['notes'])], ['notes', 'files', 'chat']);
+  assert.deepEqual([...visibleTiles(panes, files, false, ['files'])], ['files']);
+  assert.deepEqual([...visibleTiles(panes, files, true, [])], ['chat']);
+  assert.deepEqual([...visibleTiles(panes, undefined, true, ['notes'])], ['notes', 'chat']);
+});
 
 function pane(tree: Tree): Pane {
   assert.ok(tree.type === 'pane');

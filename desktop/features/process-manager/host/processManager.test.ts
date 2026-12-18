@@ -6,8 +6,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 import type {BrowserWindow, MessageBoxOptions} from 'electron';
-import {createOmguiBridge} from '../../../app/shared/bridge';
-import type {DesktopHandle} from '../../../app/host/feature-host';
+import {createOmguiBridge} from '../../../app/composition/bridge';
+import type {DesktopHandle} from '../../../app/host/api';
 import {registerProcessManager, type ProcessManagerNative} from './processManager';
 
 async function setup(t: TestContext) {

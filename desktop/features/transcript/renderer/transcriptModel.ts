@@ -1,6 +1,7 @@
-import type {Transcript, TranscriptDelta} from '../../../app/shared/api';
+import type {SessionChanges, Transcript, TranscriptDelta} from '../../../app/shared/api';
 import {utf8Length} from '../../../app/shared/validation';
-import type {SessionInvalidation} from '../../sessions/renderer/sessionChanges';
+
+type SessionInvalidation = Pick<SessionChanges, 'resync' | 'changed' | 'removed' | 'deltas'>;
 
 function sameCommands(before: Transcript['commands'], after: Transcript['commands']) {
   if (before === after) return true;
@@ -116,9 +117,9 @@ export interface TranscriptStore {
   getSnapshot(): TranscriptRead;
   getLayoutSnapshot(): TranscriptRead;
   getOutputRate(): number | undefined;
-  getCached(id: string | null, revision: number): TranscriptRead | undefined;
+  getCached(id: string | null): TranscriptRead | undefined;
   refresh(): void;
-  select(id: string | null, revision: number, sending: boolean): void;
+  select(id: string | null): void;
   invalidate(changes: SessionInvalidation): void;
 }
 
@@ -126,7 +127,6 @@ export interface TranscriptRead {
   id: string | null;
   data?: Transcript;
   error?: string;
-  revision?: number;
   startedAt?: number;
   revalidating?: true;
   streamingId?: string;
@@ -147,8 +147,6 @@ type ActiveStream = {
 };
 type ActiveTranscript = {
   id: string;
-  revision: number;
-  sending: boolean;
   read: TranscriptRead;
   checkedAt: number;
   turn?: Turn;
@@ -332,10 +330,10 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
     while (cache.size > cacheLimit || cacheCost > cacheBudget) dropCached(cache.keys().next().value!);
   }
 
-  function getCached(id: string | null, revision: number) {
+  function getCached(id: string | null) {
     if (id === null) return emptyRead;
     const entry = cache.get(id);
-    return entry?.read?.revision === revision && now() - entry.checkedAt < cacheAgeMs ? entry.read : undefined;
+    return entry?.read && now() - entry.checkedAt < cacheAgeMs ? entry.read : undefined;
   }
 
   function stopStream(entry: ActiveTranscript, keepAppends: boolean) {
@@ -406,7 +404,7 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
     entry.running = true;
     while (entry === selected && entry.pending) {
       entry.pending = false;
-      const {generation, revision} = entry;
+      const {generation} = entry;
       const loading: SnapshotLoad = entry.loading = {};
       try {
         const data = await load(entry.id);
@@ -447,8 +445,8 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
         }
         entry.checkedAt = now();
         entry.dirty = entry.pending || entry.timer !== undefined;
-        if (next !== before || previous.error || previous.revalidating || previous.revision !== revision || previous.startedAt !== entry.turn?.at) {
-          entry.read = {id: entry.id, data: next, revision, startedAt: entry.turn?.at, streamingId: entry.stream?.assistant};
+        if (next !== before || previous.error || previous.revalidating || previous.startedAt !== entry.turn?.at) {
+          entry.read = {id: entry.id, data: next, startedAt: entry.turn?.at, streamingId: entry.stream?.assistant};
           publish(entry.read);
         }
       } catch (error) {
@@ -456,8 +454,8 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
         if (entry !== selected || generation !== entry.generation) continue;
         entry.dirty = true;
         const message = error instanceof Error && error.message ? error.message : 'The desktop service did not respond.';
-        if (message !== entry.read.error || revision !== entry.read.revision) {
-          entry.read = {...entry.read, error: message, revision};
+        if (message !== entry.read.error) {
+          entry.read = {...entry.read, error: message};
           publish(entry.read);
         }
       }
@@ -499,16 +497,22 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
     },
     getCached,
     refresh,
-    select(id: string | null, revision: number, sending: boolean) {
-      if (selected?.id === id) {
-        if (selected.revision !== revision || selected.sending !== sending) {
-          selected.revision = revision;
-          selected.sending = sending;
-          selected.generation++;
-          refresh();
-        }
+    refetch(id: string, block = true) {
+      const entry = selected;
+      if (entry?.id !== id) {
+        const cached = cache.get(id);
+        if (cached) invalidateCached(cached);
         return;
       }
+      entry.generation++;
+      if (block && entry.read.data && !entry.read.revalidating) {
+        entry.read = {...entry.read, revalidating: true};
+        publish(entry.read);
+      }
+      queueRead(entry);
+    },
+    select(id: string | null) {
+      if (selected?.id === id) return;
       if (selected) {
         clearTimeout(selected.timer);
         if (selected.loading) selected.loading.early = undefined;
@@ -520,10 +524,10 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
         publish(emptyRead);
         return;
       }
-      const read = getCached(id, revision);
+      const read = getCached(id);
       const cached = dropCached(id);
-      const entry: ActiveTranscript = selected = {id, revision, sending, read: read ? {...read, revalidating: true} : {id},
-        checkedAt: cached?.checkedAt ?? 0, turn: cached?.turn, dirty: !read || sending, generation: 0, pending: false, running: false};
+      const entry: ActiveTranscript = selected = {id, read: read ? {...read, revalidating: true} : {id},
+        checkedAt: cached?.checkedAt ?? 0, turn: cached?.turn, dirty: !read, generation: 0, pending: false, running: false};
       publish(entry.read);
       queueRead(entry, false);
     },

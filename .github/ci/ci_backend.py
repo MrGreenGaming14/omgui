@@ -76,15 +76,17 @@ def archive(bundle, build, plan):
     if nextest is None:
         raise ValueError(f'{NEXTEST_BIN} is not on PATH')
     command = (nextest, 'nextest')
-    binaries = json.loads(subprocess.check_output((*command, 'list', '--list-type', 'binaries-only',
-                                                    '--message-format', 'json', *build)))
+    messages = subprocess.check_output((*command, 'list', '--list-type', 'binaries-only',
+                                        '--cargo-message-format', 'json-render-diagnostics',
+                                        '--message-format', 'json', *build)).splitlines()
+    binaries = json.loads(messages.pop())
     target = ROOT / 'target'
     check_build_paths(target, binaries)
     runtime = runtime_paths(plan)
     for path in runtime.values():
         require_executable(path)
     paths = {path.relative_to(target).as_posix() for path in runtime.values()}
-    paths.update(dependency_build_outputs(binaries))
+    paths.update(dependency_build_outputs(target, map(json.loads, messages), binaries))
     bundle.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=bundle.parent) as tmp:
         args = []
@@ -99,10 +101,10 @@ def archive(bundle, build, plan):
         tool.write(nextest, NEXTEST_BIN)
 
 
-def dependency_build_outputs(binaries):
-    tested_packages = {binary['package-id'] for binary in binaries['rust-binaries'].values()}
-    return {path for package, path in binaries['rust-build-meta']['build-script-out-dirs'].items()
-            if package.startswith('path+file:') and package not in tested_packages}
+def dependency_build_outputs(target, messages, binaries):
+    archived = set(binaries['rust-build-meta']['build-script-out-dirs'].values())
+    return {Path(message['out_dir']).relative_to(target).as_posix() for message in messages
+            if message['reason'] == 'build-script-executed' and message['package_id'].startswith('path+file:')} - archived
 
 
 def check_path(name, expected, recorded):

@@ -189,9 +189,9 @@ export class WebServer {
     }
   }
 
-  workspaceChanged() {
+  notify(change: 'workspace' | 'harnesses') {
     for (const client of this.devices.values()) {
-      if (!client.pending) for (const stream of client.streams) event(stream, 'workspace');
+      if (!client.pending) for (const stream of client.streams) event(stream, change);
     }
   }
 

@@ -8,11 +8,12 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {RadioList, RadioListItem} from '@astryxdesign/core/RadioList';
 import {isManagedUpdateProduct, updateCount, type UpdateProduct} from '../shared/updates';
 import {createUpdatesStore} from './updatesState';
+import type {UpdatesButtonProps} from './api';
 import './updates.css';
 
 const store = createUpdatesStore(() => window.omgui);
 
-export function UpdatesButton({onOpen}: {onOpen: () => void}) {
+export function UpdatesButton({onOpen}: UpdatesButtonProps) {
   const {overview} = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const count = overview ? updateCount(overview.products) : 0;
   return <Button label="Updates" aria-label="Updates"

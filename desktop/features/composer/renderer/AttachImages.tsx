@@ -5,7 +5,7 @@ import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {FileInput} from '@astryxdesign/core/FileInput';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
-import {MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES} from '../shared/promptFiles';
+import {MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES} from '../../../app/shared/attachments';
 import {ComposerIcon} from '../../../ui/ComposerIcons';
 
 export function AttachFiles({isNonlocal = false, insert, mention}: {

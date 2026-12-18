@@ -1,6 +1,6 @@
 import type {SessionStartResult} from '../../../app/shared/api';
-import {parseSessionId} from '../shared/sessionId';
-import type {SessionLaunchChoices} from '../../session-controls/shared/sessionControls';
+import {parseSessionId} from '../../../app/shared/sessionId';
+import type {SessionLaunchChoices} from '../../session-controls/shared/api';
 
 export interface SessionStartNative {
   projectSessionFolder(dataDir: string, project: string): Promise<{folder?: string | null; available: boolean}>;

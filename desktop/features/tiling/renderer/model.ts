@@ -16,6 +16,14 @@ export type LayoutAction =
 
 export type LayoutSnapshot = {layout: LayoutState; dirty: boolean};
 
+export function visibleTiles(panes: readonly Pane[], maximized: Pane | undefined, compact: boolean, detached: Iterable<Tile>) {
+  const active = new Set(detached);
+  if (compact && panes.length) active.add('chat');
+  else if (maximized) active.add(maximized.active);
+  else for (const pane of panes) active.add(pane.active);
+  return active;
+}
+
 function sameStructure(a: Tree, b: Tree): boolean {
   if (a === b) return true;
   if (a.id !== b.id) return false;

@@ -1,11 +1,13 @@
 import {useSyncExternalStore} from 'react';
 import {applyTheme} from './applyTheme';
 import {createThemeStore} from './themeStore';
-import {thoughtStreamMode} from './thoughtStream';
+import {thoughtStreamMode, thoughtStreams} from './thoughtStream';
 import type {ThemeSnapshot} from '../shared/theme';
 
-const scheme = matchMedia('(prefers-color-scheme: dark)');
-const browser = !window.omgui.webAccess;
+let schemeQuery: MediaQueryList | undefined;
+function systemScheme() {
+  return schemeQuery ??= matchMedia('(prefers-color-scheme: dark)');
+}
 let fullRead = false;
 const store = createThemeStore({
   themeRead: (dark, revision) => {
@@ -14,9 +16,9 @@ const store = createThemeStore({
     return window.omgui.themeRead(dark, full ? undefined : revision);
   },
   themeEdit: edit => window.omgui.themeEdit(edit),
-}, () => scheme.matches);
+}, () => systemScheme().matches);
 const roots = new Set<HTMLElement>();
-let timer: number | undefined;
+let stopUpdates: () => void;
 let painted: ThemeSnapshot | null = null;
 store.subscribe(() => {
   const {snapshot} = store.getSnapshot();
@@ -33,18 +35,26 @@ function onVisibilityChange() {
   if (!document.hidden) wake();
 }
 
+export function watchThemeUpdates(events: EventTarget, desktop: boolean, onWorkspace: () => void, poll: () => void) {
+  if (!desktop) {
+    events.addEventListener('omgui-workspace-changed', onWorkspace);
+    return () => events.removeEventListener('omgui-workspace-changed', onWorkspace);
+  }
+  const timer = setInterval(poll, 500);
+  return () => clearInterval(timer);
+}
+
 export function attachTheme(root: HTMLElement) {
   roots.add(root);
   if (painted) applyTheme(painted, root);
   if (roots.size === 1) {
     wake();
-    if (browser) window.addEventListener('omgui-workspace-changed', workspaceChanged);
-    else timer = window.setInterval(() => {
+    stopUpdates = watchThemeUpdates(window, window.omgui.host === 'desktop', workspaceChanged, () => {
       for (const root of roots) {
         if (!root.ownerDocument.hidden) { void store.refresh(); break; }
       }
-    }, 500);
-    scheme.addEventListener('change', wake);
+    });
+    systemScheme().addEventListener('change', wake);
     window.addEventListener('focus', wake);
     document.addEventListener('visibilitychange', onVisibilityChange);
   }
@@ -52,9 +62,8 @@ export function attachTheme(root: HTMLElement) {
     roots.delete(root);
     applyTheme(null, root);
     if (!roots.size) {
-      clearInterval(timer);
-      window.removeEventListener('omgui-workspace-changed', workspaceChanged);
-      scheme.removeEventListener('change', wake);
+      stopUpdates();
+      systemScheme().removeEventListener('change', wake);
       window.removeEventListener('focus', wake);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     }
@@ -71,9 +80,9 @@ export function activeThemeId(): string {
 
 export const editTheme = store.edit;
 
-const readThoughtStream = () => thoughtStreamMode(store.getSnapshot().snapshot?.values);
+const readThoughtStream = () => thoughtStreams[thoughtStreamMode(store.getSnapshot().snapshot?.values)];
 
-export function useThoughtStreamMode() {
+export function useThoughtStream() {
   return useSyncExternalStore(store.subscribe, readThoughtStream);
 }
 

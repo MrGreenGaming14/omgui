@@ -1,7 +1,10 @@
 import type {SessionSections} from './history';
 import type {WorkspaceShortcutId} from '../../../ui/keymap';
 
-export type NavigationCommand = Extract<WorkspaceShortcutId, `session.${string}` | `project.${string}`>;
+type Shortcut<Id extends WorkspaceShortcutId> = Id;
+export type NavigationCommand = Shortcut<
+  'session.new' | 'session.next' | 'session.previous' | 'session.first' | 'project.next' | 'project.previous'
+>;
 
 function* visibleSessions({pinned, projects, recent}: SessionSections) {
   yield* pinned;
@@ -12,9 +15,18 @@ function* visibleSessions({pinned, projects, recent}: SessionSections) {
 export function sessionDestination(
   sections: SessionSections, selection: string | null, command: NavigationCommand, project?: string | null,
 ): string | null | undefined {
-  if (command === 'session.new') return null;
-  if (command === 'project.next' || command === 'project.previous') {
-    return stepProjectSession(sections, selection, command === 'project.next', project);
+  switch (command) {
+    case 'session.new': return null;
+    case 'project.next':
+    case 'project.previous':
+      return stepProjectSession(sections, selection, command === 'project.next', project);
+    case 'session.first':
+    case 'session.next':
+    case 'session.previous':
+      break;
+    default:
+      command satisfies never;
+      return undefined;
   }
   let first: string | undefined;
   let last: string | undefined;
