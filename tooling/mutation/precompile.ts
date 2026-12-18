@@ -7,7 +7,7 @@ import type {Workspace} from '../verification/discovery-cargo.ts';
 import {git} from '../verification/discovery-git.ts';
 import {python} from '../verification/platforms.ts';
 import {language} from './discover.ts';
-import {rustSuite} from './run.ts';
+import {rustSuites} from './run.ts';
 
 export interface RuntimeArchive {
   stub?: boolean;
@@ -63,13 +63,14 @@ export function precompilePlan(cargo: Workspace, files: Iterable<string>, runtim
   let needNetd = false;
   for (const file of files) {
     if (language(file) !== 'rust') continue;
-    const {job, packages} = rustSuite(cargo, file);
-    suites.set(packages.join(' '), packages);
-    needStub ||= job.stub;
-    needNetd ||= job.netd;
-    if (job.stub) {
-      const owner = cargo.owner(file);
-      if (owner !== undefined && stubDeps.has(owner)) affectsStub = true;
+    for (const {job, packages} of rustSuites(cargo, file)) {
+      suites.set(packages.join(' '), packages);
+      needStub ||= job.stub;
+      needNetd ||= job.netd;
+      if (job.stub) {
+        const owner = cargo.owner(file);
+        if (owner !== undefined && stubDeps.has(owner)) affectsStub = true;
+      }
     }
   }
   return {
