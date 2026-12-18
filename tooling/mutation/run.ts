@@ -61,6 +61,11 @@ export function rustDocPackages(checks: string[], info: CargoDocInfo, hasFeature
   return args;
 }
 
+export function rustPackages(cargo: Workspace, names: Set<string>) {
+  if (names.size && cargo.packages.has('omgui-ci-features')) names.add('omgui-ci-features');
+  return [...names].flatMap(name => ['-p', name]);
+}
+
 export function rustSuites(cargo: Workspace, file: string) {
   const selected = selectRust(cargo, [file], false, []);
   if (!selected) throw new Error(`Planner did not select a package for ${file}`);
@@ -77,10 +82,8 @@ export function rustSuites(cargo: Workspace, file: string) {
   const features = cargo.packages.has('omgui-ci-features');
   const unifiers = features ? [] : ordered.filter(name => cargo.packages.get(name)!.targets.some(target => target.kind.includes('cdylib')));
   return ordered.map(name => {
-    const packages = ['-p', name];
-    if (features && name !== 'omgui-ci-features') packages.push('-p', 'omgui-ci-features');
     const docs = name === owner ? [name, ...unifiers.filter(other => other !== name)] : [name];
-    return {job: requirements(cargo, [name]), checks: [name], packages, docs};
+    return {job: requirements(cargo, [name]), checks: [name], docs};
   });
 }
 
@@ -179,6 +182,8 @@ export function exercise(root: string, work: string, paths: string[], files: Map
   const previous = timings(root);
   const precompiled = process.env.OMGUI_MUTATION_TARGET;
   const target = precompiled ? resolve(root, precompiled) : join(work, 'target');
+  const featureFile = join(target, 'mutation-features.json');
+  const featureSets: Record<string, string[]> = precompiled && existsSync(featureFile) ? JSON.parse(readFileSync(featureFile, 'utf8')) : {};
   const env: NodeJS.ProcessEnv = {...process.env, NODE_TEST_CONTEXT: undefined, CARGO_TARGET_DIR: target, CARGO_BUILD_BUILD_DIR: target, CARGO_TERM_COLOR: 'never'};
   const options = {cwd: work, env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024} as const;
   let cargo: Workspace | undefined;
@@ -366,9 +371,30 @@ export function exercise(root: string, work: string, paths: string[], files: Map
             }
           }
         }
-        return rustSuites(cargo, file).map(({job, checks, packages, docs}): Suite => {
-          const reuse = canReuse(archivedPlan && {...archivedPlan, netd: archivedNetd, stub: archivedStub}, job);
+        const workspace = cargo;
+        return rustSuites(cargo, file).map(({job, checks, docs}): Suite => {
+          const names = new Set(checks);
+          const enabled: string[] = [];
+          const indirect: string[] = [];
+          let dependencies: Set<string> | undefined;
+          for (const [name, active] of Object.entries(featureSets)) {
+            const direct = name === checks[0] || workspace.reverse.get(name)?.has(checks[0]);
+            if (!direct) {
+              if (!useNextest || !(dependencies ??= workspace.closure(checks, false)).has(name)) continue;
+              names.add(name);
+            }
+            for (const feature of active) (direct ? enabled : indirect).push(`${name}/${feature}`);
+          }
+          const filter = indirect.length ? ['-E', `package(=${checks[0]})`] : [];
+          const packages = rustPackages(workspace, names);
           const docPackages = rustDocPackages(docs, cargoDocInfo(), features);
+          if (docPackages.length && enabled.length) docPackages.push('--features', enabled.join(','));
+          if (indirect.length) {
+            packages.push('--no-default-features');
+            enabled.push(...indirect);
+          }
+          if (enabled.length) packages.push('--features', enabled.join(','));
+          const reuse = canReuse(archivedPlan && {...archivedPlan, netd: archivedNetd, stub: archivedStub}, job);
           const docKey = JSON.stringify(docPackages);
           return {
             checks, docKey, costMs: 0, unmeasuredMutant: reuse || Boolean(precompiled),
@@ -379,7 +405,7 @@ export function exercise(root: string, work: string, paths: string[], files: Map
               if (useNextest) env.NEXTEST_EXPERIMENTAL_LIBTEST_JSON = '1';
               const unitOutcome = invoke(baseline, 'cargo', useNextest ? [
                 'nextest', 'run', '--locked', ...(baseline && precompiled ? ['--cargo-verbose'] : []),
-                ...nextestProfile, '--no-tests', 'warn', '--message-format', 'libtest-json-plus', ...packages,
+                ...nextestProfile, '--no-tests', 'warn', '--message-format', 'libtest-json-plus', ...packages, ...filter,
               ] : ['test', '--locked', '--tests', ...baseline && precompiled ? ['--verbose'] : [], ...profile, ...packages]);
               if ((unitOutcome === 'survived' || unitOutcome === 'unexercised') && docPackages.length && doctestUsed.get(docKey) !== false) {
                 const docOutcome = invoke(baseline, 'cargo', ['test', '--locked', ...profile, '--doc', ...docPackages]);
