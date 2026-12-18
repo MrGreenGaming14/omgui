@@ -2,13 +2,13 @@ import {createHash} from 'node:crypto';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
-import {language, policy} from '../mutation/discover.ts';
 import {discover, isNativeTestFile, select} from './catalog.ts';
 import type {Catalog} from './catalog.ts';
 import {cargoWorkspace} from './discovery-cargo.ts';
 import type {Workspace} from './discovery-cargo.ts';
 import {git, snapshot, tree} from './discovery-git.ts';
 import {consumersOf, inputMatcher, inputsOf, product} from './graph.ts';
+import {platformSensitive} from './platform-sensitive.ts';
 import {platforms} from './platforms.ts';
 
 interface RustJob {packages: string[] | 'all'; netd: boolean; stub: boolean; omp: boolean}
@@ -33,7 +33,6 @@ export interface Plan {
   lint: boolean;
   theme: boolean;
   formal: boolean;
-  mutation: string[];
   go: string[];
   rust: Record<string, RustJob>;
   desktop: DesktopJob[];
@@ -44,13 +43,10 @@ export interface Analysis {
   plan: Plan;
   paths: string[];
   catalog: Catalog;
-  root: string;
-  base: string;
-  commit: string;
-  event: Event;
+  windows: boolean;
 }
 
-type Event = {name: string; ref: string; mutationBase?: string};
+type Event = {name: string; ref: string};
 
 const addonDir = 'desktop/addon';
 const desktopManifest = /^desktop\/package[^/]*\.json$/;
@@ -159,10 +155,13 @@ export function analyze(root: string, base: string, head: string, event: Event):
   }
   if (event.name === 'push' && event.ref === 'refs/heads/main') reasons.push('Push to main');
   if (event.name === 'workflow_dispatch') reasons.push('Manual dispatch');
+  if (event.name === 'schedule') reasons.push('Scheduled run');
   if (event.name === 'release' || event.ref.startsWith('refs/tags/')) reasons.push('Release');
   const globalChange = paths.find(path => fullInput.test(path) || rootInput.test(path));
   if (globalChange) reasons.push(`Global input: ${globalChange}`);
   const full = reasons.length > 0;
+  const windows = full || event.name === 'merge_group' || platformSensitive(root, paths, resolvedBase, commit);
+  const selectedPlatforms = windows ? platforms : platforms.filter(({platform}) => platform !== 'windows');
   const temp = mkdtempSync(join(tmpdir(), 'omgui-plan-'));
   try {
     snapshot(root, files, temp);
@@ -196,7 +195,7 @@ export function analyze(root: string, base: string, head: string, event: Event):
     const bundle = [...reached].some(bundleInput);
     const desktop: DesktopJob[] = [];
     const {lint, theme, formal} = staticJobs(paths, full);
-    const go = full || paths.some(path => goInput.test(path)) ? platforms.map(({os}) => os) : [];
+    const go = full || paths.some(path => goInput.test(path)) ? selectedPlatforms.map(({os}) => os) : [];
     const jobs: Plan['jobs'] = {};
 
     function key(job: string, entry: unknown, includes: (path: string) => boolean) {
@@ -209,13 +208,6 @@ export function analyze(root: string, base: string, head: string, event: Event):
       jobs[job] = {key: hash.digest('hex')};
     }
 
-    const mutation: string[] = [];
-    if ((event.mutationBase ?? resolvedBase) && (event.name === 'pull_request' || event.name === 'merge_group')) {
-      const from = event.mutationBase ? revision(root, event.mutationBase) : resolvedBase;
-      const inputs = git(root, 'diff', '--name-only', '--no-renames', '-z', `${from}...${commit}`, '--').split('\0');
-      for (const input of inputs) if (language(input) || input === policy) mutation.push(input);
-      if (mutation.length) key('mutation', from, () => true);
-    }
     if (lint) key('lint', lint, () => true);
     if (theme) key('theme', theme, path => themeInput.test(path));
     if (formal) key('formal', formal, path => formalInput.test(path));
@@ -225,7 +217,7 @@ export function analyze(root: string, base: string, head: string, event: Event):
       const inputs = buildInputs(cargo, closure, true);
       const includes = (path: string) => inputs(path) || cargoManifest.test(path) ||
         (rustJob.netd && goInput.test(path)) || (rustJob.packages === 'all' && rustInput(path));
-      for (const {os} of platforms) {
+      for (const {os} of selectedPlatforms) {
         rust[os] = rustJob;
         key(`rust:${os}`, rustJob, includes);
       }
@@ -238,7 +230,7 @@ export function analyze(root: string, base: string, head: string, event: Event):
     const productRuntime = !desktopFull && products.length ?
       select(catalog, {tiers: ['runtime', 'lifecycle'], affected: products}).map(check => check.file) : [];
     for (const file of productRuntime) reached.add(file);
-    for (const {platform, os, node: platformId} of platforms) {
+    for (const {platform, os, node: platformId} of selectedPlatforms) {
       const nativeChecks = select(catalog, {tiers: ['native'], platform: platformId});
       const native = fullNative ? 'full' : editedNative && nativeChecks.some(check => check.file === editedNative)
         ? editedNative.slice('desktop/'.length) : 'none';
@@ -247,7 +239,7 @@ export function analyze(root: string, base: string, head: string, event: Event):
       const smoke = runtimeFiles.length > 0;
       const row: DesktopJob = {
         os, platform, typecheck: desktopFull || (platform === 'linux' && typecheck), units, unit_files: unitFiles,
-        bundle: desktopFull || smoke || (platform === 'linux' && bundle), addon: smoke || native !== 'none',
+        bundle: desktopFull || smoke || (platform !== 'macos' && bundle), addon: smoke || native !== 'none',
         check_addon: false, native, smoke, runtime_files: runtimeFiles,
       };
       if (!row.typecheck && !units && !row.bundle && !row.addon) continue;
@@ -269,8 +261,8 @@ export function analyze(root: string, base: string, head: string, event: Event):
         ((row.units || row.typecheck) && desktopConfig.test(path)));
     }
     if (!reasons.length) reasons.push(paths.length ? `${paths.length} changed paths` : 'No changed paths');
-    const plan: Plan = {full, reasons, lint, theme, formal, mutation, go, rust, desktop, jobs};
-    return {plan, paths, catalog, root, base: resolvedBase, commit, event};
+    const plan: Plan = {full, reasons, lint, theme, formal, go, rust, desktop, jobs};
+    return {plan, paths, catalog, windows};
   } finally {
     rmSync(temp, {recursive: true, force: true});
   }
@@ -283,7 +275,6 @@ export function summary(result: Plan) {
     ...(result.lint ? ['| Lint | Repository |'] : []),
     ...(result.theme ? ['| Theme | Generated tokens |'] : []),
     ...(result.formal ? ['| Formal | TLA+ and Lean models |'] : []),
-    ...(result.mutation.length ? [`| Mutation | ${result.mutation.length} changed inputs |`] : []),
     ...result.go.map(os => `| Go (${os}) | Daemon |`),
     ...Object.entries(result.rust).map(([os, entry]) => `| Rust (${os}) | ${entry.packages === 'all' ? 'Workspace' : entry.packages.join(', ')} |`),
     ...result.desktop.map(row => `| Desktop (${row.platform}) | ${[

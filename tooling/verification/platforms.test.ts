@@ -31,7 +31,8 @@ test('a third CI runner gets desktop, native and Go coverage and independently c
   const shared = commit({'crates/sample/src/lib.rs': '#[test] fn shared() {}'});
   const plain = analyze(root, base, shared, pr);
   assert.deepEqual(plain.plan.rust[runners.linux].packages, ['sample']);
-  for (const os of Object.values(runners)) assert.deepEqual(plain.plan.rust[os], plain.plan.rust[runners.linux]);
+  assert.deepEqual(plain.plan.rust[runners.macos], plain.plan.rust[runners.linux]);
+  assert.equal(plain.plan.rust[runners.windows], undefined);
   const raw = inventory(root);
   const selected = certificate(raw, plain, schedule(plain.plan));
   if (lean) check(root, selected);

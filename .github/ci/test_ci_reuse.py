@@ -50,6 +50,7 @@ class JobReuse(unittest.TestCase):
         active = plan | dict(go=[LINUX, WINDOWS], rust={LINUX: linux_rust, WINDOWS: windows_rust},
                              desktop=[linux_desktop, windows_desktop])
         scheduled, decisions = reuse.schedule(active, [])
+        self.assertNotIn('mutation_key', scheduled)
         self.assertIsNone(scheduled['macos'])
         self.assertEqual(scheduled['go_os'], [LINUX, WINDOWS])
         self.assertEqual(scheduled['rust_os'], [LINUX, WINDOWS])
