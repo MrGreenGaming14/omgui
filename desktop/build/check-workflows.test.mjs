@@ -14,6 +14,7 @@ const gate = "github.repository == 'Security-Society-at-LSU/omgui' && github.ref
 const publication = { contents: 'write', 'id-token': 'write', attestations: 'write' };
 const release = '.github/workflows/release.yml';
 const nightly = '.github/workflows/nightly.yml';
+const checks = '.github/workflows/nightly-checks.yml';
 const rust = '.github/actions/rust/action.yml';
 
 function checkUses(uses, documents, reusable = false) {
@@ -37,6 +38,12 @@ function checkWorkflow(path, workflow) {
   const events = typeof triggers === 'string' ? [triggers] : Array.isArray(triggers) ? triggers : Object.keys(triggers);
   assert.ok(!events.includes('pull_request_target'), `${path} must not use pull_request_target`);
   if (path === nightly) assert.deepEqual(events, ['workflow_call']);
+  if (path === checks) {
+    assert.deepEqual(events.sort(), ['schedule', 'workflow_dispatch']);
+    assert.equal(workflow.jobs.windows.uses, './.github/workflows/ci.yml');
+    assert.equal(workflow.jobs.mutation.if, "github.ref == 'refs/heads/main'");
+    assert.deepEqual(workflow.jobs.mutation.permissions, { contents: 'read', issues: 'write' });
+  }
   if (path === release) {
     assert.deepEqual(events.sort(), ['push', 'workflow_dispatch']);
     assert.deepEqual(triggers.push, { branches: ['main'] });
@@ -52,7 +59,7 @@ function checkWorkflow(path, workflow) {
       } else {
         assert.equal(job.if, gate);
       }
-    } else if (job.permissions !== undefined) {
+    } else if (job.permissions !== undefined && !(path === checks && name === 'mutation')) {
       readOnly(job.permissions);
     }
   }
@@ -128,9 +135,8 @@ function checkDocuments(documents, goMod) {
   assert.equal(ci.jobs.formal.if, "needs.setup.outputs.formal == 'true'");
   assert.equal(ci.jobs.macos.if, "needs.setup.outputs.macos != 'null'");
   assert.ok(ci.jobs.coverage.needs.includes('macos'));
-  assert.ok(ci.jobs.coverage.needs.includes('mutation'));
   assert.ok(ci.jobs.history.needs.includes('macos'));
-  assert.equal(ci.jobs.mutation.needs, 'setup');
+  assert.ok(!ci.jobs.mutation && !ci.jobs.coverage.needs.includes('mutation') && !ci.jobs.history.needs.includes('mutation'));
   const rustBackend = documents.get('.github/workflows/ci-rust-backend.yml');
   assert.equal(rustBackend.jobs.clippy.needs, undefined);
   assert.equal(rustBackend.jobs.test.needs, 'compile');

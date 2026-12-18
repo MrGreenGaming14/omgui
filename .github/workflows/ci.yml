@@ -47,9 +47,6 @@ jobs:
       rust_plan: ${{ steps.plan.outputs.rust_plan }}
       observe: ${{ steps.audit.outputs.observe }}
       node: ${{ steps.node.outputs.node-version }}
-      mutation_key: ${{ steps.plan.outputs.mutation_key }}
-      mutation_rust: ${{ steps.plan.outputs.mutation_rust }}
-      mutation_go: ${{ steps.plan.outputs.mutation_go }}
     steps:
       - name: Require the branch to be up to date with its base
         if: github.event_name == 'pull_request'
@@ -113,7 +110,6 @@ jobs:
         shell: bash
         env:
           BASE: ${{ steps.diff.outputs.base }}
-          MUTATION_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
           source .github/ci/lean.sh
@@ -764,124 +760,8 @@ jobs:
         if: always() && env.RUSTC_WRAPPER == 'sccache'
         run: bash .github/ci/sccache-stats.sh
 
-  mutation:
-    needs: setup
-    if: needs.setup.outputs.mutation_key != ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_TARGET_DIR: target
-      CARGO_BUILD_BUILD_DIR: target
-      BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-      CI_INPUT_KEY: ${{ needs.setup.outputs.mutation_key }}
-      OMGUI_NO_SYSTEM_NOTIFICATIONS: '1'
-    steps:
-      - name: Inputs ${{ needs.setup.outputs.mutation_key }}
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: ./.github/actions/toolchains
-        id: pins
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: ${{ steps.pins.outputs.nodeCI }}
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
-      - run: npm ci --ignore-scripts
-        working-directory: desktop
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
-        if: needs.setup.outputs.mutation_rust == 'true' || needs.setup.outputs.mutation_go == 'true'
-        with:
-          go-version-file: ${{ steps.pins.outputs.goMod }}
-          cache-dependency-path: netd/go.sum
-      - uses: ./.github/actions/rust
-        if: needs.setup.outputs.mutation_rust == 'true'
-      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814
-        if: needs.setup.outputs.mutation_rust == 'true'
-        with:
-          tool: cargo-mutants@${{ steps.pins.outputs.mutants }},cargo-nextest@${{ steps.pins.outputs.nextest }}
-          fallback: none
-      - uses: ./.github/actions/rust/cache
-        if: needs.setup.outputs.mutation_rust == 'true'
-        with:
-          cache-key: backend-ci
-          save-cache: 'false'
-          trusted: 'false'
-          sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
-      - name: Resolve mutation runtime cache keys
-        if: needs.setup.outputs.mutation_rust == 'true'
-        id: runtime
-        env:
-          CI_RUST_PLAN: '{"packages":[],"stub":true,"netd":true,"omp":false}'
-          CARGO_BUILD_BUILD_DIR: target
-        run: python3 .github/ci/ci-rust.py backend --skip-dependency-check --prepare
-      - name: Restore the sandbox stub
-        if: steps.runtime.outcome == 'success' && steps.runtime.outputs.stub == 'true'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: ${{ steps.runtime.outputs.stub_path }}
-          key: ${{ steps.runtime.outputs.stub_key }}
-      - name: Restore the test-tagged omgui-netd
-        if: steps.runtime.outcome == 'success' && steps.runtime.outputs.netd == 'true'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: ${{ steps.runtime.outputs.netd_path }}
-          key: netd-test-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('netd/**', 'go.work', 'go.work.sum', '.gitattributes', '.github/workflows/ci-rust-backend.yml', 'tooling/toolchains.json') }}
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          key: desktop-timings-v1-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: desktop-timings-v1-${{ runner.os }}-
-          path: ${{ runner.temp }}/omgui-timings.json
-      - name: Precompile mutation suites
-        if: needs.setup.outputs.mutation_rust == 'true' || needs.setup.outputs.mutation_go == 'true'
-        working-directory: desktop
-        env:
-          OMGUI_MUTATION_TARGET: ${{ github.workspace }}/target
-        run: npx --no-install tsx --tsconfig ../tooling/tsconfig.json ../tooling/mutation/precompile.ts "$BASE"
-      - name: Check changed lines
-        shell: bash
-        env:
-          OMGUI_MUTATION_TARGET: ${{ github.workspace }}/target
-          OMGUI_TIMINGS: ${{ runner.temp }}/omgui-timings.json
-        run: |
-          set -euo pipefail
-          python3 .github/ci/evidence.py command mutation-report node tooling/omgui-dev.mjs mutate --json --base "$BASE" | tee "$RUNNER_TEMP/mutation.json"
-      - name: Report mutation evidence
-        if: always()
-        shell: bash
-        run: |
-          if [[ -s "$RUNNER_TEMP/mutation.json" ]]; then
-            jq -r 'if .error then "Mutation: infrastructure failure" else
-              "Mutation: \(.viable)/\(.total) exercised; \(.survivors) survived; \(.unsampled) unsampled; evidence: \(.evidence); timeout: \(.timeout)",
-              (.results | group_by(.status)[] | "- \(.[0].status): \(length)"),
-              (.results as $results | .files[] | .file as $file |
-                (.total - ([$results[] | select(.file == $file)] | length)) as $left |
-                select($left > 0) | "- Unsampled: `\($file)` (\($left), estimated cost: \(.costMs) ms)") end' "$RUNNER_TEMP/mutation.json" >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: mutation-report
-          path: ${{ runner.temp }}/mutation.json
-          if-no-files-found: error
-          overwrite: true
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: coverage-mutation
-          path: |
-            ${{ runner.temp }}/results.jsonl
-            ${{ job.status == 'success' && format('{0}/passed.jsonl', runner.temp) || '' }}
-          if-no-files-found: error
-          overwrite: true
-      - name: Report Rust compiler cache stats
-        if: always() && env.RUSTC_WRAPPER == 'sccache'
-        run: bash .github/ci/sccache-stats.sh
-
   coverage:
-    needs: [setup, lint, theme, formal, backend, desktop, macos, mutation]
+    needs: [setup, lint, theme, formal, backend, desktop, macos]
     if: always() && (github.event.action != 'edited' || github.event.changes.base != null)
     runs-on: ubuntu-24.04
     steps:
@@ -920,7 +800,7 @@ jobs:
           jq -e 'all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS"
 
   history:
-    needs: [setup, lint, theme, formal, backend, desktop, macos, mutation]
+    needs: [setup, lint, theme, formal, backend, desktop, macos]
     if: always() && !cancelled() && needs.setup.outputs.node != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
