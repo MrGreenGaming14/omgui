@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {projectToolsRequests} from '../../projects/shared/projectTools';
+import {features} from '../../../app/composition/features';
 
-const {listProjectFiles, readProjectFile} = projectToolsRequests;
+const {listProjectFiles, readProjectFile} = features;
 
 test('file IPC accepts a session and discrete names, never an authorized root from the caller', () => {
   assert.throws(() => listProjectFiles.parse(['session-1', []]), TypeError);

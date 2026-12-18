@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import {once} from 'node:events';
 import {test} from 'node:test';
 import {setImmediate} from 'node:timers/promises';
-import {encodeWire} from '../../features/web/shared/webWire';
-import {bridgeRequests} from '../shared/ipc';
-import {createWebConnection, HEARTBEAT_GRACE_MS, RETRY_BASE_MS, WAKE_PROBE_MS, type WebEvents} from './connection';
+import {webProtocol} from '../composition/web';
+import {createContext, createElement, useContext} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {WebWorkspace} from './WebApp';
+import {browserEnvironment, createWebConnection, HEARTBEAT_GRACE_MS, RETRY_BASE_MS, WAKE_PROBE_MS, type WebEvents} from './connection';
 
 class FakeEvents implements WebEvents {
   readyState = 0;
@@ -22,7 +25,7 @@ class FakeEvents implements WebEvents {
 }
 
 type Status = 'approved' | 'pending' | 'unknown' | 'fail';
-type Rpc = (channel: string) => unknown;
+type Rpc = (channel: string, signal: AbortSignal) => unknown;
 
 function setup({statuses = [] as Status[], rpc = (() => null) as Rpc} = {}) {
   let time = 1_000_000;
@@ -30,15 +33,15 @@ function setup({statuses = [] as Status[], rpc = (() => null) as Rpc} = {}) {
   const timers = new Map<number, {at: number; run: () => void}>();
   const streams: FakeEvents[] = [];
   const calls: string[] = [];
-  const state = {visible: true, online: true, workspaceChanges: 0};
+  const state = {visibilityState: 'visible' as DocumentVisibilityState, online: true, workspaceChanges: 0};
   const web = createWebConnection({
     async fetch(url, init) {
       if (url === '/rpc') {
         const [channel] = JSON.parse(String(init.body)) as [string];
         calls.push(`rpc ${channel}`);
-        const value = rpc(channel);
+        const value = await rpc(channel, init.signal!);
         if (value instanceof Error) throw value;
-        return new Response(encodeWire({value}));
+        return new Response(webProtocol.encodeWire({value}));
       }
       calls.push(url);
       if (url === '/pair') return Response.json({approved: false, code: '123456'});
@@ -58,10 +61,10 @@ function setup({statuses = [] as Status[], rpc = (() => null) as Rpc} = {}) {
       timers.set(id, {at: time + ms, run});
       return () => { timers.delete(id); };
     },
-    visible: () => state.visible,
+    visible: browserEnvironment(state).visible,
     online: () => state.online,
     workspaceChanged: () => { state.workspaceChanges++; },
-  });
+  }, webProtocol);
   const settle = () => setImmediate();
   return {
     web,
@@ -100,9 +103,65 @@ async function connected(statuses: Status[] = [], rpc?: Rpc) {
   return page;
 }
 
+test('harness edits notify connected browsers until they unsubscribe', async () => {
+  const page = await connected();
+  let changes = 0;
+  const stop = page.web.onHarnessesChanged(() => { changes++; });
+  page.stream().emit('workspace');
+  assert.equal(changes, 0);
+  page.stream().emit('harnesses');
+  assert.equal(changes, 1);
+  stop();
+  page.stream().emit('harnesses');
+  assert.equal(changes, 1);
+});
+
+test('workspace stays mounted but reports disconnection until approval resumes', async () => {
+  const page = await connected(['approved']);
+  const WebConnected = createContext(false);
+  function Status() {
+    return useContext(WebConnected) ? 'Connected' : 'Reconnecting';
+  }
+  const status = () => renderToStaticMarkup(createElement(WebWorkspace, {
+    state: page.web.connection.get(), WebConnected, children: createElement(Status),
+  }));
+  assert.equal(status(), 'Connected');
+  page.stream().emit('error');
+  await page.settle();
+  assert.equal(status(), 'Reconnecting');
+  page.stream().emit('approved');
+  assert.equal(status(), 'Connected');
+  page.stream().emit('revoked');
+  assert.equal(status(), '');
+});
+
+test('delivery waits have a day to complete while ordinary requests expire after a minute', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), ms);
+    return controller.signal;
+  });
+  const page = await connected([], async (_, signal) => {
+    await once(signal, 'abort');
+    signal.throwIfAborted();
+  });
+  const delivery = page.web.rpc(webProtocol.awaitDelivery, []);
+  const prompt = page.web.rpc('sendPrompt', ['session', 'hello']);
+  const expired: string[] = [];
+  void delivery.catch(() => expired.push('delivery'));
+  void prompt.catch(() => expired.push('prompt'));
+  t.mock.timers.tick(60_000);
+  await page.settle();
+  assert.deepEqual(expired, ['prompt']);
+  t.mock.timers.tick(86_400_000 - 60_000);
+  await page.settle();
+  assert.deepEqual(expired, ['prompt', 'delivery']);
+});
+
 test('a silent "connected" stream is replaced and the mounted workspace resyncs from a snapshot', async () => {
   const snapshot = {revision: 1, sessions: []};
-  const page = await connected(['approved'], channel => channel === bridgeRequests.sessionChangesSnapshot.channel ? snapshot : null);
+  const page = await connected(['approved'], channel => channel === webProtocol.snapshot ? snapshot : null);
   const received: unknown[] = [];
   page.web.sessionChanges.add(message => received.push(message));
   const first = page.stream();
@@ -119,7 +178,7 @@ test('a silent "connected" stream is replaced and the mounted workspace resyncs 
   page.stream().emit('approved');
   await page.settle();
   assert.equal(page.phase(), 'connected');
-  assert.deepEqual(page.calls, ['/status', '/events', `rpc ${bridgeRequests.sessionChangesSnapshot.channel}`]);
+  assert.deepEqual(page.calls, ['/status', '/events', `rpc ${webProtocol.snapshot}`]);
   assert.equal(received.length, 1);
   first.emit('revoked');
   assert.equal(page.phase(), 'connected', 'events from a replaced stream are ignored');
@@ -155,9 +214,9 @@ test('a stream that keeps failing before its first event backs off instead of lo
 
 test('waking after a long sleep reconnects at once, before any timer runs', async () => {
   const page = await connected(['approved']);
-  page.state.visible = false;
+  page.state.visibilityState = 'hidden';
   page.sleep(5 * 60_000);
-  page.state.visible = true;
+  page.state.visibilityState = 'visible';
   page.web.wake();
   await page.settle();
   assert.equal(page.streams[0].readyState, 2);
@@ -234,12 +293,12 @@ test('wake deduplicates completed failures for one second without delaying a lat
 test('the backoff waits while hidden and resumes immediately on wake, once for duplicate signals', async () => {
   const page = setup({statuses: ['fail', 'fail', 'approved']});
   await page.web.revalidate();
-  page.state.visible = false;
+  page.state.visibilityState = 'hidden';
   await page.advance(RETRY_BASE_MS);
   assert.deepEqual(page.calls, ['/status', '/status']);
   await page.advance(10 * RETRY_BASE_MS);
   assert.equal(page.pendingTimers(), 0);
-  page.state.visible = true;
+  page.state.visibilityState = 'visible';
   page.web.wake();
   page.web.wake();
   page.web.network();

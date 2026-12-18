@@ -41,14 +41,15 @@ export function oneOf<T extends string>(...choices: T[]) {
   };
 }
 
-export function exactRecord(value: unknown, keys: readonly string[], message: string, optional?: string): Json {
-  if (!isPlainRecord(value)) throw new TypeError(message);
+export function hasExactKeys(value: unknown, keys: readonly string[], optional?: string): value is Json {
+  if (!isPlainRecord(value)) return false;
   const own = Reflect.ownKeys(value);
-  if (optional === undefined && own.length !== keys.length) throw new TypeError(message);
-  if (!keys.every(key => Object.hasOwn(value, key))) throw new TypeError(message);
-  if (optional !== undefined && own.some(key => key !== optional && (typeof key !== 'string' || !keys.includes(key)))) {
-    throw new TypeError(message);
-  }
+  return own.length === keys.length + Number(optional !== undefined && Object.hasOwn(value, optional)) &&
+    keys.every(key => Object.hasOwn(value, key));
+}
+
+export function exactRecord(value: unknown, keys: readonly string[], message: string, optional?: string): Json {
+  if (!hasExactKeys(value, keys, optional)) throw new TypeError(message);
   return value;
 }
 
@@ -91,6 +92,11 @@ export function nonBlankInput(value: unknown, max: number, label: string): strin
   if (typeof value !== 'string' || !value.trim() || value.length > max || /[\0\uD800-\uDFFF]/u.test(value)) {
     throw new TypeError(`Invalid ${label}`);
   }
+  return value;
+}
+
+export function parseStream(value: unknown): string {
+  if (typeof value !== 'string' || !value || value.length > 128) throw new TypeError('Invalid transcript stream');
   return value;
 }
 

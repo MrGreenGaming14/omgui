@@ -1,9 +1,9 @@
 import {dialog, type BrowserWindow} from 'electron';
-import {randomUUID} from 'node:crypto';
+import {projectGrants} from './projectGrants';
 import {realpath} from 'node:fs/promises';
 import {preferencesRequests as requests, type ConfiguredTools, type DocumentRow, type RoleInventory,
-  type PreferencesDocument, type PreferencesProject, type PreferencesSettings} from '../shared/preferences';
-import type {DesktopHandle} from '../../../app/host/feature-host';
+  type PreferencesDocument, type PreferencesSettings} from '../shared/preferences';
+import type {DesktopHandle} from '../../../app/host/api';
 
 export interface PreferencesNative {
   preferencesDocuments(dataDir: string, project: string | null, tab: string): Promise<string>;
@@ -21,14 +21,8 @@ function nativeJson<T>(source: string): T {
 }
 
 export function registerPreferences(handle: DesktopHandle, native: PreferencesNative, dataDir: string) {
-  const projects = new WeakMap<BrowserWindow, PreferencesProject>();
+  const {grant, projectPath, lastFolder} = projectGrants<BrowserWindow>();
   const prompting = new WeakSet<BrowserWindow>();
-  function projectPath(window: BrowserWindow, token: string | null): string | null {
-    if (token === null) return null;
-    const project = projects.get(window);
-    if (!project || project.token !== token) throw new Error('Choose the project folder again');
-    return project.label;
-  }
   async function prompt<T>(window: BrowserWindow, action: () => Promise<T>): Promise<T | null> {
     if (prompting.has(window)) throw new Error('A preferences dialog is already open');
     const frame = window.webContents.mainFrame;
@@ -45,13 +39,11 @@ export function registerPreferences(handle: DesktopHandle, native: PreferencesNa
   handle(requests.preferencesChooseProject, async window => {
     const answer = await prompt(window, () => dialog.showOpenDialog(window, {
       title: 'Choose a project folder for Configs', properties: ['openDirectory'],
-      defaultPath: projects.get(window)?.label,
+      defaultPath: lastFolder(window),
     }));
     if (!answer || answer.canceled || !answer.filePaths[0]) return null;
     const label = await realpath(answer.filePaths[0]);
-    const project = {token: randomUUID(), label};
-    projects.set(window, project);
-    return project;
+    return grant(window, label);
   });
   handle(requests.preferencesDocuments, async (window, project, tab) =>
     nativeJson<DocumentRow[]>(await native.preferencesDocuments(dataDir, projectPath(window, project), tab)));

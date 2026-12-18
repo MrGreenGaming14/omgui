@@ -1,6 +1,6 @@
 import {jamRequests, type JamReviews, type JamSnapshot} from '../shared/jam';
 import type {JamLibraryResult} from '../shared/jamLibrary';
-import type {DesktopHandle} from '../../../app/host/feature-host';
+import type {DesktopHandle} from '../../../app/host/api';
 
 export interface JamNative {
   jamLibrary(dataDir: string, sessionId: string, request: string): Promise<string>;

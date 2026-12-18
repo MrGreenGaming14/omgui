@@ -2,7 +2,6 @@ import {useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CS
 import {VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {imageColor, imageNumber, imageTokenSource} from './promptDraft';
-import './composerKeywords.css';
 
 const keywordColors = {
   ultrathink: [0, 330],

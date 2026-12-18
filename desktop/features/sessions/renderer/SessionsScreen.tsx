@@ -6,10 +6,10 @@ import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {ListItem} from '@astryxdesign/core/List';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {SessionRow} from '../../../app/shared/api';
+import {errorMessage} from '../../../app/shared/errorMessage';
 import type {SessionExportFormat} from '../shared/sessions';
 import {sessionTitle, type HistoryState} from './history';
-import {HistoryList, ListHeader, ListNotice, PinButton, useHistoryList} from './HistoryList';
-import {errorMessage} from '../../session-activity/renderer/sessionActivityModel';
+import {HistoryList, ListHeader, ListNotice, PinButton, useHistoryList} from '../../../ui/HistoryList';
 import {SessionActionDialog, type SessionAction} from './SessionActionDialog';
 import {
   canExportNativeSession,
@@ -37,6 +37,10 @@ type TransferNotice = {
   message: string;
   error?: boolean;
 };
+
+export function transferFailure(operation: 'import' | 'export', error: unknown): TransferNotice {
+  return {message: `Can't ${operation}: ${errorMessage(error)}`, error: true};
+}
 
 export function SessionsScreen({
   history,
@@ -80,7 +84,7 @@ export function SessionsScreen({
       onRefresh();
       onSelectSession(result.id);
     } catch (error) {
-      setNotice({message: `Can't ${target ? 'export' : 'import'}: ${errorMessage(error)}`, error: true});
+      setNotice(transferFailure(target ? 'export' : 'import', error));
     } finally {
       setTransfer(null);
     }

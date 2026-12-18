@@ -15,7 +15,7 @@ self.onmessage = ({data}: MessageEvent<GlowUpdate | null>) => {
   if (!before || previous?.state !== state || before.palette !== settings.palette ||
       (settings.palette === 'custom' && settings.colors.some((color, i) => color !== before.colors[i]))) {
     paint?.pause();
-    paint = painter(canvas, state, settings, null, self);
+    paint = painter(canvas.getContext('2d')!, {state, settings, voice: null, clock: self});
   }
   previous = data;
   paint.refresh(bounds, reduced);

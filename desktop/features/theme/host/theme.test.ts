@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type {BrowserWindow, Rectangle} from 'electron';
-import type {DesktopHandle} from '../../../app/host/feature-host';
+import type {DesktopHandle} from '../../../app/host/api';
 import type {ThemeSnapshot} from '../shared/theme';
 import {registerTheme, type ThemeNative, type ThemeScreen} from './theme';
 

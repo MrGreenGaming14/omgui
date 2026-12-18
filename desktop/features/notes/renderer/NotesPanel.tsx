@@ -40,9 +40,12 @@ function NotesError({children}: {children: string}) {
   </VStack>;
 }
 
-export function NotesPanel({project, onClose, closeRequest}: {
-  project: string | null; onClose?: () => void; closeRequest?: RefObject<((id: number) => void) | null>;
-}) {
+export type NotesPanelProps = {project: string | null} & (
+  | {onClose: () => void; closeRequest?: never}
+  | {onClose?: never; closeRequest: RefObject<((id: number) => void) | null>}
+);
+
+export function NotesPanel({project, onClose, closeRequest}: NotesPanelProps) {
   const [selected, setSelected] = useState<string | null>(null);
   const [projects, setProjects] = useState<string[]>([]);
   const [listError, setListError] = useState<string>();
@@ -237,7 +240,7 @@ export function NotesPanel({project, onClose, closeRequest}: {
           setSelected(value === followActive ? null : value);
         }} />
       <HStack gap={2} wrap="wrap">
-        {window.omgui.webAccess && <Button label="Choose project folder…" size="sm" isDisabled={locked} isLoading={choosing} onClick={() => void choose()} />}
+        {window.omgui.host === 'desktop' && <Button label="Choose project folder…" size="sm" isDisabled={locked} isLoading={choosing} onClick={() => void choose()} />}
         {listError && <Button label="Retry listing projects" size="sm" variant="ghost" onClick={() => setListAttempt(n => n + 1)} />}
       </HStack>
       {listError && <NotesError>{listError}</NotesError>}

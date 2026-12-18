@@ -1,0 +1,1 @@
+export {createDetachedGestureGate} from './detachedGesture';

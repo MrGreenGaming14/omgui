@@ -1,4 +1,4 @@
-import {parseSessionId} from './sessionId';
+import {parseSessionId} from '../../../app/shared/sessionId';
 import {requestsFor} from '../../../app/shared/request';
 
 export type SessionExportFormat = 'native' | 'xml';

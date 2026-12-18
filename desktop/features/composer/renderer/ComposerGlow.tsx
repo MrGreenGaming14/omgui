@@ -1,7 +1,6 @@
 import {useLayoutEffect, useRef, useState} from 'react';
-import {painter, type GlowState, type GlowUpdate} from './glowPainter';
+import {painter, type GlowState, type GlowUpdate, type VoiceSignal} from './glowPainter';
 import {useGlowSettings} from './composerGlowSettings';
-import type {VoiceSignal} from '../../voice/renderer/voicePeer';
 
 type Props = {state: Exclude<GlowState, 'voice'> | undefined; voice: VoiceSignal | null};
 
@@ -41,7 +40,8 @@ export function ComposerGlow({state, voice}: Props) {
         motion.removeEventListener('change', finish);
       };
     }
-    const voicePaint = active === 'voice' ? painter(canvas, active, settings.glow, voice, win) : null;
+    const voicePaint = active === 'voice'
+      ? painter(canvas.getContext('2d')!, {state: active, settings: settings.glow, voice, clock: win}) : null;
     let visible = false;
     const refresh = () => {
       if (!visible || doc.hidden || !canvas.checkVisibility({visibilityProperty: true, contentVisibilityAuto: true})) {

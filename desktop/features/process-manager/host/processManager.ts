@@ -11,7 +11,7 @@ import {
   parseWorkloadStopTicket,
   processManagerRequests,
 } from '../shared/processManager';
-import type {DesktopHandle} from '../../../app/host/feature-host';
+import type {DesktopHandle} from '../../../app/host/api';
 
 export interface ProcessManagerNative {
   processManagerSnapshot(dataDir: string): Promise<string>;

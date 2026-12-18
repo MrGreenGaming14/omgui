@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import {mock, test} from 'node:test';
 import {parseMarkdownAst, visitMarkdownNodes} from '@astryxdesign/core/Markdown';
-import {requests} from '../../../app/shared/ipc';
+import {createOmguiBridge} from '../../../app/composition/bridge';
+import {requests} from '../../../app/composition/ipc';
 import {isRasterLink, localImagePath, referenceName} from '../shared/localImage';
-import {createOmguiBridge} from '../../../app/shared/bridge';
 
 test('raster references reject URLs, traversal and ambiguous path syntax at IPC ingress', () => {
   for (const target of ['https://example.com/orbit.webp', 'file:///work/orbit.jpg', '//example.com/orbit.png',
