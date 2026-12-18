@@ -36,7 +36,6 @@ def counts():
     imports = json.loads(Path('tooling/lint/imports.json').read_text())
     paths = json.loads(Path('tooling/lint/exempt-paths.json').read_text())
     result = {
-        'allow': sum(map(len, imports['allow'].values())),
         'typeOnlyAcross': len(imports['typeOnlyAcross']),
         'comments': sum(map(len, paths.values())),
         'rust': 0,

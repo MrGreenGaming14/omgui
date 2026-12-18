@@ -17,7 +17,7 @@ class LintPolicy(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.git('init', '-q', '--template=')
-        self.write('tooling/lint/imports.json', '{"allow":{"app":["shared"]},"typeOnlyAcross":[]}')
+        self.write('tooling/lint/imports.json', '{"typeOnlyAcross":[["renderer","host"]]}')
         self.write('tooling/lint/exempt-paths.json', '{"paths":[]}')
         self.write('desktop/knip.json', '{}')
         self.write(RECORD, '{}')
@@ -50,7 +50,8 @@ class LintPolicy(unittest.TestCase):
 
     def test_rewriting_counts_cannot_hide_new_exemptions(self):
         for kind, path, text in [
-            ('allow', 'tooling/lint/imports.json', '{"allow":{"app":["shared","host"]},"typeOnlyAcross":[]}'),
+            ('typeOnlyAcross', 'tooling/lint/imports.json',
+             '{"typeOnlyAcross":[["renderer","host"],["host","renderer"]]}'),
             ('comments', 'tooling/lint/exempt-paths.json', '{"paths":["^crates/"]}'),
             ('rust', 'desktop/addon/src/lib.rs', '#![allow(dead_code)]'),
             ('rust', 'crates/a/src/lib.rs', '#[cfg_attr(test, expect(\nunused))]'),
@@ -67,10 +68,10 @@ class LintPolicy(unittest.TestCase):
                     file.unlink()
                 else:
                     file.write_text(original)
-        self.write('tooling/lint/imports.json', '{"allow":{},"typeOnlyAcross":[]}')
+        self.write('tooling/lint/imports.json', '{"typeOnlyAcross":[]}')
         self.check({}, '--base', self.base, '--write')
         self.check({}, '--base', self.base)
-        self.assertEqual(json.loads((self.root / RECORD).read_text())['allow'], 0)
+        self.assertEqual(json.loads((self.root / RECORD).read_text())['typeOnlyAcross'], 0)
 
     def test_policy_change_requires_label_on_pull_request(self):
         self.write('ordinary.ts', 'export {};')
