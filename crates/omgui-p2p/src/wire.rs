@@ -1,10 +1,11 @@
 use crate::transport::{RecvHalf, SendHalf, Stream};
 use crate::{protocol, refused};
-use omgui_util_api::error::Result;
 use omgui_trust::Action;
+use omgui_util_api::error::{Errc, Error, Result};
 use prost::{Message, Oneof};
 use std::future::poll_fn;
 use std::pin::Pin;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWrite};
 
 pub const CONTROL: &[u8] = b"omp/control/1";
@@ -12,8 +13,16 @@ pub const SESSION: &[u8] = b"omp/session/1";
 pub const FOLDER: &[u8] = b"omp/folder/1";
 pub const MAX_FRAME_SIZE: usize = 1024 * 1024;
 
+fn timed_out(what: &str) -> Error {
+    omgui_util::error::err(Errc::Timeout, format!("{what} timed out"))
+}
+
 pub async fn send<M: Message>(tx: &mut SendHalf, message: &M) -> Result<()> {
     send_checked(tx, message, || Ok(())).await
+}
+
+pub async fn send_idle<M: Message>(tx: &mut SendHalf, message: &M, limit: Duration) -> Result<()> {
+    tokio::time::timeout(limit, send(tx, message)).await.map_err(|_| timed_out("sending frame"))?
 }
 
 pub(crate) async fn send_checked<M: Message>(
@@ -32,7 +41,7 @@ pub(crate) async fn send_checked<M: Message>(
     while !remaining.is_empty() {
         let written = poll_fn(|cx| {
             check()?;
-            Pin::new(&mut *tx).poll_write(cx, remaining).map_err(omgui_util_api::error::Error::from)
+            Pin::new(&mut *tx).poll_write(cx, remaining).map_err(Error::from)
         }).await?;
         if written == 0 {
             return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into());
@@ -41,8 +50,17 @@ pub(crate) async fn send_checked<M: Message>(
     }
     poll_fn(|cx| {
         check()?;
-        Pin::new(&mut *tx).poll_flush(cx).map_err(omgui_util_api::error::Error::from)
+        Pin::new(&mut *tx).poll_flush(cx).map_err(Error::from)
     }).await
+}
+
+pub(crate) async fn send_checked_idle<M: Message>(
+    tx: &mut (impl AsyncWrite + Unpin),
+    message: &M,
+    check: impl Fn() -> Result<()>,
+    limit: Duration,
+) -> Result<()> {
+    tokio::time::timeout(limit, send_checked(tx, message, check)).await.map_err(|_| timed_out("sending frame"))?
 }
 
 pub async fn recv<M: Message + Default>(rx: &mut RecvHalf) -> Result<Option<M>> {
@@ -50,14 +68,30 @@ pub async fn recv<M: Message + Default>(rx: &mut RecvHalf) -> Result<Option<M>> 
     if rx.read(&mut header[..1]).await? == 0 {
         return Ok(None);
     }
+    recv_body(rx, &mut header).await
+}
+
+async fn recv_body<M: Message + Default>(rx: &mut RecvHalf, header: &mut [u8; 4]) -> Result<Option<M>> {
     rx.read_exact(&mut header[1..]).await?;
-    let len = u32::from_be_bytes(header) as usize;
+    let len = u32::from_be_bytes(*header) as usize;
     if len == 0 || len > MAX_FRAME_SIZE {
         return Err(protocol(format!("invalid frame size: {len}")));
     }
     let mut data = vec![0; len];
     rx.read_exact(&mut data).await?;
     M::decode(data.as_slice()).map(Some).map_err(|e| protocol(format!("decode: {e}")))
+}
+
+pub async fn recv_idle<M: Message + Default>(rx: &mut RecvHalf, limit: Duration) -> Result<Option<M>> {
+    tokio::time::timeout(limit, recv(rx)).await.map_err(|_| timed_out("reading frame"))?
+}
+
+pub async fn recv_framed_idle<M: Message + Default>(rx: &mut RecvHalf, frame_limit: Duration) -> Result<Option<M>> {
+    let mut header = [0u8; 4];
+    if rx.read(&mut header[..1]).await? == 0 {
+        return Ok(None);
+    }
+    tokio::time::timeout(frame_limit, recv_body(rx, &mut header)).await.map_err(|_| timed_out("reading frame"))?
 }
 
 pub trait Envelope: Message + Default {
@@ -69,9 +103,18 @@ pub async fn expect<M: Envelope>(rx: &mut RecvHalf) -> Result<M> {
     recv::<M>(rx).await?.ok_or_else(|| protocol("the stream ended early"))?.into_ack()
 }
 
+pub async fn expect_idle<M: Envelope>(rx: &mut RecvHalf, limit: Duration) -> Result<M> {
+    recv_idle::<M>(rx, limit).await?.ok_or_else(|| protocol("the stream ended early"))?.into_ack()
+}
+
 pub async fn call<Req: Message, Rep: Envelope>(stream: &mut Stream, request: &Req) -> Result<Rep> {
     send(&mut stream.send, request).await?;
     expect(&mut stream.recv).await
+}
+
+pub async fn call_idle<Req: Message, Rep: Envelope>(stream: &mut Stream, request: &Req, limit: Duration) -> Result<Rep> {
+    send_idle(&mut stream.send, request, limit).await?;
+    expect_idle(&mut stream.recv, limit).await
 }
 
 macro_rules! messages {

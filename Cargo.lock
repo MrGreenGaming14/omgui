@@ -3478,11 +3478,13 @@ dependencies = [
  "omgui-util-api",
  "prost 0.14.6",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

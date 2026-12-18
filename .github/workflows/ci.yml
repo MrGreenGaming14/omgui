@@ -832,8 +832,8 @@ jobs:
           key: desktop-timings-v1-${{ runner.os }}-${{ github.run_id }}
           restore-keys: desktop-timings-v1-${{ runner.os }}-
           path: ${{ runner.temp }}/omgui-timings.json
-      - name: Precompile Rust mutation suites
-        if: needs.setup.outputs.mutation_rust == 'true'
+      - name: Precompile mutation suites
+        if: needs.setup.outputs.mutation_rust == 'true' || needs.setup.outputs.mutation_go == 'true'
         working-directory: desktop
         env:
           OMGUI_MUTATION_TARGET: ${{ github.workspace }}/target
