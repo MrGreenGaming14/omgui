@@ -9,7 +9,7 @@ use omgui_trust::{Action, Challenge, GrantId, GrantStore, NodeIdentity, Proof, P
 use omgui_util::LockExt;
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 fn turn_of(dom: &Dom, node: DomNodeId) -> Option<DomNodeId> {
@@ -261,7 +261,7 @@ pub(crate) struct GrantService {
     pub access: Arc<GrantAccess>,
     pub identity: NodeIdentity,
     pub renew_margin_ms: i64,
-    pub undelivered: Mutex<HashSet<GrantId>>,
+    pub undelivered: Mutex<HashMap<GrantId, NodeId>>,
 }
 
 impl GrantService {

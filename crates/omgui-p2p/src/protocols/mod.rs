@@ -211,6 +211,7 @@ pub(crate) static PROTOCOLS: &[Protocol] = &[
 pub(crate) async fn open(node: &Node, peer: NodeId, label: &[u8], opening: &impl prost::Message) -> Result<(Connection, Stream)> {
     let timeout = node.0.config.limits.handshake_idle_timeout;
     let conn = node.dial(peer, label).await?;
+    node.peer_connected(peer);
     let mut stream = tokio::time::timeout(timeout, conn.open_stream())
         .await
         .map_err(|_| omgui_util::error::err(Errc::Timeout, "opening the stream timed out"))??;
@@ -248,7 +249,11 @@ where F: Fn(Node, Connection, Stream) -> BoxFuture<'static, Result<()>> + Send +
                 let (serve, conn) = (Arc::clone(&serve), conn.clone());
                 tokio::spawn(async move {
                     let _permit = permit;
-                    if let Err(error) = serve(Node(inner), conn, stream).await {
+                    let node = Node(inner);
+                    if conn.alpn() != wire::CONTROL {
+                        node.peer_connected(peer);
+                    }
+                    if let Err(error) = serve(node, conn, stream).await {
                         tracing::debug!(%peer, %error, "peer stream ended");
                     }
                 });

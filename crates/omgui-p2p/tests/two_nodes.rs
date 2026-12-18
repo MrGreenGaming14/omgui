@@ -163,6 +163,47 @@ async fn drive_preserves_native_file_identity_and_the_owner_payload() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn issuer_renewal_updates_the_deadline_and_replaces_the_holders_token() {
+    let (owner, guest) = pair("owner", "guest").await;
+    let id = grant(&owner.node, &guest.node, Resource::Session { id: "shared".into() }, Action::View).await;
+    let deadline = now_ms() + 60_000;
+    owner.node.renew_grant(&id, Some(deadline)).await.unwrap();
+    assert_eq!(owner.node.grants()[0].until_ms, Some(deadline));
+    assert_eq!(guest.grants.received(&id).unwrap().unwrap().expires_ms, deadline);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_successful_grant_delivery_also_delivers_waiting_grants_without_a_probe() {
+    let (owner, guest) = (peer("owner").await, peer("guest").await);
+    guest.node.add_peer(&owner.node.key().to_string(), Some(&addresses(&owner.node).0.to_string())).await.unwrap();
+    owner.node.stop().await;
+    let resource = Resource::Session { id: "shared".into() };
+    let drive = grant(&owner.node, &guest.node, resource.clone(), Action::Drive).await;
+    assert!(guest.node.grants().is_empty());
+
+    owner.node.start().await.unwrap();
+    let fork = grant(&owner.node, &guest.node, resource, Action::Fork).await;
+    let received = guest.node.grants();
+    assert!(received.iter().any(|g| g.id == fork));
+    assert!(received.iter().any(|g| g.id == drive));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_incoming_hello_delivers_waiting_grants_to_the_dial_back_address() {
+    let (owner, guest) = (peer("owner").await, peer("guest").await);
+    let id = grant(&owner.node, &guest.node, Resource::Session { id: "shared".into() }, Action::Drive).await;
+    assert!(guest.node.grants().is_empty());
+
+    let mut events = guest.node.events();
+    guest.node.add_peer(&owner.node.key().to_string(), Some(&addresses(&owner.node).0.to_string())).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !guest.node.grants().iter().any(|g| g.id == id) {
+            events.recv().await.unwrap();
+        }
+    }).await.expect("the issuer did not deliver the pending grant on contact");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shared_session_is_viewed_driven_prompted_forked_and_revoked() {
     let (owner, guest) = pair("owner-box", "guest-box").await;
     let seen = guest.node.peers();
@@ -345,6 +386,10 @@ async fn grants_wait_for_offline_holders_renew_over_tcp_and_stop_after_revocatio
     let id = grant(&owner.node, &guest.node, Resource::Session { id: "s".into() }, Action::View).await;
     assert!(guest.node.grants().is_empty());
     guest.node.start().await.unwrap();
+    owner.node.add_peer(&guest_key, Some(&addresses(&guest.node).0.to_string())).await.unwrap();
+    assert_eq!(guest.node.grants().iter().map(|g| &g.id).collect::<Vec<_>>(), [&id], "the waiting grant was delivered once the holder answered");
+    let first = guest.node.grants()[0].expires_ms.unwrap();
+
     let owner_tcp = addresses(&owner.node).1;
     let (relay, _blocked_udp) = bind_relay(0).await.unwrap();
     let relay_addr = relay.local_addr().unwrap();
@@ -356,29 +401,10 @@ async fn grants_wait_for_offline_holders_renew_over_tcp_and_stop_after_revocatio
             });
         }
     });
-    let transport = tokio::time::timeout(Duration::from_secs(5), async {
-        guest.node.add_peer(&owner.node.key().to_string(), Some(&relay_addr.to_string())).await.unwrap();
-        loop {
-            if let Some(transport) = guest.node.peers()[0].transport {
-                return transport;
-            }
-            guest.node.refresh_presence().await;
-        }
-    }).await.expect("the owner never answered through the relay");
-    assert_eq!(transport, TransportKind::Tcp);
-    owner.node.remove_peer(&guest_key).unwrap();
-    owner.node.add_peer(&guest_key, Some(&addresses(&guest.node).0.to_string())).await.unwrap();
-    for _ in 0..5 {
-        if !guest.node.grants().is_empty() {
-            break;
-        }
-        owner.node.refresh_presence().await;
-    }
-    assert_eq!(guest.node.grants().iter().map(|g| &g.id).collect::<Vec<_>>(), [&id], "the waiting grant was delivered once the holder answered");
-    let first = guest.node.grants()[0].expires_ms.unwrap();
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    guest.node.add_peer(&owner.node.key().to_string(), Some(&relay_addr.to_string())).await.unwrap();
     let outcomes = guest.node.renew_due().await;
     assert!(matches!(outcomes.as_slice(), [(_, Ok(_))]), "{outcomes:?}");
+    assert_eq!(guest.node.peers()[0].transport, Some(TransportKind::Tcp));
     assert!(guest.node.grants()[0].expires_ms.unwrap() > first);
 
     owner.node.revoke_grant(&id).await.unwrap();
