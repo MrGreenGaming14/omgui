@@ -138,7 +138,7 @@ async fn valid_idle_subscription_survives_past_io_deadlines_and_reclaims_on_disc
         (attr::NODE, owner.node.key().to_string().as_str().into()),
         (attr::CREATED, 1i64.into()),
     ];
-    let root = writer.commit(Draft::insert(DomNodeId::DOCUMENT, ElementKind::Session, attrs, "")).unwrap().node;
+    let root = writer.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, "")).unwrap().node;
     let turn = writer.commit(Draft::insert(root, ElementKind::Turn, Attrs::new(), "")).unwrap().node;
     let msg = writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, "user")], "hello")).unwrap().node;
     let scope = Scope::new(Resource::Session { id: session.into() }, [Action::Drive]).unwrap();
@@ -193,7 +193,7 @@ async fn partial_frame_stall_on_subscription_reader_times_out_and_reclaims_strea
         (attr::NODE, owner.node.key().to_string().as_str().into()),
         (attr::CREATED, 1i64.into()),
     ];
-    writer.commit(Draft::insert(DomNodeId::DOCUMENT, ElementKind::Session, attrs, "")).unwrap();
+    writer.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, "")).unwrap();
     let scope = Scope::new(Resource::Session { id: session.into() }, [Action::View]).unwrap();
     owner.node.issue_grant(&guest.node.key().to_string(), vec![scope], None, false).await.unwrap();
 
@@ -244,7 +244,7 @@ async fn cancelled_remote_view_call_reclaims_stream_quota() {
         (attr::NODE, owner.node.key().to_string().as_str().into()),
         (attr::CREATED, 1i64.into()),
     ];
-    let root = writer.commit(Draft::insert(DomNodeId::DOCUMENT, ElementKind::Session, attrs, "")).unwrap().node;
+    let root = writer.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, "")).unwrap().node;
     let turn = writer.commit(Draft::insert(root, ElementKind::Turn, Attrs::new(), "")).unwrap().node;
     writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, "user")], "hello")).unwrap();
     let scope = Scope::new(Resource::Session { id: session.into() }, [Action::Drive]).unwrap();
