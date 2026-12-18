@@ -7,7 +7,8 @@ use omgui_util::error::{Errc, Error, Result};
 use omgui_util::time::now_ms;
 
 async fn hello(node: &Node, conn: &Connection, stream: &mut Stream) -> Result<()> {
-    let Some(Control::Hello(hello)) = wire::call::<_, ControlFrame>(stream, &ControlFrame::from(Control::Hello(node.hello()))).await?.body else {
+    let limit = node.0.config.limits.handshake_idle_timeout;
+    let Some(Control::Hello(hello)) = wire::call_idle::<_, ControlFrame>(stream, &ControlFrame::from(Control::Hello(node.hello())), limit).await?.body else {
         return Err(protocol("first control frame must be hello"));
     };
     if hello.app_version.is_empty() || hello.protocols.iter().any(|p| p.name.is_empty() || p.version == 0) {
@@ -18,19 +19,30 @@ async fn hello(node: &Node, conn: &Connection, stream: &mut Stream) -> Result<()
 }
 
 pub(crate) async fn call(node: &Node, conn: &Connection, request: Control) -> Result<Control> {
+    let limit = node.0.config.limits.io_idle_timeout;
     let mut stream = conn.open_stream().await?;
     hello(node, conn, &mut stream).await?;
-    let answer: ControlFrame = wire::call(&mut stream, &ControlFrame::from(request)).await?;
+    let answer: ControlFrame = wire::call_idle(&mut stream, &ControlFrame::from(request), limit).await?;
     answer.body.ok_or_else(|| protocol("empty answer"))
 }
 
 pub(crate) fn presence() -> Control { Control::Presence(Presence { online: true, last_seen_ms: Some(now_ms()) }) }
 
 pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream) -> Result<()> {
+    let mut closed = conn.closed_watch();
+    tokio::select! {
+        biased;
+        _ = closed.wait_for(Option::is_some) => Err(Error::new(Errc::Cancelled, "control stream closed")),
+        result = serve_inner(&node, &conn, &mut stream) => result,
+    }
+}
+
+async fn serve_inner(node: &Node, conn: &Connection, stream: &mut Stream) -> Result<()> {
     let peer = conn.remote();
-    hello(&node, &conn, &mut stream).await?;
+    let limits = &node.0.config.limits;
+    hello(node, conn, stream).await?;
     node.peer_connected(peer);
-    let Some(ControlFrame { body: Some(request) }) = wire::recv(&mut stream.recv).await? else { return Ok(()) };
+    let Some(ControlFrame { body: Some(request) }) = wire::recv_idle(&mut stream.recv, limits.handshake_idle_timeout).await? else { return Ok(()) };
     let grants = &node.0.grants;
     let id = |bytes: Vec<u8>| GrantId(String::from_utf8_lossy(&bytes).into_owned());
     let result = match request {
@@ -43,15 +55,16 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream) -> R
                 Err(error) if matches!(error.code, Errc::NotFound | Errc::PermissionDenied) => (None, error.msg),
                 Err(error) => return Err(error),
             };
-            return wire::send(&mut stream.send, &ControlFrame::from(Control::GrantRenewalResult(GrantRenewalResult { token, refusal }))).await;
+            return wire::send_idle(&mut stream.send, &ControlFrame::from(Control::GrantRenewalResult(GrantRenewalResult { token, refusal })), limits.io_idle_timeout).await;
         }
         _ => Err(protocol("not a request")),
     };
     if result.is_ok() {
         node.changed();
     }
-    wire::send(&mut stream.send, &ControlFrame::ack(result.err().map(|e| e.to_string()))).await?;
-    Ok(tokio::io::AsyncWriteExt::shutdown(&mut stream.send).await?)
+    wire::send_idle(&mut stream.send, &ControlFrame::ack(result.err().map(|e| e.to_string())), limits.io_idle_timeout).await?;
+    let _ = tokio::time::timeout(limits.io_idle_timeout, tokio::io::AsyncWriteExt::shutdown(&mut stream.send)).await;
+    Ok(())
 }
 
 pub(crate) async fn renew(node: Node, issuer: PublicKey, grant: GrantId) -> Result<Vec<u8>> {
