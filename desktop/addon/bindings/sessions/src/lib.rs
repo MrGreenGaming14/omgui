@@ -1,6 +1,5 @@
 mod launch;
 #[cfg(not(test))]
-#[expect(clippy::too_many_arguments)]
 mod node_send;
 mod session_activity;
 mod session_controls;

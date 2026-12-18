@@ -236,6 +236,12 @@ enum RequestKind {
     Question { index: usize, count: usize },
 }
 
+struct DecisionSpec<'a> {
+    attrs: Attrs<'a>,
+    text: &'a str,
+    kind: RequestKind,
+}
+
 struct Pending {
     request_id: String,
     kind: RequestKind,
@@ -872,8 +878,8 @@ impl Mapper {
         Ok(())
     }
 
-    #[expect(clippy::too_many_arguments)]
-    fn decide(&mut self, w: &DomWriter, request_id: &str, tool: Option<&ToolRef>, child: Option<&str>, mut attrs: Attrs, text: &str, kind: RequestKind) -> Result<()> {
+    fn decide(&mut self, w: &DomWriter, request_id: &str, tool: Option<&ToolRef>, child: Option<&str>, spec: DecisionSpec<'_>) -> Result<()> {
+        let DecisionSpec { mut attrs, text, kind } = spec;
         let running_child = child.and_then(|c| self.children.get(c)).and_then(|c| Some((c.call?, c.turn?)));
         let (parent, call, turn) = match running_child.or_else(|| tool.and_then(|t| self.calls.get(&t.call_id)).copied()) {
             Some((call, turn)) => (call, Some(call), Some(turn)),
@@ -901,7 +907,8 @@ impl Mapper {
         let session = (!request.always.is_empty()).then_some(answer::ALLOW_SESSION);
         let options = Value::List([Some(answer::ALLOW_ONCE), session, Some(answer::DENY)].into_iter().flatten().map(Into::into).collect());
         let attrs = vec![(attr::TITLE, title.into()), (attr::OPTIONS, options), (X_OC, oc.to_string().into())];
-        self.decide(w, &request.id, request.tool.as_ref(), child, attrs, &body, RequestKind::Permission)
+        let spec = DecisionSpec { attrs, text: &body, kind: RequestKind::Permission };
+        self.decide(w, &request.id, request.tool.as_ref(), child, spec)
     }
 
     fn question_asked(&mut self, w: &DomWriter, request: &QuestionRequest, child: Option<&str>) -> Result<()> {
@@ -914,7 +921,8 @@ impl Mapper {
             let mut attrs: Attrs = vec![(attr::OPTIONS, options), (attr::MULTI, q.multiple.unwrap_or(false).into()), (X_INDEX, i64::try_from(index).unwrap_or(i64::MAX).into())];
             attrs.extend((!q.header.is_empty()).then(|| (attr::TITLE, q.header.as_str().into())));
             attrs.extend(q.custom.map(|custom| (X_CUSTOM, custom.into())));
-            self.decide(w, &request.id, request.tool.as_ref(), child, attrs, &q.question, RequestKind::Question { index, count })?;
+            let spec = DecisionSpec { attrs, text: &q.question, kind: RequestKind::Question { index, count } };
+            self.decide(w, &request.id, request.tool.as_ref(), child, spec)?;
         }
         Ok(())
     }

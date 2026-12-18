@@ -450,8 +450,9 @@ async fn connect<H: ClientHandler>(spec: &ServerSpec, handler: H, http: &reqwest
             let mut command = omgui_util::exec::command_with_env(std::path::Path::new(program), env.iter());
             command.args(args);
             let command = track_tokio(command, Owner::Job(format!("MCP: {}", spec.name))).map_err(|e| failed(format!("can't run `{program}`: {e}")))?;
-            #[cfg_attr(not(any(unix, windows)), expect(unused_mut))]
-            let mut command = command.wrapped();
+            let command = command.wrapped();
+            #[cfg(any(unix, windows))]
+            let mut command = command;
             #[cfg(unix)]
             command.wrap(process_wrap::tokio::ProcessGroup::leader());
             #[cfg(windows)]

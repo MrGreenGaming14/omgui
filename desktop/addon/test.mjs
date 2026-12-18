@@ -162,7 +162,7 @@ if (process.platform !== 'win32') test('harness retry honors executable edits an
       const sessions = JSON.parse(await native.listSessions(data));
       assert.ok(sessions.find(row => row.id === first)?.bound);
       assert.ok(sessions.find(row => row.id === second)?.bound);
-      await native.send(data, first, prompt);
+      await native.send({dataDir: data, id: first, text: prompt});
     } finally {
       await native.shutdown(data);
     }
@@ -191,34 +191,37 @@ if (process.platform === 'win32') test('caption styling rejects a truncated nati
 test('invalid send and start arguments are rejected before opening the workspace', async t => {
   const dataDir = await temporaryDataDir(t);
   for (const id of ['', '../s', 'a/b', 'a\\b', 'a'.repeat(129)]) {
+    await assert.rejects(send({dataDir, id, text: 'hello'}), /Invalid local session id/);
     for (const [operation, args] of [
-      [transcript, []], [send, ['hello']], [sentImage, ['a'.repeat(24) + '1']], [interrupt, []], [answer, ['1', ['deny']]],
+      [transcript, []], [sentImage, ['a'.repeat(24) + '1']], [interrupt, []], [answer, ['1', ['deny']]],
     ]) {
       await assert.rejects(operation(dataDir, id, ...args), /Invalid local session id/);
     }
   }
-  await assert.rejects(send(dataDir, 's', ' \n '), /Enter a message/);
-  await assert.rejects(send(dataDir, 's', ' \n ', []), /Enter a message/);
-  await assert.rejects(send(dataDir, 's', 'hello', [Buffer.from('fake PNG')]), /must be PNG/);
-  await assert.rejects(send(dataDir, 's', 'hello', [join(dataDir, 'image.png')]), /Buffer/);
+  const message = {dataDir, id: 's', text: 'hello'};
+  const blank = {...message, text: ' \n '};
+  await assert.rejects(send(blank), /Enter a message/);
+  await assert.rejects(send({...blank, images: []}), /Enter a message/);
+  await assert.rejects(send({...message, images: [Buffer.from('fake PNG')]}), /must be PNG/);
+  await assert.rejects(send({...message, images: [join(dataDir, 'image.png')]}), /Buffer/);
   await assert.rejects(sentImage(dataDir, 's', '../image.png'), /Invalid sent image key/);
   await assert.rejects(sentImage(dataDir, 's', join(dataDir, 'image.png')), /Invalid sent image key/);
   const png = Buffer.from('89504e470d0a1a0a', 'hex');
-  await assert.rejects(send(dataDir, 's', 'hello', undefined, undefined, [{name: 'renamed.txt', bytes: png}]), /Send PNG attachments as images/);
-  await assert.rejects(send(dataDir, 's', 'hello', Array(9).fill(png)), /at most 8 images/);
+  await assert.rejects(send({...message, files: [{name: 'renamed.txt', bytes: png}]}), /Send PNG attachments as images/);
+  await assert.rejects(send({...message, images: Array(9).fill(png)}), /at most 8 images/);
   const large = Buffer.alloc(8 * 1024 * 1024 + 1);
   png.copy(large);
-  await assert.rejects(send(dataDir, 's', 'hello', [large, large]), /at most 16 MiB/);
-  await assert.rejects(send(dataDir, 's', ' \n ', undefined, undefined, []), /Enter a message/);
+  await assert.rejects(send({...message, images: [large, large]}), /at most 16 MiB/);
+  await assert.rejects(send({...blank, files: []}), /Enter a message/);
   for (const badName of ['../secret.txt', 'sub\\file.txt', 'CON.txt', 'notes.txt:ads', 'bad\nname.txt']) {
-    await assert.rejects(send(dataDir, 's', 'hello', undefined, undefined, [{name: badName, bytes: Buffer.from('hi')}]), /Attached file name/);
+    await assert.rejects(send({...message, files: [{name: badName, bytes: Buffer.from('hi')}]}), /Attached file name/);
   }
   await assert.rejects(
-    send(dataDir, 's', 'hello', undefined, undefined, Array.from({length: 17}, (_, i) => ({name: `f${i}.txt`, bytes: Buffer.from('a')}))),
+    send({...message, files: Array.from({length: 17}, (_, i) => ({name: `f${i}.txt`, bytes: Buffer.from('a')}))}),
     /at most 16 files/,
   );
   await assert.rejects(
-    send(dataDir, 's', 'hello', undefined, undefined, [{name: 'big.bin', bytes: Buffer.alloc(32 * 1024 * 1024 + 1)}]),
+    send({...message, files: [{name: 'big.bin', bytes: Buffer.alloc(32 * 1024 * 1024 + 1)}]}),
     /at most 32 MiB/,
   );
   await assert.rejects(startSession(dataDir, 'unknown', dataDir), /Unknown harness/);
@@ -316,10 +319,10 @@ if (process.platform !== 'win32') test('sent PNGs are inspectable in order witho
       const orchard = await native.startSession(data, 'codex', orchardDir);
       const station = await native.startSession(data, 'codex', stationDir);
       const redBuffer = Buffer.from(red, 'base64');
-      const sending = native.send(data, orchard, text, [redBuffer]);
+      const sending = native.send({dataDir: data, id: orchard, text, images: [redBuffer]});
       redBuffer.fill(0);
       await sending;
-      await native.send(data, station, '', [Buffer.from(blue, 'base64'), Buffer.from(red, 'base64')]);
+      await native.send({dataDir: data, id: station, text: '', images: [Buffer.from(blue, 'base64'), Buffer.from(red, 'base64')]});
       const orchardMessages = JSON.parse(await native.transcript(data, orchard)).messages;
       const stationMessages = JSON.parse(await native.transcript(data, station)).messages;
       for (const [session, messages, expectedText, expectedImages] of [
@@ -334,9 +337,9 @@ if (process.platform !== 'win32') test('sent PNGs are inspectable in order witho
         )), expectedImages);
       }
       const busy = await native.startSession(data, 'codex', stationDir);
-      await native.send(data, busy, busyText);
+      await native.send({dataDir: data, id: busy, text: busyText});
       const {activeTurn} = JSON.parse(await native.transcript(data, busy));
-      const rejected = await native.send(data, busy, '', [Buffer.from(red, 'base64')], 'steer', undefined, String(BigInt(activeTurn) + 1n));
+      const rejected = await native.send({dataDir: data, id: busy, text: '', images: [Buffer.from(red, 'base64')], mode: 'steer', turn: String(BigInt(activeTurn) + 1n)});
       assert.equal(rejected.state, 'rejected');
       assert.match(rejected.message, /selected turn has already ended/);
       assert.deepEqual((await readdir(join(data, 'sessions', busy))).filter(name => name.startsWith('sent-')), [],
@@ -442,13 +445,13 @@ if (process.platform !== 'win32') test('a harness exit rejects pending messages 
     try {
       const id = await native.startSession(data, 'codex', join(root, 'station'));
       const chat = async () => JSON.parse(await native.transcript(data, id));
-      assert.equal((await native.send(data, id, opening, undefined, 'queue')).state, 'accepted');
+      assert.equal((await native.send({dataDir: data, id, text: opening, mode: 'queue'})).state, 'accepted');
       assert.equal((await chat()).working, true);
       const queued = 'Check the late train next';
       const imageFollowUp = 'Check the map [Image #1]';
       const images = [Buffer.from(png, 'base64')];
-      const queue = await native.send(data, id, queued, undefined, 'queue');
-      const withImage = await native.send(data, id, imageFollowUp, images, 'queue');
+      const queue = await native.send({dataDir: data, id, text: queued, mode: 'queue'});
+      const withImage = await native.send({dataDir: data, id, text: imageFollowUp, images, mode: 'queue'});
       assert.equal(queue.state, 'queued');
       assert.equal(withImage.state, 'queued');
       assert.deepEqual((await chat()).messages.filter(message => message.role === 'queued').map(message => message.text), [queued, imageFollowUp]);
@@ -477,7 +480,7 @@ if (process.platform !== 'win32') test('a harness exit rejects pending messages 
 
       const requests = async () => (await readFile(join(root, 'codex.jsonl'), 'utf8')).trim().split('\\n').map(line => JSON.parse(line));
       for (const mode of ['steer', 'queue']) {
-        const rejected = await native.send(data, id, imageFollowUp, images, mode);
+        const rejected = await native.send({dataDir: data, id, text: imageFollowUp, images, mode});
         assert.equal(rejected.state, 'rejected');
         assert.match(rejected.message, /reconnect.*exit status: 23/i);
       }
@@ -492,7 +495,7 @@ if (process.platform !== 'win32') test('a harness exit rejects pending messages 
       assert.equal(reconnected.filter(frame => frame.method === 'thread/resume').length, 1);
       assert.deepEqual(reconnected.filter(frame => frame.method === 'turn/start').map(frame => frame.params.input[0].text), [opening]);
       assert.deepEqual(userTexts(await chat()), [opening]);
-      assert.equal((await native.send(data, id, imageFollowUp, images)).state, 'accepted');
+      assert.equal((await native.send({dataDir: data, id, text: imageFollowUp, images})).state, 'accepted');
       const sent = (await chat()).messages.filter(message => message.role === 'user');
       assert.deepEqual(sent.map(message => message.text), [opening, imageFollowUp]);
       assert.equal((await native.sentImage(data, id, sent[1].images[0].key)).toString('base64'), png);
@@ -510,7 +513,7 @@ if (process.platform !== 'win32') test('a harness exit rejects pending messages 
     try {
       assert.equal(JSON.parse(await native.transcript(data, id)).disconnect, undefined);
       assert.equal(JSON.parse(await native.listSessions(data)).find(row => row.id === id).bound, false);
-      assert.equal((await native.send(data, id, text)).state, 'accepted');
+      assert.equal((await native.send({dataDir: data, id, text})).state, 'accepted');
     } finally {
       await native.shutdown(data);
     }
@@ -625,27 +628,27 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
     try {
       const id = await native.startSession(data, 'omp', root);
       const chat = async () => JSON.parse(await native.transcript(data, id));
-      await assert.rejects(native.send(data, id, opening, undefined, 'other'), /delivery must be 'steer' or 'queue'/);
-      assert.equal((await native.send(data, id, opening, undefined, 'queue')).state, 'accepted');
+      await assert.rejects(native.send({dataDir: data, id, text: opening, mode: 'other'}), /delivery must be 'steer' or 'queue'/);
+      assert.equal((await native.send({dataDir: data, id, text: opening, mode: 'queue'})).state, 'accepted');
       await waitFor(async () => (await chat()).working);
       const admitted = [
-        await native.send(data, id, first, [Buffer.from(png, 'base64')], 'queue'),
-        await native.send(data, id, second, undefined, 'queue'),
+        await native.send({dataDir: data, id, text: first, images: [Buffer.from(png, 'base64')], mode: 'queue'}),
+        await native.send({dataDir: data, id, text: second, mode: 'queue'}),
       ];
       const turn = (await chat()).activeTurn;
       assert.match(turn, /^[1-9][0-9]*$/);
-      const stale = await native.send(data, id, steering, undefined, 'steer', undefined, String(BigInt(turn) + 1n));
+      const stale = await native.send({dataDir: data, id, text: steering, mode: 'steer', turn: String(BigInt(turn) + 1n)});
       assert.equal(stale.state, 'rejected', 'Steer must not target whichever turn happens to be running');
       const steered = [
-        await native.send(data, id, steering, [Buffer.from(png, 'base64')], 'steer', undefined, turn),
-        await native.send(data, id, nextSteering, undefined, 'steer', undefined, turn),
+        await native.send({dataDir: data, id, text: steering, images: [Buffer.from(png, 'base64')], mode: 'steer', turn}),
+        await native.send({dataDir: data, id, text: nextSteering, mode: 'steer', turn}),
       ];
       assert.deepEqual(admitted.map(outcome => outcome.state), ['queued', 'queued']);
       assert.deepEqual(steered.map(outcome => outcome.state), ['accepted', 'accepted']);
       const expected = [steering, nextSteering, first, second];
       const stagedBatches = async () => (await readdir(join(data, 'sessions', id))).filter(name => name.startsWith('sent-')).sort();
       const keptBatches = await stagedBatches();
-      const cancelled = await native.send(data, id, first, [Buffer.from(png, 'base64')], 'queue');
+      const cancelled = await native.send({dataDir: data, id, text: first, images: [Buffer.from(png, 'base64')], mode: 'queue'});
       assert.equal(cancelled.state, 'queued');
       assert.equal((await stagedBatches()).length, keptBatches.length + 1);
       const withDuplicate = (await chat()).messages.filter(message => message.role === 'queued');
@@ -718,7 +721,7 @@ test('shutdown fences subsequent access to the same workspace, including path al
   const otherDir = await temporaryDataDir(t);
   await Promise.all([shutdown(dataDir), shutdown(`${dataDir}${sep}.`)]);
   await assert.rejects(startSession(`${dataDir}${sep}.`, 'omp', dataDir), /shut down/);
-  await assert.rejects(send(dataDir, 's', 'hello'), /shut down/);
+  await assert.rejects(send({dataDir, id: 's', text: 'hello'}), /shut down/);
   assert.deepEqual(JSON.parse(await listSessions(otherDir)), []);
   assert.deepEqual(await readdir(dataDir), []);
 });
@@ -1008,12 +1011,12 @@ if (process.platform !== 'win32') test('general file attachments stage privately
     const native = createRequire(import.meta.url)(addon);
     try {
       // Fixture session 's' belongs to 'node-key', not this local node.
-      const nonlocal = await native.send(data, 's', 'Check remote', undefined, undefined, [files[0]]);
+      const nonlocal = await native.send({dataDir: data, id: 's', text: 'Check remote', files: [files[0]]});
       assert.deepEqual(nonlocal, {state: 'rejected', message: 'File attachments are only supported in local sessions.'});
       assert.deepEqual((await readdir(join(data, 'sessions', 's'))).filter(name => name.startsWith('files-')), []);
 
       const id = await native.startSession(data, 'codex', workspace);
-      const accepted = await native.send(data, id, '', [Buffer.from(png, 'base64')], undefined, files);
+      const accepted = await native.send({dataDir: data, id, text: '', images: [Buffer.from(png, 'base64')], files});
       assert.equal(accepted.state, 'accepted');
       assert.equal(await readFile(join(workspace, 'notes.txt'), 'utf8'), 'project file must not be overwritten');
 
@@ -1033,15 +1036,15 @@ if (process.platform !== 'win32') test('general file attachments stage privately
       assert.equal(view.messages[0].files.some(entry => 'path' in entry), false);
 
       // A steer targeting a different turn must reject and release only its own files.
-      assert.equal((await native.send(data, id, ${JSON.stringify(interruptTurn.prompt)})).state, 'accepted');
+      assert.equal((await native.send({dataDir: data, id, text: ${JSON.stringify(interruptTurn.prompt)}})).state, 'accepted');
       const {activeTurn} = JSON.parse(await native.transcript(data, id));
-      const rejected = await native.send(data, id, 'Should reject', undefined, 'steer', [files[0]], String(BigInt(activeTurn) + 1n));
+      const rejected = await native.send({dataDir: data, id, text: 'Should reject', mode: 'steer', files: [files[0]], turn: String(BigInt(activeTurn) + 1n)});
       assert.equal(rejected.state, 'rejected');
       assert.match(rejected.message, /selected turn has already ended/);
       assert.deepEqual((await readdir(sessionDir)).filter(name => name.startsWith('files-')), fileBatches);
 
       // Normal Send during a busy turn retains the file until the follow-up is withdrawn.
-      const queued = await native.send(data, id, '', undefined, undefined, [files[2]]);
+      const queued = await native.send({dataDir: data, id, text: '', files: [files[2]]});
       assert.equal(queued.state, 'queued');
       const [queuedBatch] = (await readdir(sessionDir)).filter(name => name.startsWith('files-') && !fileBatches.includes(name));
       assert.deepEqual(await readFile(join(sessionDir, queuedBatch, '1', files[2].name)), files[2].bytes);

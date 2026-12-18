@@ -20,6 +20,7 @@ use omgui_core_api::NodeId;
 use omgui_core_api::DecisionKind;
 use omgui_util::LockExt;
 use omgui_util::error::fail;
+use omgui_util::exec::{NoWindow, retry_busy};
 use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::workload::{Owner, track_tokio};
 use serde::Deserialize;
@@ -30,6 +31,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -395,8 +397,6 @@ fn is_allow(value: &Json) -> bool {
 struct ProbeFailure {
     stage: &'static str,
     status: Option<i32>,
-    #[allow(dead_code)]
-    stderr: String,
 }
 
 impl ProbeFailure {
@@ -417,19 +417,16 @@ impl From<ProbeFailure> for Error {
 
 async fn access_probe(mut command: tokio::process::Command, stage: &'static str, args: &[&str]) -> Result<Vec<u8>, ProbeFailure> {
     for key in super::lsp_broker::ROUTE_ENV { command.env_remove(key); }
-    command.arg(stage).args(args);
-    let failed_to_run = || ProbeFailure { stage, status: None, stderr: String::new() };
+    command.arg(stage).args(args).no_window().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+    let failed_to_run = || ProbeFailure { stage, status: None };
     let mut command = track_tokio(command, Owner::Job("OMP delegation capability".into())).map_err(|_| failed_to_run())?;
-    let result = tokio::time::timeout(ACCESS_PROBE_TIMEOUT, omgui_util::exec::output(&mut command))
-        .await.map_err(|_| failed_to_run())?.map_err(|_| failed_to_run())?;
+    let result = tokio::time::timeout(ACCESS_PROBE_TIMEOUT, async {
+        retry_busy(|| command.spawn())?.wait_with_output().await
+    }).await.map_err(|_| failed_to_run())?.map_err(|_| failed_to_run())?;
     if result.status.success() {
         return Ok(result.stdout);
     }
-    const LIMIT: usize = 2048;
-    let stderr = String::from_utf8_lossy(&result.stderr[result.stderr.len().saturating_sub(LIMIT)..]);
-    let mut start = stderr.len().saturating_sub(LIMIT);
-    while !stderr.is_char_boundary(start) { start += 1; }
-    Err(ProbeFailure { stage, status: result.status.code(), stderr: stderr[start..].to_owned() })
+    Err(ProbeFailure { stage, status: result.status.code() })
 }
 
 fn add_config(options: &mut SpawnOptions, dir: &Path, policy: &Json) -> Result<tempfile::NamedTempFile> {
@@ -442,7 +439,7 @@ fn add_config(options: &mut SpawnOptions, dir: &Path, policy: &Json) -> Result<t
 
 async fn effective_config(command: tokio::process::Command) -> Result<Json, ProbeFailure> {
     let output = access_probe(command, "config", &["list", "--json"]).await?;
-    serde_json::from_slice(&output).map_err(|_| ProbeFailure { stage: "config JSON", status: Some(0), stderr: String::new() })
+    serde_json::from_slice(&output).map_err(|_| ProbeFailure { stage: "config JSON", status: Some(0) })
 }
 
 fn write_state_file(dir: &Path, name: &str, content: &str) -> Result<PathBuf> {

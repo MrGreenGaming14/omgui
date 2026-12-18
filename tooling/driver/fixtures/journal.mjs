@@ -44,13 +44,13 @@ export async function seed(check) {
     assert.ok(orchardId && stationId && orchardId !== stationId);
     const turns = check.turns ?? 1;
     for (let i = 0; i < turns; i++) {
-      await native.send(data, orchardId, orchard.prompt);
+      await native.send({dataDir: data, id: orchardId, text: orchard.prompt});
       await expectReply(orchardId, orchard.reply, false);
     }
     if (check.seedOrchard) await check.seedOrchard({native, data, root, orchardId, expectReply});
-    await native.send(data, stationId, station.prompt);
+    await native.send({dataDir: data, id: stationId, text: station.prompt});
     await expectReply(stationId, station.reply, false);
-    await native.send(data, stationId, seedInterruptTurn.prompt);
+    await native.send({dataDir: data, id: stationId, text: seedInterruptTurn.prompt});
     await expectReply(stationId, seedInterruptTurn.reply, true);
     await native.interrupt(data, stationId);
     await expectReply(stationId, seedInterruptTurn.reply, false, 'Interrupted');

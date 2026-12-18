@@ -98,17 +98,23 @@ pub(crate) async fn open(node: &Node, peer: NodeId, name: &str, version: u32) ->
         conn.close(0, b"handshake failed");
         return Err(error);
     }
-    Ok(Stream { send: Box::new(Held(stream.send, conn.clone())), recv: Box::new(Held(stream.recv, conn)) })
+    Ok(Stream {
+        send: Box::new(Held { half: stream.send, _connection: conn.clone() }),
+        recv: Box::new(Held { half: stream.recv, _connection: conn }),
+    })
 }
 
-struct Held<H>(H, #[allow(dead_code)] Connection);
+struct Held<H> {
+    half: H,
+    _connection: Connection,
+}
 
 impl<H: AsyncRead + Unpin> AsyncRead for Held<H> {
-    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> { Pin::new(&mut self.0).poll_read(cx, buf) }
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> { Pin::new(&mut self.half).poll_read(cx, buf) }
 }
 
 impl<H: AsyncWrite + Unpin> AsyncWrite for Held<H> {
-    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> { Pin::new(&mut self.0).poll_write(cx, buf) }
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> { Pin::new(&mut self.0).poll_flush(cx) }
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> { Pin::new(&mut self.0).poll_shutdown(cx) }
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> { Pin::new(&mut self.half).poll_write(cx, buf) }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> { Pin::new(&mut self.half).poll_flush(cx) }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> { Pin::new(&mut self.half).poll_shutdown(cx) }
 }
