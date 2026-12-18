@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
-import {chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {fork, spawnSync} from 'node:child_process';
+import {once} from 'node:events';
+import {chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync} from 'node:fs';
 import {delimiter, join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
@@ -13,6 +14,7 @@ import {check, repository} from '../verification/repository.ts';
 import {policy} from './discover.ts';
 import type {Mutant} from './discover.ts';
 import {mutate} from './index.ts';
+import type {Progress} from './index.ts';
 import {goPrewarmFiles, precompilePlan, runtimeArchive} from './precompile.ts';
 import {canReuse, fitsBaseline, orderMutants, parseDepInfo, rustDocPackages, rustSuite} from './run.ts';
 
@@ -333,6 +335,38 @@ test('a changed helper is rebuilt before the planned consumer runs', async t => 
   assert.ok(report.results.every(row => row.status === 'killed'));
 });
 
+test('Cargo rebuilds the restored baseline after a killed mutant even when build timestamps tie', async t => {
+  const file = 'crates/consumer/src/lib.rs';
+  const {root, base, commit} = repository(t, {
+    'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n',
+    'crates/consumer/Cargo.toml': '[package]\nname="consumer"\nversion="0.1.0"\nedition="2021"\n[lib]\ndoctest=false\n',
+    [file]: '',
+  });
+  const lock = spawnSync('cargo', ['generate-lockfile', '--offline'], {cwd: root});
+  assert.equal(lock.status, 0, lock.stderr.toString());
+  commit({[file]: `pub fn enabled() -> bool { true }
+#[test] fn check() { assert!(enabled()); }`});
+  const tick = new Date(Date.now() + 60_000);
+  utimesSync(join(root, file), tick, tick);
+  const target = join(root, 'target');
+  const budget = {prCount: 1, fileCount: 1, prMs: 60_000, fileMs: 45_000};
+  const worker = fork(new URL('./worker.ts', import.meta.url), [root, base, root, JSON.stringify(budget), String(Date.now() + budget.prMs)], {
+    cwd: fileURLToPath(new URL('../../desktop/', import.meta.url)), execArgv: ['--import', 'tsx'],
+    env: {...process.env, OMGUI_MUTATION_TARGET: target, OMGUI_MUTATION_RUNTIME: undefined},
+  });
+  let report: Progress | undefined;
+  worker.on('message', (state: Progress) => { report = state; });
+  await once(worker, 'close');
+  assert.equal(report?.results?.[0]?.status, 'killed', report?.error);
+  for (const entry of readdirSync(target, {recursive: true, withFileTypes: true})) {
+    if (entry.isFile()) utimesSync(join(entry.parentPath, entry.name), tick, tick);
+  }
+  const baseline = spawnSync('cargo', ['test', '--locked', '--lib'], {
+    cwd: join(root, 'repo'), env: {...process.env, CARGO_TARGET_DIR: target}, encoding: 'utf8',
+  });
+  assert.equal(baseline.status, 0, baseline.stderr + baseline.stdout);
+});
+
 test('a library mutation runs only its own package, not every consumer', t => {
   const library = 'crates/library/src/lib.rs';
   const {root} = repository(t, {
@@ -529,7 +563,7 @@ pub fn unused(n: u8) -> bool { n == 1 }
   assert.ok(uncoveredRuns.every(line => line === expectedRunner));
 });
 
-test('precompilePlan collapses changed Rust crates into one invocation and tracks stub/netd/runtimeArchive', t => {
+test('precompilePlan preserves each distinct Cargo feature selection and tracks stub/netd/runtimeArchive', t => {
   const {root} = repository(t, {
     'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n',
     'crates/omgui-ci-features/Cargo.toml': '[package]\nname="omgui-ci-features"\nversion="0.1.0"\nedition="2021"\n',
@@ -561,23 +595,30 @@ test('precompilePlan collapses changed Rust crates into one invocation and track
   const cargo = cargoWorkspace(root, paths);
   assert.deepEqual(
     precompilePlan(cargo, ['desktop/app/a.ts', 'netd/a.go', 'crates/alpha/tests/it.rs']),
-    {checks: [], packages: [], stub: false, netd: false},
+    {suites: [], stub: false, netd: false},
   );
   assert.deepEqual(
     precompilePlan(cargo, ['crates/alpha/src/lib.rs', 'crates/alpha/src/extra.rs', 'crates/beta/src/lib.rs', 'crates/gamma/src/lib.rs']),
-    {checks: ['alpha', 'beta', 'gamma'], packages: ['-p', 'alpha', '-p', 'beta', '-p', 'gamma', '-p', 'omgui-ci-features'], stub: true, netd: true},
+    {suites: [
+      ['-p', 'alpha', '-p', 'omgui-ci-features'],
+      ['-p', 'beta', '-p', 'omgui-ci-features'],
+      ['-p', 'gamma', '-p', 'omgui-ci-features'],
+    ], stub: true, netd: true},
   );
   assert.deepEqual(
     precompilePlan(cargo, ['crates/beta/src/lib.rs', 'crates/gamma/src/lib.rs'], {stub: true, netd: true}),
-    {checks: ['beta', 'gamma'], packages: ['-p', 'beta', '-p', 'gamma', '-p', 'omgui-ci-features'], stub: false, netd: false},
+    {suites: [['-p', 'beta', '-p', 'omgui-ci-features'], ['-p', 'gamma', '-p', 'omgui-ci-features']], stub: false, netd: false},
   );
   assert.deepEqual(
     precompilePlan(cargo, ['crates/beta/src/lib.rs', 'crates/stub-dep/src/lib.rs'], {stub: true, netd: true}),
-    {checks: ['beta', 'omgui-sandbox-stub', 'stub-dep'], packages: ['-p', 'beta', '-p', 'omgui-sandbox-stub', '-p', 'stub-dep', '-p', 'omgui-ci-features'], stub: true, netd: false},
+    {suites: [
+      ['-p', 'beta', '-p', 'omgui-ci-features'],
+      ['-p', 'beta', '-p', 'omgui-sandbox-stub', '-p', 'stub-dep', '-p', 'omgui-ci-features'],
+    ], stub: true, netd: false},
   );
   assert.deepEqual(
     precompilePlan(cargo, ['crates/omgui-ci-features/src/lib.rs']),
-    {checks: ['omgui-ci-features'], packages: ['-p', 'omgui-ci-features'], stub: false, netd: false},
+    {suites: [['-p', 'omgui-ci-features']], stub: false, netd: false},
   );
   const archive = join(root, 'archive');
   assert.deepEqual(runtimeArchive(archive), {});
