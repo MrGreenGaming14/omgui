@@ -28,6 +28,8 @@ const (
 	CloseWrongIdentity uint32 = 0x403
 
 	CloseNoHandler uint32 = 0x404
+
+	CloseBusy uint32 = 0x503
 )
 
 const FallbackTimeout = 400 * time.Millisecond
@@ -380,6 +382,13 @@ func (t *Transport) acceptTCP(listener tcpListener) {
 
 func (t *Transport) publish(c *Conn) {
 	t.mu.Lock()
+	select {
+	case <-t.done:
+		t.mu.Unlock()
+		_ = c.impl.Close(0, "transport closed")
+		return
+	default:
+	}
 	t.conns[c] = struct{}{}
 	t.mu.Unlock()
 	go func() {
