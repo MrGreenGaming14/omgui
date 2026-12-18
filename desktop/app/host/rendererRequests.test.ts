@@ -4,6 +4,7 @@ import {pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
 import {allowRendererRequest, createRendererContentRegistry} from './rendererRequests';
 
+const detached = {url: 'about:blank', allowsResource: (type: string) => ['stylesheet', 'font', 'image'].includes(type)};
 const dir = resolve('dist/renderer');
 const entry = pathToFileURL(resolve(dir, 'index.html')).href;
 const asset = (name: string) => new URL(name, entry).href;
@@ -16,7 +17,7 @@ const allow = (
   expectedURL = entry,
   rendererDir = dir,
   devHost?: string,
-) => allowRendererRequest({url, resourceType, webContentsId}, role, expectedURL, rendererDir, devHost);
+) => allowRendererRequest({url, resourceType, webContentsId}, role, expectedURL, rendererDir, detached, devHost);
 
 test('classifies main and detached contents and releases them on close', () => {
   const registry = createRendererContentRegistry();

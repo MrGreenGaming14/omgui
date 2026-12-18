@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {allowRendererRequest, createRendererContentRegistry} from './rendererRequests';
 import type {Tile} from '../../features/tiling/shared/api';
-import type {LayoutState} from '../../features/tiling/shared/wiring';
+import {DETACHED_DOCUMENT_URL, isDetachedDocumentResourceType, type LayoutState} from '../../features/tiling/shared/wiring';
 import type {DeliveryOutcome, HarnessChoice, SendOutcome} from '../shared/api';
 import type {MermaidPreview} from '../../features/mermaid/shared/wiring';
 import type {ClientHandle, DesktopHandle} from './api';
@@ -452,8 +452,9 @@ async function start(): Promise<void> {
   rendererSession.setPermissionCheckHandler(() => false);
   rendererSession.setDevicePermissionHandler(() => false);
   rendererSession.on("will-download", (event) => event.preventDefault());
+  const detachedDocumentPolicy = {url: DETACHED_DOCUMENT_URL, allowsResource: isDetachedDocumentResourceType};
   rendererSession.webRequest.onBeforeRequest((request, callback) => {
-    callback({cancel: !allowRendererRequest(request, rendererContents.role(request.webContentsId), expectedURL, rendererDir, devHost)});
+    callback({cancel: !allowRendererRequest(request, rendererContents.role(request.webContentsId), expectedURL, rendererDir, detachedDocumentPolicy, devHost)});
   });
 
   function requireMainWindow(event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">): BrowserWindow {

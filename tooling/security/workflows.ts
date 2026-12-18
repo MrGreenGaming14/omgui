@@ -170,6 +170,10 @@ export function checkWorkflow(path: string, doc: unknown, documents: Map<string,
     if (!job) continue;
     const jobPath = `${path}#jobs.${name}`;
     const publication = publicationWorkflow && name === 'publish';
+    const nightReport = path === '.github/workflows/nightly-checks.yml' && name === 'mutation' &&
+      sameObject(job.permissions, {contents: 'read', issues: 'write'}) &&
+      job.if === "github.repository == 'Security-Society-at-LSU/omgui' && github.ref == 'refs/heads/main'" &&
+      events.length > 0 && events.every(event => event === 'schedule' || event === 'workflow_dispatch');
     if (publication) {
       const gate = typeof job.if === 'string' && job.if.includes("github.repository == 'Security-Society-at-LSU/omgui'") &&
         job.if.includes("github.ref == 'refs/heads/main'") && !events.includes('pull_request');
@@ -183,7 +187,7 @@ export function checkWorkflow(path: string, doc: unknown, documents: Map<string,
           location: jobPath,
         });
       }
-    } else if (job.permissions !== undefined && !readOnly(job.permissions)) {
+    } else if (job.permissions !== undefined && !readOnly(job.permissions) && !nightReport) {
       findings.push({
         ecosystem: 'workflow',
         id: 'workflow:write-permission',

@@ -1,6 +1,10 @@
 import {isAbsolute, relative, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {DETACHED_DOCUMENT_URL, isDetachedDocumentResourceType} from '../../features/tiling/shared/detachedView';
+
+interface DetachedDocumentPolicy {
+  url: string;
+  allowsResource: (resourceType: string) => boolean;
+}
 
 type RendererContentRole = 'main' | 'detached';
 
@@ -70,9 +74,9 @@ function allowMainRequest(url: string, resourceType: string, expectedURL: string
   return Object.hasOwn(MAIN_ASSET_TYPES, resourceType) && isRendererAsset(url, rendererDir);
 }
 
-function allowDetachedRequest(url: string, resourceType: string, rendererDir: string, devHost?: string): boolean {
-  if (resourceType === 'mainFrame') return url === DETACHED_DOCUMENT_URL;
-  if (!isDetachedDocumentResourceType(resourceType)) return false;
+function allowDetachedRequest(url: string, resourceType: string, rendererDir: string, policy: DetachedDocumentPolicy, devHost?: string): boolean {
+  if (resourceType === 'mainFrame') return url === policy.url;
+  if (!policy.allowsResource(resourceType)) return false;
   if (url.startsWith('data:')) return resourceType === 'image' || resourceType === 'font';
   return devHost ? isDevAsset(url, devHost, 'http:') : isRendererAsset(url, rendererDir);
 }
@@ -80,9 +84,9 @@ function allowDetachedRequest(url: string, resourceType: string, rendererDir: st
 type AssetRequest = Pick<Electron.OnBeforeRequestListenerDetails, 'url' | 'resourceType' | 'webContentsId'>;
 
 export function allowRendererRequest({url, resourceType, webContentsId}: AssetRequest,
-  role: RendererContentRole | undefined, expectedURL: string, rendererDir: string, devHost?: string) {
+  role: RendererContentRole | undefined, expectedURL: string, rendererDir: string, detached: DetachedDocumentPolicy, devHost?: string) {
   if (role === 'main') return allowMainRequest(url, resourceType, expectedURL, rendererDir, devHost);
-  if (role === 'detached') return allowDetachedRequest(url, resourceType, rendererDir, devHost);
+  if (role === 'detached') return allowDetachedRequest(url, resourceType, rendererDir, detached, devHost);
   if (webContentsId !== undefined) return false;
   if (resourceType === 'mainFrame') return url === expectedURL;
   return isOwnerlessWorker(url, resourceType, expectedURL, devHost);
