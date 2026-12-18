@@ -8,7 +8,12 @@ import {terminalRuns} from './terminalPalette';
 
 const pollMs = 200;
 
-export function TerminalOutput({text, label}: {text: string; label: string}) {
+export interface TerminalViewProps {
+  text: string;
+  label: string;
+}
+
+export function TerminalOutput({text, label}: TerminalViewProps) {
   const runs = useMemo(() => terminalRuns(text), [text]);
   const transcript = useRef<HTMLPreElement>(null);
   const followsOutput = useRef(true);
@@ -95,7 +100,7 @@ export function TerminalPanel({session, project}: {session: string; project: str
     setError('');
     setPhase('starting');
     setNotice('Waiting for permission to start the shell…');
-    try { receive(request, await api.terminalStart(session, request.handle)); }
+    try { receive(request, await api.terminalStart(session, request.handle, project)); }
     catch (cause) {
       if (active.current !== request || request.stopping) return;
       active.current = null;

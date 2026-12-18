@@ -7,13 +7,6 @@ export interface ProjectNote {
   revision: string;
 }
 
-export function parseNoteProject(value: unknown): string {
-  if (typeof value !== 'string' || value.length === 0 || value.length > 1024 || /[\0\uD800-\uDFFF]/u.test(value)) {
-    throw new TypeError('Invalid project name');
-  }
-  return value;
-}
-
 export function isNoteRevision(value: unknown): value is string {
   return typeof value === 'string' && value.length === 64 && !/[^0-9a-f]/.test(value);
 }

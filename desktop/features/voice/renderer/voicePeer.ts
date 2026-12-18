@@ -1,12 +1,9 @@
-import type {ComposerGlowSettings} from '../../preferences/shared/preferences';
+import type {ComposerGlowSettings} from '../../preferences/shared/api';
+import type {Spectrum, VoiceSignal} from '../../composer/renderer/api';
 
-type Spectrum = {level: number; low: number; mid: number; high: number};
 interface TrackSpectrum {
   level(): number;
   sample(): Spectrum;
-}
-export interface VoiceSignal {
-  sample(source: ComposerGlowSettings['source']): Spectrum;
 }
 const silence: Spectrum = {level: 0, low: 0, mid: 0, high: 0};
 

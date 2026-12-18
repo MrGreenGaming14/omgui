@@ -90,9 +90,11 @@ function cardKind({kind, value}: SurfacePreviewTarget) {
   return /\.(?:png|jpe?g|webp|gif|bmp)$/i.test(value) ? 'image' : 'document';
 }
 
-export function SurfaceReference({session, target, description, fallback, className}: {
+export type SurfaceReferenceProps = {
   session: string; target: SurfacePreviewTarget; description: string; fallback?: ReactNode; className?: string;
-}) {
+};
+
+export function SurfaceReference({session, target, description, fallback, className}: SurfaceReferenceProps) {
   const navigation = useContext(ChatSurfaces);
   const scope = useContext(PreviewScope);
   const {kind, value} = target;
@@ -160,9 +162,11 @@ export function SurfaceReference({session, target, description, fallback, classN
   </Text>;
 }
 
-export function SurfaceGallery({session, references}: {
+export type SurfaceGalleryProps = {
   session: string; references: readonly {target: SurfacePreviewTarget; label: string}[];
-}) {
+};
+
+export function SurfaceGallery({session, references}: SurfaceGalleryProps) {
   if (references.length === 0) return null;
   return (
     <Text as="span" type="inherit" className="surface-preview-gallery">

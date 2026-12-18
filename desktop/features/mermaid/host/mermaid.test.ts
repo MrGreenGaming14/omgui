@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {mock, test} from 'node:test';
-import {requests} from '../../../app/shared/ipc';
-import {createOmguiBridge} from '../../../app/shared/bridge';
+import {createOmguiBridge} from '../../../app/composition/bridge';
+import {requests} from '../../../app/composition/ipc';
 
 const limit = 8 * 1024;
 const asciiAtLimit = 'a'.repeat(limit);

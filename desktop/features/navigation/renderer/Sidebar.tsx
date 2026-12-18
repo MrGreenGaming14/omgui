@@ -1,3 +1,5 @@
+import {useSlots} from '../../../app/shared/slots';
+import {formatRelativeTime} from '../../../ui/history';
 import {createContext, memo, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode, type SVGProps} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
@@ -9,15 +11,10 @@ import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Text} from '@astryxdesign/core/Text';
 import type {SessionRow} from '../../../app/shared/api';
-import {sessionTitle, type HistoryState, type SessionSections} from '../../sessions/renderer/history';
-import {formatRelativeTime} from '../../sessions/renderer/sessionsScreenModel';
+import {sessionTitle, type HistoryState, type SessionAction, type SessionSections} from '../../sessions/renderer/api';
 import {MobileHost} from './MobileNav';
-import {NotesPanel} from '../../notes/renderer/NotesPanel';
-import {ProjectActionDialog, type ProjectAction} from '../../projects/renderer/ProjectActionDialog';
-import {SessionActionDialog, type SessionAction} from '../../sessions/renderer/SessionActionDialog';
-import {UsageSummary} from '../../usage/renderer/Usage';
-import type {UsageSelection} from '../../usage/renderer/usageModel';
-import {UpdatesButton} from '../../updates/renderer/Updates';
+import type {ProjectAction} from '../../projects/renderer/api';
+import type {UsageSelection} from '../../usage/renderer/api';
 
 // Lucide glyphs (ISC).
 function ConfigsIcon(props: SVGProps<SVGSVGElement>) {
@@ -34,7 +31,7 @@ function SettingsIcon(props: SVGProps<SVGSVGElement>) {
   </svg>;
 }
 
-export type SidebarPage = 'Usage' | 'Updates' | 'Configs' | 'Settings' | 'Accounts';
+import type {SidebarPage} from '../../../app/shared/slots';
 
 interface SidebarProps {
   history: HistoryState;
@@ -236,6 +233,7 @@ export const Sidebar = memo(function Sidebar({
   onNewInProject, onSessionChanged, onProjectChanged,
   selection, newSessionIcon, onSelect, onRetry, onOpenPage, onClose, searchFocusRequest, mobile,
 }: SidebarProps) {
+  const {SessionActionDialog, ProjectActionDialog, NotesPanel, UsageSummary, UpdatesButton} = useSlots();
   const [action, setAction] = useState<SessionAction>();
   const [projectAction, setProjectAction] = useState<ProjectAction>();
   const [projectNotes, setProjectNotes] = useState<string>();
@@ -290,8 +288,8 @@ export const Sidebar = memo(function Sidebar({
           {mobile ? <img src="./icon-192.png" alt="" className="mobile-logo" /> : <i className="local-dot" aria-hidden />}
           <StackItem size="fill">
             {mobile ? <Text weight="semibold" type="large">Oh My GUI</Text> : <VStack gap={0}>
-              <Text weight="semibold">{window.omgui.webAccess ? 'This computer' : location.hostname.split('.')[0]}</Text>
-              <Text type="supporting" color="secondary">{window.omgui.webAccess ? 'Local workspace' : 'Remote workspace'}</Text>
+              <Text weight="semibold">{window.omgui.host === 'desktop' ? 'This computer' : location.hostname.split('.')[0]}</Text>
+              <Text type="supporting" color="secondary">{window.omgui.host === 'desktop' ? 'Local workspace' : 'Remote workspace'}</Text>
             </VStack>}
           </StackItem>
           {onClose && <Button label="Close sessions" isIconOnly icon={<Icon icon="close" size="sm" />} variant="ghost" onClick={onClose} />}

@@ -7,9 +7,13 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 
 export type ProjectAction = {kind: 'rename' | 'delete'; project: string};
 
-export function ProjectActionDialog({action: {kind, project}, onClose, onChanged}: {
-  action: ProjectAction; onClose: () => void; onChanged: (project: string, renamedTo?: string) => void;
-}) {
+export interface ProjectActionDialogProps {
+  action: ProjectAction;
+  onClose: () => void;
+  onChanged: (project: string, renamedTo?: string) => void;
+}
+
+export function ProjectActionDialog({action: {kind, project}, onClose, onChanged}: ProjectActionDialogProps) {
   const [name, setName] = useState(project);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();

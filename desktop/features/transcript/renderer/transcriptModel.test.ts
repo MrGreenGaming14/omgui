@@ -147,7 +147,7 @@ function push(store: TranscriptStore, ...deltas: TranscriptDelta[]) {
 test('output speed measures live text between deliveries, not history, prompt time or other sessions', async () => {
   let time = 0;
   const {store, reads} = transcripts(() => time);
-  store.select('a', 0, false);
+  store.select('a');
   reads[0].resolve({...transcript('history'.repeat(500)), working: true, stream: 'one'});
   await Promise.resolve();
   time = 8000;
@@ -169,14 +169,14 @@ test('output speed measures live text between deliveries, not history, prompt ti
   time += 1000;
   push(store, append('one', 6, 'abcd'));
   assert.equal(store.getOutputRate(), 1);
-  store.select('b', 0, false);
+  store.select('b');
   assert.equal(store.getOutputRate(), undefined);
 });
 
 test('reasoning counts as output, but gap recovery and a new turn start with no rate', async () => {
   let time = 0;
   const {store, reads} = transcripts(() => time);
-  store.select('a', 0, false);
+  store.select('a');
   reads[0].resolve({...transcript(''), working: true, activeTurn: '1', stream: 'one'});
   await Promise.resolve();
   push(store, append('one', 0, 'plan', 'thought', 'reasoning'));
@@ -194,7 +194,7 @@ test('reasoning counts as output, but gap recovery and a new turn start with no 
 test('an invalidation during a transcript read requests the latest transcript without reading unrelated sessions', async t => {
   t.mock.timers.enable({apis: ['setTimeout']});
   const {store, reads, shown} = transcripts();
-  store.select('a', 0, false);
+  store.select('a');
   reads[0].resolve(transcript('first'));
   await Promise.resolve();
   store.invalidate({resync: false, changed: ['b'], removed: []});
@@ -216,9 +216,9 @@ test('an invalidation during a transcript read requests the latest transcript wi
 
 test('a late read from the first A selection cannot overwrite the result of an A → B → A switch', async () => {
   const {store, reads, shown} = transcripts();
-  store.select('a', 0, false);
-  store.select('b', 0, false);
-  store.select('a', 0, false);
+  store.select('a');
+  store.select('b');
+  store.select('a');
   assert.deepEqual(reads.map(({id}) => id), ['a', 'b', 'a']);
   reads[2].resolve(transcript('new A'));
   await Promise.resolve();
@@ -232,13 +232,13 @@ test('a late read from the first A selection cannot overwrite the result of an A
 test('switching back can reuse a recent transcript, but not after that session changes or the cache ages', async () => {
   let now = 0;
   const {store, reads, shown} = transcripts(() => now);
-  store.select('a', 0, false);
+  store.select('a');
   reads[0].resolve(transcript('saved A'));
   await Promise.resolve();
-  store.select('b', 0, false);
+  store.select('b');
   reads[1].resolve(transcript('saved B'));
   await Promise.resolve();
-  store.select('a', 0, false);
+  store.select('a');
   assert.equal(shown(), 'saved A');
   assert.equal(reads[2].id, 'a');
   assert.equal(store.getSnapshot().revalidating, true);
@@ -247,31 +247,53 @@ test('switching back can reuse a recent transcript, but not after that session c
   assert.equal(store.getSnapshot().revalidating, undefined);
 
   store.invalidate({resync: false, changed: ['b'], removed: []});
-  store.select('b', 0, false);
+  store.select('b');
   assert.equal(shown(), undefined);
   assert.equal(reads[3].id, 'b');
   reads[3].resolve(transcript('fresh B'));
   await Promise.resolve();
   now += 5 * 60_000;
-  store.select('a', 0, false);
+  store.select('a');
   assert.equal(shown(), undefined);
   assert.equal(reads[4].id, 'a');
 });
 
-test('old operation responses cannot acknowledge a send revision or repopulate a removed transcript', async () => {
+test('a queued delivery invalidates its session without replacing the active stream', async () => {
+  const {store, reads, flushFrame} = transcripts();
+  store.select('b');
+  reads[0].resolve(transcript('before delivery'));
+  await Promise.resolve();
+  store.select('a');
+  const active = transcript('first');
+  const queued = {id: 'pending', role: 'queued', text: 'follow up'};
+  reads[1].resolve({...active, messages: [...active.messages, queued], stream: 'live', working: true});
+  await Promise.resolve();
+  const controls = store.getLayoutSnapshot();
+  store.refetch('b');
+  push(store, append('live', 0, ' second'));
+  flushFrame();
+  assert.equal(store.getLayoutSnapshot(), controls);
+  assert.deepEqual(store.getSnapshot().data!.messages.map(row => row.text), ['first second', 'follow up']);
+  store.select('b');
+  assert.equal(store.getSnapshot().data, undefined);
+  reads[2].resolve(transcript('after delivery'));
+  await Promise.resolve();
+  assert.equal(store.getSnapshot().data!.messages[0].text, 'after delivery');
+});
+
+test('old operation responses cannot acknowledge a send or repopulate a removed transcript', async () => {
   const {store, reads, shown} = transcripts();
-  store.select('a', 0, false);
-  store.select('a', 0, true);
-  store.select('a', 1, false);
+  store.select('a');
+  store.refetch('a', false);
+  store.refetch('a');
   reads[0].resolve(transcript('before send'));
   await Promise.resolve();
   assert.equal(shown(), undefined);
-  assert.equal(store.getSnapshot().revision, undefined);
 
   reads[1].resolve(transcript('sent'));
   await Promise.resolve();
   assert.equal(shown(), 'sent');
-  assert.equal(store.getSnapshot().revision, 1);
+  assert.equal(store.getSnapshot().revalidating, undefined);
   store.refresh();
   store.invalidate({resync: false, changed: [], removed: ['a']});
   reads[2].resolve(transcript('before removal'));
@@ -286,7 +308,7 @@ test('a turn-only update is published so steering uses the current turn ID', asy
   t.mock.timers.enable({apis: ['setTimeout']});
   const {store, reads} = transcripts();
   const working = {...transcript('answer'), working: true, activeTurn: 'first'};
-  store.select('a', 0, false);
+  store.select('a');
   reads[0].resolve(working);
   await Promise.resolve();
   store.invalidate({resync: false, changed: ['a'], removed: []});
@@ -298,11 +320,11 @@ test('a turn-only update is published so steering uses the current turn ID', asy
 
 test('a transcript that would overwhelm the cache is reloaded on return', async () => {
   const {store, reads, shown} = transcripts();
-  store.select('large', 0, false);
+  store.select('large');
   reads[0].resolve(transcript('x'.repeat(4_000_000)));
   await Promise.resolve();
-  store.select('other', 0, false);
-  store.select('large', 0, false);
+  store.select('other');
+  store.select('large');
   assert.equal(shown(), undefined);
   assert.equal(reads[2].id, 'large');
 });
@@ -311,7 +333,7 @@ test('the first text in each streamed row is immediate; later fragments batch wi
   const {store, reads, flushFrame} = transcripts();
   const user = {id: 'user', role: 'user', text: 'prompt'};
   const queued = {id: 'queued', role: 'queued', text: 'next prompt'};
-  store.select('a', 0, false);
+  store.select('a');
   reads[0].resolve({...transcript(''), stream: 'live', messages: [user, queued], working: true});
   await Promise.resolve();
 
@@ -337,7 +359,7 @@ test('the first text in each streamed row is immediate; later fragments batch wi
 
 test('the chat receives appends without invalidating controls until layout or activity changes', async () => {
   const {store, reads, flushFrame} = transcripts();
-  store.select('a', 0, false);
+  store.select('a');
   reads[0].resolve({...transcript('first'), stream: 'live', working: true});
   await Promise.resolve();
   const initial = store.getLayoutSnapshot();
@@ -358,7 +380,7 @@ test('the chat receives appends without invalidating controls until layout or ac
 
 test('snapshot reconciliation uses only its own early deltas and accepts a new cursor even when the projection is unchanged', async () => {
   const {store, reads, shown, flushFrame} = transcripts();
-  store.select('a', 0, false);
+  store.select('a');
   push(store, append('live-1', 0, ' world'));
   const base = {...transcript('Hello'), stream: 'live-1', working: true};
   reads[0].resolve(base);
@@ -381,7 +403,7 @@ test('snapshot reconciliation uses only its own early deltas and accepts a new c
 
 test('a delta gap triggers a snapshot immediately without rendering part of the broken batch or the pending frame', async () => {
   const {store, reads, shown, pendingFrames, flushFrame} = transcripts();
-  store.select('a', 0, false);
+  store.select('a');
   reads[0].resolve({...transcript('A'), stream: 'live-1'});
   await Promise.resolve();
   push(store, append('live-1', 0, 'B'));
@@ -399,7 +421,7 @@ test('a delta gap triggers a snapshot immediately without rendering part of the 
 
 test('a gap in an early batch also recovers, without publishing the incomplete append', async () => {
   const {store, reads, shown} = transcripts();
-  store.select('a', 0, false);
+  store.select('a');
   push(store, append('live-1', 1, 'missing the first fragment'));
   reads[0].resolve({...transcript('before gap'), stream: 'live-1'});
   await Promise.resolve();
@@ -412,7 +434,7 @@ test('a gap in an early batch also recovers, without publishing the incomplete a
 
 test('live structural updates start immediately from idle and supersede early deltas while coalescing pending reads', async () => {
   const {store, reads} = transcripts();
-  store.select('a', 0, false);
+  store.select('a');
   const idle = {...transcript('history'), stream: 'idle'};
   reads[0].resolve(idle);
   await Promise.resolve();
@@ -440,38 +462,38 @@ test('live structural updates start immediately from idle and supersede early de
 
 test('switching retains already delivered text in cache, cancels the frame, and invalidates that cache on new pushes', async () => {
   const {store, reads, shown, pendingFrames, flushFrame} = transcripts();
-  store.select('a', 0, false);
+  store.select('a');
   reads[0].resolve({...transcript('part'), stream: 'live'});
   await Promise.resolve();
   push(store, append('live', 0, 'ial'));
-  store.select('b', 0, false);
+  store.select('b');
   reads[1].resolve(transcript('other'));
   await Promise.resolve();
   assert.equal(pendingFrames.size, 0);
   flushFrame();
   assert.equal(shown(), 'other');
-  assert.equal(store.getCached('a', 0)?.data?.messages[0].text, 'partial');
+  assert.equal(store.getCached('a')?.data?.messages[0].text, 'partial');
 
   push(store, append('live', 1, ' update'));
   assert.equal(reads.length, 2);
-  assert.equal(store.getCached('a', 0), undefined);
-  store.select('a', 0, false);
+  assert.equal(store.getCached('a'), undefined);
+  store.select('a');
   assert.equal(shown(), undefined);
   reads[2].resolve({...transcript('partial update'), stream: 'next'});
   await Promise.resolve();
   assert.equal(shown(), 'partial update');
 
-  store.select('b', 0, false);
-  store.select('a', 0, false);
+  store.select('b');
+  store.select('a');
   assert.equal(shown(), 'partial update');
   push(store, append('pending snapshot', 0, ' more'));
-  store.select('b', 0, false);
-  assert.equal(store.getCached('a', 0), undefined);
+  store.select('b');
+  assert.equal(store.getCached('a'), undefined);
 });
 
 test('a newer token observed during a read triggers recovery instead of replaying an older snapshot stream', async () => {
   const {store, reads, shown} = transcripts();
-  store.select('a', 0, false);
+  store.select('a');
   push(store, append('older', 0, ' old'), append('newer', 0, ' new'));
   reads[0].resolve({...transcript('base'), stream: 'older'});
   await Promise.resolve();

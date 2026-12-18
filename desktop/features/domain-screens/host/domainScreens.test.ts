@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {BrowserWindow} from 'electron';
 import type {AgentDraft, Workflow} from '../shared/domainScreens';
-import {createOmguiBridge} from '../../../app/shared/bridge';
+import {createOmguiBridge} from '../../../app/composition/bridge';
 import {registerDomainScreens, type DomainScreensNative} from './domainScreens';
-import type {DesktopHandle} from '../../../app/host/feature-host';
+import type {DesktopHandle} from '../../../app/host/api';
 
 const revision = 'a'.repeat(64);
 const agent = {id: 'b'.repeat(64), revision};
