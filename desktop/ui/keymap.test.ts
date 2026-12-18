@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {formatShortcut, isMacPlatform, KEYMAP, matchShortcut, zoomDirection, type ShortcutDialog, type ShortcutEvent, type ShortcutTarget} from './keymap';
+import {formatShortcut, KEYMAP, matchShortcut, zoomDirection, type ShortcutDialog, type ShortcutEvent, type ShortcutTarget} from './keymap';
+import {usesCommandModifier} from './platform';
 
 function keyEvent(overrides: Partial<ShortcutEvent> = {}): ShortcutEvent {
   return {
@@ -88,11 +89,11 @@ test('KEYMAP entries have unique IDs, non-empty labels, and unique key chords', 
   }
 });
 
-test('isMacPlatform and formatShortcut use platform-appropriate modifiers and labels', () => {
-  assert.equal(isMacPlatform('MacIntel'), true);
-  assert.equal(isMacPlatform('darwin'), true);
-  assert.equal(isMacPlatform('Win32'), false);
-  assert.equal(isMacPlatform('Linux x86_64'), false);
+test('usesCommandModifier and formatShortcut use platform-appropriate modifiers and labels', () => {
+  assert.equal(usesCommandModifier('MacIntel'), true);
+  assert.equal(usesCommandModifier('darwin'), true);
+  assert.equal(usesCommandModifier('Win32'), false);
+  assert.equal(usesCommandModifier('Linux x86_64'), false);
 
   const byId = new Map(KEYMAP.map(entry => [entry.id, entry]));
   assert.equal(formatShortcut(byId.get('session.new')!.keys, 'Win32'), 'Ctrl+N');

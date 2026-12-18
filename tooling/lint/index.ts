@@ -32,8 +32,9 @@ function read(path: string) {
   }
 }
 
+const full = !values.observed && !values.comments && !values.imports;
 const {problems, observed} = scan(positionals.length ? positionals : repositoryFiles(), read, {
-  comments: !!comments, input: !values.observed && !values.comments && !values.imports,
+  comments: !!comments, input: full, platform: full,
   policy: imports ? policy : undefined, root,
 });
 if (values.observed && observed) {
