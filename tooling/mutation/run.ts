@@ -311,6 +311,11 @@ export function exercise(root: string, work: string, paths: string[], files: Map
   }
   function plan(file: string): Suite[] {
     switch (language(file)) {
+      case 'lint': {
+        const checks = paths.filter(path => path.startsWith('tooling/lint/') && path.endsWith('.test.ts'));
+        return [{checks, costMs: 0,
+          run: baseline => invoke(baseline, process.execPath, ['--experimental-strip-types', runner, 'tooling', 'quiet', ...checks], join(work, 'desktop'))}];
+      }
       case 'desktop': {
         catalog ??= discover(root);
         const selected = select(catalog, {affected: [file], tiers: ['unit'], platform: process.platform});
