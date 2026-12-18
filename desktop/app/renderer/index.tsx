@@ -12,66 +12,127 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {PlusIcon} from '../../ui/SidebarIcons';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import {FilesPanel} from '../../features/files/renderer/FilesPanel';
-import {TerminalPanel} from '../../features/terminal/renderer/TerminalPanel';
-import {DiffPanel} from '../../features/diff/renderer/DiffPanel';
-import {JamPanel} from '../../features/jam/renderer/JamPanel';
-import {BackgroundJobsPanel, LiveAgentsPanel} from '../../features/session-activity/renderer/AgentsJobsPanels';
-import {SideQuestionsPanel} from '../../features/session-activity/renderer/BtwPanel';
-import {HarnessesPanel} from '../../features/session-activity/renderer/HarnessesPanel';
-import {SessionTreePanel} from '../../features/session-activity/renderer/SessionTreePanel';
-import {SessionActivityPanel} from '../../features/session-activity/renderer/SessionActivityPanel';
-import type {HarnessChoice, SessionRow, UserTileCatalog} from '../shared/api';
-import {ConversationTile, ConversationTilesProvider, type ActivityChatJump} from '../../features/chat/renderer/Conversation';
-import {createSessionOperations, explain, type SessionActionResult} from '../../features/chat/renderer/sessionOperations';
+import {ProjectFileLink, FilesPanel} from '../../features/files/renderer/wiring';
+import {TerminalView, TerminalPanel} from '../../features/terminal/renderer/wiring';
+import {DiffPanel} from '../../features/diff/renderer/wiring';
+import {JamProgramReviews, JamPanel} from '../../features/jam/renderer/wiring';
+import {BackgroundJobsPanel, LiveAgentsPanel, SideQuestionsPanel, HarnessesPanel, SessionTreePanel, SessionActivityPanel} from '../../features/session-activity/renderer/wiring';
+import type {SessionRow} from '../shared/api';
+import {
+  ConversationTile, ConversationTilesProvider, type ActivityChatJump,
+} from '../../features/chat/renderer/wiring';
 import {ComposerIcon} from '../../ui/ComposerIcons';
-import type {BusySendMode} from '../../features/preferences/shared/preferences';
-import type {ProjectWorkspace} from '../../features/projects/shared/projects';
-import {changeDraftText, emptyDraft, hasDraftContent, type Draft} from '../../features/composer/renderer/promptDraft';
-import {createDraftStore} from '../../features/composer/renderer/draftStore';
-import {outgoingMessage} from '../../features/composer/renderer/outgoing';
-import {createTranscriptStore} from '../../features/transcript/renderer/transcriptModel';
-import {createSessionHistoryLoader, groupSessions, sessionSections, sessionTitle, showSession, type HistoryState} from '../../features/sessions/renderer/history';
+import type {ProjectWorkspace} from '../../features/projects/shared/api';
+import type {SessionActionResult} from '../../features/composer/renderer/api';
+import {
+  Composer, ComposerContext, Elapsed, NewSessionControls, PendingMessage, changeDraftText, type Draft,
+  createDraftStore, createSessionOperations, emptyDraft, useDraftLaunch,
+} from '../../features/composer/renderer/wiring';
+import {MessageContent, createTranscriptStore, SelectedTranscript} from '../../features/transcript/renderer/wiring';
+import {sessionTitle, type HistoryState} from '../../features/sessions/renderer/api';
+import {
+  SessionActionDialog, createSessionHistoryLoader, groupSessions, sessionSections, showSession, createSessionChangeFeed, SessionFeed, sessionDestination, SessionsScreen,
+} from '../../features/sessions/renderer/wiring';
 import {formatShortcut, KEYMAP, matchCustomShortcut, matchShortcut, type WorkspaceShortcutId} from '../../ui/keymap';
-import {createSessionChangeFeed, SessionFeed} from '../../features/sessions/renderer/sessionChanges';
-import {sessionDestination} from '../../features/sessions/renderer/sessionNavigation';
-import {Sidebar, type SidebarPage} from '../../features/navigation/renderer/Sidebar';
-import {NotesPanel} from '../../features/notes/renderer/NotesPanel';
-import {AppearanceSettings, PreferencesPanel, useDesktopPreferences, type ChatRulesContext, type SettingsLeaveGuard} from '../../features/preferences/renderer/PreferencesPanel';
-import {SandboxPanel, ToolsPanel} from '../../features/tools/renderer/ToolsPanel';
-import {sessionLaunchChoices, clearSessionLaunchChoices, effortLabel, type ComposerControlAccess} from '../../features/session-controls/renderer/SessionControls';
-import {applyHarnessProbe, draftHarness, draftLaunchReadiness, draftModelReady, recordDraftModelReady, type DraftHarnessCheck, type DraftModelReady, type DraftScope} from '../../features/composer/renderer/draftLaunch';
-import {UsagePanel} from '../../features/usage/renderer/Usage';
-import type {UsageSelection} from '../../features/usage/renderer/usageModel';
-import {UpdatesPanel} from '../../features/updates/renderer/Updates';
-import {ProcessManagerTile} from '../../features/process-manager/renderer/ProcessManagerTile';
-import {SurfacesTile} from '../../features/surfaces/renderer/SurfacesTile';
-import {MobileInbox} from '../../features/navigation/renderer/MobileNav';
-import {ChatSurfaces} from '../../features/surfaces/renderer/SurfacePreviews';
+import {SheetTitle, MobileHost, MobileNav, MobileChanges, Sidebar, MobileInbox} from '../../features/navigation/renderer/wiring';
+import {NotesPanel} from '../../features/notes/renderer/wiring';
+import {
+  AppearanceSettings, ModelRoles, PreferencesPanel, useDesktopPreferences, type ChatRulesContext,
+  type SettingsLeaveGuard,
+} from '../../features/preferences/renderer/wiring';
+import {ToolPreview, SandboxPanel, ToolsPanel} from '../../features/tools/renderer/wiring';
+import type {ComposerControlAccess} from '../../features/session-controls/renderer/api';
+import {SessionControls, sessionLaunchChoices, clearSessionLaunchChoices, effortLabel} from '../../features/session-controls/renderer/wiring';
+import type {UsageSelection} from '../../features/usage/renderer/api';
+import {UsageSummary, UsagePanel} from '../../features/usage/renderer/wiring';
+import {UpdatesButton, UpdatesPanel} from '../../features/updates/renderer/wiring';
+import {ProcessManagerTile} from '../../features/process-manager/renderer/wiring';
+import {SurfaceReference, PreviewScope, SurfaceGallery, SurfacesTile, ChatSurfaces} from '../../features/surfaces/renderer/wiring';
 import {useCompact, useTabletSidebar} from '../../ui/responsive';
-import {SessionsScreen} from '../../features/sessions/renderer/SessionsScreen';
-import {ProjectsScreen} from '../../features/projects/renderer/ProjectsScreen';
-import {PeersTile} from '../../features/peers/renderer/PeersPanel';
-import {RemoteShellPanel} from '../../features/remote-shell/renderer/RemoteShellPanel';
-import {TileWorkbench, type TileAuthorStart, type TileRenderers, type TileView, type TileWorkbenchCommands} from '../../features/tiling/renderer/TileWorkbench';
-import {LayoutTemplates} from '../../features/tiling/renderer/LayoutTemplates';
-import type {PickerAction} from '../../features/tiling/renderer/CommandPicker';
-import {electronLayoutToProfileLayout, profileLayoutForSave, profileLayoutToElectronLayout} from '../../features/tiling/renderer/profileLayout';
-import type {ProfileButtonContext, ProfileLayout} from '../../features/profiles/shared/profiles';
-import {ProfilesPanel} from '../../features/profiles/renderer/ProfilesPanel';
-import {ButtonsPanel} from '../../features/buttons/renderer/ButtonsPanel';
-import {ProfileButtonBar, useButtonRunner} from '../../features/buttons/renderer/ProfileButtons';
-import {buttonShortcuts, type RendererActionHost} from '../../features/buttons/renderer/buttonActions';
-import {buildButtonContext} from '../../features/buttons/renderer/buttonContext';
-import {createActionSession} from '../../features/buttons/renderer/actionSession';
-import {placedButtons} from '../../features/profiles/renderer/profilesModel';
-import {profilesStore, useProfiles} from '../../features/profiles/renderer/profilesStore';
-import {ModelsScreen, AgentDefinitionsScreen, WorkflowsScreen} from '../../features/domain-screens/renderer/DomainScreens';
-import {UserTileBody} from '../../features/user-tiles/renderer/UserTile';
-import {UserTileAuthor} from '../../features/user-tiles/renderer/UserTileAuthor';
+import {ProjectActionDialog, ProjectsScreen} from '../../features/projects/renderer/wiring';
+import {PeersTile} from '../../features/peers/renderer/wiring';
+import {RemoteShellPanel} from '../../features/remote-shell/renderer/wiring';
+import {
+  TileWorkbench, type TileAuthorStart, type TileRenderers, type TileView, type TileWorkbenchCommands,
+  LayoutTemplates, type PickerAction, electronLayoutToProfileLayout, profileLayoutForSave,
+  profileLayoutToElectronLayout,
+} from '../../features/tiling/renderer/wiring';
+import type {ProfileButtonContext, ProfileLayout} from '../../features/profiles/shared/api';
+import {ProfilesPanel, placedButtons, activateProfile, editProfile, refreshProfiles, useProfiles} from '../../features/profiles/renderer/wiring';
+import {
+  ButtonsPanel, ProfileButtonBar, useButtonRunner, buttonShortcuts, type RendererActionHost, buildButtonContext,
+  createActionSession,
+} from '../../features/buttons/renderer/wiring';
+import {ModelsScreen, AgentDefinitionsScreen, WorkflowsScreen} from '../../features/domain-screens/renderer/wiring';
+import {UserTileBody, UserTileAuthor} from '../../features/user-tiles/renderer/wiring';
 import './workspace.css';
-import '../../features/theme/renderer/theme.css';
-import {activeThemeId, editTheme, refreshTheme} from '../../features/theme/renderer/liveTheme';
+import {ThemeAppearance, activeThemeId, editTheme, refreshTheme} from '../../features/theme/renderer/wiring';
+
+import {AccountsPanel} from '../../features/accounts/renderer/wiring';
+import {DecisionCards} from '../../features/decisions/renderer/wiring';
+import {FullOutputAction} from '../../features/full-output/renderer/wiring';
+import {ImageInspector, ChatImage} from '../../features/images/renderer/wiring';
+import {MermaidPreview} from '../../features/mermaid/renderer/wiring';
+import {LiveVoice, VoiceHistory} from '../../features/voice/renderer/wiring';
+import {WebAppPanel} from '../../features/web/renderer/wiring';
+import type {UserTileCatalog} from '../../features/user-tiles/shared/api';
+import type {RendererSlots, SidebarPage} from '../shared/slots';
+import {registerSlots} from '../composition/slots';
+
+import type {AccountsPanelProps} from '../../features/accounts/renderer/api';
+import type {AgentDefinitionsScreenProps} from '../../features/domain-screens/renderer/api';
+import type {ChatImageProps, ImageInspectorProps} from '../../features/images/renderer/api';
+import type {MermaidPreviewProps} from '../../features/mermaid/renderer/api';
+import type {SurfaceGalleryProps, SurfaceReferenceProps} from '../../features/surfaces/renderer/api';
+import type {ToolPreviewProps, ToolsPanelProps} from '../../features/tools/renderer/api';
+import type {SessionActionDialogProps} from '../../features/sessions/renderer/api';
+import type {ProjectActionDialogProps} from '../../features/projects/renderer/api';
+import type {NotesPanelProps} from '../../features/notes/renderer/api';
+import type {DiffPanelProps} from '../../features/diff/renderer/api';
+import type {TerminalViewProps} from '../../features/terminal/renderer/api';
+import type {ProjectFileLinkProps} from '../../features/files/renderer/api';
+import type {SessionControlsProps} from '../../features/session-controls/renderer/api';
+import type {UsageSummaryProps} from '../../features/usage/renderer/api';
+import type {UpdatesButtonProps} from '../../features/updates/renderer/api';
+import type {ModelRolesProps} from '../../features/preferences/renderer/api';
+import type {TranscriptRead} from '../../features/transcript/renderer/api';
+import type {VoiceSignal} from '../../features/composer/renderer/api';
+
+declare module '../shared/slots' {
+  interface SlotTypes {
+    AccountsPanel: AccountsPanelProps;
+    AgentDefinitionsScreen: AgentDefinitionsScreenProps;
+    ChatImage: ChatImageProps;
+    DiffPanel: DiffPanelProps;
+    ImageInspector: ImageInspectorProps;
+    MermaidPreview: MermaidPreviewProps;
+    ModelRoles: ModelRolesProps;
+    NotesPanel: NotesPanelProps;
+    ProjectActionDialog: ProjectActionDialogProps;
+    ProjectFileLink: ProjectFileLinkProps;
+    SessionActionDialog: SessionActionDialogProps;
+    SessionControls: SessionControlsProps;
+    SurfaceGallery: SurfaceGalleryProps;
+    SurfaceReference: SurfaceReferenceProps;
+    TerminalView: TerminalViewProps;
+    ToolPreview: ToolPreviewProps;
+    ToolsPanel: ToolsPanelProps;
+    UpdatesButton: UpdatesButtonProps;
+    UsageSummary: UsageSummaryProps;
+    TranscriptRead: TranscriptRead;
+    VoiceSignal: VoiceSignal;
+  }
+}
+
+const slots = {
+  AccountsPanel, AgentDefinitionsScreen, ChatImage, Composer, DecisionCards, DiffPanel, Elapsed, NewSessionControls, PendingMessage,
+  FullOutputAction, ImageInspector, JamProgramReviews, LiveVoice, MermaidPreview, MessageContent,
+  MobileChanges, MobileHost, MobileNav, ModelRoles, NotesPanel, PreviewScope, ProjectActionDialog, ProjectFileLink,
+  SessionActionDialog, SessionControls, SheetTitle, SurfaceGallery, SurfaceReference, TerminalView,
+  ThemeAppearance, ToolPreview, ToolsPanel, UpdatesButton, UsageSummary, VoiceHistory, WebAppPanel,
+} satisfies RendererSlots;
+
+const WorkspaceSlots = registerSlots(slots);
 
 type SessionKey = string | null;
 type TileCatalog = Pick<UserTileCatalog, 'definitions' | 'unavailable' | 'notices'> & {status: 'loading' | 'ready' | 'error'};
@@ -100,8 +161,12 @@ function ProjectTool({tile, active, detached, projectsRevision}: {
 type WorkspacePage = {name: Exclude<SidebarPage, 'Accounts'>; selection?: UsageSelection; rules?: ChatRulesContext; accounts?: boolean};
 
 export function Workspace() {
+  return <WorkspaceSlots><WorkspaceContent /></WorkspaceSlots>;
+}
+
+function WorkspaceContent() {
   const compact = useCompact();
-  const mobileWeb = compact && !window.omgui.webAccess;
+  const mobileWeb = compact && window.omgui.host === 'web';
   const tabletSidebar = useTabletSidebar();
   const phone = mobileWeb && !tabletSidebar;
   const busyMessageMode = useDesktopPreferences();
@@ -134,7 +199,7 @@ export function Workspace() {
   const [history, setHistory] = useState<HistoryState>({status: 'loading'});
   const [{refresh, invalidate: invalidateHistory, cancel, markSeen, remove}] = useState(() =>
     createSessionHistoryLoader(() => window.omgui.listSessions(), setHistory));
-  const [sessionChanges] = useState(() => createSessionChangeFeed(id => window.omgui.sessionActivity(id)));
+  const [sessionChanges] = useState(createSessionChangeFeed);
   const [transcripts] = useState(() => createTranscriptStore(session => window.omgui.transcript(session)));
   const [pins, setPins] = useState<Set<string> | null>(null);
   const [projectPins, setProjectPins] = useState<Set<string> | null>(null);
@@ -206,15 +271,6 @@ export function Workspace() {
     }));
   }, [controlAccess]);
   const [drafts] = useState(createDraftStore);
-  const launching = useRef(false);
-  const [harnesses, setHarnesses] = useState<HarnessChoice[] | null>(null);
-  const [preferredHarness, setHarness] = useState('');
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [harnessRequest, requestHarnesses] = useState(0);
-  const harnessLoadRequest = useRef(-1);
-  const harnessCheckRequest = useRef(0);
-  const [harnessCheck, setHarnessCheck] = useState<DraftHarnessCheck>();
-  const [starting, setStarting] = useState(false);
   const [tileCatalog, setTileCatalog] = useState<TileCatalog>({status: 'loading', definitions: [], unavailable: [], notices: []});
   const tileRequest = useRef(0);
   const tileRevision = useRef<string | null>(null);
@@ -224,31 +280,6 @@ export function Workspace() {
   const [revealSidebarRequest, setRevealSidebarRequest] = useState(0);
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   const [projectsRevision, setProjectsRevision] = useState(0);
-  const harness = draftHarness(harnesses, preferredHarness);
-  const harnessRef = useRef(harness);
-  harnessRef.current = harness;
-  const preferredHarnessRef = useRef(preferredHarness);
-  preferredHarnessRef.current = preferredHarness;
-  const harnessesRef = useRef(harnesses);
-  harnessesRef.current = harnesses;
-  const draftScope = useMemo<DraftScope>(() => ({
-    harness,
-    project: newProject ?? null,
-    workspaceRevision: newProject ? projectsRevision : undefined,
-  }), [harness, newProject, projectsRevision]);
-  const draftScopeRef = useRef(draftScope);
-  draftScopeRef.current = draftScope;
-  const [draftModelState, setDraftModelState] = useState<DraftModelReady>();
-  const modelReady = draftModelReady(draftModelState, draftScope);
-  const reportDraftModelReady = useCallback((scope: DraftScope, ready: boolean) => {
-    setDraftModelState(current => recordDraftModelReady(current, draftScopeRef.current, scope, ready));
-  }, []);
-  const readiness = useMemo(() => draftLaunchReadiness({
-    harness, harnesses, loadFailed, starting, modelReady, harnessCheck,
-  }), [harness, harnesses, loadFailed, starting, modelReady, harnessCheck]);
-  const readinessRef = useRef(readiness);
-  readinessRef.current = readiness;
-
   useEffect(() => {
     if (!newProject) return;
     let request = 0;
@@ -293,7 +324,7 @@ export function Workspace() {
   }, [tileCatalog.status, retryTiles]);
 
   useEffect(() => {
-    if (!window.omgui.webAccess) {
+    if (window.omgui.host === 'web') {
       const refresh = () => { if (document.visibilityState === 'visible') void reloadTiles().catch(() => {}); };
       refresh();
       window.addEventListener('omgui-workspace-changed', refresh);
@@ -330,7 +361,7 @@ export function Workspace() {
   const [operations] = useState(() => createSessionOperations({
     api: window.omgui, drafts, transcripts, navigation, focusEditor, invalidateHistory,
   }));
-  const {send, invalidate, withdrawQueued, clearOutgoing, launch, control} = operations;
+  const {send, invalidate, control} = operations;
   const operation = useSyncExternalStore(operations.subscribe, () => operations.get(id));
 
   const activateSession = useCallback((session: SessionKey, project?: string) => {
@@ -379,51 +410,6 @@ export function Workspace() {
     else setId(null);
   }, [history, activateSession]);
 
-  useEffect(() => {
-    const reload = () => {
-      harnessCheckRequest.current++;
-      setHarnessCheck(undefined);
-      setHarness('');
-      requestHarnesses(value => value + 1);
-    };
-    window.addEventListener('omgui-default-harness-changed', reload);
-    return () => window.removeEventListener('omgui-default-harness-changed', reload);
-  }, []);
-
-  useEffect(() => {
-    if (history.status === 'loading' || harnessLoadRequest.current === harnessRequest) return;
-    harnessLoadRequest.current = harnessRequest;
-    harnessCheckRequest.current++;
-    const probe = (preferredHarnessRef.current || harnessRef.current) === 'omp2' ? 'omp2' : undefined;
-    setHarnessCheck(probe ? {id: probe, status: 'checking'} : undefined);
-    setHarnesses(null);
-    setLoadFailed(false);
-    const probeRequest = probe ? window.omgui.harnesses(probe).then(
-      rows => ({rows}),
-      error => ({error: error instanceof Error ? error.message : String(error)}),
-    ) : Promise.resolve(undefined);
-    Promise.all([window.omgui.harnesses(), probeRequest]).then(([available, probed]) => {
-      if (harnessLoadRequest.current !== harnessRequest) return;
-      if (!probe || !probed) {
-        setHarnesses(available);
-        setHarnessCheck(undefined);
-        return;
-      }
-      if ('error' in probed) {
-        setHarnesses(available);
-        setHarnessCheck({id: probe, status: 'failed', message: probed.error});
-        return;
-      }
-      const update = applyHarnessProbe(available, probe, probed.rows);
-      setHarnesses(update.harnesses);
-      setHarnessCheck(update.harnessCheck);
-    }, () => {
-      if (harnessLoadRequest.current !== harnessRequest) return;
-      setHarnesses(null);
-      setHarnessCheck(undefined);
-      setLoadFailed(true);
-    });
-  }, [history.status, harnessRequest]);
 
   useEffect(() => {
     if (!compact || tabletSidebar) setPicker(false);
@@ -506,7 +492,7 @@ export function Workspace() {
   }, [compact, select]);
   const activeProfile = useProfiles().snapshot?.active ?? null;
   useEffect(() => {
-    const reload = () => void profilesStore().refresh();
+    const reload = () => void refreshProfiles();
     reload();
     window.addEventListener('focus', reload);
     return () => window.removeEventListener('focus', reload);
@@ -519,11 +505,8 @@ export function Workspace() {
     return layout && electronLayoutToProfileLayout(layout);
   }, []);
   const switchProfile = useCallback(async (slug: string) => {
-    if (profilesStore().getState().snapshot?.activeSlug === slug) return;
-    const outgoing = profileLayoutForSave(workbench.current?.snapshot);
-    if (outgoing) await window.omgui.profilesSaveLayout(outgoing);
-    const next = await window.omgui.profilesSwitch(slug);
-    profilesStore().set(next);
+    const next = await activateProfile(slug, () => profileLayoutForSave(workbench.current?.snapshot));
+    if (!next) return;
     refreshTheme();
     if (next.active) applyProfileLayout(next.active.layout);
   }, [applyProfileLayout]);
@@ -543,13 +526,19 @@ export function Workspace() {
       case 'keymap.show':
         setShortcutsOpen(true);
         break;
-      default: {
+      case 'session.new':
+      case 'session.first':
+      case 'session.next':
+      case 'session.previous':
+      case 'project.next':
+      case 'project.previous': {
         const project = current === id || !command.startsWith('project.') ? undefined
           : rows.find(row => row.id === current)?.project?.trim() ?? null;
         const destination = sessionDestination(sections, current, command, project);
         if (destination !== undefined) select(destination);
         return destination;
       }
+      default: command satisfies never;
     }
   }, [changePage, compact, focusEditor, id, rows, sections, select, showPicker, tabletSidebar]);
 
@@ -562,7 +551,7 @@ export function Workspace() {
     project: selectedProject ?? null,
     profile: activeProfile?.slug ?? '',
     theme: activeThemeId(),
-    layout: workbench.current?.snapshot?.layout,
+    tiles: workbench.current ? Array.from(workbench.current.visible) : [],
     draft: drafts.getSnapshot(id).draft.text,
   }), [activeProfile, drafts, id, operations, selectedProject]);
   const {run: runButton, dialog: buttonDialog} = useButtonRunner(getActionHost, activeProfile?.slug ?? null, buttonContext);
@@ -592,80 +581,16 @@ export function Workspace() {
     drafts.setDraft(session, draft);
   }, [drafts]);
 
-  const start = useCallback(async (sendDraft: boolean) => {
-    if (launching.current) return;
-    const scope = draftScope;
-    if (draftScopeRef.current !== scope) return;
-    const current = readinessRef.current;
-    if (!current.ready) {
-      const message = current.block ?? 'The session is not ready to start.';
-      if (sendDraft) launch({sendFeedback: {failed: true, message: `Session not started. ${message} Your draft remains.`}});
-      else drafts.setError(null, message);
-      return;
-    }
-    const {draft} = drafts.getSnapshot(null);
-    if (sendDraft && !hasDraftContent(draft)) return;
-    launching.current = true;
-    didSelectInitial.current = true;
-    const request = navigation.current;
-    const submitted = sendDraft ? draft : undefined;
-    if (submitted) drafts.take(null, submitted);
-    drafts.setError(null, undefined);
-    const outgoing = submitted ? [outgoingMessage(submitted)] : undefined;
-    launch({outgoing, sendFeedback: undefined});
-    setStarting(true);
-    try {
-      const choices = sessionLaunchChoices(harness, newProject);
-      if (draftScopeRef.current !== scope) {
-        if (submitted) drafts.restore(null, submitted);
-        return;
-      }
-      const result = await window.omgui.startSession(harness, choices, newProject);
-      const stillHere = navigation.current === request && draftScopeRef.current === scope;
-      if (result.status !== 'started') {
-        if (submitted) drafts.restore(null, submitted);
-        if (result.status === 'project-repaired') {
-          setProjectsRevision(value => value + 1);
-          void loadProjects();
-          if (stillHere && newProject) {
-            setDraftWorkspace({project: newProject, folder: {folder: result.folder, available: true}});
-          }
-        }
-        if (stillHere) {
-          const message = result.status === 'project-repaired'
-            ? 'Project folder updated. Review the new folder, then start or send again.'
-            : submitted ? 'Session not started. Your message remains in the draft.' : 'Session not started.';
-          launch({sendFeedback: {message}});
-          focusEditor();
-        }
-        return;
-      }
-      const {session} = result;
-      clearSessionLaunchChoices(harness, choices, newProject);
-      setCreated({id: session, title: 'New session', project: newProject ?? null, harness, node: 'local', waiting: false, bound: true, updated: Date.now()});
-      drafts.moveNewDraft(session, draft, stillHere);
-      if (stillHere) select(session);
-      invalidateHistory();
-      if (submitted) void send(session, submitted);
-      return session;
-    } catch (error) {
-      const stillHere = navigation.current === request && draftScopeRef.current === scope;
-      if (submitted) {
-        drafts.restore(null, submitted);
-        if (stillHere) {
-          launch({sendFeedback: {failed: true,
-            message: explain('Session did not start. Your message was not sent.', error)}});
-        }
-      } else if (stillHere) {
-        drafts.setError(null, explain('Could not start the session.', error));
-      }
-      if (stillHere) focusEditor();
-    } finally {
-      launching.current = false;
-      launch({outgoing: undefined});
-      setStarting(false);
-    }
-  }, [draftScope, harness, drafts, launch, newProject, focusEditor, select, invalidateHistory, loadProjects, send]);
+  const draftLaunch = useDraftLaunch({
+    newProject, projectsRevision, historyLoading: history.status === 'loading', drafts, operations, navigation,
+    didSelectInitial, select, setCreated, focusEditor, invalidateHistory, sessionLaunchChoices, clearSessionLaunchChoices,
+    projectRepaired(project, folder, stillHere) {
+      setProjectsRevision(value => value + 1);
+      void loadProjects();
+      if (stillHere && project) setDraftWorkspace({project, folder: {folder, available: true}});
+    },
+  });
+  const {harness} = draftLaunch;
 
   const pinSession = useCallback(async (session: string, pinned: boolean) => { await changePin('session', session, pinned); }, [changePin]);
   const pinProject = useCallback(async (project: string, pinned: boolean) => { await changePin('project', project, pinned); }, [changePin]);
@@ -738,45 +663,6 @@ export function Workspace() {
       remote: id?.startsWith('peer:') ?? false,
     }});
   }, [changePage, id, active?.harness, harness, selectedProject]);
-  const probeHarness = useCallback((choice: string) => {
-    const request = ++harnessCheckRequest.current;
-    setHarnessCheck({id: choice, status: 'checking'});
-    window.omgui.harnesses(choice === 'omp2' ? 'omp2' : undefined).then(rows => {
-      if (request !== harnessCheckRequest.current) return;
-      const update = applyHarnessProbe(harnessesRef.current, choice, rows);
-      harnessesRef.current = update.harnesses;
-      setHarnesses(update.harnesses);
-      setHarnessCheck(update.harnessCheck);
-    }, error => {
-      if (request !== harnessCheckRequest.current) return;
-      setHarnessCheck({id: choice, status: 'failed', message: error instanceof Error ? error.message : String(error)});
-    });
-  }, []);
-  const chooseHarness = useCallback((choice: string) => {
-    didSelectInitial.current = true;
-    setHarness(choice);
-    const row = harnesses?.find(entry => entry.id === choice);
-    if (row?.deferred !== true) {
-      if (harnessCheck && harnessCheck.id !== choice) {
-        harnessCheckRequest.current++;
-        setHarnessCheck(undefined);
-      }
-      return;
-    }
-    if (harnessCheck?.id === choice && harnessCheck.status === 'checking') return;
-    probeHarness(choice);
-  }, [harnesses, harnessCheck, probeHarness]);
-  const retryHarnesses = useCallback(() => {
-    harnessCheckRequest.current++;
-    setHarnessCheck(undefined);
-    requestHarnesses(request => request + 1);
-  }, []);
-  const sendCurrent = useCallback((mode?: BusySendMode, turn?: string) => {
-    if (id) void send(id, drafts.getSnapshot(id).draft, mode, turn);
-  }, [id, drafts, send]);
-  const sendBlocked = useCallback((reason?: string) => operations.blocked(id, reason), [id, operations]);
-  const reconnect = useCallback(async () => Boolean(id && await control(id, 'reconnect') === true), [id, control]);
-  const interrupt = useCallback(() => { if (id) void control(id, 'interrupt'); }, [id, control]);
   const answer = useCallback(async (decision: string, values: string[], reason: string) => {
     if (!id) return;
     await window.omgui.answer(id, decision, values, reason);
@@ -818,24 +704,12 @@ export function Workspace() {
         focusEditor();
       },
       sendPrompt: async text => {
-        const session = await target.promptTarget(async () => {
-          if (hasDraftContent(drafts.getSnapshot(null).draft)) throw new Error('Send or clear the new session draft first.');
-          if (draftScopeRef.current !== draftScope) throw new Error('The draft changed. Try again.');
-          const current = readinessRef.current;
-          if (!current.ready) {
-            const message = current.block ?? 'The session is not ready to start.';
-            drafts.setError(null, message);
-            throw new Error(message);
-          }
-          const started = await start(false);
-          if (!started) throw new Error('The session did not start.');
-          return started;
-        });
+        const session = await target.promptTarget(draftLaunch.startForPrompt);
         return send(session, {...emptyDraft, text});
       },
       selectTheme: theme => editTheme({kind: 'select', id: theme}),
       setThemeOverride: (key, value) => editTheme({kind: 'override', key, value}),
-      switchProfile: slug => profilesStore().edit(() => switchProfile(slug)),
+      switchProfile: slug => editProfile(() => switchProfile(slug)),
       copyText: text => navigator.clipboard.writeText(text),
     };
   }
@@ -857,42 +731,35 @@ export function Workspace() {
     onInbox: () => setInboxOpen(true),
   }), [inbox.length]);
 
-  const conversationOptions = {
+  const sessionContext = {
     id,
-    title: active ? sessionTitle(active) : id ? 'Session' : 'New session',
     project: id === null ? newProject : active?.project,
     harness: id ? active?.harness : harness,
+    openProjects: () => setProjectsOpen(true),
+  };
+  const composerOptions = {
+    ...sessionContext,
     openRules,
-    activityChatJump,
-    openChildSession: select,
     onControlAccess: setControlAccess,
     waiting: active?.waiting ?? false,
-    drafts,
-    updateDraft,
-    focusRequest,
-    editor: composerEditor,
-    revision: operation?.revision ?? 0,
-    sending: operation?.send ?? false,
-    transcripts, outgoing: operation?.outgoing, clearOutgoing,
-    interrupting: operation?.interrupt ?? false,
-    reconnecting: operation?.reconnect ?? false,
-    sendFeedback: operation?.deliveryFailure ?? operation?.sendFeedback,
-    newSession: {
-      harness, harnesses, harnessCheck, loadFailed, starting, chooseHarness, retryHarnesses, start,
-      scope: draftScope, reportReady: reportDraftModelReady, readiness,
-      openProjects: () => setProjectsOpen(true),
-      workspace: draftWorkspace && draftWorkspace.project === newProject ? draftWorkspace.folder ?? null : undefined,
-      workspaceRevision: newProject ? projectsRevision : undefined,
-    },
+    drafts, updateDraft, operations, operation,
+    newSession: draftLaunch,
     busyMessageMode,
-    send: sendCurrent,
-    queued: operation?.queued,
-    withdrawQueued,
-    sendBlocked, reconnect, interrupt, answer,
+    mobile: mobileWeb,
     commandSearch: <Button label="Command palette" tooltip="Command palette" variant="ghost" size="sm" isIconOnly
       icon={<ComposerIcon name="search" />}
       onClick={event => workbench.current?.openCommandPalette(event.currentTarget.ownerDocument)} />,
     composerControls: <ProfileButtonBar label="Composer buttons" buttons={composerButtons} run={runButton} />,
+  };
+  const conversationOptions = {
+    ...sessionContext,
+    title: active ? sessionTitle(active) : id ? 'Session' : 'New session',
+    activityChatJump,
+    openChildSession: select,
+    focusRequest,
+    editor: composerEditor,
+    workspace: draftWorkspace && draftWorkspace.project === newProject ? draftWorkspace.folder ?? null : undefined,
+    answer,
     topbarControls: <ProfileButtonBar label="Topbar buttons" buttons={topbarButtons} run={runButton} />,
     mobileActions: mobileWeb ? {openPage, openRules, manageTiles: () => showTileAuthor(),
       openCommands: () => workbench.current?.openCommandPalette(document)} : undefined,
@@ -1031,7 +898,11 @@ export function Workspace() {
       <SessionFeed value={sessionChanges}>
         {tabletSidebar && <Sidebar {...sidebarProps} mobile={mobileTools} />}
         <ChatSurfaces.Provider value={chatSurfaces}>
-          <ConversationTilesProvider options={conversationOptions}>{workbenchView}</ConversationTilesProvider>
+          <SelectedTranscript store={transcripts} id={id}>
+            <ComposerContext value={composerOptions}>
+              <ConversationTilesProvider options={conversationOptions}>{workbenchView}</ConversationTilesProvider>
+            </ComposerContext>
+          </SelectedTranscript>
         </ChatSurfaces.Provider>
         {request?.overlay && <Dialog aria-label="Surfaces" isOpen variant="fullscreen" padding={0}
           onOpenChange={open => { if (!open) setSurfaceRequest(undefined); }}>

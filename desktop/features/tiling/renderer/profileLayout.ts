@@ -2,7 +2,7 @@ import {
   adjacentPane, decodeLayout, findNode, LEGACY_TILE_IDS, MAX_RATIO, MIN_RATIO, parseUserTileInstance, resolveTileId,
   type LayoutState, type Pane, type Tile, type Tree,
 } from '../shared/layout';
-import type {ProfileHiddenStack, ProfileLayout, ProfileLayoutTile} from '../../profiles/shared/profiles';
+import type {ProfileHiddenStack, ProfileLayout, ProfileLayoutTile} from '../../profiles/shared/api';
 import type {LayoutSnapshot} from './model';
 
 type RecordValue = Record<string, unknown>;

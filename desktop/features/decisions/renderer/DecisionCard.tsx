@@ -1,5 +1,7 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
+import {useSlots} from '../../../app/shared/slots';
+
 import {useId, useMemo, useRef, useState, type KeyboardEvent} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
@@ -11,7 +13,6 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import type {PendingDecision} from '../../../app/shared/api';
-import {MessageContent} from '../../transcript/renderer/ConversationContent';
 
 type DecisionProps = {
   decision: PendingDecision;
@@ -342,6 +343,7 @@ const controlByKind: Record<string, typeof ReviewControls> = {
 };
 
 function DecisionRequest({decision, onAnswer}: DecisionProps) {
+  const {MessageContent} = useSlots();
   const titleId = useId();
   const dispatched = useRef(false);
   const [status, setStatus] = useState<'ready' | 'sending' | 'sent'>('ready');

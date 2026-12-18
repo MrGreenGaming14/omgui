@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
 import {tileUI} from '../../../../tooling/driver/ui.mjs';
 import {protocolFrames} from '../../../../tooling/driver/fixtures/journal.mjs';
-import {selectOrchard, prepareOrchard} from '../../projects/verify/orchard.mjs';
+import {selectOrchard, prepareOrchard} from '../../projects/verify/api.ts';
 import {protocolLog} from '../../../../tooling/driver/fixtures/codex.mjs';
 import {exerciseJam} from './jam.mjs';
 

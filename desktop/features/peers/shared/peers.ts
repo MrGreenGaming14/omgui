@@ -1,5 +1,5 @@
-import {parseTranscript} from '../../../app/shared/ipc';
-import {parseSessionId} from '../../sessions/shared/sessionId';
+import {parseTranscript} from '../../transcript/shared/api';
+import {parseSessionId} from '../../../app/shared/sessionId';
 import {requestsFor} from '../../../app/shared/request';
 import type {Transcript} from '../../../app/shared/api';
 import {flag, int, isInt, type Json, record, text} from '../../../app/shared/validation';

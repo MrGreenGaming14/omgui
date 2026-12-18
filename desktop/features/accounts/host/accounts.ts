@@ -4,7 +4,7 @@ import {
   parseAccountSignOutResult, parseNativeLoginState,
   type AccountLoginState, type AccountProviderKey, type NativeAccountLoginState,
 } from '../shared/accounts';
-import type {DesktopHandle} from '../../../app/host/feature-host';
+import type {DesktopHandle} from '../../../app/host/api';
 
 export interface AccountsNative {
   accountsList(dataDir: string): Promise<string>;

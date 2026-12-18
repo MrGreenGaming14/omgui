@@ -1,3 +1,4 @@
+import {useSlots} from '../../../app/shared/slots';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
@@ -15,14 +16,11 @@ import type {
   AgentTranscriptPayload,
   BackgroundJobItem,
 } from '../shared/sessionActivity';
-import {MessageContent} from '../../transcript/renderer/ConversationContent';
-import {FullOutputAction} from '../../full-output/renderer/FullOutputAction';
-import {isLatestNotice, isNotice, latestToolIndex} from '../../transcript/renderer/transcriptModel';
+import {isLatestNotice, isNotice, latestToolIndex} from '../../transcript/renderer/api';
 import {
   AGENT_TAIL_LINES,
   agentCountsByPresence,
   chooseInitialAgentPresence,
-  errorMessage,
   filterAgentsByPresence,
   formatDurationMs,
   formatTimestampMs,
@@ -32,8 +30,8 @@ import {
   usePanelNavigationGuard,
   useSessionActivity,
 } from './sessionActivityModel';
-import {paintTerminalRange} from '../../terminal/renderer/terminalOutputText';
-import {parseTerminalOutput, type TerminalOutput} from '../../terminal/renderer/terminalPalette';
+import {errorMessage} from '../../../app/shared/errorMessage';
+import {paintTerminalRange, parseTerminalOutput, type TerminalOutput} from '../../terminal/renderer/api';
 import './sessionActivity.css';
 
 function toggleId(set: React.Dispatch<React.SetStateAction<ReadonlySet<number>>>, nodeId: number) {
@@ -97,6 +95,7 @@ function OutputSection({
   onToggleExpand: () => void;
   onToggleShowAll: () => void;
 }) {
+  const {FullOutputAction} = useSlots();
   const terminal = useMemo(() => shell ? parseTerminalOutput(output) : undefined, [shell, output]);
   const text = terminal?.text ?? output;
   if (!text && (terminal || !preview)) return <FullOutputAction sessionId={sessionId} output={fullOutput} />;
@@ -166,6 +165,7 @@ function TranscriptPreview({sessionId, agent, refreshVersion}: {
   agent: AgentItem;
   refreshVersion: number;
 }) {
+  const {MessageContent} = useSlots();
   const {nodeId, childSessionId, hasTranscript, canOpen, presence} = agent;
   const available = Boolean(childSessionId || hasTranscript || canOpen);
   const [preview, setPreview] = useState<Transcript['messages']>();
@@ -408,7 +408,8 @@ export function LiveAgentsPanel(props: LiveAgentsProps) {
 }
 
 function LiveAgentsContent({sessionId, shown, onSelectSession}: LiveAgentsProps) {
-  const {current: {snapshot, error}, refresh} = useSessionActivity(sessionId, shown);
+  const {MessageContent} = useSlots();
+  const {current: {snapshot, error}, refresh} = useSessionActivity(sessionId, shown, 'agents');
   const canNavigate = usePanelNavigationGuard();
   const [presence, setPresence] = useState<AgentPresence>('live');
   const pickedPresenceRef = useRef(false);
@@ -699,7 +700,7 @@ export function BackgroundJobsPanel(props: BackgroundJobsProps) {
 }
 
 function BackgroundJobsContent({sessionId, shown}: BackgroundJobsProps) {
-  const {current: {snapshot, error}, refresh} = useSessionActivity(sessionId, shown, false);
+  const {current: {snapshot, error}, refresh} = useSessionActivity(sessionId, shown, 'jobs');
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<number>>(() => new Set());
   const [showAllIds, setShowAllIds] = useState<ReadonlySet<number>>(() => new Set());
   const [stoppingIds, setStoppingIds] = useState<ReadonlySet<number>>(() => new Set());

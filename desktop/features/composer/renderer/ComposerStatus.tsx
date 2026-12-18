@@ -6,7 +6,6 @@ import {Tooltip} from '@astryxdesign/core/Tooltip';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import type {Transcript} from '../../../app/shared/api';
 import {useReducedMotion} from '../../../ui/motion';
-import type {TranscriptStore} from '../../transcript/renderer/transcriptModel';
 
 const labels = {
   starting: 'Starting session…',
@@ -28,12 +27,12 @@ function useRotatingWord(enabled: boolean) {
   return enabled ? workingWords[index] : labels.working;
 }
 
-function OutputRate({store}: {store: TranscriptStore}) {
-  const [rate, setRate] = useState(store.getOutputRate);
+function OutputRate({outputRate}: {outputRate: () => number | undefined}) {
+  const [rate, setRate] = useState(outputRate);
   useEffect(() => {
-    const timer = window.setInterval(() => setRate(store.getOutputRate()), 500);
+    const timer = window.setInterval(() => setRate(outputRate()), 500);
     return () => window.clearInterval(timer);
-  }, [store]);
+  }, [outputRate]);
 
   if (rate === undefined) return null;
   return <Tooltip content="Estimated output tokens per second from streamed text" hasHoverIndication={false}>
@@ -41,10 +40,10 @@ function OutputRate({store}: {store: TranscriptStore}) {
   </Tooltip>;
 }
 
-export function WorkingIndicator({store, stream}: {store: TranscriptStore; stream?: string}) {
+export function WorkingIndicator({outputRate, stream}: {outputRate: () => number | undefined; stream?: string}) {
   return <HStack gap={2} vAlign="center" className="composer-activity">
     <Spinner size="md" aria-label="Working" />
-    {stream !== undefined && <OutputRate key={stream} store={store} />}
+    {stream !== undefined && <OutputRate key={stream} outputRate={outputRate} />}
   </HStack>;
 }
 

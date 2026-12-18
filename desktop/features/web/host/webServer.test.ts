@@ -5,7 +5,7 @@ import {request, type IncomingMessage} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {parseSend} from '../../../app/shared/ipc';
+import {requests} from '../../../app/composition/ipc';
 import {decodeWire, encodeWire} from '../shared/webWire';
 import {WebServer} from './webServer';
 
@@ -223,7 +223,7 @@ test('event streams beat for pending and approved browsers, survive full capacit
 test('browser prompt uploads preserve optional fields, marker-like text and byte offsets', () => {
   const bytes = Buffer.from([99, 1, 255, 0, 98]).subarray(1, 4);
   const wire = encodeWire(['s1', '~u', undefined, 'queue', [{name: '~bbook.txt', bytes}]]);
-  const [id, text, images, mode, files] = parseSend(decodeWire(wire) as unknown[]);
+  const [id, text, images, mode, files] = requests.send.parse(decodeWire(wire) as unknown[]);
   assert.deepEqual([id, text, images, mode], ['s1', '~u', undefined, 'queue']);
   assert.equal(files?.[0].name, '~bbook.txt');
   assert.deepEqual(Array.from(files![0].bytes), [1, 255, 0]);

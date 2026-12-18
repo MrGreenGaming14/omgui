@@ -1,6 +1,6 @@
 import type {SessionControlState} from '../shared/sessionControls';
 import {missingOmpDefault} from './draftModel';
-import {modelErrorText} from '../../domain-screens/renderer/modelError';
+import {modelErrorText} from './modelError';
 
 interface SessionCatalogWatchOptions {
   projectScoped?: boolean;
@@ -8,7 +8,22 @@ interface SessionCatalogWatchOptions {
 
 type SessionCatalogWatch = (page: Pick<Document, 'hidden'>, listener: (watchError: string) => void) => () => void;
 
-export function createSessionCatalogWatch(events: EventTarget, stamp: () => Promise<string>,
+export type CatalogWatches = (session: string | null, project: string | null) => SessionCatalogWatch;
+
+const invalidations = new Set<(stamp?: string) => void>();
+
+export function invalidateModelCatalog(stamp?: string) {
+  for (const refresh of invalidations) refresh(stamp);
+}
+
+export function createCatalogWatches(stamp: (project?: string) => Promise<string>): CatalogWatches {
+  let shared: SessionCatalogWatch | undefined;
+  return (session, project) => !session && project
+    ? createSessionCatalogWatch(() => stamp(project), {projectScoped: true})
+    : shared ??= createSessionCatalogWatch(stamp);
+}
+
+export function createSessionCatalogWatch(stamp: () => Promise<string>,
   {projectScoped = false}: SessionCatalogWatchOptions = {}): SessionCatalogWatch {
   const listeners = new Map<(watchError: string) => void, Pick<Document, 'hidden'>>();
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -53,22 +68,22 @@ export function createSessionCatalogWatch(events: EventTarget, stamp: () => Prom
       publish();
     }
   }
-  function refresh(event: Event) {
+  function refresh(savedStamp?: string) {
     if (projectScoped) {
       pending = undefined;
       void refreshProject();
       return;
     }
-    if ('detail' in event && typeof event.detail === 'string') {
+    if (savedStamp !== undefined) {
       pending = undefined;
-      revision = event.detail;
+      revision = savedStamp;
       error = '';
     }
     publish();
   }
   return (page: Pick<Document, 'hidden'>, listener: (watchError: string) => void) => {
     if (!listeners.size) {
-      events.addEventListener('omgui:modelsRefresh', refresh);
+      invalidations.add(refresh);
       timer = setInterval(() => {
         for (const doc of listeners.values()) if (!doc.hidden) return void check();
       }, 1_500);
@@ -80,7 +95,7 @@ export function createSessionCatalogWatch(events: EventTarget, stamp: () => Prom
       listeners.delete(listener);
       if (listeners.size) return;
       clearInterval(timer);
-      events.removeEventListener('omgui:modelsRefresh', refresh);
+      invalidations.delete(refresh);
       pending = revision = undefined;
       error = '';
     };

@@ -1,3 +1,4 @@
+import {useSlots} from '../../../app/shared/slots';
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import {useId, useState} from 'react';
@@ -10,7 +11,6 @@ import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/Segment
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {ComposerIcon} from '../../../ui/ComposerIcons';
-import {SheetTitle} from '../../navigation/renderer/MobileNav';
 import {modelMark} from './ModelMarks';
 import type {ModelPickerOptionPlan} from './modelIdentity';
 
@@ -45,6 +45,7 @@ export function MobileModelSheet({
   isDisabled,
   isEffortDisabled,
 }: MobileModelSheetProps) {
+  const {SheetTitle} = useSlots();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const modelHeadingId = useId();

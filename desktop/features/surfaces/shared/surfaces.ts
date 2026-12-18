@@ -1,6 +1,6 @@
-import {hasPngSignature} from '../../composer/shared/promptFiles';
-import {parseSessionId} from '../../sessions/shared/sessionId';
+import {hasPngSignature} from '../../../app/shared/attachments';
 import {requestsFor} from '../../../app/shared/request';
+import {parseSessionId} from '../../../app/shared/sessionId';
 import {int, isPlainRecord, plainText} from '../../../app/shared/validation';
 
 export const SURFACES_WAIT_MS = 25_000;

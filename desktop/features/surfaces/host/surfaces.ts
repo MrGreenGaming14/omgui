@@ -7,7 +7,7 @@ import {
   parseSurfacesSnapshot,
   surfacesRequests,
 } from '../shared/surfaces';
-import type {DesktopHandle} from '../../../app/host/feature-host';
+import type {DesktopHandle} from '../../../app/host/api';
 
 interface NativeSurfaceFrame {
   generation: number;

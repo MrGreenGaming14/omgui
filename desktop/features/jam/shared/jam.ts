@@ -1,5 +1,5 @@
 import {jamLibraryRequest, type JamLibraryRequest, type JamLibraryResult} from './jamLibrary';
-import {parseSessionId} from '../../sessions/shared/sessionId';
+import {parseSessionId} from '../../../app/shared/sessionId';
 import {requestsFor} from '../../../app/shared/request';
 
 export type JamNodeDefinition =
