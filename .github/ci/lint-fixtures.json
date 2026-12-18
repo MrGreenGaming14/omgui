@@ -15,15 +15,23 @@
     "unknown file types fail closed"
   ],
   "tooling/lint/imports.test.ts": [
+    "API cycles traverse private re-exports and type edges but exclude upstream APIs and local cycles",
     "a comment violation does not hide an import violation in the same file",
-    "a whitelist entry cannot override layers",
-    "cross-feature edges must be listed",
+    "app shared contracts cannot depend on features and only composition entries can consume their APIs",
     "directory imports and repository fixtures resolve on disk",
+    "driver helpers are restricted to verification and tests, including the native test harness",
     "dynamic imports, requires and literal URLs use syntax, not JSX text",
+    "feature APIs reject wildcard and default exports but private files may use them",
+    "feature APIs respect layers and type-only crossings",
+    "features can consume host contracts but not private host modules",
+    "features can consume public APIs and app shared contracts",
     "missing relative targets and unowned files fail",
-    "only test files can use driver helpers from the renderer",
+    "only a layer api.ts is public, including for dynamic and type imports",
+    "only app entries and tests can use composition, which consumes public shared APIs",
+    "renderers and web consume UI, but only web can reuse the app renderer entry",
     "runtime packages allow type imports and tests only",
-    "same-feature imports require layers but no whitelist"
+    "same-feature imports respect layers",
+    "wiring stays private to app composition and still respects layers"
   ],
   "tooling/lint/input.test.ts": [
     "CDP command aliases reject input and dynamic commands but allow literal inspection",
