@@ -15,7 +15,7 @@ import {policy} from './discover.ts';
 import type {Mutant} from './discover.ts';
 import {mutate} from './index.ts';
 import type {Progress} from './index.ts';
-import {goPrewarmFiles, precompilePlan, runtimeArchive} from './precompile.ts';
+import {goPrewarmFiles, precompile, precompilePlan, runtimeArchive} from './precompile.ts';
 import {canReuse, fitsBaseline, orderMutants, parseDepInfo, rustDocPackages} from './run.ts';
 
 const input = 'desktop/app/compare.ts';
@@ -583,7 +583,32 @@ pub fn unused(n: u8) -> bool { n == 1 }
   assert.ok(uncoveredRuns.every(line => line === expectedRunner));
 });
 
-test('precompilePlan preserves each distinct Cargo feature selection and tracks stub/netd/runtimeArchive', t => {
+test('scoped mutation runs keep features enabled by other precompiled packages', async t => {
+  const file = 'crates/owner/src/lib.rs';
+  const {root, base, commit} = repository(t, {
+    'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n[profile.ci]\ninherits = "dev"\n',
+    'crates/shared/Cargo.toml': '[package]\nname="shared"\nversion="0.1.0"\nedition="2021"\n[features]\nextra=[]\n',
+    'crates/shared/src/lib.rs': 'pub fn enabled() -> bool { cfg!(feature = "extra") }',
+    'crates/owner/Cargo.toml': '[package]\nname="owner"\nversion="0.1.0"\nedition="2021"\n[dependencies]\nshared={path="../shared"}\n',
+    [file]: '',
+    'crates/consumer/Cargo.toml': '[package]\nname="consumer"\nversion="0.1.0"\nedition="2021"\n[dependencies]\nowner={path="../owner"}\nshared={path="../shared",features=["extra"]}\n',
+    'crates/consumer/src/lib.rs': '#[test] fn later() { panic!("must stop at owner"); }',
+  });
+  const lock = spawnSync('cargo', ['generate-lockfile', '--offline'], {cwd: root});
+  assert.equal(lock.status, 0, lock.stderr.toString());
+  commit({[file]: 'pub fn check() -> bool { true }\n#[test] fn local() { assert!(shared::enabled() && check()); }'});
+  const previous = process.env.OMGUI_MUTATION_TARGET;
+  t.after(() => {
+    if (previous === undefined) delete process.env.OMGUI_MUTATION_TARGET;
+    else process.env.OMGUI_MUTATION_TARGET = previous;
+  });
+  process.env.OMGUI_MUTATION_TARGET = join(root, 'target');
+  precompile(root, base);
+  const report = await mutate(root, base);
+  assert.deepEqual(report.results.map(row => [row.status, row.check]), [['killed', 'owner']]);
+});
+
+test('precompilePlan batches all Rust suites in one Cargo invocation and tracks stub/netd/runtimeArchive', t => {
   const {root} = repository(t, {
     'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n',
     'crates/omgui-ci-features/Cargo.toml': '[package]\nname="omgui-ci-features"\nversion="0.1.0"\nedition="2021"\n',
@@ -615,31 +640,23 @@ test('precompilePlan preserves each distinct Cargo feature selection and tracks 
   const cargo = cargoWorkspace(root, paths);
   assert.deepEqual(
     precompilePlan(cargo, ['desktop/app/a.ts', 'netd/a.go', 'crates/alpha/tests/it.rs']),
-    {suites: [], stub: false, netd: false},
+    {packages: [], stub: false, netd: false},
   );
   assert.deepEqual(
     precompilePlan(cargo, ['crates/alpha/src/lib.rs', 'crates/alpha/src/extra.rs', 'crates/beta/src/lib.rs', 'crates/gamma/src/lib.rs']),
-    {suites: [
-      ['-p', 'alpha', '-p', 'omgui-ci-features'],
-      ['-p', 'beta', '-p', 'omgui-ci-features'],
-      ['-p', 'gamma', '-p', 'omgui-ci-features'],
-    ], stub: true, netd: true},
+    {packages: ['-p', 'alpha', '-p', 'beta', '-p', 'gamma', '-p', 'omgui-ci-features'], stub: true, netd: true},
   );
   assert.deepEqual(
     precompilePlan(cargo, ['crates/beta/src/lib.rs', 'crates/gamma/src/lib.rs'], {stub: true, netd: true}),
-    {suites: [['-p', 'beta', '-p', 'omgui-ci-features'], ['-p', 'gamma', '-p', 'omgui-ci-features']], stub: false, netd: false},
+    {packages: ['-p', 'beta', '-p', 'gamma', '-p', 'omgui-ci-features'], stub: false, netd: false},
   );
   assert.deepEqual(
     precompilePlan(cargo, ['crates/beta/src/lib.rs', 'crates/stub-dep/src/lib.rs'], {stub: true, netd: true}),
-    {suites: [
-      ['-p', 'beta', '-p', 'omgui-ci-features'],
-      ['-p', 'stub-dep', '-p', 'omgui-ci-features'],
-      ['-p', 'omgui-sandbox-stub', '-p', 'omgui-ci-features'],
-    ], stub: true, netd: false},
+    {packages: ['-p', 'beta', '-p', 'stub-dep', '-p', 'omgui-sandbox-stub', '-p', 'omgui-ci-features'], stub: true, netd: false},
   );
   assert.deepEqual(
     precompilePlan(cargo, ['crates/omgui-ci-features/src/lib.rs']),
-    {suites: [['-p', 'omgui-ci-features']], stub: false, netd: false},
+    {packages: ['-p', 'omgui-ci-features'], stub: false, netd: false},
   );
   const archive = join(root, 'archive');
   assert.deepEqual(runtimeArchive(archive), {});
