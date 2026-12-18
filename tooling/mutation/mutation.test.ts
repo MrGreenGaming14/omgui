@@ -16,7 +16,7 @@ import type {Mutant} from './discover.ts';
 import {mutate} from './index.ts';
 import type {Progress} from './index.ts';
 import {goPrewarmFiles, precompilePlan, runtimeArchive} from './precompile.ts';
-import {canReuse, fitsBaseline, orderMutants, parseDepInfo, rustDocPackages, rustSuite} from './run.ts';
+import {canReuse, fitsBaseline, orderMutants, parseDepInfo, rustDocPackages} from './run.ts';
 
 const input = 'desktop/app/compare.ts';
 const unit = 'desktop/app/compare.test.ts';
@@ -391,20 +391,40 @@ test('Cargo rebuilds the restored baseline after a killed mutant even when build
   assert.equal(baseline.status, 0, baseline.stderr + baseline.stdout);
 });
 
-test('a library mutation runs only its own package, not every consumer', t => {
+test('Rust mutations stop at the first kill in dependency order and survivors reach every consumer', async t => {
   const library = 'crates/library/src/lib.rs';
-  const {root} = repository(t, {
+  const {root, base, commit} = repository(t, {
     'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n',
     'crates/library/Cargo.toml': '[package]\nname="library"\nversion="0.1.0"\nedition="2021"\n',
-    [library]: 'pub fn one() -> u8 { 1 }\n',
+    [library]: '',
     'crates/consumer/Cargo.toml': '[package]\nname="consumer"\nversion="0.1.0"\nedition="2021"\n[dependencies]\nlibrary={path="../library"}\n',
-    'crates/consumer/src/lib.rs': 'pub fn two() -> u8 { library::one() + 1 }\n',
+    'crates/consumer/src/lib.rs': 'pub use library::enabled;',
+    'crates/consumer/tests/near.rs': '#[test] fn near() { assert!(library::enabled()); }',
+    'crates/app/Cargo.toml': '[package]\nname="app"\nversion="0.1.0"\nedition="2021"\n[dependencies]\nconsumer={path="../consumer"}\n',
+    'crates/app/src/lib.rs': '',
+    'crates/app/tests/far.rs': '#[test] fn far() { panic!("must not run after a kill"); }',
   });
   const lock = spawnSync('cargo', ['generate-lockfile', '--offline'], {cwd: root});
   assert.equal(lock.status, 0, lock.stderr.toString());
-  const paths = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {cwd: root, encoding: 'utf8'}).stdout.split('\0').filter(Boolean);
-  const cargo = cargoWorkspace(root, paths);
-  assert.deepEqual(rustSuite(cargo, library).checks, ['library']);
+  commit({[library]: 'pub fn enabled() -> bool { true }\n#[test] fn local() { assert!(enabled()); }'});
+  const local = await mutate(root, base);
+  assert.deepEqual(local.files[0].checks, ['library']);
+  assert.deepEqual(local.results.map(row => [row.status, row.check]), [['killed', 'library']]);
+  commit({[library]: 'pub fn enabled() -> bool { true }'});
+  const near = await mutate(root, base);
+  assert.deepEqual(near.files[0].checks, ['library', 'consumer']);
+  assert.deepEqual(near.results.map(row => [row.status, row.check]), [['killed', 'consumer']]);
+  commit({
+    'crates/consumer/tests/near.rs': '#[test] fn near() { let _ = library::enabled(); }',
+    'crates/app/tests/far.rs': '#[test] fn far() { assert!(consumer::enabled()); }',
+  });
+  const far = await mutate(root, base);
+  assert.deepEqual(far.files[0].checks, ['library', 'consumer', 'app']);
+  assert.deepEqual(far.results.map(row => [row.status, row.check]), [['killed', 'app']]);
+  commit({'crates/app/tests/far.rs': '#[test] fn far() { let _ = consumer::enabled(); }'});
+  const survivor = await mutate(root, base);
+  assert.deepEqual(survivor.files[0].checks, ['library', 'consumer', 'app']);
+  assert.deepEqual(survivor.results.map(row => row.status), ['survived']);
 });
 
 test('cargo test classifies a lint failure and an abort without touching the workspace target', async t => {
@@ -637,7 +657,8 @@ test('precompilePlan preserves each distinct Cargo feature selection and tracks 
     precompilePlan(cargo, ['crates/beta/src/lib.rs', 'crates/stub-dep/src/lib.rs'], {stub: true, netd: true}),
     {suites: [
       ['-p', 'beta', '-p', 'omgui-ci-features'],
-      ['-p', 'beta', '-p', 'omgui-sandbox-stub', '-p', 'stub-dep', '-p', 'omgui-ci-features'],
+      ['-p', 'stub-dep', '-p', 'omgui-ci-features'],
+      ['-p', 'omgui-sandbox-stub', '-p', 'omgui-ci-features'],
     ], stub: true, netd: false},
   );
   assert.deepEqual(

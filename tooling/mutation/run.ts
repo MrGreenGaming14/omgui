@@ -12,7 +12,7 @@ import {python} from '../verification/platforms.ts';
 import {timings} from '../verification/result-state.ts';
 import {hash, language} from './discover.ts';
 import type {Mutant} from './discover.ts';
-import type {Budget, FileReport, Outcome, Progress, Result} from './index.ts';
+import type {Attempt, Budget, FileReport, Outcome, Progress, Result} from './index.ts';
 
 const runner = fileURLToPath(new URL('../verification/result-tests.ts', import.meta.url));
 const daemon = fileURLToPath(new URL('../../.github/ci/ci_go.py', import.meta.url));
@@ -20,6 +20,7 @@ interface Suite {
   checks: string[];
   costMs: number;
   unmeasuredMutant?: boolean;
+  docKey?: string;
   compiledFile?(): boolean;
   run(baseline: boolean): Outcome;
 }
@@ -60,20 +61,27 @@ export function rustDocPackages(checks: string[], info: CargoDocInfo, hasFeature
   return args;
 }
 
-export function rustSuite(cargo: Workspace, file: string) {
+export function rustSuites(cargo: Workspace, file: string) {
   const selected = selectRust(cargo, [file], false, []);
   if (!selected) throw new Error(`Planner did not select a package for ${file}`);
   const owner = cargo.owner(file);
-  const kinds = (name: string) => cargo.packages.get(name)!.targets.flatMap(target => target.kind);
-  const library = owner !== undefined && kinds(owner).some(kind => kind.endsWith('lib') || kind === 'proc-macro') &&
-    !(cargo.packages.has('omgui-sandbox-stub') && cargo.closure(['omgui-sandbox-stub'], false).has(owner));
-  const unifiers = selected.packages === 'all' || cargo.packages.has('omgui-ci-features') ? []
-    : selected.packages.filter(name => name !== owner && kinds(name).includes('cdylib'));
-  const job = library && selected.packages !== 'all' ? requirements(cargo, [owner, ...unifiers].sort()) : selected;
-  const checks = job.packages === 'all' ? [...cargo.packages.keys()].sort() : job.packages;
-  const packages = checks.flatMap(name => ['-p', name]);
-  if (cargo.packages.has('omgui-ci-features') && !checks.includes('omgui-ci-features')) packages.push('-p', 'omgui-ci-features');
-  return {job, checks, packages};
+  const remaining = new Set(selected.packages === 'all' ? cargo.packages.keys() : selected.packages);
+  const ordered: string[] = [];
+  if (owner && remaining.delete(owner)) ordered.push(owner);
+  for (const name of ordered) {
+    for (const consumer of cargo.reverse.get(name) ?? []) {
+      if (remaining.delete(consumer)) ordered.push(consumer);
+    }
+  }
+  ordered.push(...[...remaining].sort());
+  const features = cargo.packages.has('omgui-ci-features');
+  const unifiers = features ? [] : ordered.filter(name => cargo.packages.get(name)!.targets.some(target => target.kind.includes('cdylib')));
+  return ordered.map(name => {
+    const packages = ['-p', name];
+    if (features && name !== 'omgui-ci-features') packages.push('-p', 'omgui-ci-features');
+    const docs = name === owner ? [name, ...unifiers.filter(other => other !== name)] : [name];
+    return {job: requirements(cargo, [name]), checks: [name], packages, docs};
+  });
 }
 
 export function canReuse(archived: RustTarget | undefined, job: RustTarget) {
@@ -167,7 +175,7 @@ function sandbox(root: string, work: string, paths: string[]) {
 
 export function exercise(root: string, work: string, paths: string[], files: Map<string, Buffer>, mutants: Mutant[],
     state: Progress, budget: Budget, deadline: number) {
-  const suites = new Map<string, Suite>();
+  const suites = new Map<string, Suite[]>();
   const previous = timings(root);
   const precompiled = process.env.OMGUI_MUTATION_TARGET;
   const target = precompiled ? resolve(root, precompiled) : join(work, 'target');
@@ -296,7 +304,7 @@ export function exercise(root: string, work: string, paths: string[], files: Map
     }
     throw new Error(`${cmd} ${args.join(' ')} failed: ${(stdout + stderr).slice(-4000)}`);
   }
-  function plan(file: string): Suite {
+  function plan(file: string): Suite[] {
     switch (language(file)) {
       case 'lint': {
         const checks = paths.filter(path => path.startsWith('tooling/lint/') && path.endsWith('.test.ts'));
@@ -308,18 +316,17 @@ export function exercise(root: string, work: string, paths: string[], files: Map
         const selected = select(catalog, {affected: [file], tiers: ['unit'], platform: process.platform});
         const checks = selected.map(check => check.file);
         const cost = optimize(selected, previous);
-        return {checks, costMs: cost.unknownChecks ? 0 : cost.estimatedWorkMs,
-          run: baseline => invoke(baseline, process.execPath, ['--experimental-strip-types', runner, 'unit', 'quiet', ...checks], join(work, 'desktop'))};
+        return [{checks, costMs: cost.unknownChecks ? 0 : cost.estimatedWorkMs,
+          run: baseline => invoke(baseline, process.execPath, ['--experimental-strip-types', runner, 'unit', 'quiet', ...checks], join(work, 'desktop'))}];
       }
-      case 'go': return {checks: ['netd'], costMs: 0, run: baseline => invoke(baseline, python, [daemon, 'mutation', file])};
+      case 'go': return [{checks: ['netd'], costMs: 0, run: baseline => invoke(baseline, python, [daemon, 'mutation', file])}];
       case 'rust': {
         cargo ??= cargoWorkspace(root, paths);
-        const {job, checks, packages} = rustSuite(cargo, file);
         const profile = /^\[profile.ci\]/m.test(readFileSync(join(root, 'Cargo.toml'), 'utf8')) ? ['--profile', 'ci'] : [];
         const exe = process.platform === 'win32' ? '.exe' : '';
         const stub = 'omgui-sandbox-stub';
         const owner = cargo.owner(file);
-        const affectsStub = job.stub && owner !== undefined && cargo.closure([stub], false).has(owner);
+        const affectsStub = owner !== undefined && cargo.packages.has(stub) && cargo.closure([stub], false).has(owner);
         const profileDir = profile.length ? 'ci' : 'debug';
         const targetStub = join(target, profileDir, `${stub}${exe}`);
         const targetNetd = join(target, 'backend-runtime', `omgui-netd${exe}`);
@@ -330,19 +337,10 @@ export function exercise(root: string, work: string, paths: string[], files: Map
         const archivedPlan = manifest && existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')) as RustTarget : undefined;
         const archivedNetd = Boolean(archivedPlan?.netd) && existsSync(join(archive!, `omgui-netd${exe}`));
         const archivedStub = Boolean(archivedPlan?.stub) && existsSync(join(archive!, `${stub}${exe}`));
-        const reuse = canReuse(archivedPlan && {...archivedPlan, netd: archivedNetd, stub: archivedStub}, job);
         const useNextest = hasNextest();
         const nextestProfile = profile.length ? ['--cargo-profile', 'ci'] : [];
-        const docPackages = useNextest ? rustDocPackages(checks, cargoDocInfo(), cargo.packages.has('omgui-ci-features')) : [];
-        const docKey = JSON.stringify(docPackages);
-        let compiled: Set<string> | undefined;
-        let activeFile: boolean | undefined;
-        return {checks, costMs: 0, unmeasuredMutant: reuse || Boolean(precompiled),
-          compiledFile() {
-            compiled ??= compiledRustFiles(packages, docPackages, profile, reuse, file);
-            return (activeFile ??= compiled.has(file));
-          },
-          run(baseline) {
+        const features = cargo.packages.has('omgui-ci-features');
+        function prepare(job: RustTarget, baseline: boolean) {
           delete env.OMGUI_NETD;
           delete env.OMGUI_SANDBOX_STUB;
           delete env.NEXTEST_EXPERIMENTAL_LIBTEST_JSON;
@@ -372,35 +370,31 @@ export function exercise(root: string, work: string, paths: string[], files: Map
               }
             }
           }
-          if (reuse && baseline) return 'survived';
-          if (useNextest) {
-            env.NEXTEST_EXPERIMENTAL_LIBTEST_JSON = '1';
-            const unitOutcome = invoke(baseline, 'cargo', [
-              'nextest', 'run', '--locked', ...(baseline && precompiled ? ['--cargo-verbose'] : []),
-              ...nextestProfile, '--no-tests', 'warn', '--message-format', 'libtest-json-plus', ...packages,
-            ]);
-            if (baseline) {
-              if (docPackages.length) {
-                const docOutcome = invoke(true, 'cargo', ['test', '--locked', ...profile, '--doc', ...docPackages]);
-                const hasDocs = docOutcome === 'survived';
-                doctestUsed.set(docKey, hasDocs);
-                if (unitOutcome === 'unexercised' && hasDocs) return 'survived';
+        }
+        return rustSuites(cargo, file).map(({job, checks, packages, docs}): Suite => {
+          const reuse = canReuse(archivedPlan && {...archivedPlan, netd: archivedNetd, stub: archivedStub}, job);
+          const docPackages = rustDocPackages(docs, cargoDocInfo(), features);
+          const docKey = JSON.stringify(docPackages);
+          return {
+            checks, docKey, costMs: 0, unmeasuredMutant: reuse || Boolean(precompiled),
+            compiledFile: () => compiledRustFiles(packages, docPackages, profile, reuse, file).has(file),
+            run(baseline) {
+              if (prepare(job, baseline) === 'unviable') return 'unviable';
+              if (reuse && baseline) return 'survived';
+              if (useNextest) env.NEXTEST_EXPERIMENTAL_LIBTEST_JSON = '1';
+              const unitOutcome = invoke(baseline, 'cargo', useNextest ? [
+                'nextest', 'run', '--locked', ...(baseline && precompiled ? ['--cargo-verbose'] : []),
+                ...nextestProfile, '--no-tests', 'warn', '--message-format', 'libtest-json-plus', ...packages,
+              ] : ['test', '--locked', '--tests', ...baseline && precompiled ? ['--verbose'] : [], ...profile, ...packages]);
+              if ((unitOutcome === 'survived' || unitOutcome === 'unexercised') && docPackages.length && doctestUsed.get(docKey) !== false) {
+                const docOutcome = invoke(baseline, 'cargo', ['test', '--locked', ...profile, '--doc', ...docPackages]);
+                doctestUsed.set(docKey, docOutcome !== 'unexercised');
+                if (docOutcome !== 'unexercised') return docOutcome;
               }
               return unitOutcome;
-            }
-            if ((unitOutcome === 'survived' || unitOutcome === 'unexercised') && docPackages.length && doctestUsed.get(docKey) !== false) {
-              const docOutcome = invoke(false, 'cargo', ['test', '--locked', ...profile, '--doc', ...docPackages]);
-              if (docOutcome === 'unexercised' || docOutcome === 'survived') doctestUsed.set(docKey, docOutcome === 'survived');
-              else if (docOutcome === 'killed' || docOutcome === 'unviable') {
-                if (docOutcome === 'killed') doctestUsed.set(docKey, true);
-                return docOutcome;
-              }
-              if (docOutcome === 'survived') return 'survived';
-            }
-            return unitOutcome;
-          }
-          return invoke(baseline, 'cargo', ['test', '--locked', ...baseline && precompiled ? ['--verbose'] : [], ...profile, ...packages]);
-        }};
+            },
+          };
+        });
       }
       default: throw new Error(`No mutation suite for ${file}`);
     }
@@ -433,56 +427,69 @@ export function exercise(root: string, work: string, paths: string[], files: Map
     const until = Math.min(deadline, since + budget.fileMs - report.elapsedMs);
     if (report.viable >= budget.fileCount || (report.viable + 1) * report.costMs > budget.fileMs ||
         since + report.costMs >= until) continue;
-    let suite = suites.get(file);
-    if (!suite) {
-      suite = plan(file);
-      suites.set(file, suite);
-      report.checks = suite.checks;
+    let stages = suites.get(file);
+    if (!stages) {
+      stages = plan(file);
+      suites.set(file, stages);
     }
-    const attempt = {file, key, line};
-    state.active = {attempt, since, deadline: until, phase: 'baseline'};
-    process.send!(state);
-    if (suite.compiledFile?.() === false) {
-      report.checks = [];
-      state.results.push({...attempt, status: 'inactive', durationMs: 0});
+    const attempt: Attempt = {file, key, line};
+    const path = join(work, file);
+    let status: Outcome | undefined;
+    let runMs = 0;
+    let original: Buffer | undefined;
+    for (const suite of stages) {
+      if (suite.compiledFile) attempt.check = suite.checks[0];
+      state.active = {attempt, since, deadline: until, phase: 'baseline'};
+      process.send!(state);
+      if (!status && suite.compiledFile?.() === false) continue;
+      for (const check of suite.checks) if (!report.checks.includes(check)) report.checks.push(check);
+      const id = JSON.stringify([language(file), language(file) === 'go' ? file : suite.docKey, ...suite.checks]);
+      let baseline = measured.get(id);
+      if (!baseline) {
+        if (!status && !fitsBaseline(report, reports, state.results, until - since)) break;
+        if (original) {
+          replaceSource(path, original);
+          original = undefined;
+        }
+        const begun = Date.now();
+        const outcome = suite.checks.length ? suite.run(true) : 'unexercised';
+        if (outcome === 'killed' || outcome === 'unviable') throw new Error(`Unmodified tests failed for ${file}: ${outcome}`);
+        baseline = [id, outcome, suite.unmeasuredMutant ? 0 : Date.now() - begun];
+        measured.set(id, baseline);
+        state.baselines.push(baseline);
+      }
+      let outcome = baseline[1];
+      if (outcome === 'survived') {
+        const before = Date.now();
+        const unmeasured = Boolean(suite.unmeasuredMutant) && !baseline[2];
+        const limit = unmeasured ? until : before + Math.max(3 * baseline[2], baseline[2] + 5_000);
+        if (!original) {
+          original = files.get(file) ?? readFileSync(path);
+          files.set(file, original);
+          replaceSource(path, Buffer.concat([original.subarray(0, start), Buffer.from(replacement), original.subarray(end)]));
+        }
+        state.active.phase = limit < until ? 'mutant' : 'tail';
+        state.active.deadline = Math.min(limit, until);
+        process.send!(state);
+        outcome = suite.run(false);
+        const elapsed = Date.now() - before;
+        runMs += elapsed;
+        if (unmeasured && outcome === 'survived') baseline[2] = Math.max(1, elapsed);
+        report.costMs = Math.max(report.costMs, suite.costMs, runMs);
+      }
+      if (outcome === 'unexercised' && status === 'survived') continue;
+      status = outcome;
+      if (status !== 'survived' && status !== 'unexercised') break;
+    }
+    if (original) replaceSource(path, original);
+    if (!status) {
+      if (!report.checks.length) state.results.push({file, key, line, status: 'inactive', durationMs: 0});
       state.active = undefined;
       process.send!(state);
       continue;
-    }
-    const id = JSON.stringify([language(file), language(file) === 'go' ? file : '', ...suite.checks]);
-    let baseline = measured.get(id);
-    if (!baseline && !fitsBaseline(report, reports, state.results, until - since)) {
-      state.active = undefined;
-      process.send!(state);
-      continue;
-    }
-    if (!baseline) {
-      const begun = Date.now();
-      const outcome = suite.checks.length ? suite.run(true) : 'unexercised';
-      if (outcome === 'killed' || outcome === 'unviable') throw new Error(`Unmodified tests failed for ${file}: ${outcome}`);
-      baseline = [id, outcome, suite.unmeasuredMutant ? 0 : Date.now() - begun];
-      measured.set(id, baseline);
-      state.baselines.push(baseline);
-    }
-    let [, status] = baseline;
-    if (status === 'survived') {
-      const path = join(work, file);
-      const source = files.get(file) ?? readFileSync(path);
-      files.set(file, source);
-      const before = Date.now();
-      const unmeasured = Boolean(suite.unmeasuredMutant) && !baseline[2];
-      const limit = unmeasured ? until : before + Math.max(3 * baseline[2], baseline[2] + 5_000);
-      replaceSource(path, Buffer.concat([source.subarray(0, start), Buffer.from(replacement), source.subarray(end)]));
-      state.active.phase = limit < until ? 'mutant' : 'tail';
-      state.active.deadline = Math.min(limit, until);
-      process.send!(state);
-      status = suite.run(false);
-      replaceSource(path, source);
-      const runMs = Date.now() - before;
-      if (unmeasured && status === 'survived') baseline[2] = Math.max(1, runMs);
-      report.costMs = Math.max(report.costMs, suite.costMs, runMs);
     }
     const durationMs = Date.now() - since;
+    if (status !== 'killed') delete attempt.check;
     state.results.push({...attempt, status, durationMs});
     report.elapsedMs += durationMs;
     report.sampled++;
