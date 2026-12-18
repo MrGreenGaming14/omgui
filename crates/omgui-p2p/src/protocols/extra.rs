@@ -66,22 +66,38 @@ impl Authorize for WeakSlot {
 }
 
 pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream, protocol: AddedProtocol) -> Result<()> {
+    let mut closed = conn.closed_watch();
     let peer = conn.remote();
-    wire::expect::<Frame>(&mut stream.recv).await?;
-    node.0.grants.challenge(peer, &mut stream).await?;
-    let (resource, action) = &protocol.required;
-    let error = (!node.0.grants.covers(peer, resource, *action)).then(|| format!("no grant for {} on this node", protocol.name));
-    wire::send(&mut stream.send, &Frame::ack(error.clone())).await?;
-    if let Some(error) = error {
-        return Err(refused(error));
+    let limits = node.0.config.limits.clone();
+    tokio::select! {
+        biased;
+        _ = closed.wait_for(Option::is_some) => Err(Error::new(Errc::Cancelled, "protocol stream closed")),
+        result = async {
+            wire::expect_idle::<Frame>(&mut stream.recv, limits.handshake_idle_timeout).await?;
+            let _lease = tokio::time::timeout(
+                limits.handshake_idle_timeout,
+                node.0.grants.challenge_leased(peer, &mut stream),
+            )
+            .await
+            .map_err(|_| Error::new(Errc::Timeout, "protocol challenge timed out"))??;
+            let (resource, action) = &protocol.required;
+            let error = (!node.0.grants.covers(peer, resource, *action)).then(|| format!("no grant for {} on this node", protocol.name));
+            wire::send_idle(&mut stream.send, &Frame::ack(error.clone()), limits.io_idle_timeout).await?;
+            if let Some(error) = error {
+                return Err(refused(error));
+            }
+            (protocol.handler)(peer, stream).await;
+            Ok(())
+        } => result,
     }
-    (protocol.handler)(peer, stream).await;
-    Ok(())
 }
 
 pub(crate) async fn open(node: &Node, peer: NodeId, name: &str, version: u32) -> Result<Stream> {
     let (conn, mut stream) = super::open(node, peer, &label(name, version), &Frame::from(Body::Ack(Ack::default()))).await?;
-    wire::expect::<Frame>(&mut stream.recv).await?;
+    if let Err(error) = wire::expect_idle::<Frame>(&mut stream.recv, node.0.config.limits.io_idle_timeout).await {
+        conn.close(0, b"handshake failed");
+        return Err(error);
+    }
     Ok(Stream {
         send: Box::new(Held { half: stream.send, _connection: conn.clone() }),
         recv: Box::new(Held { half: stream.recv, _connection: conn }),
