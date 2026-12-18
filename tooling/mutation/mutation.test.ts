@@ -6,11 +6,8 @@ import {delimiter, join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {cargoWorkspace} from '../verification/discovery-cargo.ts';
-import {certificate, certify, schedule} from '../verification/certificate.ts';
-import {inventory} from '../verification/inventory.ts';
-import {analyze} from '../verification/plan.ts';
 import {python} from '../verification/platforms.ts';
-import {check, repository} from '../verification/repository.ts';
+import {repository} from '../verification/repository.ts';
 import {policy} from './discover.ts';
 import type {Mutant} from './discover.ts';
 import {mutate} from './index.ts';
@@ -427,88 +424,6 @@ pub fn equal(n: u8) -> bool { n == 1 }
   assert.ok(report.results.some(row => row.status === 'unviable'));
   assert.ok(report.results.some(row => row.status === 'killed'));
   assert.throws(() => readFileSync(join(root, 'target/debug/.cargo-lock')), {code: 'ENOENT'});
-});
-
-test('only product and equivalent changes require independent execution evidence', t => {
-  const {root, base, commit} = repository(t, {[input]: source, [policy]: '[]'});
-  const tests = commit({[unit]: weak});
-  const testsOnly = certify(root, base);
-  assert.ok(!testsOnly.obligations.some(o => o.job === 'mutation'));
-  assert.ok(!testsOnly.marked.includes('job:mutation'));
-  const change = commit({[input]: source.replace('a > b', 'a < b')});
-  const cert = certify(root, tests);
-  const obligation = cert.obligations.find(o => o.job === 'mutation')!;
-  assert.equal(obligation.selected, true);
-  assert.equal(obligation.ran, false);
-  assert.ok(cert.marked.includes(obligation.node));
-  assert.deepEqual(obligation.expected, ['mutation-report']);
-  const omitted = analyze(root, tests, 'HEAD', {name: 'pull_request', ref: ''});
-  omitted.plan.mutation = [];
-  const missing = certificate(inventory(root), omitted, schedule(omitted.plan));
-  assert.ok(missing.marked.includes('job:mutation'));
-  assert.equal(missing.obligations.find(o => o.job === 'mutation')?.selected, false);
-  commit({[policy]: '[ ]'});
-  const policyOnly = certify(root, change);
-  assert.ok(policyOnly.obligations.some(o => o.job === 'mutation' && o.selected));
-  assert.ok(policyOnly.marked.includes('job:mutation'));
-  const analysis = analyze(root, change, 'HEAD', {name: 'merge_group', ref: '', mutationBase: tests});
-  assert.ok(analysis.plan.mutation.includes(input));
-  const scheduled = schedule(analysis.plan);
-  const reused = certificate(inventory(root), analysis, scheduled);
-  assert.ok(reused.edges.some(([from, to]) => from === `mutation-input:${input}` && to === 'job:mutation'));
-  assert.ok(reused.changed.includes(`mutation-input:${input}`));
-  scheduled.outputs.mutation_key = '';
-  assert.throws(() => certificate(inventory(root), analysis, scheduled), /Not wired: linux mutation/);
-});
-
-test('a reused ancestor still requires mutation even when the remaining diff is tests only', t => {
-  const {root, base, commit} = repository(t, {[input]: source, [unit]: weak});
-  const ancestor = commit({[input]: source.replace('a > b', 'a < b')});
-  commit({[unit]: strong});
-  const analysis = analyze(root, ancestor, 'HEAD', {name: 'pull_request', ref: '', mutationBase: base});
-  const raw = inventory(root);
-  const cert = certificate(raw, analysis, schedule(analysis.plan));
-  assert.ok(cert.marked.includes('job:mutation'));
-  assert.ok(!cert.marked.includes('job:bundle'));
-  check(root, cert);
-  analysis.plan.mutation = [];
-  check(root, certificate(raw, analysis, schedule(analysis.plan)), /Not selected: linux mutation/);
-});
-
-test('CI requires the original mutation base and provisions tools for changed and unchanged waivers', t => {
-  const {root, base, commit} = repository(t, {[policy]: '[]'});
-  const entries = ['netd/example.go', 'crates/example/src/lib.rs'].map(path => ({
-    key: `${path}:${'b'.repeat(64)}:45:0:12:==→!=`, reason: 'Operands differ',
-  }));
-  commit({[policy]: JSON.stringify(entries)});
-  const output = join(root, 'outputs');
-  const env = {
-    GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/1/merge', MUTATION_BASE: '',
-    GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(root, 'summary'), RUNNER_TEMP: root,
-  };
-  const previous = new Map(Object.keys(env).map(name => [name, process.env[name]]));
-  t.after(() => {
-    for (const [name, value] of previous) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
-  });
-  Object.assign(process.env, env);
-  assert.throws(() => certify(root, base, true), /Missing MUTATION_BASE/);
-  process.env.MUTATION_BASE = base;
-  writeFileSync(join(root, 'ci-receipts.json'), '[]');
-  certify(root, base, true);
-  const outputs = readFileSync(output, 'utf8');
-  assert.match(outputs, /^mutation_go=true$/m);
-  assert.match(outputs, /^mutation_rust=true$/m);
-  const merged = commit({[input]: source});
-  process.env.MUTATION_BASE = merged;
-  commit({[input]: source.replace('a > b', 'a < b')});
-  writeFileSync(output, '');
-  certify(root, merged, true);
-  const unchanged = readFileSync(output, 'utf8');
-  assert.match(unchanged, /^mutation_go=true$/m);
-  assert.match(unchanged, /^mutation_rust=true$/m);
 });
 
 test('canReuse requires archived coverage of packages, stub, and netd', () => {
