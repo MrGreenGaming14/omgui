@@ -31,7 +31,7 @@ async function start() {
     writeFileSync(join(root, 'verified'), 'complete');
     completed = true;
   }
-  for (const check of checks) check.before?.(electron);
+  for (const check of checks) await check.before?.(electron);
   app.on(first.quitEvent ?? 'before-quit', () => {
     if (!completed) fail(new Error('Desktop quit before verification completed'));
   });

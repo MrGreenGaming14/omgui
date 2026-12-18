@@ -461,6 +461,9 @@
       "desktop/features/composer/shared",
       "desktop/features/sessions/shared"
     ],
+    "desktop/features/surfaces/verify": [
+      "tooling/driver"
+    ],
     "desktop/features/theme/host": [
       "desktop/app/host"
     ],

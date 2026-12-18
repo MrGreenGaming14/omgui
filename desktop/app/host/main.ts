@@ -84,7 +84,7 @@ interface NativeBinding extends WebNative, AccountsNative, DecisionNoticesNative
     Promise<Exclude<SendOutcome, {state: 'queued'}> | {state: 'queued'; rowId: string; delivery: Promise<DeliveryOutcome>}>;
   withdrawQueuedMessage(dataDir: string, id: string, rowId: string): Promise<void>;
   interrupt(dataDir: string, id: string): Promise<void>;
-  answer(dataDir: string, id: string, decision: string, values: string[], reason: string): Promise<void>;
+  answer(dataDir: string, id: string, decision: string, values: string[], reason: string, local: boolean): Promise<void>;
   userTiles(dataDir: string, revision: string | null): Promise<string | null | undefined>;
   userTilePreview(source: string, sessionRead: boolean): Promise<string>;
   saveUserTile(dataDir: string, definitionJson: string): Promise<void>;
@@ -277,7 +277,7 @@ async function start(): Promise<void> {
     "probeSessionImage", "readSessionImage", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
     "surfacesSnapshot", "surfacesOpenUrl", "surfacesOpenFile", "surfacesConnect", "surfacesOpenAvailable", "surfacesClose",
     "surfacesSetCapture", "surfacesFrame", "surfacesRelease", "surfacesInput", "surfacesDocument", "surfacesPage",
-    "surfacesLinkUrl", "surfacesOpenSessionFile", "surfacesPreview",
+    "surfacesLinkUrl", "surfacesOpenSessionFile", "surfacesPreview", "surfacesFinishInput",
     ...PEERS_NATIVE_EXPORTS, ...REMOTE_SHELL_NATIVE_EXPORTS,
     ...TOOLS_NATIVE_EXPORTS,
   ] as const) {
@@ -575,6 +575,13 @@ async function start(): Promise<void> {
   registerSurfaces(handle, native, dataDir, {
     chooseFile: window => chooseSurfaceFile(window),
     openExternal: url => shell.openExternal(url),
+    confirmInput: async (window, message, detail) => {
+      const {response} = await dialog.showMessageBox(window, {
+        type: "warning", title: "Docker", message, detail,
+        buttons: ["Cancel", "Allow once"], cancelId: 0, defaultId: 0, noLink: true, signal: AbortSignal.timeout(60_000),
+      });
+      return response === 1;
+    },
   });
   registerPeers(handle, native, dataDir, {
     chooseFolder: window => chooseFolder(window, "Choose a folder to share"),
@@ -717,7 +724,7 @@ async function start(): Promise<void> {
     await delivery.outcome;
   });
   handle(requests.interrupt, (_window, id) => native.interrupt(dataDir, id));
-  handle(requests.answer, (_window, id, decision, values, reason) => native.answer(dataDir, id, decision, values, reason));
+  handle(requests.answer, (_window, id, decision, values, reason) => native.answer(dataDir, id, decision, values, reason, true));
   handle(requests.backgroundMode, async () => {
     await saved;
     return background;

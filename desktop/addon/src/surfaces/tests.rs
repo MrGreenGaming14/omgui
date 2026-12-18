@@ -229,6 +229,16 @@ async fn unavailable_browser_and_invalid_desktop_requests_leave_the_tile_unchang
     }).await;
 }
 
+#[tokio::test]
+async fn a_gone_docker_confirmation_cancels_quietly_but_cannot_be_allowed() {
+    with_workspace(async |dir| {
+        tile_workspace(dir);
+        surfaces_finish_input(dir.into(), "expired".into(), false).await.unwrap();
+        let allowed = surfaces_finish_input(dir.into(), "expired".into(), true).await.unwrap_err();
+        assert!(allowed.reason.contains("no longer waiting"));
+    }).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn documents_are_scoped_to_their_session_and_reload_from_disk() {
     with_workspace(async |dir| {
@@ -259,7 +269,9 @@ async fn documents_are_scoped_to_their_session_and_reload_from_disk() {
         let frame = surfaces_frame(dir.into(), owner.clone(), uri.into(), None, None).await;
         assert!(matches!(frame, Err(error) if error.reason.contains("no live picture")));
         let input = r#"{"kind":"text","text":"edit"}"#;
-        let error = surfaces_input(dir.into(), owner.clone(), uri.into(), input.into()).await.unwrap_err();
+        let Err(error) = surfaces_input(dir.into(), owner.clone(), uri.into(), input.into()).await else {
+            panic!("document input must be refused without a confirmation");
+        };
         assert!(error.reason.contains("no live picture"));
         let doc = response(surfaces_document(dir.into(), owner.clone(), uri.into()).await);
         assert_eq!(doc, json!({"version":0, "format":"png", "pages":[{"width":3.0, "height":2.0, "links":[]}]}));

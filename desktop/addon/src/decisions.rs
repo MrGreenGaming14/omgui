@@ -248,9 +248,12 @@ pub(super) fn validate_in(dom: &Dom, decision: &str, values: Vec<String>, reason
     Ok((id, reply))
 }
 
-pub(super) async fn answer(app: &Application, session: &str, decision: &str, values: Vec<String>, reason: String) -> Result<()> {
+pub(super) async fn answer(app: &Application, session: &str, decision: &str, values: Vec<String>, reason: String, local: bool) -> Result<()> {
     let live = app.library().live(session).ok_or_else(|| Error::from_reason("The selected session is not open"))?;
     let (id, reply) = live.writer.with_dom(|dom| validate_in(dom, decision, values, reason))?;
+    if !local && app.local_operator_only(session, id) {
+        return Err(Error::new(Status::GenericFailure, "Answer this question on the desktop computer."));
+    }
     app.answer(session, id, reply).await.map_err(|err| Error::from_reason(format!("Answer decision: {err}")))
 }
 
@@ -402,7 +405,7 @@ mod tests {
             ])).await, json!([first]));
             assert!(app.library().live("history").is_none());
 
-            answer(&app, "first", &first_id, vec!["Blue".into()], String::new()).await.unwrap();
+            answer(&app, "first", &first_id, vec!["Blue".into()], String::new(), true).await.unwrap();
             assert_eq!(query(Either::B(Null)).await, json!([other]));
         }));
         drop(runtime);

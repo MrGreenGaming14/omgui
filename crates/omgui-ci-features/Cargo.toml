@@ -11,7 +11,7 @@ ignored = [
     "digest-93f6ce9d446188ac", "digest-a6292c17cd707f01", "either", "fastrand", "flate2", "fontdb",
     "futures-core", "futures-io", "futures-sink", "futures-util", "generic-array",
     "getrandom-468e82937335b1c9", "getrandom-9fbad63c4bcf4a8f", "hashbrown", "image", "indexmap",
-    "log", "memchr", "moxcms", "num-traits", "once_cell", "percent-encoding", "proc-macro2",
+    "log", "memchr", "moxcms", "num-traits", "omgui-harness", "omgui-sandbox", "omgui-util", "once_cell", "percent-encoding", "proc-macro2",
     "process-wrap", "quick-xml", "quote", "regex", "regex-automata", "regex-syntax", "reqwest",
     "resvg", "schemars", "semver", "serde", "serde_core", "serde_json", "serde_spanned", "sha2",
     "simd-adler32", "smallvec", "stable_deref_trait", "subtle", "sync_wrapper", "tar", "thiserror",
@@ -158,3 +158,15 @@ windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_Fil
 cc = { version = "1", default-features = false, features = ["parallel"] }
 
 ### END HAKARI SECTION
+
+[dependencies.omgui-harness]
+workspace = true
+features = ["acp", "claude", "codex", "omp", "omp2", "opencode", "testing"]
+
+[dependencies.omgui-sandbox]
+path = "../omgui-sandbox"
+features = ["host", "ovnfs", "vm"]
+
+[dependencies.omgui-util]
+workspace = true
+features = ["tls"]

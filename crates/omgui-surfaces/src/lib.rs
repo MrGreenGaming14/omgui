@@ -1,5 +1,6 @@
 pub mod browser;
 pub mod docs;
+pub mod docker;
 pub mod feed;
 mod hub;
 pub mod pixels;

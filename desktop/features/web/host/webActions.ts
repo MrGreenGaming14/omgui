@@ -12,7 +12,7 @@ const available = new Set<Request<unknown[]>>([
   requests.listProjectPins, requests.setProjectPinned, requests.renameProject, requests.deleteProject,
   requests.renameSession, requests.moveSession, requests.deleteSession, requests.transcript, requests.renderMermaidPreview,
   requests.sentImage, requests.harnesses, requests.reconnectSession, requests.interrupt,
-  requests.answer, requests.userTiles, requests.userTilePreview, requests.runUserTile,
+  requests.userTiles, requests.userTilePreview, requests.runUserTile,
   requests.probeSessionImage, requests.readSessionImage, requests.listNoteProjects,
   requests.loadProjectNote, requests.saveProjectNote,
   features.listProjects, features.projectWorkspace, features.projectOverview,
@@ -52,13 +52,19 @@ desktopConfirmation(features.modelsEdit, (_, change) => change.kind === 'removeC
 desktopConfirmation(features.agentDefinitionEdit, (_, change) =>
   change.kind === 'delete' || (change.kind === 'save' && change.replace !== null));
 desktopConfirmation(features.workflowEdit, (_, change) => change.kind === 'delete');
+desktopConfirmation(features.surfacesInput, (_, uri, _input) => uri.startsWith('surface://docker/'));
 
-export function webActions(native: ProjectToolsNative & VoiceNative, dataDir: string, window: () => BrowserWindow,
+interface DecisionNative {
+  answer(dataDir: string, id: string, decision: string, values: string[], reason: string, local: boolean): Promise<void>;
+}
+
+export function webActions(native: ProjectToolsNative & VoiceNative & DecisionNative, dataDir: string, window: () => BrowserWindow,
   confirmShell: (folder: string, signal: AbortSignal) => Promise<boolean>) {
   const handlers = new Map<string, (client: object, args: unknown[]) => Promise<unknown>>();
   function register<A extends unknown[]>(request: Request<A>, run: (client: object, ...args: A) => Promise<unknown>) {
     handlers.set(request.channel, (client, args) => run(client, ...request.parse(args)));
   }
+  register(requests.answer, (_client, id, decision, values, reason) => native.answer(dataDir, id, decision, values, reason, false));
   const terminals = new WeakMap<object, ProjectTerminalHost>();
   function terminal(client: object) {
     const host = terminals.get(client);

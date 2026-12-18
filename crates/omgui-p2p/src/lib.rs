@@ -19,7 +19,7 @@ pub use omgui_trust::KeySource;
 pub use node::{BuiltinTailscaleState, Endpoint, Node, NodeConfig, NodeEvent, NodeStatus, data_dir, local_protocols, resource_label};
 pub use peers_db::{DiscoverySource, PeerInfo};
 pub use protocols::ResourceLimits;
-pub use protocols::extra::{AddedProtocol, NodeSlot, PeerHandler};
+pub use protocols::extra::{AddedProtocol, NodeSlot, PeerHandler, ProtocolHandler};
 pub use protocols::folder::{FolderEntry, SharedFolder};
 pub use protocols::session::{DriveOutcome, RemoteSession, RemoteView};
 pub use sessions::{LocalSession, LocalTurn};

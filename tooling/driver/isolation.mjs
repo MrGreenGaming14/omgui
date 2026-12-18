@@ -78,6 +78,7 @@ export async function isolate() {
       OMGUI_NODE_KEY_STORE: 'file',
       DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
       DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
+      DOCKER_HOST: `unix://${join(root, 'no-docker.sock')}`,
     };
     if (windows) Object.assign(env, {
       SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, PATHEXT: '.EXE;.CMD',

@@ -273,8 +273,12 @@ impl GrantService {
     }
 
     pub async fn challenge_leased(&self, peer: NodeId, stream: &mut Stream) -> Result<GrantLease> {
-        let (_, lease) = self.challenge_inner(peer, stream, true).await?;
-        Ok(lease.expect("leased challenge returns a GrantLease"))
+        Ok(self.challenge_proven_leased(peer, stream).await?.1)
+    }
+
+    pub async fn challenge_proven_leased(&self, peer: NodeId, stream: &mut Stream) -> Result<(Vec<VerifiedGrant>, GrantLease)> {
+        let (proven, lease) = self.challenge_inner(peer, stream, true).await?;
+        Ok((proven, lease.expect("leased challenge returns a GrantLease")))
     }
 
     async fn challenge_inner(&self, peer: NodeId, stream: &mut Stream, lease: bool) -> Result<(Vec<VerifiedGrant>, Option<GrantLease>)> {

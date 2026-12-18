@@ -108,6 +108,10 @@ jobs:
           sccache: 'false'
       - uses: ./.github/actions/toolchains
         id: pins
+      - name: Install the Windows package's Linux guest target
+        if: matrix.os == 'windows'
+        shell: bash
+        run: rustup target add x86_64-unknown-linux-musl
       - name: Set up Go (v5)
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:

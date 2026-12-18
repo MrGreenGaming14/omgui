@@ -1,7 +1,7 @@
 use crate::auth::{Clock, GrantInfo, GrantService};
 use crate::discovery::{Availability, NearbyPeer};
 use crate::peers_db::{DiscoverySource, PeerDirectory, PeerInfo};
-use crate::protocols::extra::AddedProtocol;
+use crate::protocols::extra::{AddedProtocol, ProtocolHandler};
 use crate::protocols::folder::{FolderEntry, SharedFolder};
 use crate::protocols::session::{RemoteSession, RemoteView};
 use crate::protocols::{OverloadReply, PROTOCOLS, ProtocolState, ResourceLimits, control, extra, folder, handler, session};
@@ -11,6 +11,7 @@ use crate::wire::{self, Control, GrantDelivery, GrantRevocation, Hello, Protocol
 use crate::{DEFAULT_PORT, NetdSlot, NodeId};
 use futures::FutureExt;
 use omgui_bus::SessionWriter;
+use omgui_contracts_base::surface::SurfaceUri;
 use omgui_session::library::Library;
 use omgui_settings::app::{TailscaleMode, TailscaleSettings};
 use omgui_trust::{Action, GrantId, GrantSpec, GrantStore, KeySource, NodeIdentity, PublicKey, Resource, Scope};
@@ -133,6 +134,7 @@ pub(crate) struct Inner {
     state: Mutex<State>,
     tailscale: tokio::sync::Mutex<TailscaleSettings>,
     events: broadcast::Sender<NodeEvent>,
+    answer_guard: Mutex<Option<crate::protocols::extra::AnswerGuard>>,
 }
 
 struct State {
@@ -196,10 +198,20 @@ impl Node {
             net: Mutex::new(None),
             state: Mutex::new(State { status, added: Vec::new(), tasks: Vec::new() }),
             events: broadcast::channel(256).0,
+            answer_guard: Mutex::new(None),
         })))
     }
 
     pub(crate) fn now_ms(&self) -> i64 { self.0.grants.access.now_ms() }
+
+    pub(crate) fn set_answer_guard(&self, guard: Option<crate::protocols::extra::AnswerGuard>) {
+        *self.0.answer_guard.locked() = guard;
+    }
+
+    pub(crate) fn answer_refusal(&self, peer: NodeId, session: &str, decision: omgui_core::NodeId, values: &[String], reason: Option<&str>) -> Option<String> {
+        let guard = self.0.answer_guard.locked().clone();
+        guard.and_then(|guard| guard(peer, session, decision, values, reason))
+    }
 
     pub fn key(&self) -> NodeId { self.0.key }
     pub fn config(&self) -> &NodeConfig { &self.0.config }
@@ -567,7 +579,7 @@ impl Node {
             }));
         }
         let state = self.0.state.locked();
-        if state.added.iter().any(|protocol| protocol.required.0 == Resource::Sandbox) {
+        if state.added.iter().any(|protocol| matches!(protocol.handler, ProtocolHandler::Fixed { required: (Resource::Sandbox, _), .. })) {
             out.push(labelled(Resource::Sandbox));
         }
         let issued = self.0.grants.store.issued().unwrap_or_default().into_iter().filter(|record| record.revoked_ms.is_none());
@@ -587,13 +599,34 @@ impl Node {
         added.push(protocol);
     }
 
-    pub async fn open_stream(&self, peer: NodeId, name: &'static str, version: u32) -> Result<Stream> { extra::open(self, peer, name, version).await }
+    pub async fn open_stream(&self, peer: NodeId, name: &'static str, version: u32) -> Result<Stream> {
+        extra::open(self, peer, name, version, None).await
+    }
+
+    pub fn allows_surface_view(&self, peer: NodeId, uri: &SurfaceUri) -> bool {
+        self.0.grants.covers(peer, &Resource::Surface { uri: uri.to_string() }, Action::View)
+    }
+
+    pub async fn open_surface_view(&self, peer: NodeId, name: &'static str, version: u32, uri: &SurfaceUri) -> Result<Stream> {
+        extra::open(self, peer, name, version, Some(uri)).await
+    }
 
     fn live_received(&self) -> impl Iterator<Item = (NodeId, Vec<Scope>)> {
         let now = self.now_ms();
         let grants = self.0.grants.store.received_all().unwrap_or_default();
         let store = Arc::clone(&self.0.grants.store);
         grants.into_iter().filter(move |g| g.live(now) && !store.is_revoked(&g.id)).map(|g| (g.root, g.scopes().unwrap_or_default()))
+    }
+
+    pub fn shared_surfaces(&self) -> Vec<(NodeId, SurfaceUri)> {
+        let mut views: Vec<_> = self.live_received().flat_map(|(peer, scopes)| scopes.into_iter().filter_map(move |scope| {
+            let Resource::Surface { uri } = scope.resource else { return None };
+            if !scope.actions.contains(&Action::View) { return None; }
+            Some((peer, uri.parse::<SurfaceUri>().ok()?))
+        })).collect();
+        views.sort_unstable_by(|(a, uri_a), (b, uri_b)| a.0.cmp(&b.0).then_with(|| uri_a.as_str().cmp(uri_b.as_str())));
+        views.dedup();
+        views
     }
 
     pub fn granting_peers(&self, (resource, action): &(Resource, Action)) -> Vec<NodeId> {

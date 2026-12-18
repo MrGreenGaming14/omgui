@@ -127,6 +127,9 @@ fn answered(node: &Node, peer: NodeId, session: &str, projection: &Projection, w
         (false, _) => refuse("the grant does not allow answering this decision"),
         (_, false) => refuse("the decision is no longer waiting"),
         _ => {
+            if let Some(reason) = node.answer_refusal(peer, session, decision, &answer.values, answer.reason.as_deref()) {
+                return refuse(&reason);
+            }
             node.emit(NodeEvent::AnswerRequested { peer, session: session.to_owned(), origin: Arc::downgrade(writer), decision, values: answer.values, reason: answer.reason });
             Ok(())
         }

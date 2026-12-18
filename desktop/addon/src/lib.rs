@@ -657,11 +657,11 @@ async fn interrupt(data_dir: String, id: String) -> Result<()> {
 }
 
 #[napi]
-async fn answer(data_dir: String, id: String, decision: String, values: Vec<String>, reason: Option<String>) -> Result<()> {
+async fn answer(data_dir: String, id: String, decision: String, values: Vec<String>, reason: Option<String>, local: bool) -> Result<()> {
     validate_session_id(&id)?;
     let lease = Lease::acquire(data_dir).await?;
     let app = lease.app().ok_or_else(|| not_running(&id))?;
-    decisions::answer(app, &id, &decision, values, reason.unwrap_or_default()).await
+    decisions::answer(app, &id, &decision, values, reason.unwrap_or_default(), local).await
 }
 
 #[napi]
