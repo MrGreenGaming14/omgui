@@ -9,7 +9,7 @@ import {replaceSource} from './run.ts';
 
 export interface Budget {prMs: number; fileMs: number; prCount: number; fileCount: number}
 export interface Attempt {key: string; file: string; line: number}
-export type Outcome = 'killed' | 'survived' | 'unviable' | 'unexercised' | 'skipped' | 'timeout' | 'truncated';
+export type Outcome = 'killed' | 'survived' | 'unviable' | 'unexercised' | 'inactive' | 'skipped' | 'timeout' | 'truncated';
 export interface Result extends Attempt {status: Outcome; durationMs: number}
 export interface FileReport {
   file: string; checks: string[]; total: number; sampled: number; viable: number; costMs: number; elapsedMs: number;
@@ -119,7 +119,7 @@ export async function mutate(root: string, base: string, budget: Budget = limits
         if (reason) justified.push({key, reason});
         else violations.push(`Survived: ${key}`);
         reasons.delete(key);
-      } else if (status === 'killed' || status === 'unviable') {
+      } else if (status === 'killed' || status === 'unviable' || status === 'inactive') {
         if (reason) violations.push(`${policy}: unused equivalent ${key}`);
         reasons.delete(key);
       } else if (status === 'timeout') violations.push(`Baseline timed out (infrastructure failure): ${key}`);
@@ -130,10 +130,11 @@ export async function mutate(root: string, base: string, budget: Budget = limits
     }
     const sampled = files.reduce((sum, file) => sum + file.sampled, 0);
     const truncated = results.filter(row => row.status === 'truncated').length;
+    const inactive = results.filter(row => row.status === 'inactive').length;
     const viable = files.reduce((sum, file) => sum + file.viable, 0);
     if (total && !viable) violations.push('No mutation evidence');
     const status = violations.length ? 'failed' : total ? 'passed' : 'no mutable changed lines';
-    return {ok: !violations.length, status, base, mergeBase, total, sampled, truncated, viable, survivors, justified,
+    return {ok: !violations.length, status, base, mergeBase, total, sampled, truncated, inactive, viable, survivors, justified,
       evidence: viable ? 'exercised' : 'none', timeout, unsampled: total - sampled, pendingEquivalents: [...reasons.keys()],
       files, results, violations, budget, durationMs: Date.now() - started};
   } finally {
