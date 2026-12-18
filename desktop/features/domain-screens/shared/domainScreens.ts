@@ -1,5 +1,5 @@
-import {parseNoteProject} from '../../notes/shared/notes';
-import {parseSessionId} from '../../sessions/shared/sessionId';
+import {parseProjectName} from '../../../app/shared/projectName';
+import {parseSessionId} from '../../../app/shared/sessionId';
 import {requestsFor} from '../../../app/shared/request';
 
 export interface ModelCatalog {
@@ -188,7 +188,7 @@ export const domainScreensRequests = {
     parse(args: readonly unknown[]): [string | null] {
       if (args.length > 1) throw new TypeError('modelsSettingsStamp expects at most 1 argument');
       const [project = null] = args;
-      return [project === null ? null : parseNoteProject(project)];
+      return [project === null ? null : parseProjectName(project)];
     },
   },
   modelsEdit: request('modelsEdit', 2, ([revision, change]): [string, ModelSettingsChange] => [digest(revision), modelChange(change)]),

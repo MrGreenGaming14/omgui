@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import type {BrowserWindow} from 'electron';
 import type {Request} from '../../../app/shared/request';
 import type {VoiceStatus} from '../shared/voice';
-import type {DesktopHandle} from '../../../app/host/feature-host';
+import type {DesktopHandle} from '../../../app/host/api';
 import {registerVoice, type VoiceNative} from './voice';
 
 function harness(native: VoiceNative) {

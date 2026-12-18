@@ -1,6 +1,6 @@
 import type {BrowserWindow, WebContents} from 'electron';
 import {parseVoiceStatus, voiceRequests, type VoiceStatus} from '../shared/voice';
-import type {DesktopHandle} from '../../../app/host/feature-host';
+import type {DesktopHandle} from '../../../app/host/api';
 
 export interface VoiceNative {
   voiceAvailable(dataDir: string, session: string): Promise<boolean>;

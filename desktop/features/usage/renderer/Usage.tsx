@@ -6,6 +6,7 @@ import {ProgressBar} from '@astryxdesign/core/ProgressBar';
 import {Text} from '@astryxdesign/core/Text';
 import {USAGE_REFRESH_MS, type SessionUsage, type UsageAccount, type UsageLimit, type UsageMode, type UsageProvider, type UsageReport} from '../shared/usage';
 import {isStale, percent, reportedAge, resetCaption, selectedAccount, usageAccounts, usagePeaks, usageWindows, type UsagePeaks, type UsageSelection} from './usageModel';
+import type {UsageSummaryProps} from './api';
 import './usage.css';
 
 interface Reading {
@@ -148,9 +149,7 @@ function ProviderSummary({provider, now, stale, onOpen}: {
   </VStack>;
 }
 
-export function UsageSummary({onOpen, onAccounts, compact}: {
-  onOpen: (selection?: UsageSelection) => void; onAccounts: () => void; compact?: boolean;
-}) {
+export function UsageSummary({onOpen, onAccounts, compact}: UsageSummaryProps) {
   const {history, live, now} = useUsage('history');
   const [expanded, setExpanded] = useState(true);
   const providersId = useId();

@@ -5,8 +5,8 @@ import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import type {ProfileLayoutTile} from '../../profiles/shared/profiles';
-import {profilesStore, useProfileEditor} from '../../profiles/renderer/profilesStore';
+import type {ProfileLayoutTile} from '../../profiles/shared/api';
+import {useProfileEditor} from '../../profiles/renderer/api';
 import {isBuiltinTile, type BuiltinTile} from '../shared/layout';
 import {TILE_CATALOG} from './catalog';
 
@@ -47,22 +47,19 @@ export function LayoutTemplates({initialName, switchProfile, onClose}: {
   switchProfile: (slug: string) => Promise<void>;
   onClose: () => void;
 }) {
-  const {snapshot, error, busy, mutate} = useProfileEditor();
+  const {snapshot, error, busy, createProfile} = useProfileEditor();
   const [name, setName] = useState(initialName);
   const [created, setCreated] = useState<string>();
 
   function open(template: typeof templates[number]) {
     if (!snapshot?.active || created) return;
-    void mutate(async () => {
-      const result = await window.omgui.profilesCreate({
-        name: name.trim() || template.name, sourceSlug: snapshot.activeSlug, chatFirstPreview: false,
-        layout: {main: template.main, hidden: [], windows: []},
-      });
-      profilesStore().set(result.snapshot);
-      setCreated(result.createdSlug);
-      await switchProfile(result.createdSlug);
+    void createProfile({
+      name: name.trim() || template.name, sourceSlug: snapshot.activeSlug, chatFirstPreview: false,
+      layout: {main: template.main, hidden: [], windows: []},
+    }, async slug => {
+      setCreated(slug);
+      await switchProfile(slug);
       onClose();
-      return undefined;
     });
   }
 

@@ -1,13 +1,58 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {setImmediate} from 'node:timers/promises';
 import {parseTimelineUpdate, type ActivityRow, type TimelineUpdate} from '../shared/sessionTimeline';
-import {applyTimelineUpdate} from './useSessionTimeline';
+import {applyTimelineUpdate, createTimelineReader} from './useSessionTimeline';
 
 const turn: ActivityRow = {id: '2', kind: 'turn', ancestors: [], label: 'Turn'};
 const call: ActivityRow = {id: '9', kind: 'call', turn: '2', ancestors: ['2'], label: 'Read', status: 'running'};
 const job: ActivityRow = {id: '10', kind: 'job', turn: '2', parent: '9', ancestors: ['9', '2'], label: 'Worker'};
 const compaction: ActivityRow = {id: '12', kind: 'compaction', chat: '12', ancestors: [], label: 'Compaction', covers: ['2']};
 const update: TimelineUpdate = {revision: '20', rows: [], removed: [], reset: false, harness: 'omp', live: true};
+
+test('timeline changes share the remaining read interval and idle changes read immediately', async t => {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 0});
+  t.mock.method(performance, 'now', Date.now);
+  const reads: number[] = [];
+  const reader = createTimelineReader(async () => { reads.push(Date.now()); });
+  reader.schedule();
+  assert.deepEqual(reads, [0]);
+  await setImmediate();
+  t.mock.timers.tick(79);
+  reader.schedule();
+  reader.schedule();
+  assert.deepEqual(reads, [0]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(reads, [0, 80]);
+  await setImmediate();
+  t.mock.timers.tick(80);
+  reader.schedule();
+  assert.deepEqual(reads, [0, 80, 160]);
+});
+
+test('timeline reads serialize changes during slow requests and discard cancelled work', async t => {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 100});
+  t.mock.method(performance, 'now', Date.now);
+  const reads: number[] = [];
+  const reader = createTimelineReader(async () => { reads.push(Date.now()); });
+  reader.readNow();
+  t.mock.timers.tick(100);
+  reader.schedule();
+  reader.readNow();
+  assert.deepEqual(reads, [100]);
+  await setImmediate();
+  assert.deepEqual(reads, [100, 200]);
+  reader.schedule();
+  reader.cancel();
+  t.mock.timers.tick(100);
+  assert.deepEqual(reads, [100, 200]);
+  reader.readNow();
+  reader.schedule();
+  reader.cancel();
+  await setImmediate();
+  t.mock.timers.tick(100);
+  assert.deepEqual(reads, [100, 200, 300]);
+});
 
 test('projection patches update one canonical row and do not duplicate replayed entries', () => {
   const original = [turn, call, job];

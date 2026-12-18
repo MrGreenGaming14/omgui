@@ -1,7 +1,7 @@
 import {Button} from '@astryxdesign/core/Button';
 import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
-import {attachTheme} from '../../theme/renderer/liveTheme';
+import {attachTheme} from '../../theme/renderer/api';
 import {detachedDocumentCSP} from '../shared/detachedView';
 import type {Tile} from '../shared/layout';
 import {appendMount} from '../../../ui/resizeOwners';

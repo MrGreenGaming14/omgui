@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {reducedMotion} from './motion';
 import {appendMount} from './resizeOwners';
 import {isResizeObserved, observeResize, observeResizeAfterLayout, splitFirstResizeDelivery, unobserveResize} from './sharedResizeObserver';
+
+test('explicit motion settings override the system preference in either direction', () => {
+  const reduce = () => ({matches: true});
+  const animate = () => ({matches: false});
+  assert.equal(reducedMotion(null, reduce), true);
+  assert.equal(reducedMotion(null, animate), false);
+  assert.equal(reducedMotion('false', reduce), false);
+  assert.equal(reducedMotion('true', animate), true);
+});
 
 function createDocument() {
   const observers: Observer[] = [];

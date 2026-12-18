@@ -41,6 +41,7 @@ async fn serve_inner(node: &Node, conn: &Connection, stream: &mut Stream) -> Res
     let peer = conn.remote();
     let limits = &node.0.config.limits;
     hello(node, conn, stream).await?;
+    node.peer_connected(peer);
     let Some(ControlFrame { body: Some(request) }) = wire::recv_idle(&mut stream.recv, limits.handshake_idle_timeout).await? else { return Ok(()) };
     let grants = &node.0.grants;
     let id = |bytes: Vec<u8>| GrantId(String::from_utf8_lossy(&bytes).into_owned());

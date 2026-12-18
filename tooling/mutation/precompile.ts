@@ -1,13 +1,13 @@
 import {execFileSync} from 'node:child_process';
-import {existsSync, mkdirSync, readFileSync} from 'node:fs';
-import {dirname, join, resolve} from 'node:path';
+import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {dirname, join, relative, resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {cargoWorkspace} from '../verification/discovery-cargo.ts';
 import type {Workspace} from '../verification/discovery-cargo.ts';
 import {git} from '../verification/discovery-git.ts';
 import {python} from '../verification/platforms.ts';
 import {language} from './discover.ts';
-import {rustSuite} from './run.ts';
+import {rustPackages, rustSuites} from './run.ts';
 
 export interface RuntimeArchive {
   stub?: boolean;
@@ -15,7 +15,7 @@ export interface RuntimeArchive {
 }
 
 export interface PrecompilePlan {
-  suites: string[][];
+  packages: string[];
   stub: boolean;
   netd: boolean;
 }
@@ -56,30 +56,31 @@ export function runtimeArchive(
 }
 
 export function precompilePlan(cargo: Workspace, files: Iterable<string>, runtime: RuntimeArchive = {}): PrecompilePlan {
-  const suites = new Map<string, string[]>();
+  const names = new Set<string>();
   const stubDeps = cargo.packages.has(stubPackage) ? cargo.closure([stubPackage], false) : new Set<string>();
   let needStub = false;
   let affectsStub = false;
   let needNetd = false;
   for (const file of files) {
     if (language(file) !== 'rust') continue;
-    const {job, packages} = rustSuite(cargo, file);
-    suites.set(packages.join(' '), packages);
-    needStub ||= job.stub;
-    needNetd ||= job.netd;
-    if (job.stub) {
-      const owner = cargo.owner(file);
-      if (owner !== undefined && stubDeps.has(owner)) affectsStub = true;
+    for (const {job, checks} of rustSuites(cargo, file)) {
+      names.add(checks[0]);
+      needStub ||= job.stub;
+      needNetd ||= job.netd;
+      if (job.stub) {
+        const owner = cargo.owner(file);
+        if (owner !== undefined && stubDeps.has(owner)) affectsStub = true;
+      }
     }
   }
   return {
-    suites: [...suites.values()],
+    packages: rustPackages(cargo, names),
     stub: needStub && (!runtime.stub || affectsStub),
     netd: needNetd && !runtime.netd,
   };
 }
 
-function precompile(root: string, baseRef: string) {
+export function precompile(root: string, baseRef: string) {
   const base = git(root, 'merge-base', baseRef, 'HEAD').trim();
   const untracked = git(root, 'ls-files', '--others', '--exclude-standard', '-z', '--', ':!desktop/node_modules').split('\0').filter(Boolean);
   const paths = [...git(root, 'ls-files', '-z').split('\0').filter(Boolean), ...untracked];
@@ -90,9 +91,19 @@ function precompile(root: string, baseRef: string) {
   ])];
   const target = resolve(root, process.env.OMGUI_MUTATION_TARGET || process.env.CARGO_TARGET_DIR || 'target');
   const plan = precompilePlan(cargo, changed, runtimeArchive(process.env.OMGUI_MUTATION_RUNTIME, target, changed));
-  const options = {cwd: root, stdio: 'inherit', env: {...process.env, CARGO_TARGET_DIR: target}} as const;
-  for (const packages of plan.suites) {
-    execFileSync('cargo', ['test', '--locked', '--profile', 'ci', '--no-run', ...packages], options);
+  const options = {cwd: root, stdio: 'inherit', env: {...process.env, CARGO_TARGET_DIR: target, CARGO_BUILD_BUILD_DIR: target}} as const;
+  if (plan.packages.length) {
+    const output = execFileSync('cargo', [
+      'test', '--locked', '--profile', 'ci', '--no-run', '--message-format=json-render-diagnostics', ...plan.packages,
+    ], {...options, stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', maxBuffer: 32 * 1024 * 1024});
+    const features = new Map<string, string[]>();
+    for (const line of output.trimEnd().split('\n')) {
+      const artifact = JSON.parse(line);
+      if (artifact.reason !== 'compiler-artifact' || !artifact.features.length) continue;
+      const name = cargo.owner(relative(root, artifact.target.src_path).split(sep).join('/'));
+      if (name) features.set(name, artifact.features);
+    }
+    writeFileSync(join(target, 'mutation-features.json'), JSON.stringify(Object.fromEntries(features)));
   }
   if (plan.stub) execFileSync('cargo', ['build', '--locked', '--profile', 'ci', '-p', stubPackage], options);
   if (plan.netd) {

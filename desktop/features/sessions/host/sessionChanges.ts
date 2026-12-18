@@ -1,6 +1,7 @@
 import timers from 'node:timers/promises';
 import type {SessionChanges} from '../../../app/shared/api';
-import {parseSessionChanges, type SessionChangesMessage} from '../../../app/shared/ipc';
+import type {SessionChangesMessage} from '../../../app/shared/ipc';
+import {parseSessionChanges} from '../shared/sessionProtocol';
 
 export interface SessionChangesNative {
   watchSessionChanges(dataDir: string, cursor: string | null, waitMs: number): Promise<string>;

@@ -8,7 +8,7 @@ import {policy} from './discover.ts';
 import {replaceSource} from './run.ts';
 
 export interface Budget {prMs: number; fileMs: number; prCount: number; fileCount: number}
-export interface Attempt {key: string; file: string; line: number}
+export interface Attempt {key: string; file: string; line: number; check?: string}
 export type Outcome = 'killed' | 'survived' | 'unviable' | 'unexercised' | 'inactive' | 'skipped' | 'timeout' | 'truncated';
 export interface Result extends Attempt {status: Outcome; durationMs: number}
 export interface FileReport {

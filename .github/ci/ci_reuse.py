@@ -75,7 +75,6 @@ def history(event):
 def schedule(plan, receipts):
     keys = {name: job['key'] for name, job in plan['jobs'].items()}
     outputs = {'rust_plan': plan['rust'], 'rust': bool(plan['rust'])}
-    outputs['mutation_key'] = keys.get('mutation', '')
     decisions = []
 
     def matching(key, job, stage):

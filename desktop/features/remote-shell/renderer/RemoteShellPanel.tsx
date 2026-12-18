@@ -1,3 +1,4 @@
+import {useSlots} from '../../../app/shared/slots';
 import {useEffect, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
@@ -5,12 +6,11 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Selector} from '@astryxdesign/core/Selector';
 import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
-import {assertTerminalCommand} from '../../terminal/shared/projectTerminal';
+import {assertTerminalCommand} from '../../terminal/shared/api';
 import {parseNativeId, REMOTE_SHELL_POLL_MS, REMOTE_SHELL_STATE_MS, type RemoteHostKey, type RemoteShellOverview, type RemoteShellRead,
 } from '../shared/remoteShell';
-import {TerminalOutput} from '../../terminal/renderer/TerminalPanel';
-import {remoteFeed} from '../../peers/renderer/remoteFeed';
-import {errorMessage} from '../../session-activity/renderer/sessionActivityModel';
+import {remoteFeed} from '../../../ui/remoteFeed';
+import {errorMessage} from '../../../app/shared/errorMessage';
 
 const SCROLLBACK = 256 * 1024;
 
@@ -20,6 +20,7 @@ function append(previous: string, next: string): string {
 }
 
 export function RemoteShellPanel() {
+  const {TerminalView} = useSlots();
   const [overview, setOverview] = useState<RemoteShellOverview>();
   const [shellId, setShellId] = useState<string>();
   const [host, setHost] = useState('');
@@ -177,7 +178,7 @@ export function RemoteShellPanel() {
           </HStack>
           {statusMessage && <Text type="supporting" color="secondary">{statusMessage}</Text>}
           {state?.truncated && <Text type="supporting" color="secondary">Older remote output was omitted.</Text>}
-          <TerminalOutput text={state?.output ?? ''} label="Remote shell output" />
+          <TerminalView text={state?.output ?? ''} label="Remote shell output" />
           <form onSubmit={event => { event.preventDefault(); void submit(); }}>
             <VStack gap={2} align="start">
               <TextArea label="Command" controlClassName="terminal-command" width="100%" rows={1} value={command?.text ?? ''}
