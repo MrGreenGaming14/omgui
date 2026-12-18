@@ -1,6 +1,11 @@
-import type {BusySendMode} from '../../features/preferences/shared/preferences';
-import {workspaceBranch} from '../../features/projects/host/workspaceBranch';
-import {createDetachedGestureGate} from '../../features/tiling/host/detachedGesture';
+import {MAIN_WINDOW_TILE_KEY} from '../shared/window';
+import type {BusySendMode} from '../../features/preferences/shared/api';
+import {parseTileNode, parseUserTileReview, parseUserTiles} from '../../features/user-tiles/shared/wiring';
+import {registerFiles, type ProjectFilesNative} from '../../features/files/host/wiring';
+import {registerDiff, type DiffProjectFs} from '../../features/diff/host/wiring';
+import {registerTerminal, registerBrowserTerminals} from '../../features/terminal/host/wiring';
+import {workspaceBranch, projectRoot, registerProjects, type ProjectsNative} from '../../features/projects/host/wiring';
+import {createDetachedGestureGate} from '../../features/tiling/host/wiring';
 import {applyAppIdentity, handoffArguments, stableLauncher, windowAppDetails} from './appIdentity';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, screen, session, shell, Tray, utilityProcess, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
@@ -11,55 +16,57 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {allowRendererRequest} from './rendererRequests';
-import type {LayoutState, Tile} from '../../features/tiling/shared/layout';
+import type {Tile} from '../../features/tiling/shared/api';
+import type {LayoutState} from '../../features/tiling/shared/wiring';
 import type {DeliveryOutcome, HarnessChoice, SendOutcome} from '../shared/api';
-import type {MermaidPreview} from '../../features/mermaid/shared/mermaid';
-import type {DesktopHandle} from './feature-host';
+import type {MermaidPreview} from '../../features/mermaid/shared/wiring';
+import type {ClientHandle, DesktopHandle} from './api';
 import {
-  assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionRows, parseStoredLayout,
-  bridgeRequests, parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
+  assertRendererSender, MAX_LAYOUT_BYTES, parseStoredLayout,
+  bridgeRequests, HARNESSES_CHANGED_CHANNEL, RENDERER_URL_ARG, requests,
   NOTES_CLOSE_CHANNEL, SESSION_CHANGES_CHANNEL, SOURCE_RENDERER_ARG, SOURCE_RENDERER_CHANNEL, tileWindowPolicy,
-} from "../shared/ipc";
+} from '../composition/ipc';
+import {parseHarnesses, parseSessionRows} from '../../features/sessions/shared/wiring';
+import {parseTranscript} from '../../features/transcript/shared/api';
 import type {AsyncApi} from '../shared/ipc';
 import type {Request} from '../shared/request';
 import { resolveDataDir } from "./data-dir";
 import { buildStartupDiagnostic, writeStartupDiagnostic, type StartupBuild, type StartupStage } from './startup-diagnostic';
-import {registerAccounts, type AccountsNative} from '../../features/accounts/host/accounts';
-import {registerSessionControls, type SessionControlsNative} from '../../features/session-controls/host/sessionControls';
-import {registerSessionActivity, type SessionActivityNative} from '../../features/session-activity/host/sessionActivity';
-import {startSessionChanges, type SessionChangesNative} from '../../features/sessions/host/sessionChanges';
-import {decisionNotices, systemNotifier, type DecisionNoticesNative} from './notifications';
-import {registerVoice, type VoiceNative} from '../../features/voice/host/voice';
-import {registerUpdates, type UpdatesNative} from '../../features/updates/host/updates';
-import {registerUsage, type UsageNative} from '../../features/usage/host/usage';
-import {registerPreferences, type PreferencesNative} from '../../features/preferences/host/preferences';
-import {registerProfiles, type ProfilesNative} from '../../features/profiles/host/profiles';
-import {registerProcessManager, type ProcessManagerNative} from '../../features/process-manager/host/processManager';
-import {parseNoteProject, parseProjectNote} from '../../features/notes/shared/notes';
-import {createNotesCloseGate} from '../../features/notes/host/notesClose';
-import {registerProjectTools, type ProjectToolsNative} from '../../features/projects/host/projectTools';
-import {localImagePath, type InspectedImage, type LocalImageStatus} from '../../features/images/shared/localImage';
-import {registerJam, type JamNative} from '../../features/jam/host/jam';
-import {registerProjects, type ProjectsNative} from '../../features/projects/host/projects';
-import {registerSessions, type SessionsNative} from '../../features/sessions/host/sessions';
-import {startSessionInWorkspace, type SessionStartNative} from '../../features/sessions/host/sessionStart';
-import {registerSurfaces, type SurfacesNative} from '../../features/surfaces/host/surfaces';
-import {SURFACE_DOCUMENT_EXTENSIONS, SURFACE_HTML_EXTENSIONS} from '../../features/surfaces/shared/surfaces';
-import {registerTheme, type ThemeNative} from '../../features/theme/host/theme';
-import {PEERS_NATIVE_EXPORTS, registerPeers, type PeersNative} from '../../features/peers/host/peers';
-import {REMOTE_SHELL_NATIVE_EXPORTS, registerRemoteShell, type RemoteShellNative} from '../../features/remote-shell/host/remoteShell';
-import {registerDomainScreens, type DomainScreensNative} from '../../features/domain-screens/host/domainScreens';
-import {registerTools, TOOLS_NATIVE_EXPORTS, type ToolsNative} from '../../features/tools/host/tools';
-import {webActions} from '../../features/web/host/webActions';
-import {WebServer, type WebNative} from '../../features/web/host/webServer';
-import {WebServing} from '../../features/web/host/webServing';
+import {registerAccounts, type AccountsNative} from '../../features/accounts/host/wiring';
+import {registerSessionControls, type SessionControlsNative} from '../../features/session-controls/host/wiring';
+import {registerSessionActivity, type SessionActivityNative} from '../../features/session-activity/host/wiring';
 import {
-  createWindowPlacement, DETACHED_WINDOW_MIN_SIZE, MAIN_WINDOW_MIN_SIZE, MAIN_WINDOW_TILE_KEY,
-  stableProfileSlug, tilePlacementKey, type WindowPlacementController,
+  startSessionChanges, type SessionStartNative, type SessionChangesNative, registerSessions, type SessionsNative, startSessionInWorkspace,
+} from '../../features/sessions/host/wiring';
+import {decisionNotices, systemNotifier, type DecisionNoticesNative} from './notifications';
+import type {VoiceNative} from '../../features/voice/host/api';
+import {registerVoice} from '../../features/voice/host/wiring';
+import {registerUpdates, type UpdatesNative} from '../../features/updates/host/wiring';
+import {registerUsage, type UsageNative} from '../../features/usage/host/wiring';
+import {registerPreferences, type PreferencesNative} from '../../features/preferences/host/wiring';
+import {registerProfiles, type ProfilesNative} from '../../features/profiles/host/wiring';
+import {registerProcessManager, type ProcessManagerNative} from '../../features/process-manager/host/wiring';
+import {parseProjectName} from '../shared/projectName';
+import {parseProjectNote} from '../../features/notes/shared/wiring';
+import {createNotesCloseGate} from '../../features/notes/host/wiring';
+import type {LocalImageStatus} from '../../features/images/shared/api';
+import {localImagePath, type InspectedImage} from '../../features/images/shared/wiring';
+import {registerJam, type JamNative} from '../../features/jam/host/wiring';
+import {registerSurfaces, type SurfacesNative} from '../../features/surfaces/host/wiring';
+import {SURFACE_DOCUMENT_EXTENSIONS, SURFACE_HTML_EXTENSIONS} from '../../features/surfaces/shared/wiring';
+import {registerTheme, type ThemeNative} from '../../features/theme/host/wiring';
+import {PEERS_NATIVE_EXPORTS, registerPeers, type PeersNative} from '../../features/peers/host/wiring';
+import {REMOTE_SHELL_NATIVE_EXPORTS, registerRemoteShell, type RemoteShellNative} from '../../features/remote-shell/host/wiring';
+import {registerDomainScreens, type DomainScreensNative} from '../../features/domain-screens/host/wiring';
+import {registerTools, TOOLS_NATIVE_EXPORTS, type ToolsNative} from '../../features/tools/host/wiring';
+import {webActions, WebServer, type WebNative, WebServing} from '../../features/web/host/wiring';
+import {
+  createWindowPlacement, DETACHED_WINDOW_MIN_SIZE, MAIN_WINDOW_MIN_SIZE,
+  stableProfileSlug, type WindowPlacementController,
 } from './window-placement';
-import {features} from '../shared/features';
+import {parseStoredTileKey, tilePlacementKey} from '../composition/tilePlacement';
 
-interface NativeBinding extends WebNative, AccountsNative, DecisionNoticesNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, SessionStartNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
+interface NativeBinding extends WebNative, AccountsNative, DecisionNoticesNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, SessionStartNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectFilesNative, DiffProjectFs, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -326,7 +333,9 @@ async function start(): Promise<void> {
     if (quitState !== 'running' || !mainWindow || mainWindow.isDestroyed()) throw new Error('Open the desktop workspace first.');
     return mainWindow;
   }
-  const actions = webActions(native, dataDir, hostWindow, async (folder, signal) => {
+  const resolveRoot = projectRoot(native, dataDir);
+  const actions = webActions(native, dataDir, hostWindow, {requests, bridgeRequests});
+  const releaseTerminal = registerBrowserTerminals(actions.register, resolveRoot, async (folder, signal) => {
     const answer = await dialog.showMessageBox(hostWindow(), {
       type: 'warning', message: 'Allow a paired browser to start a local shell?',
       detail: `${folder}\n\nCommands run with your permissions, outside the chat harness.`,
@@ -336,13 +345,18 @@ async function start(): Promise<void> {
     return answer.response === 1;
   });
   actions.register(requests.copyFullOutput, async (_, session, call) => (await native.readFullOutput(dataDir, session, call)) ?? null);
-  actions.register(features.themeRead, async (_, ...args) => JSON.parse(await native.themeRead(dataDir, ...args)));
+  actions.register(requests.themeRead, async (_, ...args) => JSON.parse(await native.themeRead(dataDir, ...args)));
   function webChanged() {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('web:changed');
   }
   const web = new WebServer(native, dataDir, join(__dirname, 'web'), {
     invoke: actions.invoke,
-    release: actions.release,
+    release(client) {
+      releaseTerminal(client);
+      releaseShells(client);
+      releasePeers(client);
+      actions.release(client);
+    },
     changed: webChanged,
     async confirm(label, code, signal) {
       const window = hostWindow();
@@ -463,35 +477,45 @@ async function start(): Promise<void> {
     clipboard.writeText(url);
   });
   const resetsNetwork = new Set<Request<unknown[]>>([
-    features.peersSetTailscaleMode, features.peersRestartNode, features.peersTailscaleLogout,
-    features.peersSaveTailscaleSettings, features.peersSubmitTailscaleAuthKey,
+    requests.peersSetTailscaleMode, requests.peersRestartNode, requests.peersTailscaleLogout,
+    requests.peersSaveTailscaleSettings, requests.peersSubmitTailscaleAuthKey,
   ]);
   const changesWorkspace = new Set<Request<unknown[]>>([
-    features.themeEdit, features.profilesSwitch, requests.saveUserTile, requests.grantUserTile,
-    features.createProject, features.setProjectFolder, requests.renameProject, requests.deleteProject,
+    requests.themeEdit, requests.profilesSwitch, requests.saveUserTile, requests.grantUserTile,
+    requests.createProject, requests.setProjectFolder, requests.renameProject, requests.deleteProject,
     requests.setSessionPinned, requests.setProjectPinned,
   ]);
 
+  const changesHarnesses = new Set<Request<unknown[]>>([
+    requests.harnessesSetDefault, requests.harnessesChooseExecutable, requests.harnessesResetExecutable,
+  ]);
   const handle: DesktopHandle = <Args extends unknown[]>(
     request: Request<Args>, run: (window: BrowserWindow, ...args: Args) => Promise<unknown>,
   ) => {
     const workspaceRun = changesWorkspace.has(request) ? async (window: BrowserWindow, ...args: Args) => {
       const result = await run(window, ...args);
-      web.workspaceChanged();
+      web.notify('workspace');
+      return result;
+    } : changesHarnesses.has(request) || request.channel === requests.preferencesEditSetting.channel ? async (window: BrowserWindow, ...args: Args) => {
+      const result = await run(window, ...args);
+      if (request.channel !== requests.preferencesEditSetting.channel || (args[0] as {kind: string}).kind === 'defaultHarness') {
+        web.notify('harnesses');
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(HARNESSES_CHANGED_CHANNEL);
+      }
       return result;
     } : run;
-    const execute = request.channel === features.profilesSwitch.channel ? async (window: BrowserWindow, ...args: Args) => {
+    const execute = request.channel === requests.profilesSwitch.channel ? async (window: BrowserWindow, ...args: Args) => {
       placement?.prepareProfileSwitch();
       const result = await workspaceRun(window, ...args);
       const active = (result as {activeSlug?: unknown} | null | undefined)?.activeSlug;
       placement?.completeProfileSwitch(active, MAIN_WINDOW_MIN_SIZE);
       return result;
-    } : request.channel === features.profilesSnapshot.channel ? async (window: BrowserWindow, ...args: Args) => {
+    } : request.channel === requests.profilesSnapshot.channel ? async (window: BrowserWindow, ...args: Args) => {
       const result = await workspaceRun(window, ...args);
       const active = (result as {activeSlug?: unknown} | null | undefined)?.activeSlug;
       placement?.syncProfileSlug(active, MAIN_WINDOW_MIN_SIZE);
       return result;
-    } : request.channel === features.profilesDelete.channel ? async (window: BrowserWindow, ...args: Args) => {
+    } : request.channel === requests.profilesDelete.channel ? async (window: BrowserWindow, ...args: Args) => {
       const result = await workspaceRun(window, ...args);
       placement?.deleteProfile(args[0]);
       return result;
@@ -571,17 +595,23 @@ async function start(): Promise<void> {
   registerJam(handle, native, dataDir);
   registerSessions(handle, native, dataDir, () => quitState !== "running");
   registerProjects(handle, native, dataDir, (window) => chooseFolder(window));
-  const bindProjectTools = registerProjectTools(handle, native, dataDir);
+  registerFiles(handle, native, resolveRoot);
+  registerDiff(handle, native, resolveRoot);
+  const bindTerminal = registerTerminal(handle, resolveRoot);
   registerSurfaces(handle, native, dataDir, {
     chooseFile: window => chooseSurfaceFile(window),
     openExternal: url => shell.openExternal(url),
   });
-  registerPeers(handle, native, dataDir, {
+  const clientHandle: ClientHandle = (request, run) => {
+    actions.register(request, run);
+    ipcMain.handle(request.channel, (event, ...args: unknown[]) => run(requireMainWindow(event), ...request.parse(args)));
+  };
+  const releasePeers = registerPeers(handle, clientHandle, native, dataDir, {
     chooseFolder: window => chooseFolder(window, "Choose a folder to share"),
     openExternal: url => shell.openExternal(url),
     writeClipboard: text => clipboard.writeText(text),
   });
-  registerRemoteShell(handle, native, dataDir);
+  const releaseShells = registerRemoteShell(handle, clientHandle, native, dataDir);
   void native.peersSnapshot(dataDir).catch(error => console.warn("The peer endpoint didn't start:", error));
   serving.restore();
   let initialProfileSlug = 'default';
@@ -592,6 +622,7 @@ async function start(): Promise<void> {
     console.warn("Unable to read the active profile for window placement:", error);
   }
   placement = createWindowPlacement({
+    parseStoredTileKey,
     dataDir,
     screen,
     initialProfileSlug,
@@ -606,7 +637,7 @@ async function start(): Promise<void> {
   handle(requests.listNoteProjects, async () => {
     const projects: unknown = JSON.parse(await native.listNoteProjects(dataDir));
     if (!Array.isArray(projects)) throw new TypeError('Invalid native project list');
-    return projects.map(parseNoteProject);
+    return projects.map(parseProjectName);
   });
   handle(requests.loadProjectNote, async (_window, project) =>
     parseProjectNote(JSON.parse(await native.loadProjectNote(dataDir, project))));
@@ -839,7 +870,7 @@ async function start(): Promise<void> {
 
   handle(requests.chooseNoteProject, async (window) => {
     const cwd = await chooseFolder(window);
-    return cwd === null ? null : parseNoteProject(await native.registerNoteFolder(dataDir, cwd));
+    return cwd === null ? null : parseProjectName(await native.registerNoteFolder(dataDir, cwd));
   });
 
   let startingSession = false;
@@ -912,7 +943,7 @@ async function start(): Promise<void> {
     const mainPlacement = placement?.attachMainWindow(window, restoredMain);
     profiles.watchWindow(window);
     bindWindowTheme(window, false, {hasSavedPlacement: () => mainPlacement?.hasSavedOrModified() ?? false});
-    bindProjectTools(window);
+    bindTerminal(window);
     let dismissed = false;
     window.on("show", () => { dismissed = false; });
     window.on("close", event => {
@@ -934,6 +965,8 @@ async function start(): Promise<void> {
     window.on("closed", () => {
       resetNotesClose();
       closingApproved = false;
+      releaseShells(window);
+      releasePeers(window);
       mainWindow = undefined;
     });
     const contents = window.webContents;

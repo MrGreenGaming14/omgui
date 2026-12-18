@@ -1,4 +1,4 @@
-import type {DesktopHandle} from '../../../app/host/feature-host';
+import type {DesktopHandle} from '../../../app/host/api';
 import {sessionControlsRequests, type SessionControlState} from '../shared/sessionControls';
 
 export interface SessionControlsNative {

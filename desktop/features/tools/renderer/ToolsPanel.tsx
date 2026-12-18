@@ -1224,7 +1224,9 @@ function PluginsSection({project, query}: {project: string; query: string}) {
   </>;
 }
 
-export function ToolsPanel({detached = false}: {detached?: boolean}) {
+export type ToolsPanelProps = {detached?: boolean};
+
+export function ToolsPanel({detached = false}: ToolsPanelProps) {
   const [project, setProject] = useState('');
   const [harness, setHarness] = useState<PluginHarness>('omp');
   const [section, setSection] = useState<ToolsSection>('builtin');

@@ -6,7 +6,7 @@ import {useState, type FormEvent} from 'react';
 import {
   MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES,
   type UnavailableUserTile, type UserTileDef, type UserTileInput,
-} from '../../../app/shared/api';
+} from '../shared/api';
 import {UserTilePreview} from './UserTile';
 import {userTileStarters} from './userTileTemplates';
 import './userTile.css';

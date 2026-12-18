@@ -3,6 +3,7 @@ import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {appData} from '../../../../tooling/driver/isolation.mjs';
 import {ready, tileUI} from '../../../../tooling/driver/ui.mjs';
+import {composerFixture} from '../../composer/verify/api.ts';
 import {exerciseApprovalScope, seedApprovalScope} from './approval-scope.mjs';
 
 export function before({nativeTheme}) {
@@ -12,7 +13,7 @@ export function before({nativeTheme}) {
 export const seed = seedApprovalScope;
 
 export async function verify({fixture, journal, open, env, root}) {
-  await fixture('omp', new URL('../../composer/verify/composer.mjs', import.meta.url));
+  await fixture('omp', composerFixture);
   const data = appData(env);
   const agent = join(root, 'omp-agent');
   env.PI_CODING_AGENT_DIR = agent;

@@ -1,4 +1,4 @@
-import {parseSessionId} from '../../sessions/shared/sessionId';
+import {parseSessionId} from '../../../app/shared/sessionId';
 import type {JamApi} from './jam';
 import {requestsFor} from '../../../app/shared/request';
 

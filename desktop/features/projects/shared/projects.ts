@@ -1,6 +1,6 @@
-import {parseSessionId} from '../../sessions/shared/sessionId';
+import {parseSessionId} from '../../../app/shared/sessionId';
 import {requestsFor} from '../../../app/shared/request';
-import {parseNoteProject} from '../../notes/shared/notes';
+import {parseProjectName} from '../../../app/shared/projectName';
 import {
   type Decoded, exactRecord, fitsUtf8, flag, hexToken, int, oneOf, project, record, stringOrNull, text, utf8Text,
 } from '../../../app/shared/validation';
@@ -64,7 +64,7 @@ function parseProjectNameInput(value: unknown): string {
   if (!trimmed) {
     throw new TypeError('Invalid project name');
   }
-  return parseNoteProject(trimmed);
+  return parseProjectName(trimmed);
 }
 
 function parseCreateProjectInput(value: unknown): CreateProjectInput {
@@ -113,13 +113,13 @@ function parseProjectSettingsEdit(value: unknown): ProjectSettingsEdit {
 
 export const projectsRequests = {
   listProjects: request('listProjects', 0, (): [] => []),
-  projectWorkspace: request('projectWorkspace', 1, ([project]): [string] => [parseNoteProject(project)]),
-  projectOverview: request('projectOverview', 1, ([project]): [string] => [parseNoteProject(project)]),
+  projectWorkspace: request('projectWorkspace', 1, ([project]): [string] => [parseProjectName(project)]),
+  projectOverview: request('projectOverview', 1, ([project]): [string] => [parseProjectName(project)]),
   chooseProjectFolder: request('chooseProjectFolder', 0, (): [] => []),
   createProject: request('createProject', 1, ([input]): [CreateProjectInput] => [parseCreateProjectInput(input)]),
-  setProjectFolder: request('setProjectFolder', 1, ([project]): [string] => [parseNoteProject(project)]),
+  setProjectFolder: request('setProjectFolder', 1, ([project]): [string] => [parseProjectName(project)]),
   saveProjectSettings: request('saveProjectSettings', 2, ([project, edit]): [string, ProjectSettingsEdit] => [
-    parseNoteProject(project),
+    parseProjectName(project),
     parseProjectSettingsEdit(edit),
   ]),
   setProjectSessionIncluded: request('setProjectSessionIncluded', 2, ([sessionId, included]): [string, boolean] => {
@@ -163,14 +163,14 @@ const sessionFields = {
 };
 
 const summaryFields = {
-  name: parseNoteProject,
+  name: parseProjectName,
   cwd: stringOrNull,
   sessions: (value: unknown, label: string) => int(value, 0, Number.MAX_SAFE_INTEGER, label),
   lastActive: timestamp,
 };
 
 const overviewFields = {
-  name: parseNoteProject,
+  name: parseProjectName,
   cwd: stringOrNull,
   revision: settingsRevision,
   instructions: (value: unknown, label: string) => text(value, label, Infinity),

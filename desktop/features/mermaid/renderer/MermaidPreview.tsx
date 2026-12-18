@@ -18,7 +18,9 @@ const statusText = {
   failed: 'Could not render this Mermaid diagram.',
 } satisfies Record<PreviewState['status'], string>;
 
-export function MermaidPreview({source}: {source: string}) {
+export type MermaidPreviewProps = {source: string};
+
+export function MermaidPreview({source}: MermaidPreviewProps) {
   const id = useId();
   const revision = useRef(0);
   const [preview, setPreview] = useState<PreviewState>();

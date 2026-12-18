@@ -5,7 +5,7 @@ import type {
   ProjectSettingsEdit,
   ProjectSummary,
 } from '../shared/projects';
-import {formatRelativeTime, historyFilter} from '../../sessions/renderer/sessionsScreenModel';
+import {formatRelativeTime, historyFilter} from '../../../ui/history';
 
 export function sessionCountLabel(count: number): string {
   return count === 1 ? '1 session' : `${count} sessions`;

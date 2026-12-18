@@ -3,8 +3,8 @@ import {EventEmitter} from 'node:events';
 import {test, mock} from 'node:test';
 import type {BrowserWindow} from 'electron';
 import {accountsRequests, type AccountLoginState} from '../shared/accounts';
-import {createOmguiBridge} from '../../../app/shared/bridge';
-import type {DesktopHandle} from '../../../app/host/feature-host';
+import {createOmguiBridge} from '../../../app/composition/bridge';
+import type {DesktopHandle} from '../../../app/host/api';
 import {registerAccounts, type AccountsNative} from './accounts';
 
 const dataDir = '/fixture';

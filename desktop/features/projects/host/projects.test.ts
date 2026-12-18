@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {mock, test} from 'node:test';
 import type {BrowserWindow} from 'electron';
 import type {Request} from '../../../app/shared/request';
-import type {DesktopHandle} from '../../../app/host/feature-host';
+import type {DesktopHandle} from '../../../app/host/api';
 import {registerProjects, type ProjectsNative} from './projects';
 
 function createHarness(chooseFolder: (window: BrowserWindow) => Promise<string | null>) {

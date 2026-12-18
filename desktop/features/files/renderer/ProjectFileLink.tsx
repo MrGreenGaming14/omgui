@@ -5,7 +5,13 @@ import {VStack} from '@astryxdesign/core/Layout';
 import {Link} from '@astryxdesign/core/Link';
 import {ProjectFilePreview} from './FilesPanel';
 
-export function ProjectFileLink({session, path, children}: {session: string; path: string[]; children: ReactNode}) {
+export interface ProjectFileLinkProps {
+  session: string;
+  path: string[];
+  children: ReactNode;
+}
+
+export function ProjectFileLink({session, path, children}: ProjectFileLinkProps) {
   const [ownerDocument, setOwnerDocument] = useState<Document | null>(null);
   const onOpenChange = (open: boolean) => { if (!open) setOwnerDocument(null); };
   return <>

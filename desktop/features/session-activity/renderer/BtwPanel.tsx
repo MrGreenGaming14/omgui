@@ -10,12 +10,12 @@ import type {BtwRecord, BtwSnapshot} from '../shared/sessionActivity';
 import {
   btwUnavailableMessage,
   canAskBtw,
-  errorMessage,
   isBtwBusy,
   isBtwRecordRunning,
   upsertBtwRecord,
   useSessionSnapshot,
 } from './sessionActivityModel';
+import {errorMessage} from '../../../app/shared/errorMessage';
 import './sessionActivity.css';
 
 const loadBtw = (id: string) => window.omgui.sessionBtw(id);

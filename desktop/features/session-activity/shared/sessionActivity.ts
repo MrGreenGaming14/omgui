@@ -1,6 +1,6 @@
 import type {FullOutputRef, Transcript} from '../../../app/shared/api';
-import {parseFullOutputRef, parseTranscript, parseTranscriptMessages} from '../../../app/shared/ipc';
-import {parseSessionId} from '../../sessions/shared/sessionId';
+import {parseFullOutputRef, parseTranscript, parseTranscriptMessages} from '../../transcript/shared/api';
+import {parseSessionId} from '../../../app/shared/sessionId';
 import {requestsFor} from '../../../app/shared/request';
 import {int, isInt, isPlainRecord, nonBlankInput, nullableString} from '../../../app/shared/validation';
 import {isTimelineRevision, type TimelineUpdate} from './sessionTimeline';

@@ -1,6 +1,6 @@
 import type {BrowserWindow, Rectangle, Size} from 'electron';
 import {themeRequests, type ThemeSnapshot} from '../shared/theme';
-import type {DesktopHandle} from '../../../app/host/feature-host';
+import type {DesktopHandle} from '../../../app/host/api';
 import {windowTheme, type WindowTheme} from './themeChrome';
 
 export interface ThemeNative {

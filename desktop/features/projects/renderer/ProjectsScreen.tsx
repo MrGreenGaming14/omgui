@@ -9,9 +9,9 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import type {ChosenProjectFolder, ProjectOverview, ProjectSettingsEdit, ProjectSummary} from '../shared/projects';
-import {HistoryList, ListHeader, ListNotice, PinButton, useHistoryList} from '../../sessions/renderer/HistoryList';
-import {errorMessage} from '../../session-activity/renderer/sessionActivityModel';
-import {remoteFeed, type RemoteFeed} from '../../peers/renderer/remoteFeed';
+import {HistoryList, ListHeader, ListNotice, PinButton, useHistoryList} from '../../../ui/HistoryList';
+import {errorMessage} from '../../../app/shared/errorMessage';
+import {remoteFeed, type RemoteFeed} from '../../../ui/remoteFeed';
 import {ProjectActionDialog, type ProjectAction} from './ProjectActionDialog';
 import {
   addPinnedFile,
@@ -110,7 +110,7 @@ export function ProjectsScreen(props: ProjectsScreenProps) {
   return (
     <VStack as="section" aria-label="Projects" className="standalone-projects" gap={3}>
       <ListHeader title="Projects" count={projects.length} onRefresh={projectList.refresh} loading={loading}>
-        {window.omgui.webAccess && <Button label="New project" size="sm" variant="primary" onClick={() => setMode({kind: 'create'})} />}
+        {window.omgui.host === 'desktop' && <Button label="New project" size="sm" variant="primary" onClick={() => setMode({kind: 'create'})} />}
       </ListHeader>
 
       <HistoryList
@@ -372,7 +372,7 @@ function ProjectDetail({
               <Text type="supporting" color="secondary" wordBreak="break-all">
                 {overview.cwd ?? 'No folder'} · {sessionCountLabel(overview.sessions.length)}
               </Text>
-              {window.omgui.webAccess && <Button
+              {window.omgui.host === 'desktop' && <Button
                 label={overview.cwd ? 'Change folder…' : 'Set folder…'}
                 size="sm"
                 variant="ghost"

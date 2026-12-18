@@ -2,7 +2,7 @@ import {parseMarkdownAst, type MarkdownAstNode} from '@astryxdesign/core/Markdow
 import type {Transcript} from '../../../app/shared/api';
 import type {SurfacePreviewTarget} from '../shared/surfaces';
 import {fitsUtf8, isRecord} from '../../../app/shared/validation';
-import {surfaceTarget} from './surfaceTarget';
+import {surfaceTarget} from '../shared/surfaceTarget';
 
 export interface SurfaceReferenceItem {
   readonly target: SurfacePreviewTarget;

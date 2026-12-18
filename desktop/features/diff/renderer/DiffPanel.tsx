@@ -32,7 +32,13 @@ function ChangedFiles({files, untracked}: {files?: ProjectDiffFile[]; untracked?
   </VStack>;
 }
 
-export function DiffPanel({session, project, mobile}: {session: string; project: string; mobile?: boolean}) {
+export interface DiffPanelProps {
+  session: string;
+  project: string;
+  mobile?: boolean;
+}
+
+export function DiffPanel({session, project, mobile}: DiffPanelProps) {
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<ProjectDiff | {status: 'error'; message: string}>();
 

@@ -1,10 +1,10 @@
 import type {OmguiApi, PromptFile, SendOutcome} from '../../../app/shared/api';
-import {parseSend} from '../../../app/shared/ipc';
-import type {BusySendMode} from '../../preferences/shared/preferences';
-import {MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES} from '../shared/promptImages';
+import {parseSend} from '../shared/send';
+import type {BusySendMode} from '../../preferences/shared/api';
 import {
-  hasPngSignature, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, PNG_SIGNATURE, validatePromptFileName,
-} from '../shared/promptFiles';
+  hasPngSignature, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES,
+  PNG_SIGNATURE, validatePromptFileName,
+} from '../../../app/shared/attachments';
 
 export type DraftImage = {number: number; file: File};
 export type DraftFile = {id: number; file: File};
@@ -205,8 +205,9 @@ export function restoreDraft(sent: Draft, unsent?: Draft): Draft {
   });
 }
 
-export async function sendDraft(session: string, draft: Draft, mode?: BusySendMode, turn?: string,
-  send: OmguiApi['send'] = (...args) => window.omgui.send(...args)): Promise<SendOutcome> {
+export async function sendDraft({session, draft, mode, turn, send}: {
+  session: string; draft: Draft; mode?: BusySendMode; turn?: string; send: OmguiApi['send'];
+}): Promise<SendOutcome> {
   if (session.startsWith('peer:') && (draft.files.length || activeImages(draft).length)) {
     return {state: 'rejected', message: 'File attachments are only supported in local sessions.'};
   }

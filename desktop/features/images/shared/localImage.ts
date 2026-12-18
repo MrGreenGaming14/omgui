@@ -30,6 +30,10 @@ export function isRasterLink(destination: string): boolean {
   return rasterExtension.test(referenceName(destination));
 }
 
+export function imagePreviewPath(destination: string): string {
+  return localImagePath(destination, true);
+}
+
 export function localImagePath(destination: string, windows: boolean): string | 'unsupported' | 'disallowed' {
   const path = decodePath(destination);
   if (!path || invalidText.test(path)) return 'disallowed';

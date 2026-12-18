@@ -3,8 +3,8 @@ import {test} from 'node:test';
 import {parseMarkdown, parseMarkdownAst} from '@astryxdesign/core/Markdown/parser';
 import {groupPreviews, isSettledPreview, mayGroupPreviews, type PreviewItem} from './previewGalleryModel';
 
-function groups(markdown: string, windows = false) {
-  return groupPreviews(parseMarkdownAst(markdown, {math: true}).children, windows, items => ({items}))
+function groups(markdown: string) {
+  return groupPreviews(parseMarkdownAst(markdown, {math: true}).children, items => ({items}))
     ?.map(node => 'items' in node ? node.items : node.type);
 }
 
@@ -68,14 +68,14 @@ test('remote, unsafe and ordinary links are never previews', () => {
   assert.equal(groups('![A](a.png)\n\n![Remote](https://example.com/r.png)\n\n![B](b.png)'), undefined);
 });
 
-test('drive paths group only on Windows', () => {
+test('drive paths group regardless of client platform', () => {
   const markdown = '![A](C:/shots/a.png)\n\n![B](C:/shots/b.png)';
-  assert.equal(groups(markdown), undefined);
-  assert.deepEqual(groups(markdown, true), [[image('C:/shots/a.png', 'A'), image('C:/shots/b.png', 'B')]]);
+  assert.deepEqual(parseMarkdown(markdown, {math: true}).map(isSettledPreview), [true, true]);
+  assert.deepEqual(groups(markdown), [[image('C:/shots/a.png', 'A'), image('C:/shots/b.png', 'B')]]);
 });
 
 test('settled streaming blocks use the same preview test', () => {
   const blocks = parseMarkdown('![A](a.png)\n\n![A](a.png) ![B](b.png)\n\n[Report](report.pdf)\n\nProse.\n\n'
     + '![Remote](https://example.com/r.png)\n\n#### Heading', {math: true});
-  assert.deepEqual(blocks.map(block => isSettledPreview(block, false)), [true, true, true, false, false, false]);
+  assert.deepEqual(blocks.map(isSettledPreview), [true, true, true, false, false, false]);
 });

@@ -1,5 +1,7 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
+import {useSlots} from '../../../app/shared/slots';
+
 import {createContext, isValidElement, memo, type ReactNode, type SVGProps, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Collapsible} from '@astryxdesign/core/Collapsible';
@@ -11,17 +13,11 @@ import {createMarkdownFenceTransform, createMarkdownPlugin, type MarkdownExtensi
 import {Text} from '@astryxdesign/core/Text';
 import Temml from 'temml';
 import type {TranscriptActivity} from '../../../app/shared/api';
-import {isRasterLink, localImagePath, type LocalImageStatus, referenceName} from '../../images/shared/localImage';
-import {parseTranscriptFileLink} from '../../files/shared/transcriptFileLink';
-import {FullOutputAction} from '../../full-output/renderer/FullOutputAction';
-import {ImageInspector} from '../../images/renderer/ImageInspector';
-import {MermaidPreview} from '../../mermaid/renderer/MermaidPreview';
-import {groupPreviews, isSettledPreview, mayGroupPreviews, type PreviewItem} from '../../images/renderer/previewGalleryModel';
-import {SurfaceReference} from '../../surfaces/renderer/SurfacePreviews';
-import {surfaceTarget} from '../../surfaces/renderer/surfaceTarget';
-import {ProjectFileLink} from '../../files/renderer/ProjectFileLink';
-import {ToolPreview} from '../../tools/renderer/ToolPreview';
-import {filePreviewLineCounts} from '../../tools/renderer/toolPreviewModel';
+import {isRasterLink, imagePreviewPath, type LocalImageStatus, referenceName} from '../../images/shared/api';
+import {parseTranscriptFileLink} from '../../files/shared/api';
+import {groupPreviews, isSettledPreview, mayGroupPreviews, type PreviewItem} from '../../images/renderer/api';
+import {surfaceTarget} from '../../surfaces/shared/api';
+import {filePreviewLineCounts} from '../../tools/renderer/api';
 import {createTranscriptFootnotes} from './transcriptFootnoteModel';
 import {jamNoticeLabel} from './transcriptModel';
 
@@ -44,9 +40,10 @@ function probeImage(session: string, target: string, path: string): Promise<Loca
 }
 
 function ImageReference({session, target, description}: {session: string; target: string; description: string}) {
+  const {SurfaceReference, ImageInspector} = useSlots();
   const name = referenceName(target) || description || 'Unnamed image';
   const label = description && description !== name ? `${name} — ${description}` : name;
-  const path = localImagePath(target, navigator.platform.startsWith('Win'));
+  const path = imagePreviewPath(target);
   const blocked = path === 'unsupported' || path === 'disallowed';
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{attempt: number; status: LocalImageStatus}>();
@@ -150,6 +147,7 @@ function TranscriptMath({value, display}: {value: string; display: 'inline' | 'b
 const markdownComponents: MarkdownComponents = {
   math: TranscriptMath,
   link: function Link({href, children}) {
+    const {SurfaceReference, ProjectFileLink} = useSlots();
     const session = useContext(SessionContext);
     if (session && !containsImage(children)) {
       const target = surfaceTarget(href);
@@ -171,6 +169,7 @@ const markdownComponents: MarkdownComponents = {
     return <>{children}</>;
   },
   image: function Image({src, alt}) {
+    const {SurfaceReference} = useSlots();
     const session = useContext(SessionContext);
     const target = surfaceTarget(src);
     if (session && target && target.kind !== 'url') {
@@ -188,7 +187,7 @@ type Gallery = MarkdownExtensionNode<'surfaces', 'gallery', PreviewItem[], 'bloc
 const galleries = [createMarkdownPlugin<'surfaces', Gallery>({
   name: 'surfaces', apiVersion: 1,
   transform(document) {
-    const children = groupPreviews(document.children, navigator.platform.startsWith('Win'),
+    const children = groupPreviews(document.children,
       (data): Gallery => ({type: 'extension', plugin: 'surfaces', name: 'gallery', display: 'block', data}));
     return children ? {...document, children} : document;
   },
@@ -213,13 +212,18 @@ const mermaidFenceTransform = createMarkdownFenceTransform<readonly ['mermaid'],
   createNode: ({code}) => ({type: 'extension', plugin: 'mermaid', name: 'diagram', display: 'block', data: code}),
 });
 
+function Diagram({source}: {source: string}) {
+  const {MermaidPreview} = useSlots();
+  return <MermaidPreview source={source} />;
+}
+
 const mermaidPlugins = [createMarkdownPlugin<'mermaid', MermaidFence>({
   name: 'mermaid',
   apiVersion: 1,
   transform: (document, context) => mermaidFenceTransform(document, context),
   renderers: {
     diagram: {
-      render: ({node}) => <MermaidPreview key={node.data} source={node.data} />,
+      render: ({node}) => <Diagram key={node.data} source={node.data} />,
       toText: node => node.data,
     },
   },
@@ -293,13 +297,12 @@ function StreamingMarkdown({text, sessionId}: {text: string; sessionId?: string}
   const sections = useMemo(() => {
     parseMarkdownIncremental(completeLines, parser, {math: true, sourceRanges: true});
     const settled = parser.settledBlocks;
-    const windows = navigator.platform.startsWith('Win');
     const parts: ReactNode[] = [];
     let start = 0;
     for (let i = 1; i < settled.length; i++) {
       const end = settled[i].range?.start;
       if (end === undefined || end - start < 1024) continue;
-      if (isSettledPreview(settled[i - 1], windows) && isSettledPreview(settled[i], windows)) continue;
+      if (isSettledPreview(settled[i - 1]) && isSettledPreview(settled[i])) continue;
       parts.push(<MarkdownSection key={start} text={completeLines.slice(start, end)} />);
       start = end;
     }
@@ -422,6 +425,7 @@ function useActivityDuration({status, durationMs, preview}: TranscriptActivity, 
 function ActivityRow({activity, text, sessionId, autoExpandPreview, fullActivity, working}: {
   activity: TranscriptActivity; text: string; sessionId?: string; autoExpandPreview: boolean; fullActivity: boolean; working: boolean;
 }) {
+  const {ToolPreview, FullOutputAction} = useSlots();
   const {kind, label, status, preview} = activity;
   const id = useId();
   const [manualExpansion, setManualExpansion] = useState<boolean>();

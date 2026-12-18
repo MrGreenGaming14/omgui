@@ -8,7 +8,6 @@ export interface Policy {
   modules: Record<string, string>;
   layers: Record<string, string[]>;
   typeOnlyAcross: string[][];
-  allow: Record<string, string[]>;
 }
 
 const excluded = /^desktop\/(?:node_modules|dist|native)(?:\/|$)/;
@@ -61,10 +60,52 @@ export function references(file: ts.SourceFile, check: (line: number, name: stri
   visit(file);
 }
 
+const featureBoundary = /^desktop\/features\/[^/]+\/(?:renderer|host|shared|native|verify)\/(?:api|wiring)\.ts$/;
+const entry = /^desktop\/app\/(?:host\/(?:main|preload)\.ts|renderer\/(?:index|bootstrap)\.tsx|web\/main\.tsx)$/;
+
+const composition = 'desktop/app/composition';
+
+function feature(path: string) {
+  return path.startsWith('desktop/features/') ? path.split('/')[2] : undefined;
+}
+
+function apiCycles(graph: Map<string, Set<string>>, report: (path: string, message: string) => void) {
+  const indices = new Map<string, number>();
+  const stack: string[] = [];
+  const active = new Set<string>();
+  function visit(path: string): number {
+    const index = indices.size;
+    indices.set(path, index);
+    stack.push(path);
+    active.add(path);
+    let low = index;
+    for (const target of graph.get(path) ?? []) {
+      const seen = indices.get(target);
+      if (seen === undefined) low = Math.min(low, visit(target));
+      else if (active.has(target)) low = Math.min(low, seen);
+    }
+    if (low === index) {
+      const apis: string[] = [];
+      for (;;) {
+        const member = stack.pop()!;
+        active.delete(member);
+        if (featureBoundary.test(member)) apis.push(member);
+        if (member === path) break;
+      }
+      if (apis.some(api => feature(api) !== feature(apis[0]))) {
+        const message = `cyclic feature APIs: ${apis.sort().join(', ')}`;
+        for (const api of apis) report(api, message);
+      }
+    }
+    return low;
+  }
+  for (const path of graph.keys()) if (featureBoundary.test(path) && !indices.has(path)) visit(path);
+}
+
 export function importRules(root: string, paths: string[], policy: Policy) {
   const patterns = Object.entries(policy.modules).map(([pattern, layer]) => ({parts: pattern.split('/'), layer}));
-  const allow = new Map(Object.entries(policy.allow).map(([from, targets]) => [from, targets.map(t => t.split('/'))]));
   const observed = new Map<string, Set<string>>();
+  const graph = paths.some(path => featureBoundary.test(path)) ? new Map<string, Set<string>>() : undefined;
 
   function locate(path: string) {
     const parts = path.split('/');
@@ -91,12 +132,29 @@ export function importRules(root: string, paths: string[], policy: Policy) {
     if (extensions.some(ext => sources.has(`${target}/index${ext}`))) return {target, directory: true};
   }
 
-  function check(file: ts.SourceFile, problems: Problem[]) {
+  function inspect(file: ts.SourceFile, problems: Problem[]) {
     const path = file.fileName;
     const source = sources.get(path);
     const report = (line: number, message: string) => problems.push([path, line, message]);
     if (!source) return report(1, 'file is outside every module; add it to tooling/lint/imports.json');
     const {name, layer} = source;
+    const owner = feature(path);
+    const filename = posix.basename(path);
+    const test = filename.includes('.test.');
+    if (featureBoundary.test(path)) {
+      for (const statement of file.statements) {
+        const star = ts.isExportDeclaration(statement) && !statement.exportClause;
+        const defaults = ts.isExportAssignment(statement) ||
+          (ts.canHaveModifiers(statement) && ts.getModifiers(statement)?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword)) ||
+          (ts.isExportDeclaration(statement) && statement.exportClause &&
+            (ts.isNamedExports(statement.exportClause) ? statement.exportClause.elements.some(e => e.name.text === 'default') :
+              statement.exportClause.name.text === 'default'));
+        if (star || defaults) {
+          const {line} = file.getLineAndCharacterOfPosition(statement.getStart(file));
+          report(line + 1, 'api-named-exports: feature APIs require named exports');
+        }
+      }
+    }
     references(file, (line, specifier, typeOnly, url) => {
       let relative = specifier;
       if (url) {
@@ -107,7 +165,7 @@ export function importRules(root: string, paths: string[], policy: Policy) {
           return report(line, `import does not resolve: '${specifier}'`);
         }
       } else if (!/^\.{1,2}(?:\/|$)/.test(specifier)) {
-        if (browserLayers.includes(layer) && !typeOnly && !posix.basename(path).includes('.test.') &&
+        if (browserLayers.includes(layer) && !typeOnly && !test &&
           (specifier.startsWith('node:') || isBuiltin(specifier) || /^electron(?:\/|$)/.test(specifier))) {
           report(line, `${layer} cannot import runtime package '${specifier}'`);
         }
@@ -122,7 +180,41 @@ export function importRules(root: string, paths: string[], policy: Policy) {
         if (!directory) report(line, `import does not resolve: '${specifier}'`);
         return;
       }
-      if (dest.name === 'tooling/driver' && posix.basename(path).includes('.test.')) return;
+      if (graph) {
+        const dependency = directory ? extensions.map(ext => `${target}/index${ext}`).find(p => sources.has(p)) : target;
+        if (dependency && sources.has(dependency)) {
+          if (!graph.has(path)) graph.set(path, new Set());
+          graph.get(path)!.add(dependency);
+        }
+      }
+      const other = feature(target);
+      if (other && other !== owner) {
+        if (name === 'desktop/app/shared') {
+          report(line, `app-shared: app/shared cannot import ${target}`);
+        } else if (name.startsWith('desktop/app/') && name !== composition && !entry.test(path)) {
+          report(line, `app-composition: only app entry files may import ${target}`);
+        } else if (!featureBoundary.test(target) || (target.endsWith('/wiring.ts') && name !== composition && !entry.test(path))) {
+          report(line, `feature-api: import ${dest.name}/api instead of ${target}`);
+        }
+      }
+      if (name !== dest.name && dest.name === 'desktop/app/host' && target !== 'desktop/app/host/api.ts') {
+        report(line, `app-host-api: ${name} cannot import ${target}`);
+      }
+      if (name !== dest.name && dest.name === 'desktop/app/renderer' && !(layer === 'web' && entry.test(target))) {
+        report(line, `app-renderer: ${name} cannot import ${target}; only web may reuse renderer entries`);
+      }
+      if (dest.name === composition && name !== composition) {
+        if (!entry.test(path) && !test) {
+          report(line, `only app entries and tests can import ${composition}`);
+        }
+        return;
+      }
+      if (dest.name === 'tooling/driver' && layer !== 'verify') {
+        if (!test && !(layer === 'native' && filename === 'test.mjs')) {
+          report(line, 'only verification and tests can import tooling/driver');
+        }
+        return;
+      }
       if (!policy.layers[layer].includes(dest.layer) &&
         !(typeOnly && policy.typeOnlyAcross.some(([from, to]) => from === layer && to === dest.layer))) {
         report(line, `${layer} cannot import ${dest.layer}: '${specifier}' (${dest.name})`);
@@ -130,11 +222,13 @@ export function importRules(root: string, paths: string[], policy: Policy) {
       if (name === dest.name || (name.startsWith('desktop/features/') && dest.name.startsWith(posix.dirname(name) + '/'))) return;
       if (!observed.has(name)) observed.set(name, new Set());
       observed.get(name)!.add(dest.name);
-      const parts = dest.name.split('/');
-      if (!allow.get(name)?.some(pattern => pattern.length === parts.length && matches(pattern, parts))) {
-        report(line, `${name} cannot import ${dest.name}: '${specifier}' (not in allow)`);
-      }
     });
+  }
+  let remaining = sources.size;
+  function check(file: ts.SourceFile, problems: Problem[]) {
+    inspect(file, problems);
+    if (--remaining) return;
+    if (graph) apiCycles(graph, (path, message) => problems.push([path, 1, `api-cycle: ${message}`]));
   }
   return {sources, check, observed};
 }

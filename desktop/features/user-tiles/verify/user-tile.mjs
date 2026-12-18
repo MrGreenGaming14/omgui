@@ -16,25 +16,6 @@ const granted = 'Session access granted.';
 const privateText = [orchard, station, interruptTurn, seedInterruptTurn].flatMap(({prompt, reply}) => [prompt, reply]);
 privateText.push(approvalTurn.prompt, approvalTurn.partial, approvalTurn.remainder.trim(), approvalTurn.command);
 
-export function interceptSessionConsent(dialog) {
-  const prompts = [];
-  let armed = false;
-  dialog.showMessageBox = (parent, options) => new Promise(resolve => {
-    const respond = response => resolve({response, checkboxChecked: false});
-    prompts.push({parent, options, respond});
-    if (!armed) respond(0);
-    armed = false;
-  });
-  return {
-    prompts,
-    arm() {
-      assert.ok(!armed, 'A native permission response is already armed');
-      armed = true;
-      return prompts.length;
-    },
-  };
-}
-
 function replaceStarter(source, original, replacement) {
   assert.ok(source.includes(original), `Expected editable starter code containing ${JSON.stringify(original)}`);
   return source.replace(original, replacement);
