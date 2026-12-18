@@ -9,69 +9,93 @@ import (
 	"time"
 )
 
-const dataTokenTTL = 10 * time.Second
+const (
+	dataTokenTTL     = 10 * time.Second
+	defaultMaxTokens = 512
+)
+
+var (
+	ErrTokensClosed = errors.New("ipc: token registry closed")
+	ErrTokensFull = errors.New("ipc: token registry full")
+)
 
 type Tokens struct {
-	mu     sync.Mutex
-	regs   map[[16]byte]*tokenReg
-	ttl    time.Duration
-	closed bool
+	mu      sync.Mutex
+	regs    map[[16]byte]*tokenReg
+	ttl     time.Duration
+	maxRegs int
+	closed  bool
 }
 
 type tokenReg struct {
 	ch       chan net.Conn
 	timer    *time.Timer
-	done     chan struct{}
+	stop     func() bool
 	consumed bool
 }
 
 func NewTokens() *Tokens {
-	return newTokens(dataTokenTTL)
+	return newTokensWithLimit(dataTokenTTL, defaultMaxTokens)
 }
 
 func newTokens(ttl time.Duration) *Tokens {
-	return &Tokens{regs: make(map[[16]byte]*tokenReg), ttl: ttl}
+	return newTokensWithLimit(ttl, defaultMaxTokens)
+}
+
+func newTokensWithLimit(ttl time.Duration, maxRegs int) *Tokens {
+	return &Tokens{regs: make(map[[16]byte]*tokenReg), ttl: ttl, maxRegs: maxRegs}
 }
 
 func (t *Tokens) Register(ctx context.Context) (token [16]byte, conn <-chan net.Conn, err error) {
+	if ctx != nil && ctx.Err() != nil {
+		return token, nil, ctx.Err()
+	}
 	if _, err = rand.Read(token[:]); err != nil {
 		return token, nil, err
 	}
 	ch := make(chan net.Conn, 1)
-	r := &tokenReg{ch: ch, done: make(chan struct{})}
+	r := &tokenReg{ch: ch}
 
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
-		return token, nil, errors.New("ipc: token registry closed")
+		return token, nil, ErrTokensClosed
+	}
+	if t.maxRegs > 0 && len(t.regs) >= t.maxRegs {
+		t.mu.Unlock()
+		return token, nil, ErrTokensFull
 	}
 	r.timer = time.AfterFunc(t.ttl, func() { t.expire(token) })
+	if ctx != nil {
+		r.stop = context.AfterFunc(ctx, func() { t.expire(token) })
+	}
 	t.regs[token] = r
 	t.mu.Unlock()
 
-	if ctx != nil {
-		go func() {
-			select {
-			case <-ctx.Done():
-				t.expire(token)
-			case <-r.done:
-			}
-		}()
-	}
 	return token, ch, nil
 }
 
-func (t *Tokens) expire(token [16]byte) {
+func (t *Tokens) Cancel(token [16]byte) bool {
+	return t.expire(token)
+}
+
+func (t *Tokens) expire(token [16]byte) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	r, ok := t.regs[token]
 	if !ok || r.consumed {
-		return
+		return false
 	}
 	r.consumed = true
 	delete(t.regs, token)
+	if r.timer != nil {
+		r.timer.Stop()
+	}
+	if r.stop != nil {
+		r.stop()
+	}
 	close(r.ch)
-	close(r.done)
+	return true
 }
 
 func (t *Tokens) acceptData(conn net.Conn, tok []byte) {
@@ -83,8 +107,12 @@ func (t *Tokens) acceptData(conn net.Conn, tok []byte) {
 	if ok && !r.consumed {
 		r.consumed = true
 		delete(t.regs, key)
-		r.timer.Stop()
-		close(r.done)
+		if r.timer != nil {
+			r.timer.Stop()
+		}
+		if r.stop != nil {
+			r.stop()
+		}
 	} else {
 		ok = false
 	}
@@ -96,6 +124,7 @@ func (t *Tokens) acceptData(conn net.Conn, tok []byte) {
 	}
 	if err := ack(conn); err != nil {
 		conn.Close()
+		close(r.ch)
 		return
 	}
 	r.ch <- conn
@@ -109,9 +138,13 @@ func (t *Tokens) Close() {
 		if !r.consumed {
 			r.consumed = true
 			delete(t.regs, tok)
-			r.timer.Stop()
+			if r.timer != nil {
+				r.timer.Stop()
+			}
+			if r.stop != nil {
+				r.stop()
+			}
 			close(r.ch)
-			close(r.done)
 		}
 	}
 }
