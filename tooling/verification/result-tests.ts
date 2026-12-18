@@ -20,7 +20,9 @@ if (tier === 'unit') delete process.env.TSX_TSCONFIG_PATH;
 if (tier === 'native') process.env.OMGUI_NODE_KEY_STORE = 'file';
 if (tier === 'tooling') {
   process.env.TSX_TSCONFIG_PATH = resolve('../tooling/tsconfig.json');
-  for (const path of globSync('tooling/**/*.test.ts', {cwd: '..'})) paths.push(path.replaceAll('\\', '/'));
+  if (!paths.length) {
+    for (const path of globSync('tooling/**/*.test.ts', {cwd: '..'})) paths.push(path.replaceAll('\\', '/'));
+  }
 }
 const files = new Map<string, FileResult>();
 for (const file of paths) files.set(resolve('..', file), {file, skippedSuite: false, output: ''});
