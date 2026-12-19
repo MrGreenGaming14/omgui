@@ -61,12 +61,11 @@ fn inspect_session(path: &Path, folder: &Path) -> Result<Option<ProjectSession>>
     let Some((title_slot, header)) = read_header(&file)? else { return Ok(None) };
     let text = |map: &Map<String, Json>, key: &str| map.get(key).and_then(Json::as_str).filter(|value| !value.trim().is_empty()).map(str::to_owned);
     let (Some(id), Some(cwd)) = (text(&header, "id"), header.get("cwd").and_then(Json::as_str)) else { return Ok(None) };
-    #[cfg(windows)]
-    let cwd = &if (cwd.starts_with(r"\\?\") || cwd.starts_with("//?/")) && cwd.contains('/') { cwd.replace('/', r"\") } else { cwd.to_owned() };
-    if !Path::new(cwd).is_absolute() {
+    let cwd = crate::platform::omp::session_path(Path::new(cwd));
+    if !cwd.is_absolute() {
         return Ok(None);
     }
-    match canonicalize(Path::new(cwd)) {
+    match omgui_util::fs::canonicalize(&cwd).map_err(omgui_util_api::error::Error::from) {
         Ok(cwd) if cwd == folder => {}
         Ok(_) => return Ok(None),
         Err(err) if matches!(err.code, Errc::NotFound | Errc::InvalidArgument) => return Ok(None),
@@ -98,12 +97,5 @@ pub(super) fn read_header(file: &File) -> Result<Option<SessionHeader>> {
 }
 
 fn canonicalize(path: &Path) -> Result<PathBuf> {
-    #[cfg(windows)]
-    if let Some(raw) = path.to_str()
-        && (raw.starts_with(r"\\?\") || raw.starts_with("//?/"))
-        && raw.contains('/')
-    {
-        return Ok(omgui_util::fs::canonicalize(raw.replace('/', r"\"))?);
-    }
-    Ok(omgui_util::fs::canonicalize(path)?)
+    Ok(omgui_util::fs::canonicalize(crate::platform::omp::session_path(path))?)
 }

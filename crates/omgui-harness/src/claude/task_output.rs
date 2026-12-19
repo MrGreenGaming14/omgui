@@ -1,3 +1,4 @@
+use crate::platform::claude::{open_output, owned_directory, task_directory};
 use omgui_contracts_harness::SessionConfig;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -37,26 +38,11 @@ pub(super) struct Root {
 }
 
 impl Root {
-    #[cfg(unix)]
     pub fn discover(config: &SessionConfig) -> Option<Self> {
-        let env = |key| config.env.get(key).map(std::ffi::OsString::from).or_else(|| std::env::var_os(key));
-        let configured = env("CLAUDE_CODE_TMPDIR").and_then(|value| {
-            let text = value.to_string_lossy();
-            (!text.trim().is_empty()).then(|| PathBuf::from(text.trim()))
-        });
-        let base = if config.delegated_access.is_some() { config.private_dir.clone()? } else { configured.or_else(|| {
-            (!cfg!(target_os = "macos")).then(|| {
-                ["TMPDIR", "TMP", "TEMP"].into_iter().filter_map(env).find(|value| !value.is_empty()).map(PathBuf::from)
-            }).flatten()
-        }).unwrap_or_else(|| PathBuf::from("/tmp")) };
-        let uid = unsafe { libc::getuid() };
-        let directory = config.cwd.join(base).join(format!("claude-{uid}"));
+        let directory = task_directory(config)?;
         let project = config.cwd.to_string_lossy().chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect();
         Some(Self { directory, project })
     }
-
-    #[cfg(not(unix))]
-    pub fn discover(_config: &SessionConfig) -> Option<Self> { None }
 
     pub fn read(&self, session: &str, task: &str, final_read: bool, previous: Option<&Cursor>) -> io::Result<Chunk> {
         if !safe_component(session) || !safe_component(task) {
@@ -93,32 +79,15 @@ impl Root {
     }
 }
 
-#[cfg(unix)]
-fn owned_directory(path: &Path) -> io::Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-    let metadata = std::fs::symlink_metadata(path)?;
-    Ok(metadata.is_dir() && metadata.uid() == unsafe { libc::getuid() })
-}
-
-#[cfg(not(unix))]
-fn owned_directory(_path: &Path) -> io::Result<bool> { Ok(false) }
-
-#[cfg(unix)]
 fn read_contained(path: &Path, final_read: bool, previous: Option<&Cursor>) -> io::Result<Chunk> {
     use std::io::{Read, Seek, SeekFrom};
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    if path.canonicalize()? != path {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    let mut file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() { return Err(io::ErrorKind::InvalidInput.into()) }
+    let (mut file, meta, device, inode) = open_output(path)?;
     let mut start = meta.len().saturating_sub(LIMIT as u64);
     let modified = meta.modified().ok();
     let mut append = false;
     let mut anchor = Vec::new();
     if !final_read && let Some(prev) = previous
-        && (prev.device, prev.inode) == (meta.dev(), meta.ino())
+        && (prev.device, prev.inode) == (device, inode)
         && meta.len() >= prev.length && prev.offset >= start
         && (prev.length != meta.len() || prev.modified == modified)
     {
@@ -140,15 +109,11 @@ fn read_contained(path: &Path, final_read: bool, previous: Option<&Cursor>) -> i
     const ANCHOR: usize = 32;
     anchor.extend_from_slice(&bytes[end.saturating_sub(ANCHOR)..end]);
     anchor.drain(..anchor.len().saturating_sub(ANCHOR));
-    let cursor = Cursor { device: meta.dev(), inode: meta.ino(), offset: start + end as u64, length: meta.len(), modified, anchor };
+    let cursor = Cursor { device, inode, offset: start + end as u64, length: meta.len(), modified, anchor };
     let text = String::from_utf8_lossy(&bytes[first..end]);
     Ok(Chunk { cursor, append, text: suffix(&text, LIMIT).to_owned() })
 }
 
-#[cfg(not(unix))]
-fn read_contained(_path: &Path, _final_read: bool, _previous: Option<&Cursor>) -> io::Result<Chunk> { Err(io::ErrorKind::Unsupported.into()) }
-
-#[cfg(unix)]
 fn complete_end(bytes: &[u8]) -> usize {
     let tail = bytes.len().saturating_sub(4);
     match bytes[tail..].iter().rposition(|byte| byte & 0xc0 != 0x80).map(|i| tail + i) {
@@ -157,6 +122,6 @@ fn complete_end(bytes: &[u8]) -> usize {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "task_output_tests.rs"]
 mod tests;

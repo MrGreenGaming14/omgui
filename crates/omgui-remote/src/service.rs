@@ -16,7 +16,7 @@ use omgui_trust::NodeIdentity;
 
 use crate::audit::{Action, Audit, AuditRecord, Outcome};
 use crate::hosts::{Host, HostRegistry, Limits, normalize, refused, split, within};
-use crate::netd::{self, Connector, ExecEnd, ExecOutput, FileAttributes, Session, Shell, WriteMode, too_large};
+use crate::netd::{Connector, ExecEnd, ExecOutput, FileAttributes, Session, Shell, WriteMode, too_large};
 use crate::prompts::{Approval, ApprovalRequest, PromptQueue};
 
 pub const SERVER_NAME: &str = "remote";
@@ -130,13 +130,8 @@ pub struct RemoteServiceConfig {
 impl RemoteServiceConfig {
     pub fn from_home(home: &Path) -> Self {
         let user = home.join(".ssh/known_hosts");
-        let system = if cfg!(windows) {
-            let data = std::env::var_os("ProgramData").filter(|path| !path.is_empty()).map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from);
-            data.join("ssh").join("ssh_known_hosts")
-        } else {
-            PathBuf::from("/etc/ssh/ssh_known_hosts")
-        };
-        Self { known_hosts: vec![user.clone(), home.join(".ssh/known_hosts2"), system], known_hosts_write: user, agent: netd::default_agent_from_env() }
+        let system = crate::platform::system_known_hosts();
+        Self { known_hosts: vec![user.clone(), home.join(".ssh/known_hosts2"), system], known_hosts_write: user, agent: crate::platform::default_agent_from_env() }
     }
 }
 

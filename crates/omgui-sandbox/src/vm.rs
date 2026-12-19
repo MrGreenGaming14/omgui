@@ -1,3 +1,7 @@
+#[path = "platform/vm.rs"]
+mod platform;
+
+use platform::{firecracker, kvm_available};
 use crate::provider::{Availability, Availability::*, Machine, Provider, Sandbox, SandboxSpec, WorkspaceMode, now, program};
 use crate::SandboxKind;
 use omgui_util::error::fail;
@@ -8,10 +12,6 @@ use tokio::process::Command;
 
 const QEMU_BIN: &str = "qemu-system-x86_64";
 const MEMORY_MIB: u32 = 512;
-
-fn kvm_available() -> bool {
-    std::fs::OpenOptions::new().read(true).write(true).open("/dev/kvm").is_ok()
-}
 
 fn guest_file(label: &str, path: &Path) -> std::result::Result<(), String> {
     if !path.is_absolute() {
@@ -24,7 +24,7 @@ fn guest_file(label: &str, path: &Path) -> std::result::Result<(), String> {
 }
 
 fn firecracker_status(m: &Machine) -> (Availability, String) {
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    if !platform::KVM_HOST {
         return (Unavailable, "Firecracker needs a Linux x86-64 host with KVM".into());
     }
     if which("firecracker").is_none() { return (Unavailable, "Firecracker is not installed".into()); }
@@ -52,7 +52,7 @@ fn qemu_status(m: &Machine) -> (Availability, String) {
     }
 }
 
-fn qemu_kvm() -> bool { cfg!(all(target_os = "linux", target_arch = "x86_64")) && kvm_available() }
+fn qemu_kvm() -> bool { platform::KVM_HOST && kvm_available() }
 pub(crate) const FIRECRACKER: Provider = Provider {
     kind: SandboxKind::Firecracker,
     offered: |m| firecracker_status(m).0 == Ready,
@@ -73,16 +73,14 @@ async fn qemu(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     let Some(disk) = m.config.vm_disk else { return fail(Errc::InvalidArgument, "vm: set a guest disk image") };
     guest_file("Guest disk", &disk).map_err(|e| omgui_util::error::err(Errc::InvalidArgument, e))?;
     let disk = disk.to_str().ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, "QEMU disk path must be UTF-8"))?.replace(',', ",,");
-    let mut cmd = Command::new(program(QEMU_BIN)?);
+    let mut cmd = platform::qemu_command(&program(QEMU_BIN)?);
     let scratch = tempfile::Builder::new().prefix("omgui-qemu-").tempdir()?;
-    cmd.no_window().env_clear().args(["-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot", "-snapshot", "-m"])
+    cmd.args(["-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot", "-snapshot", "-m"])
         .env("TMPDIR", scratch.path()).env("TEMP", scratch.path()).env("TMP", scratch.path())
         .arg(spec.options.memory_mib.unwrap_or(MEMORY_MIB).to_string())
         .arg("-smp").arg(spec.options.cpus.unwrap_or(1).to_string())
         .arg("-drive").arg(format!("file={disk},format=raw,if=virtio"))
         .args(["-nic", if spec.options.network == Some(true) { "user,model=virtio-net-pci" } else { "none" }]);
-    #[cfg(windows)]
-    if let Some(root) = std::env::var_os("SystemRoot") { cmd.env("SystemRoot", root); }
     if qemu_kvm() {
         cmd.args(["-accel", "kvm"]);
     }
@@ -93,130 +91,10 @@ async fn qemu(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     Ok(Sandbox::process("vm", cmd, WorkspaceMode::Copied, None)?.with_scratch(scratch))
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-async fn firecracker(_: Machine, _: SandboxSpec) -> Result<Sandbox> {
-    fail(Errc::Unsupported, "Firecracker needs Linux x86-64 with KVM")
-}
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-async fn firecracker_reply(reader: impl tokio::io::AsyncRead + Unpin, path: &str) -> Result<()> {
-    
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-
-    const MAX_HEADERS: u64 = 8 * 1024;
-    const MAX_ERROR_BODY: usize = 16 * 1024;
-    let invalid = || omgui_util::error::err(Errc::Protocol, format!("Firecracker {path}: malformed or oversized HTTP response"));
-    let mut reader = BufReader::new(reader);
-    let mut headers = (&mut reader).take(MAX_HEADERS);
-    let mut line = String::new();
-    headers.read_line(&mut line).await?;
-    let mut status = line.split_whitespace();
-    let code = match (status.next(), status.next().and_then(|code| code.parse::<u16>().ok())) {
-        (Some("HTTP/1.1" | "HTTP/1.0"), Some(code @ 100..=599)) => code,
-        _ => return Err(invalid()),
-    };
-    let mut content_length = None;
-    loop {
-        line.clear();
-        if headers.read_line(&mut line).await? == 0 { return Err(invalid()); }
-        if line == "\r\n" { break; }
-        let (name, value) = line.split_once(':').ok_or_else(&invalid)?;
-        if name.eq_ignore_ascii_case("content-length") {
-            let length: usize = value.trim().parse().map_err(|_| invalid())?;
-            if content_length.replace(length).is_some() { return Err(invalid()); }
-        }
-    }
-    if (200..300).contains(&code) { return Ok(()); }
-    let mut body = vec![0; content_length.unwrap_or(0).min(MAX_ERROR_BODY)];
-    reader.read_exact(&mut body).await?;
-    fail(Errc::Rejected, format!("Firecracker {path}: HTTP {code}: {}", String::from_utf8_lossy(&body)))
-}
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-async fn firecracker(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
-    use omgui_util::error::Context;
-    
-    use serde_json::json;
-    use std::path::Path;
-    use tokio::io::AsyncWriteExt;
-
-    async fn api(socket: &Path, path: &str, body: serde_json::Value) -> Result<()> {
-        let mut connection = tokio::net::UnixStream::connect(socket).await?;
-        let body = body.to_string();
-        let request = format!("PUT {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-        connection.write_all(request.as_bytes()).await?;
-        firecracker_reply(connection, path).await
-    }
-
-    if spec.options.network == Some(true) {
-        return fail(Errc::Unsupported, "firecracker: network access requires a configured guest TAP device");
-    }
-    let (Some(kernel), Some(image)) = (m.config.firecracker_kernel, m.config.firecracker_rootfs) else {
-        return fail(Errc::InvalidArgument, "firecracker: set a guest kernel and a rootfs");
-    };
-    if !kvm_available() { return fail(Errc::Unsupported, "Firecracker needs access to /dev/kvm"); }
-    guest_file("Kernel", &kernel).and_then(|()| guest_file("Root filesystem", &image))
-        .map_err(|e| omgui_util::error::err(Errc::InvalidArgument, e))?;
-    let binary = program("firecracker")?;
-    let run_dir = tokio::task::spawn_blocking(move || -> Result<_> {
-        let dir = tempfile::Builder::new().prefix("omgui-fc-").tempdir()?;
-        std::fs::copy(&image, dir.path().join("rootfs")).with_context(|| format!("firecracker: copying {}", image.display()))?;
-        Ok(dir)
-    }).await.map_err(|e| omgui_util::error::err(Errc::Io, format!("firecracker: copying root filesystem: {e}")))??;
-    let (socket, rootfs) = (run_dir.path().join("api.sock"), run_dir.path().join("rootfs"));
-    let mut cmd = Command::new(binary);
-    cmd.env_clear().arg("--api-sock").arg(&socket);
-    let mut sandbox = Sandbox::process("firecracker", cmd, WorkspaceMode::Copied, None)?.with_scratch(run_dir);
-    use std::time::Duration;
-    let initialized = tokio::time::timeout(Duration::from_secs(10), async {
-        while !socket.exists() {
-            if let Some(status) = sandbox.try_wait()? {
-                return fail(Errc::Io, format!("Firecracker exited before opening its API socket ({status})"));
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        let (memory, cpus) = (spec.options.memory_mib.unwrap_or(MEMORY_MIB), spec.options.cpus.unwrap_or(1));
-        api(&socket, "/machine-config", json!({ "vcpu_count": cpus, "mem_size_mib": memory })).await?;
-        api(&socket, "/boot-source", json!({
-            "kernel_image_path": kernel,
-            "boot_args": "root=/dev/vda rw quiet loglevel=0 console=ttyS0 reboot=k panic=1 pci=off"
-        })).await?;
-        api(&socket, "/drives/rootfs", json!({ "drive_id": "rootfs", "path_on_host": rootfs, "is_root_device": true, "is_read_only": false })).await?;
-        api(&socket, "/actions", json!({ "action_type": "InstanceStart" })).await
-    }).await.unwrap_or_else(|_| fail(Errc::Io, "Firecracker did not configure and start within 10 s"));
-    if let Err(error) = initialized {
-        sandbox.stop().await?;
-        return Err(error);
-    }
-    Ok(sandbox)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    #[tokio::test]
-    async fn firecracker_reads_complete_replies_without_waiting_for_socket_close() {
-        use tokio::io::AsyncWriteExt;
-        use tokio::time::{Duration, timeout};
-
-        for (reply, expected_error) in [
-            (&b"HTTP/1.1 204 No Content\r\nConnection: keep-alive\r\n\r\n"[..], None),
-            (&b"HTTP/1.1 400 Bad Request\r\nConnection: keep-alive\r\nContent-Length: 9\r\n\r\nbad image"[..], Some("HTTP 400: bad image")),
-        ] {
-            let (reader, mut writer) = tokio::io::duplex(256);
-            writer.write_all(reply).await.unwrap();
-            let result = timeout(Duration::from_secs(1), firecracker_reply(reader, "/actions")).await
-                .expect("a complete response arrives before the connection closes");
-            if let Some(message) = expected_error {
-                assert!(result.unwrap_err().message.contains(message));
-            } else {
-                result.unwrap();
-            }
-            drop(writer);
-        }
-    }
     #[test]
     fn vm_guest_paths_refuse_missing_files_and_directories() {
         let dir = tempfile::tempdir().unwrap();

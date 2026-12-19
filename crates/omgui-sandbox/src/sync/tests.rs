@@ -126,10 +126,10 @@ fn names_are_checked() {
     }
     assert_eq!(member_names(b"./src/main.rs/").unwrap(), ["src", "main.rs"]);
     for name in ["a:b", "trailing.", "trailing ", "con", "NUL.tar.gz", "lpt9.log", "CON .txt", "COM\u{b9}", "a*b", "GIT~1"] {
-        assert!(windows_name_problem(name).is_some(), "{name:?}");
+        assert!(platform::windows_name_problem(name).is_some(), "{name:?}");
     }
     for name in [".gitignore", "console", "COM0", "COM10", ".git"] {
-        assert!(windows_name_problem(name).is_none(), "{name:?}");
+        assert!(platform::windows_name_problem(name).is_none(), "{name:?}");
     }
     assert_eq!(check_collisions(["a.txt", "A.TXT"].into_iter(), "src").is_err(), cfg!(windows));
     assert_eq!(check_guest_name(".GIT", true).is_err(), cfg!(windows));

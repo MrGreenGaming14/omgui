@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use super::*;
 use crate::proto::ExecRequest;
 use crate::{StubClient, copy_in, copy_out};

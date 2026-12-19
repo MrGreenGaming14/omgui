@@ -1,7 +1,7 @@
 use crate::kit::RpcError;
 use crate::kit::proc::TailBuffer;
 use omgui_util::LockExt;
-use omgui_util::workload::{Owner, track_tokio};
+use crate::platform::acp::{exit_signal, reap_terminal, spawn_terminal};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
@@ -163,45 +163,14 @@ impl Host {
         command.args(request.args.unwrap_or_default()).current_dir(&cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         let start_failed = |e| fail(INTERNAL, format!("can't run `{}`: {e}", request.command));
         let number = self.next.fetch_add(1, Ordering::Relaxed);
-        #[cfg(windows)]
-        let owner = Owner::Terminal { id: number, label: "ACP tool process".into() };
-        #[cfg(not(windows))]
-        let owner = Owner::Job("ACP tool process".into());
-        let command = track_tokio(command, owner).map_err(start_failed)?;
-        #[cfg(windows)]
-        let (mut child, stdout, stderr) = {
-            let mut command = command.wrapped();
-            omgui_util::exec::job_tree(&mut command);
-            let mut child = command.spawn().map_err(start_failed)?;
-            let (stdout, stderr) = (child.stdout().take(), child.stderr().take());
-            (child, stdout, stderr)
-        };
-        #[cfg(not(windows))]
-        let (child, stdout, stderr) = {
-            let mut child = { let mut command = command; command.spawn() }.map_err(start_failed)?;
-            let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-            (child, stdout, stderr)
-        };
+        let (child, stdout, stderr) = spawn_terminal(command, number).map_err(start_failed)?;
         let limit = request.output_byte_limit.map(|l| usize::try_from(l).unwrap_or(usize::MAX));
         let output = Arc::new(Mutex::new(TailBuffer::new(limit)));
         let readers = [stdout.map(|out| pump(out, &output)), stderr.map(|err| pump(err, &output))];
         let (exit_tx, exit) = watch::channel(None);
         let (kill, killed) = oneshot::channel::<()>();
         tokio::spawn(async move {
-            #[cfg(windows)]
-            let status = {
-                let status = tokio::select! {
-                    status = child.inner_mut().wait() => status,
-                    _ = killed => {
-                        let _ = child.start_kill();
-                        child.inner_mut().wait().await
-                    }
-                };
-                drop(child);
-                status.ok()
-            };
-            #[cfg(not(windows))]
-            let status = crate::kit::proc::reap(child, Some(killed)).await;
+            let status = reap_terminal(child, killed).await;
             for reader in readers.into_iter().flatten() {
                 let _ = reader.await;
             }
@@ -232,14 +201,7 @@ fn pump(mut from: impl AsyncRead + Unpin + Send + 'static, into: &Arc<Mutex<Tail
 }
 
 fn exit_json(status: std::process::ExitStatus) -> Json {
-    #[cfg(unix)]
-    let signal = std::os::unix::process::ExitStatusExt::signal(&status).map(|signal| {
-        const NAMES: [(i32, &str); 7] = [(1, "HUP"), (2, "INT"), (6, "ABRT"), (9, "KILL"), (11, "SEGV"), (13, "PIPE"), (15, "TERM")];
-        let name = NAMES.iter().find(|(n, _)| *n == signal).map_or_else(|| signal.to_string(), |(_, name)| (*name).to_owned());
-        format!("SIG{name}")
-    });
-    #[cfg(not(unix))]
-    let signal: Option<String> = None;
+    let signal = exit_signal(status);
     json!({ "exitCode": status.code(), "signal": signal })
 }
 

@@ -153,7 +153,7 @@ test('portable changes certify on Linux without mutation or Windows evidence', t
 
 test('a platform-specific Rust change requires Windows on a PR', t => {
   const {root, base, commit} = repository(t, cargo);
-  commit({'crates/fresh/src/lib.rs': '#[cfg(windows)] #[test] fn platform() {}'});
+  commit({'crates/fresh/src/lib.rs': 'mod platform;', 'crates/fresh/src/platform.rs': '#[cfg(windows)] #[test] fn platform() {}'});
   const analysis = analyze(root, base, 'HEAD', pr);
   delete analysis.plan.rust[windows];
   check(root, certificate(inventory(root), analysis, schedule(analysis.plan)), /Not selected: windows cargo:fresh:units/);

@@ -227,12 +227,7 @@ fn stamp(path: &Path, hash: &mut DefaultHasher) -> Option<fs::Metadata> {
     path.file_name().hash(hash);
     match local_metadata(path) {
         Ok(meta) => {
-            (meta.is_dir(), meta.is_file(), meta.len(), meta.modified().ok(), meta.created().ok()).hash(hash);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                (meta.ino(), meta.ctime(), meta.ctime_nsec()).hash(hash);
-            }
+            crate::platform::hash_metadata(&meta, hash);
             Some(meta)
         }
         Err(e) => { e.kind().hash(hash); None }

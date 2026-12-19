@@ -3,12 +3,14 @@ import {comments, rule} from './comments.ts';
 import type {Policy} from './imports.ts';
 import {importRules} from './imports.ts';
 import {scenarioSources} from './input.ts';
+import {checkRustPath, rustPlatformRule} from './rust-platform.ts';
 
 export type Problem = [path: string, line: number, message: string];
 
 interface Options {
   comments: boolean;
   input?: boolean;
+  rustPlatform?: boolean;
   policy?: Policy;
   root: string;
 }
@@ -25,7 +27,8 @@ export function scan(paths: string[], read: (path: string) => string | undefined
       return;
     }
     const checkImports = imports?.sources.has(path);
-    if (!kind && !checkImports && !checkScenario) return;
+    const checkRust = options.rustPlatform && checkRustPath(path);
+    if (!kind && !checkImports && !checkScenario && !checkRust) return;
     const text = read(path);
     if (text === undefined) {
       problems.push([path, 0, 'not UTF-8 text']);
@@ -33,7 +36,9 @@ export function scan(paths: string[], read: (path: string) => string | undefined
     }
     const parse = checkImports || checkScenario || (kind === 'js' && (text.includes('//') || text.includes('/*')));
     const file = parse ? ts.createSourceFile(path, text, ts.ScriptTarget.Latest) : undefined;
-    if (kind) comments(path, kind, text, file, problems);
+    const rust = checkRust ? rustPlatformRule(path, text, problems) : undefined;
+    if (kind || rust) comments(path, kind, text, file, problems, rust?.code);
+    rust?.check();
     if (checkImports && file) imports?.check(file, problems);
     if (checkScenario && file && scenarios) scenarios.check(file, problems);
   }

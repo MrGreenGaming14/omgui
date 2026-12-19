@@ -1,4 +1,5 @@
-pub mod pipe;
+mod platform;
+pub use platform::pipe;
 
 use futures::future::BoxFuture;
 use omgui_trust::{NodeIdentity, PublicKey};
@@ -46,8 +47,8 @@ pub fn find_netd() -> Option<PathBuf> {
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent() {
-            let name = if cfg!(windows) { "omgui-netd.exe" } else { "omgui-netd" };
-            if dir.join(name).is_file() { return Some(dir.join(name)); }
+            let path = dir.join(platform::NETD);
+            if path.is_file() { return Some(path); }
         }
     omgui_util::exec::which("omgui-netd")
 }
@@ -199,18 +200,10 @@ impl NetdClient {
         cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
         let cmd = track_tokio(cmd, Owner::Job("OMGUI network companion".into()))?;
         let mut cmd = cmd.wrapped();
-        #[cfg(windows)]
-        omgui_util::exec::job_tree(&mut cmd);
-        #[cfg(unix)]
-        { omgui_util::exec::tree(&mut cmd); cmd.wrap(process_wrap::tokio::KillOnDrop); }
+        platform::daemon_tree(&mut cmd);
         let mut child = cmd.spawn().map_err(|e| omgui_util::error::err(Errc::Io, format!("spawning {exe:?}: {e}")))?;
         let mut stdin = child.stdin().take().ok_or_else(|| omgui_util::error::err(Errc::Io, "daemon stdin unavailable"))?;
-        let stderr = child.stderr().take();
-        #[cfg(windows)]
-        let stderr_tail = stderr.map(|r| r.into_owned_handle().map(|h| omgui_util::exec::StderrTail::spawn_reader(std::fs::File::from(h), 20)))
-            .transpose().map_err(|e| omgui_util::error::err(Errc::Io, format!("reading the daemon's stderr: {e}")))?;
-        #[cfg(not(windows))]
-        let stderr_tail = stderr.map(|r| omgui_util::exec::StderrTail::spawn(r, 20));
+        let stderr_tail = platform::stderr_tail(child.stderr().take())?;
         let mut line = serde_json::to_vec(&json!({"pipe": endpoint, "secret": secret_hex}))?;
         line.push(b'\n');
         if let Err(e) = stdin.write_all(&line).await {

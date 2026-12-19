@@ -1,3 +1,4 @@
+mod platform;
 pub mod api;
 mod astryx;
 mod builtin;

@@ -1,3 +1,4 @@
+mod platform;
 mod key;
 mod scope;
 mod store;

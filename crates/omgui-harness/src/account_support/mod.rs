@@ -1,3 +1,4 @@
+use crate::platform::{PATH_OPENER, opener_command};
 pub mod cli;
 #[cfg(any(test, feature = "claude", feature = "codex"))]
 pub mod configdoc;
@@ -30,16 +31,6 @@ pub(crate) fn validate_effort(field: &str, effort: Option<&str>, allowed: &[&str
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemUrlOpener;
 
-fn opener_command(url: &str) -> (&'static str, Vec<&str>) {
-    if cfg!(target_os = "macos") {
-        ("open", vec![url])
-    } else if cfg!(windows) {
-        ("rundll32.exe", vec!["url.dll,FileProtocolHandler", url])
-    } else {
-        ("xdg-open", vec![url])
-    }
-}
-
 impl UrlOpener for SystemUrlOpener {
     fn open_url(&self, url: &str) -> Result<()> {
         if !omgui_util::text::is_http_url(url) {
@@ -58,8 +49,7 @@ impl UrlOpener for SystemUrlOpener {
             absolute = std::env::current_dir().context("can't get the working directory")?.join(path);
             &absolute
         };
-        let program = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer.exe" } else { "xdg-open" };
-        spawn_opener(program, &[path])
+        spawn_opener(PATH_OPENER, &[path])
     }
 }
 

@@ -36,15 +36,6 @@ pub struct KnownKey {
     pub fingerprint: String,
 }
 
-pub(crate) fn default_agent_from_env() -> Option<PathBuf> {
-    let env = std::env::var_os("SSH_AUTH_SOCK")
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from);
-    #[cfg(windows)]
-    let env = env.or_else(|| Some(PathBuf::from(r"\\.\pipe\openssh-ssh-agent")));
-    env
-}
-
 #[derive(Deserialize)]
 struct Prompt {
     operation: String,

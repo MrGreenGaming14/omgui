@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use omgui_node_runtime::Lease;
 use omgui_node_workspace::validate_session_id;
-use crate::local_image::open_scoped_file;
+use crate::platform::open_scoped_file;
 
 #[derive(PartialEq, Eq)]
 struct Origin<'a> {

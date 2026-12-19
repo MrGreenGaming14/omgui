@@ -1,3 +1,4 @@
+use crate::platform::acp::{aliased, links, program_name, short_names};
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::SessionConfig;
 use serde_json::Value as Json;
@@ -189,7 +190,7 @@ fn program(token: &str) -> Option<String> {
     if token.len() >= 2 && token.as_bytes()[0].is_ascii_alphabetic() && token.as_bytes()[1] == b':' {
         return None;
     }
-    let mut name = if cfg!(windows) { token.to_ascii_lowercase() } else { token.to_owned() };
+    let mut name = program_name(token);
     for suffix in [".exe", ".cmd", ".bat", ".ps1"] {
         if name.len() > suffix.len() && name.to_ascii_lowercase().ends_with(suffix) {
             name.truncate(name.len() - suffix.len());
@@ -368,77 +369,11 @@ fn remote(path: &Path) -> bool {
     !(bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\')
 }
 
-#[cfg(windows)]
-fn aliased(path: &Path) -> bool {
-    use std::path::Prefix;
-    path.components().any(|component| match component {
-        Component::Prefix(prefix) => !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_) | Prefix::UNC(_, _)),
-        Component::Normal(name) => {
-            let text = name.to_string_lossy();
-            text.contains(':') || text.ends_with('.') || text.ends_with(' ') || reserved_device(&text)
-        }
-        _ => false,
-    })
-}
-
-#[cfg(not(windows))]
-fn aliased(_: &Path) -> bool {
-    false
-}
-
-#[cfg(windows)]
-fn short_names(path: &Path) -> bool {
-    path.components().any(|component| match component {
-        Component::Normal(name) => {
-            let text = name.to_string_lossy();
-            text.as_bytes().windows(2).any(|pair| pair[0] == b'~' && pair[1].is_ascii_digit())
-        }
-        _ => false,
-    })
-}
-
-#[cfg(not(windows))]
-fn short_names(_: &Path) -> bool {
-    false
-}
-
-#[cfg(windows)]
-fn reserved_device(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name);
-    let mut chars = stem.chars();
-    let prefix: String = chars.by_ref().take(3).collect();
-    let (fourth, fifth) = (chars.next(), chars.next());
-    let device = fourth.is_none()
-        && (prefix.eq_ignore_ascii_case("CON") || prefix.eq_ignore_ascii_case("NUL") || prefix.eq_ignore_ascii_case("AUX") || prefix.eq_ignore_ascii_case("PRN"));
-    let port = fifth.is_none()
-        && (prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT"))
-        && fourth.is_some_and(|digit| matches!(digit, '1'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}'));
-    device || port
-}
-
 fn hard_linked(target: &Path) -> bool {
     match std::fs::metadata(target) {
         Ok(meta) if meta.is_file() => links(target, &meta) > 1,
         _ => false,
     }
-}
-
-#[cfg(unix)]
-fn links(_: &Path, meta: &std::fs::Metadata) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    meta.nlink()
-}
-
-#[cfg(windows)]
-fn links(path: &Path, _: &std::fs::Metadata) -> u64 {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
-    let Ok(file) = std::fs::File::open(path) else { return u64::MAX };
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
-        return u64::MAX;
-    }
-    u64::from(info.nNumberOfLinks)
 }
 
 #[cfg(test)]

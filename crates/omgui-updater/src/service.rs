@@ -57,7 +57,7 @@ pub fn default_products(app_version: Version) -> Vec<Product> {
         ("omp", "omp", Omp, "gh:can1357/oh-my-pi", Some("omp-{platform}{exe}"), None),
         ("claude", "Claude Code", Harness("claude-code".into()), "npm:@anthropic-ai/claude-code", None, None),
         ("codex", "Codex", Harness("codex".into()), "npm:@openai/codex", None, None),
-        ("agy", "Antigravity", Harness("antigravity".into()), "manifest:https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{platform}.json", None, (!cfg!(windows)).then_some("antigravity")),
+        ("agy", "Antigravity", Harness("antigravity".into()), "manifest:https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{platform}.json", None, crate::platform::ANTIGRAVITY_EXECUTABLE),
         ("opencode", "OpenCode", Harness("opencode".into()), "npm:opencode-ai", None, None),
     ];
     let os = if std::env::consts::OS == "macos" { "darwin" } else { std::env::consts::OS };

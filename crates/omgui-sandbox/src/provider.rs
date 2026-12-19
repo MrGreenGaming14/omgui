@@ -1,3 +1,6 @@
+#[path = "platform/provider.rs"]
+mod platform;
+
 use omgui_settings_api::SandboxSettings;
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Error, Result};
@@ -15,7 +18,7 @@ use Availability::*;
 
 pub(crate) type Fut<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 #[path = "real_provider_tests.rs"]
 mod real_provider_tests;
 
@@ -118,11 +121,6 @@ impl Sandbox {
         self
     }
 
-    #[cfg(all(feature = "vm", target_os = "linux", target_arch = "x86_64"))]
-    pub(crate) fn try_wait(&mut self) -> Result<Option<std::process::ExitStatus>> {
-        self.child.as_mut().expect("VM provider owns a child").try_wait().map_err(Into::into)
-    }
-
     pub async fn stop(self) -> Result<()> {
         tokio::spawn(self.stop_owned()).await.map_err(|error| omgui_util::error::err(Errc::Io, format!("Sandbox cleanup: {error}")))?
     }
@@ -179,10 +177,10 @@ const REMOTE_STUB_UNSUPPORTED: &str = "the sandbox stub on Windows runs only on 
 static PROVIDERS: &[Provider] = &[
     Provider {
         kind: SandboxKind::Local,
-        offered: |m| m.stub.is_some() && (!cfg!(windows) || omgui_util::exec::posix_sh().is_some()),
+        offered: |m| m.stub.is_some() && platform::shell_available(),
         describe: |_| "this machine, in the workspace or its isolated checkout; no OS level isolation".into(),
         probe: |m| now(match m.stub {
-            Some(_) if cfg!(windows) && omgui_util::exec::posix_sh().is_none() => (Unavailable, NO_SH.into()),
+            Some(_) if !platform::shell_available() => (Unavailable, NO_SH.into()),
             Some(stub) if omgui_util::exec::is_executable(&stub) => (Ready, format!("Runs on this machine without OS isolation; checkout preference: {}", crate::isolation::backend_name())),
             _ => (Unavailable, NO_STUB.into()),
         }),
@@ -190,7 +188,7 @@ static PROVIDERS: &[Provider] = &[
     },
     Provider {
         kind: SandboxKind::Docker,
-        offered: |m| cfg!(target_os = "linux") && which("docker").is_some() && m.stub.is_some(),
+        offered: |m| platform::DOCKER_SUPPORTED && which("docker").is_some() && m.stub.is_some(),
         describe: |m| {
             let network = if m.config.docker_network { "on" } else { "off" };
             format!("a Docker container (default image {}; network {network})", m.config.docker_image)
@@ -204,14 +202,14 @@ static PROVIDERS: &[Provider] = &[
     crate::vm::QEMU,
     Provider {
         kind: SandboxKind::Ssh,
-        offered: |m| !cfg!(windows) && which("ssh").is_some() && m.stub.is_some(),
+        offered: |m| platform::SSH_SUPPORTED && which("ssh").is_some() && m.stub.is_some(),
         describe: |m| match ssh_hosts(&m.config).as_slice() {
             [] => "an SSH host; set options.host".into(),
             [only] => format!("the SSH host {only} (options.host may name another)"),
             hosts => format!("an SSH host; set options.host to one of {}", hosts.join(", ")),
         },
-        probe: |m| now(match (cfg!(windows), which("ssh"), &m.stub, &ssh_hosts(&m.config)[..]) {
-            (true, ..) => (Unavailable, REMOTE_STUB_UNSUPPORTED.into()),
+        probe: |m| now(match (platform::SSH_SUPPORTED, which("ssh"), &m.stub, &ssh_hosts(&m.config)[..]) {
+            (false, ..) => (Unavailable, REMOTE_STUB_UNSUPPORTED.into()),
             (_, None, ..) => (Unavailable, "No ssh client is installed".into()),
             (_, _, None, _) => (Unavailable, NO_STUB.into()),
             (.., []) => (NotConfigured, "Add a host to ~/.ssh/config or the sandbox settings".into()),
@@ -280,21 +278,9 @@ pub(crate) fn find_stub() -> Option<PathBuf> {
     explicit.into_iter().chain(near).find_map(which).or_else(|| which(STUB))
 }
 
-fn system_env() -> Vec<(String, String)> {
-    if !cfg!(windows) {
-        return Vec::new();
-    }
-    let mut env: Vec<(String, String)> = ["SystemRoot", "windir", "ComSpec", "PATHEXT"].into_iter().filter_map(|key| Some((key.to_owned(), std::env::var(key).ok()?))).collect();
-    if let Ok(root) = std::env::var("SystemRoot") {
-        let sh = omgui_util::exec::posix_sh().and_then(|sh| sh.parent().map(|dir| format!(";{}", dir.display())));
-        env.push(("PATH".to_owned(), format!(r"{root}\System32;{root}{}", sh.unwrap_or_default())));
-    }
-    env
-}
-
 fn stub_command(stub: &Path, root: &Path, env: Vec<(String, String)>) -> Command {
     let mut cmd = Command::new(stub);
-    cmd.no_window().arg(root).current_dir(root).env_clear().envs(system_env()).envs(env);
+    cmd.no_window().arg(root).current_dir(root).env_clear().envs(platform::system_env()).envs(env);
     cmd
 }
 
@@ -354,7 +340,7 @@ fn valid_image(image: &str) -> bool {
 }
 
 async fn docker_probe(m: Machine) -> (Availability, String) {
-    if !cfg!(target_os = "linux") { return (Unavailable, "Docker sandboxes currently need a Linux host and a native Linux stub".into()); }
+    if !platform::DOCKER_SUPPORTED { return (Unavailable, "Docker sandboxes currently need a Linux host and a native Linux stub".into()); }
     let Some(program) = which("docker") else { return (Unavailable, "Docker is not installed".into()) };
     if m.stub.as_ref().is_none_or(|stub| !omgui_util::exec::is_executable(stub)) { return (Unavailable, NO_STUB.into()); }
     if !valid_image(&m.config.docker_image) { return (NotConfigured, "Set a valid Docker image name".into()); }
@@ -405,7 +391,7 @@ async fn docker_remove(program: &Path, endpoint: &str, id: &str) -> Result<()> {
 }
 
 async fn docker_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
-    if !cfg!(target_os = "linux") { return fail(Errc::Unsupported, "Docker sandboxes need a Linux host"); }
+    if !platform::DOCKER_SUPPORTED { return fail(Errc::Unsupported, "Docker sandboxes need a Linux host"); }
     let (program, stub) = (program("docker")?, stub(&m)?);
     let endpoint = docker_endpoint(&program).await?;
     let mut cmd = docker_cmd(&program, &endpoint);
@@ -511,7 +497,7 @@ async fn peer_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
 pub const PROTOCOL: &str = "omgui-sandbox";
 
 pub async fn serve_stub(channel: Channel, stub: &Path) -> Result<()> {
-    if cfg!(windows) && omgui_util::exec::posix_sh().is_none() { return fail(Errc::NotFound, NO_SH); }
+    if !platform::shell_available() { return fail(Errc::NotFound, NO_SH); }
     let root = tempfile::tempdir()?;
     let mut sandbox = Sandbox::process("peer", stub_command(stub, root.path(), Vec::new()), WorkspaceMode::Copied, None)?;
     let (Channel { mut reader, mut writer }, Channel { reader: mut stdout, writer: mut stdin }) = (channel, sandbox.channel.take().expect("a new sandbox"));

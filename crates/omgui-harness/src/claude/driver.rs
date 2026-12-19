@@ -1933,6 +1933,6 @@ impl HarnessSession for ClaudeSession {
 #[path = "driver_tests.rs"]
 mod tests;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "driver_startup_tests.rs"]
 mod startup_tests;

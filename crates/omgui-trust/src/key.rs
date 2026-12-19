@@ -166,24 +166,7 @@ fn keychain_error(e: keyring::Error) -> Error {
     }
 }
 
-#[cfg(windows)]
-#[path = "private_file.rs"]
-mod private_file;
-
-#[cfg(windows)]
-fn store_private(path: &Path, secret: &[u8]) -> io::Result<()> {
-    let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir)?;
-    let mut file = tempfile::Builder::new().prefix(".node-key-").make_in(dir, private_file::create)?;
-    io::Write::write_all(file.as_file_mut(), secret)?;
-    file.as_file().sync_all()?;
-    file.persist(path).map_err(|e| e.error)?;
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn store_private(path: &Path, secret: &[u8]) -> io::Result<()> { omgui_util::fs::write_atomic(path, secret, Some(0o600)) }
-
+use crate::platform::store_private;
 #[derive(Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PublicKey(pub [u8; 32]);
 

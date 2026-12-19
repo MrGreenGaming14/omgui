@@ -111,10 +111,17 @@ test('Windows follows platform-specific code in either revision, not its crate o
   assert.deepEqual(queued.go, []);
   assert.deepEqual(queued.rust, {});
   assert.ok(!('mutation' in portable.jobs));
-  const specific = commit({[file]: '#[cfg(windows)] fn run() {}'});
-  const plain = commit({[file]: 'fn run() {}'});
-  for (const [from, to] of [[ui, specific], [specific, plain]]) {
-    assert.deepEqual(Object.keys(plan(root, from, to, pr).rust), Object.values(runners));
+  const portableRust = commit({[file]: '#[cfg(test)] mod tests { #[cfg(windows)] fn run() {} }'});
+  assert.deepEqual(Object.keys(plan(root, ui, portableRust, pr).rust), [linux]);
+  let plain = portableRust;
+  for (const name of ['platform.rs', 'platform/mod.rs', 'platform/linux.rs', 'io/exec_windows.rs', 'fd_unix.rs', 'ui_macos.rs', 'fs_linux.rs']) {
+    const path = `crates/leaf/src/${name}`;
+    const specific = commit({[path]: 'fn run() {}'});
+    const removed = commit({[path]: null});
+    for (const [from, to] of [[plain, specific], [specific, removed]]) {
+      assert.deepEqual(Object.keys(plan(root, from, to, pr).rust), Object.values(runners), name);
+    }
+    plain = removed;
   }
   const addon = commit({'desktop/addon/build.mjs': 'export const platform = process.platform;'});
   assert.deepEqual(plan(root, plain, addon, pr).desktop.map(row => row.os), Object.values(runners));

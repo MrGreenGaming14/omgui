@@ -13,7 +13,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 const JOURNAL_FILE: &str = "journal.loaj";
 const PUBLICATION_LOCK: &str = ".fork-publication.lock";
@@ -76,32 +76,7 @@ pub enum Listing {
     Unreadable { id: String, error: Error },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct JournalFingerprint {
-    len: u64,
-    modified: SystemTime,
-    #[cfg(unix)]
-    unix: (u64, u64, i64, i64),
-    #[cfg(windows)]
-    created: u64,
-}
-
-impl JournalFingerprint {
-    fn new(metadata: &fs::Metadata) -> io::Result<Self> {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        #[cfg(windows)]
-        use std::os::windows::fs::MetadataExt;
-        Ok(Self {
-            len: metadata.len(),
-            modified: metadata.modified()?,
-            #[cfg(unix)]
-            unix: (metadata.dev(), metadata.ino(), metadata.ctime(), metadata.ctime_nsec()),
-            #[cfg(windows)]
-            created: metadata.creation_time(),
-        })
-    }
-}
+pub use crate::platform::JournalFingerprint;
 
 #[derive(Clone, Debug, Default)]
 pub struct SessionLineage {
@@ -567,11 +542,9 @@ impl Journal {
         inner.sync()?;
         let (file, writer) = inner.files.take().unwrap();
         drop(file);
-        #[cfg(windows)]
-        drop(writer);
+        let writer = crate::platform::publish_lock(writer);
         let mut owned = publish_directory(&inner.dir, dir, || {
-            #[cfg(windows)]
-            let writer = lock(dir)?;
+            let writer = writer(dir)?;
             Self::open(dir, inner.options.clone(), writer)
         })?;
         *inner = std::mem::take(owned.inner.get_mut().unwrap_or_else(PoisonError::into_inner));
@@ -972,7 +945,7 @@ fn publish_directory(staged: &Path, dir: &Path, take_ownership: impl FnOnce() ->
     owned
 }
 
-fn lock(dir: &Path) -> Result<File> {
+pub(crate) fn lock(dir: &Path) -> Result<File> {
     let path = dir.join("lock");
     let file = OpenOptions::new().create(true).truncate(false).write(true).open(&path).with_context(|| path.display())?;
     let deadline = Instant::now() + LOCK_WAIT;
