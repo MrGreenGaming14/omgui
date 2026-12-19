@@ -13,7 +13,8 @@ async fn unpack_keeps_git_and_refuses_escapes() {
     std::fs::write(workspace.join(".git/config"), "host").unwrap();
     std::fs::write(workspace.join("stale.txt"), "stale").unwrap();
     let base = manifest(&workspace, LIMITS).unwrap();
-    unpack(&workspace, &tar(&source, &["-cf", "-", "./.git", "./new.txt"], &[]).await.unwrap(), &base).await.unwrap();
+    let archive = tar(&source, &["-cf", "-", "./.git", "./new.txt"], &[]).await.unwrap();
+    unpack_checked(&workspace, &archive, &base, || Ok(())).await.unwrap();
     assert_eq!(std::fs::read_to_string(workspace.join(".git/config")).unwrap(), "host");
     assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 2, "new.txt and .git; stale.txt is gone");
     let mut escape = tar::Builder::new(Vec::new());
@@ -24,7 +25,7 @@ async fn unpack_keeps_git_and_refuses_escapes() {
     header.as_old_mut().name[..10].copy_from_slice(b"../new.txt");
     header.set_cksum();
     escape.append(&header, &b"new"[..]).unwrap();
-    let error = unpack(&workspace, &escape.into_inner().unwrap(), &base).await.unwrap_err();
+    let error = unpack_checked(&workspace, &escape.into_inner().unwrap(), &base, || Ok(())).await.unwrap_err();
     assert_eq!(error.code, Errc::InvalidArgument, "{}", error.message);
     assert!(!root.path().join("new.txt").exists());
 }
@@ -94,6 +95,54 @@ fn apply_keeps_host_edits_and_reports_them() {
     assert_eq!(error.code, Errc::Conflict);
     assert!(error.message.contains("changed.txt changed on this machine during the run"), "{error}", error = error.message);
     assert_eq!(std::fs::read_to_string(workspace.join("changed.txt")).unwrap(), "host!");
+}
+
+#[test]
+fn apply_refuses_every_change_when_any_file_conflicts() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("changed.txt"), "a").unwrap();
+    std::fs::write(workspace.join("other.txt"), "a").unwrap();
+    std::fs::write(workspace.join("gone.txt"), "a").unwrap();
+    let base = manifest(&workspace, LIMITS).unwrap();
+    std::fs::write(workspace.join("changed.txt"), "host!").unwrap();
+
+    let staging = root.path().join("staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::write(staging.join("changed.txt"), "sb").unwrap();
+    std::fs::write(staging.join("other.txt"), "sb").unwrap();
+    std::fs::write(staging.join("new.txt"), "new").unwrap();
+
+    let error = apply(&workspace, &staging, &base).unwrap_err();
+    assert_eq!(error.code, Errc::Conflict);
+    assert!(error.to_string().contains("changed.txt changed on this machine during the run"), "{error}");
+    assert!(error.to_string().contains("no sandbox changes were applied"), "the error must not imply the rest landed: {error}");
+    assert_eq!(std::fs::read_to_string(workspace.join("changed.txt")).unwrap(), "host!");
+    assert_eq!(std::fs::read_to_string(workspace.join("other.txt")).unwrap(), "a");
+    assert_eq!(std::fs::read_to_string(workspace.join("gone.txt")).unwrap(), "a");
+    assert!(!workspace.join("new.txt").exists());
+}
+
+#[test]
+fn apply_handles_file_and_directory_replacements() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("ws");
+    std::fs::create_dir_all(workspace.join("dir")).unwrap();
+    std::fs::write(workspace.join("file"), "old").unwrap();
+    std::fs::write(workspace.join("dir/inner.txt"), "old").unwrap();
+    let base = manifest(&workspace, LIMITS).unwrap();
+
+    let staging = root.path().join("staging");
+    std::fs::create_dir_all(staging.join("file")).unwrap();
+    std::fs::write(staging.join("file/new.txt"), "new").unwrap();
+    std::fs::write(staging.join("dir"), "now a file").unwrap();
+
+    apply(&workspace, &staging, &base).unwrap();
+    assert!(workspace.join("file").is_dir());
+    assert_eq!(std::fs::read_to_string(workspace.join("file/new.txt")).unwrap(), "new");
+    assert!(workspace.join("dir").is_file());
+    assert_eq!(std::fs::read_to_string(workspace.join("dir")).unwrap(), "now a file");
 }
 
 #[test]

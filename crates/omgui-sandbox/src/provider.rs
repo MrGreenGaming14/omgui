@@ -178,7 +178,7 @@ static PROVIDERS: &[Provider] = &[
     Provider {
         kind: SandboxKind::Local,
         offered: |m| m.stub.is_some() && platform::shell_available(),
-        describe: |_| "this machine, in the workspace or its isolated checkout; no OS level isolation".into(),
+        describe: |_| "this machine; no OS-level containment; changes use an isolated Git checkout unless isolation is false".into(),
         probe: |m| now(match m.stub {
             Some(_) if !platform::shell_available() => (Unavailable, NO_SH.into()),
             Some(stub) if omgui_util::exec::is_executable(&stub) => (Ready, format!("Runs on this machine without OS isolation; checkout preference: {}", crate::isolation::backend_name())),

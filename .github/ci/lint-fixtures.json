@@ -10,6 +10,7 @@
     "YAML literal blocks are data except workflow scripts",
     "license exemptions do not extend to code or unrelated text files",
     "only attached CI and formal theorem documentation is exempt from the Lean comment ban",
+    "only the exact GitHub CODEOWNERS file is recognized and its comments remain banned",
     "prose documents are rejected outside fixtures",
     "shell quotes, parameters, nested commands and heredocs",
     "unknown file types fail closed"

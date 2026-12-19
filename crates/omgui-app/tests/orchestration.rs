@@ -12,6 +12,7 @@ use omgui_core::{CallStatus, Draft, ElementKind, PatchSink, TurnStatus, Value, a
 use omgui_core_api::{DecisionKind, answer};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_mcp::{Manager, Options, ServerSpec, Status, allow_all, to_output};
+use omgui_util_api::error::Errc;
 use serde_json::json;
 
 #[tokio::test]
@@ -355,6 +356,63 @@ async fn subagent_mcp_is_caller_scoped_and_attributes_same_harness_work() {
     assert_eq!(root.int_attr(attr::PARENT_CALL), i64::try_from(call.0).ok());
     let foreign = to_output(run("omp", "task_status", json!({"id":id})).await.unwrap());
     assert!(foreign.is_error && foreign.joined_text().contains("task_not_found"));
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn disabled_project_tools_are_hidden_and_denied_at_discovery_and_invocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = application(dir.path());
+    let claude = ScriptedAdapter::new("claude").capabilities(Capabilities::builder().mcp_servers().build());
+    app.register_adapter(Arc::new(claude.clone()), &[]);
+    app.config().edit(|config| {
+        let project = config.projects.entry("restricted".into()).or_default();
+        project.disabled_tools.insert("delegate".into());
+        project.disabled_mcp_tools.entry("loa".into()).or_default().insert("task_status".into());
+    }).unwrap();
+    app.ensure_interop_host().await.unwrap();
+    app.start("claude", SessionConfig {
+        session_id: "parent".into(), cwd: dir.path().into(), project: Some("restricted".into()), ..Default::default()
+    }).await.unwrap();
+    let config = &claude.seen().configs[0];
+    let loa = config.mcp_servers.iter().find(|server| server.name == "loa").unwrap();
+    assert!(!config.allowed_tools.iter().any(|name| name.contains("task_status")));
+    let manager = Manager::new(Options::default()).unwrap();
+    manager.add(ServerSpec::new("loa", loa.transport.clone()).unwrap()).unwrap();
+    let mut status = manager.watch("loa").unwrap();
+    tokio::time::timeout(Duration::from_secs(4), status.wait_for(|status| *status == Status::Running)).await.unwrap().unwrap();
+    let listed = manager.tools("loa", &allow_all).unwrap();
+    assert!(!listed.iter().any(|tool| matches!(tool.name.as_ref(), "delegate" | "task_status")));
+    for name in ["delegate", "task_status"] {
+        let error = manager.call_tool("loa", name, Some(serde_json::Map::new()), &allow_all).await.unwrap_err();
+        assert!(error.message.contains(&format!("unknown tool: {name}")), "{name}: {}", error.message);
+    }
+    let output = to_output(manager.call_tool("loa", "session_info", Some(serde_json::Map::new()), &allow_all).await.unwrap());
+    assert!(!output.is_error && output.joined_text().contains("\"session\":\"parent\""), "{}", output.joined_text());
+    manager.shutdown().await;
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn prepared_host_tools_filter_disabled_names_and_recheck_at_invocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = application(dir.path());
+    let omp = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build());
+    app.register_adapter(Arc::new(omp), &["always-ask"]);
+    app.config().edit(|config| {
+        let project = config.projects.entry("restricted".into()).or_default();
+        project.disabled_mcp_tools.entry("loa".into()).or_default().insert("delegate".into());
+    }).unwrap();
+    let mut config = SessionConfig { session_id: "host".into(), cwd: dir.path().into(), project: Some("restricted".into()), ..Default::default() };
+    app.prepare_interop_config("omp", &Capabilities::builder().host_tools().build(), &mut config, None);
+    assert!(config.host_tools.iter().any(|tool| tool.name == "session_info"));
+    assert!(!config.host_tools.iter().any(|tool| tool.name == "delegate"));
+    let tool = config.host_tools.iter().find(|tool| tool.name == "session_info").unwrap();
+    app.config().edit(|config| {
+        config.projects.entry("restricted".into()).or_default().disabled_tools.insert("session_info".into());
+    }).unwrap();
+    let error = (tool.run)(CallCtx { session_id: "host".into(), ..Default::default() }, json!({})).await.unwrap_err();
+    assert_eq!(error.code, Errc::PermissionDenied);
     app.shutdown().await.unwrap();
 }
 

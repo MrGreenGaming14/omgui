@@ -7,7 +7,7 @@ import {registerTerminal, registerBrowserTerminals} from '../../features/termina
 import {workspaceBranch, projectRoot, registerProjects, type ProjectsNative} from '../../features/projects/host/wiring';
 import {createDetachedGestureGate} from '../../features/tiling/host/wiring';
 import {applyAppIdentity, handoffArguments, stableLauncher, windowAppDetails} from './appIdentity';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, screen, session, shell, Tray, utilityProcess, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, screen, session, shell, Tray, utilityProcess, type IpcMainInvokeEvent } from "electron";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { constants, existsSync } from "node:fs";
@@ -15,9 +15,9 @@ import { mkdir, open, rename, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import {allowRendererRequest} from './rendererRequests';
+import {allowRendererRequest, createRendererContentRegistry} from './rendererRequests';
 import type {Tile} from '../../features/tiling/shared/api';
-import type {LayoutState} from '../../features/tiling/shared/wiring';
+import {DETACHED_DOCUMENT_URL, isDetachedDocumentResourceType, type LayoutState} from '../../features/tiling/shared/wiring';
 import type {DeliveryOutcome, HarnessChoice, SendOutcome} from '../shared/api';
 import type {MermaidPreview} from '../../features/mermaid/shared/wiring';
 import type {ClientHandle, DesktopHandle} from './api';
@@ -106,14 +106,6 @@ interface NativeBinding extends WebNative, AccountsNative, DecisionNoticesNative
   initWorkload(): string | null;
   shutdownWorkload(): void;
   shutdown?(dataDir: string): Promise<void>;
-}
-
-function restrictNavigation(contents: WebContents, reloadURL?: () => string | undefined): void {
-  contents.on("will-frame-navigate", event => {
-    if (!event.isMainFrame || event.url !== reloadURL?.()) event.preventDefault();
-  });
-  contents.on("will-redirect", (event) => event.preventDefault());
-  contents.on("will-attach-webview", (event) => event.preventDefault());
 }
 
 async function loadLayout(path: string): Promise<LayoutState | null> {
@@ -438,12 +430,32 @@ async function start(): Promise<void> {
     })();
   }
 
+  const rendererContents = createRendererContentRegistry();
   const rendererSession = session.fromPartition("omgui-desktop", { cache: false });
+  app.on('web-contents-created', (_event, contents) => {
+    contents.on("will-frame-navigate", event => {
+      const reloadURL = rendererContents.role(contents.id) === 'main' && devHost ? expectedURL : undefined;
+      if (!event.isMainFrame || event.url !== reloadURL) event.preventDefault();
+    });
+    contents.on("will-redirect", event => event.preventDefault());
+    contents.on("will-attach-webview", event => event.preventDefault());
+    contents.setWindowOpenHandler(() => ({ action: "deny" }));
+    const id = contents.id;
+    contents.once("destroyed", () => rendererContents.release(id));
+    setImmediate(() => {
+      if (rendererContents.role(id) || contents.isDestroyed() || contents.session !== rendererSession) return;
+      const owner = BrowserWindow.fromWebContents(contents);
+      if (owner) owner.destroy();
+      else contents.close({waitForBeforeUnload: false});
+    });
+  });
+  rendererSession.setSpellCheckerEnabled(false);
   rendererSession.setPermissionCheckHandler(() => false);
   rendererSession.setDevicePermissionHandler(() => false);
   rendererSession.on("will-download", (event) => event.preventDefault());
+  const detachedDocumentPolicy = {url: DETACHED_DOCUMENT_URL, allowsResource: isDetachedDocumentResourceType};
   rendererSession.webRequest.onBeforeRequest((request, callback) => {
-    callback({cancel: !allowRendererRequest(request, mainWindow?.webContents.id, expectedURL, rendererDir, devHost)});
+    callback({cancel: !allowRendererRequest(request, rendererContents.role(request.webContentsId), expectedURL, rendererDir, detachedDocumentPolicy, devHost)});
   });
 
   function requireMainWindow(event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">): BrowserWindow {
@@ -941,6 +953,8 @@ async function start(): Promise<void> {
     });
     if (appDetails) window.setAppDetails(appDetails);
     mainWindow = window;
+    const contents = window.webContents;
+    rendererContents.classify(contents.id, 'main');
     const mainPlacement = placement?.attachMainWindow(window, restoredMain);
     profiles.watchWindow(window);
     bindWindowTheme(window, false, {hasSavedPlacement: () => mainPlacement?.hasSavedOrModified() ?? false});
@@ -970,8 +984,6 @@ async function start(): Promise<void> {
       releasePeers(window);
       mainWindow = undefined;
     });
-    const contents = window.webContents;
-    restrictNavigation(contents, () => devHost ? expectedURL : undefined);
     if (source) {
       contents.ipc.on(SOURCE_RENDERER_CHANNEL, event => {
         try {
@@ -1027,7 +1039,7 @@ async function start(): Promise<void> {
     });
     contents.setWindowOpenHandler((details) => {
       const tile = popupPolicy.take(details, performance.now());
-      if (!tile || detached.has(tile) || quitState !== "running" || contents.mainFrame.url !== expectedURL) {
+      if (!tile || detached.has(tile) || quitState !== "running" || rendererContents.role(contents.id) !== 'main' || contents.mainFrame.url !== expectedURL) {
         return { action: "deny" };
       }
       const tileKey = tilePlacementKey(tile);
@@ -1048,13 +1060,13 @@ async function start(): Promise<void> {
         },
         createWindow: (options) => {
           const child = new BrowserWindow(options);
+          const childContents = child.webContents;
+          rendererContents.classify(childContents.id, 'detached');
           if (appDetails) child.setAppDetails(appDetails);
           const childPlacement = tileKey
             ? placement?.attachTileWindow(child, tileKey, ownerProfileSlug, restoredTile)
             : undefined;
           bindWindowTheme(child, true, {hasSavedPlacement: () => childPlacement?.hasSavedOrModified() ?? false});
-          const childContents = child.webContents;
-          restrictNavigation(childContents);
           childContents.setWindowOpenHandler(() => ({ action: "deny" }));
           detached.add(tile);
           detachedGesture.attach(child, tile);

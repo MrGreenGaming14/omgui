@@ -118,7 +118,7 @@ async function omp(args) {
     const {id, type, message} = JSON.parse(line);
     const answer = data => emit({type: 'response', id, command: type, success: true, data});
     if (type === 'negotiate_protocol') answer({protocolVersion: 2});
-    else if (type === 'get_state') answer({sessionId: 'orchard-reviewer', isStreaming: Boolean(promptId)});
+    else if (type === 'get_state') answer({sessionId: 'orchard-reviewer', isStreaming: Boolean(promptId), dumpTools: []});
     else if (type === 'get_available_models') answer({models: []});
     else if (type === 'prompt' && message === '/rename') answer({agentInvoked: false});
     else if (type === 'prompt') {

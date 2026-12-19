@@ -36,3 +36,10 @@ fn a_newer_offer_replaces_a_hold_and_skipping_can_be_undone() {
     state.waits.remove("omp");
     assert!(state.offer_allowed("omp", &v("19.1.0")), "stop skipping offers it again");
 }
+
+#[test]
+fn app_builds_are_trusted_only_by_the_immutable_repository_id() {
+    use crate::attest::{Attester, OMGUI_REPOSITORY_ID};
+    let app = default_products(v("0.1.1")).into_iter().find(|p| p.id == crate::APP).unwrap();
+    assert_eq!(app.attesters, vec![Attester::github_repository(OMGUI_REPOSITORY_ID, "nightly.yml", "refs/heads/main")]);
+}

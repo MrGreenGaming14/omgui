@@ -19,6 +19,12 @@ outputs:
   mutants:
     description: Cargo Mutants
     value: ${{ steps.read.outputs.mutants }}
+  audit:
+    description: Cargo Audit
+    value: ${{ steps.read.outputs.audit }}
+  govulncheck:
+    description: Go vulnerability scanner
+    value: ${{ steps.read.outputs.govulncheck }}
   goMod:
     description: Go version file
     value: ${{ steps.read.outputs.goMod }}

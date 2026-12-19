@@ -101,15 +101,16 @@ pub(crate) fn attenuate(parent: &Chain, holder: &NodeIdentity, grant: &GrantId, 
         block = block.code_with_params(source, params, HashMap::new()).map_err(engine)?;
     }
     let block = block.context(context_json(grant, new_holder, expires_ms, reshare)?);
-    let pair = holder.biscuit()?;
-    let signed = parent.biscuit.third_party_request().and_then(|r| r.create_block(&pair.private(), block)).map_err(engine)?;
-    parent.biscuit.append_third_party(pair.public(), signed).and_then(|b| b.to_vec()).map_err(engine)
+    let key = holder.biscuit()?;
+    let signed = parent.biscuit.third_party_request().and_then(|r| r.create_block(&key, block)).map_err(engine)?;
+    parent.biscuit.append_third_party(key.public(), signed).and_then(|b| b.to_vec()).map_err(engine)
 }
 
 const GRANT_LIMITS: AuthorizerLimits = AuthorizerLimits {
     max_facts: 1000,
     max_iterations: 100,
     max_time: Duration::from_millis(250),
+    max_steps: 100_000,
 };
 
 pub(crate) fn token_scopes(token: &[u8], root: &PublicKey) -> Result<Vec<Scope>> {

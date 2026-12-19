@@ -578,6 +578,10 @@ impl Node {
 
     pub fn grants(&self) -> Vec<GrantInfo> { self.0.grants.infos() }
 
+    pub fn allows_ssh(&self, peer: &NodeId, host: &str, action: Action) -> bool {
+        self.0.grants.covers(*peer, &Resource::Ssh { host: host.to_owned() }, action)
+    }
+
     pub fn resources(&self) -> Vec<(Resource, String)> {
         let sessions = self.0.sessions.list();
         let mut projects: Vec<&str> = sessions.iter().filter_map(|session| session.facts.project.as_deref()).collect();

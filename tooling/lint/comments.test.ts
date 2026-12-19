@@ -90,11 +90,19 @@ test('prose documents are rejected outside fixtures', () => {
     assert.deepEqual(problems(path), [[path, 0, 'prose document; delete it']]);
   }
   assert.deepEqual(problems('crates/x/tests/fixtures/notes.md'), []);
-  for (const path of ['AGENTS.md', 'README.md', '.agents/skills/verify.md', '.agents/skills/ci/plan.md']) {
+  for (const path of ['AGENTS.md', 'README.md', 'SECURITY.md', '.agents/skills/verify.md', '.agents/skills/ci/plan.md']) {
     assert.deepEqual(problems(path), []);
   }
-  for (const path of ['desktop/AGENTS.md', 'docs/README.md', '.agents/skills.md', '.agents/skills/notes.rst', 'tooling/skills/verify.md']) {
+  for (const path of ['desktop/AGENTS.md', 'docs/README.md', 'docs/SECURITY.md', '.agents/skills.md', '.agents/skills/notes.rst', 'tooling/skills/verify.md']) {
     assert.notDeepEqual(problems(path), []);
+  }
+});
+
+test('only the exact GitHub CODEOWNERS file is recognized and its comments remain banned', () => {
+  assert.deepEqual(lines('.github/CODEOWNERS', '* @MrGreenGaming14\n/crates/omgui-updater/ @MrGreenGaming14\n'), []);
+  assert.deepEqual(lines('.github/CODEOWNERS', '# owner\n* @MrGreenGaming14\n'), [1]);
+  for (const path of ['CODEOWNERS', 'docs/CODEOWNERS', '.github/CODEOWNERS.example']) {
+    assert.match(problems(path, '# owner\n')[0][2], /no comment rule/);
   }
 });
 
@@ -108,6 +116,7 @@ test('license exemptions do not extend to code or unrelated text files', () => {
 
 test('unknown file types fail closed', () => {
   assert.match(problems('crates/x/src/tile.rhai', '// x')[0][2], /no comment rule/);
+  assert.match(problems('desktop/assets/icon.icns')[0][2], /no comment rule/);
 });
 
 test('JSON must be strict', () => {

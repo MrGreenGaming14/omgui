@@ -9,9 +9,9 @@ import (
 	"io"
 	"os"
 	"path"
-	"sort"
 
 	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
 )
 
 const maxFile = 8 << 20
@@ -29,20 +29,45 @@ func (s *session) sftpClient() (*sftp.Client, error) {
 	return s.sftp, nil
 }
 
-func (s *session) sftpError(client *sftp.Client, op, path string, err error) error {
+func sftpErrorCode(err error) string {
 	var status *sftp.StatusError
-	code := "Io"
 	if !errors.As(err, &status) && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrPermission) ||
 		status != nil && (status.FxCode() == sftp.ErrSSHFxConnectionLost || status.FxCode() == sftp.ErrSSHFxNoConnection || status.FxCode() == sftp.ErrSSHFxBadMessage) {
-		code = "Closed"
-		s.sftpMu.Lock()
-		if s.sftp == client {
+		return "Closed"
+	}
+	return "Io"
+}
+
+func (s *session) invalidateSFTP(client *sftp.Client) {
+	s.sftpMu.Lock()
+	defer s.sftpMu.Unlock()
+	if client == nil {
+		if s.sftp != nil {
+			_ = s.sftp.Close()
 			s.sftp = nil
-			_ = client.Close()
 		}
-		s.sftpMu.Unlock()
+		return
+	}
+	if s.sftp == client {
+		s.sftp = nil
+		_ = client.Close()
+	}
+}
+
+func (s *session) sftpError(client *sftp.Client, op, path string, err error) error {
+	code := sftpErrorCode(err)
+	if code == "Closed" {
+		s.invalidateSFTP(client)
 	}
 	return rpc(code, "sftp on %s: %s %s: %v", s.host, op, path, err)
+}
+
+func (s *session) listError(op, path string, err error) error {
+	var refused *ssh.OpenChannelError
+	if errors.As(err, &refused) {
+		return rpc("Busy", "sftp on %s: %s %s: %v", s.host, op, path, err)
+	}
+	return rpc(sftpErrorCode(err), "sftp on %s: %s %s: %v", s.host, op, path, err)
 }
 
 func (s *Service) withSFTP(r request, f func(*sftp.Client) (any, error), op string) (any, error) {
@@ -50,6 +75,11 @@ func (s *Service) withSFTP(r request, f func(*sftp.Client) (any, error), op stri
 	if err != nil {
 		return nil, err
 	}
+	release, err := s.acquireOperation(session.host)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	client, err := session.sftpClient()
 	if err != nil {
 		return nil, err
@@ -146,21 +176,30 @@ func readSFTP(f *sftp.File) ([]byte, error) {
 	return data, err
 }
 
-func (s *Service) sftpList(_ context.Context, r request) (any, error) {
-	return s.withSFTP(r, func(c *sftp.Client) (any, error) {
-		entries, err := c.ReadDir(r.Path)
-		if err != nil {
-			return nil, err
+func (s *Service) sftpList(ctx context.Context, r request) (any, error) {
+	session, err := s.lookup(r.Session)
+	if err != nil {
+		return nil, err
+	}
+	release, err := s.acquireOperation(session.host)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	ctx, stop := context.WithTimeout(ctx, listTimeout)
+	defer stop()
+	out, err := listSFTP(ctx, session.client(), r.Path)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, rpc("Timeout", "sftp on %s: list %s did not finish within %s", session.host, r.Path, listTimeout)
 		}
-		out := make([]attributes, 0, len(entries))
-		for _, entry := range entries {
-			if entry.Name() != "." && entry.Name() != ".." {
-				out = append(out, fileAttrs(entry))
-			}
+		var limit listLimitError
+		if errors.As(err, &limit) {
+			return nil, rpc("InvalidArgument", "sftp on %s: list %s: %v", session.host, r.Path, limit)
 		}
-		sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-		return out, nil
-	}, "list")
+		return nil, session.listError("list", r.Path, err)
+	}
+	return out, nil
 }
 
 func (s *Service) sftpWrite(_ context.Context, r request) (any, error) {

@@ -48,16 +48,20 @@ type Fixture struct {
 	Addr  *net.TCPAddr
 	Agent string
 
-	ln      net.Listener
-	agent   net.Listener
-	allowed ssh.PublicKey
-	hostPub ssh.PublicKey
+	ln           net.Listener
+	agent        net.Listener
+	agentCleanup func()
+	allowed      ssh.PublicKey
+	hostPub      ssh.PublicKey
 }
 
 func (fx *Fixture) Close() {
 	_ = fx.ln.Close()
 	if fx.agent != nil {
 		_ = fx.agent.Close()
+	}
+	if fx.agentCleanup != nil {
+		fx.agentCleanup()
 	}
 }
 
@@ -75,6 +79,7 @@ func Start(root, public string, inPlace bool, hostSigner ssh.Signer) (*Fixture, 
 	var allowed ssh.PublicKey
 	var agentLn net.Listener
 	var agentPath string
+	var agentCleanup func()
 	if public == "" {
 		_, key, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
@@ -89,11 +94,11 @@ func Start(root, public string, inPlace bool, hostSigner ssh.Signer) (*Fixture, 
 		if err := keyring.Add(agent.AddedKey{PrivateKey: key}); err != nil {
 			return nil, err
 		}
-		listener, name, err := listenAgent(root)
+		listener, name, cleanup, err := listenAgent(root)
 		if err != nil {
 			return nil, err
 		}
-		agentLn, agentPath = listener, name
+		agentLn, agentPath, agentCleanup = listener, name, cleanup
 		go accept(listener, func(conn net.Conn) { _ = agent.ServeAgent(keyring, conn) })
 	} else {
 		var err error
@@ -107,6 +112,9 @@ func Start(root, public string, inPlace bool, hostSigner ssh.Signer) (*Fixture, 
 		if agentLn != nil {
 			_ = agentLn.Close()
 		}
+		if agentCleanup != nil {
+			agentCleanup()
+		}
 		return nil, err
 	}
 	config := &ssh.ServerConfig{PublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
@@ -119,7 +127,7 @@ func Start(root, public string, inPlace bool, hostSigner ssh.Signer) (*Fixture, 
 	srv := &server{root: root, config: config, inPlace: inPlace}
 	go accept(ln, srv.handle)
 	addr := ln.Addr().(*net.TCPAddr)
-	return &Fixture{Addr: addr, Agent: agentPath, ln: ln, agent: agentLn, allowed: allowed, hostPub: hostSigner.PublicKey()}, nil
+	return &Fixture{Addr: addr, Agent: agentPath, ln: ln, agent: agentLn, agentCleanup: agentCleanup, allowed: allowed, hostPub: hostSigner.PublicKey()}, nil
 }
 
 func accept(ln net.Listener, handle func(net.Conn)) {
