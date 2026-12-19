@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use omgui_contracts_harness::{AudioCommand, AudioRequest, AudioResponse, unsupported};
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Result};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -26,7 +26,7 @@ pub fn request(client: &RpcClient, supported: bool, command: AudioCommand) -> Re
     };
     let pending = client.begin_request_as(client.reserve_id(), wire)?;
     Ok(Box::pin(async move {
-        let value = tokio::time::timeout(LIVE_TIMEOUT, pending).await.map_err(|_| Error::new(Errc::Timeout, "omp timed out responding to the audio command"))??;
+        let value = tokio::time::timeout(LIVE_TIMEOUT, pending).await.map_err(|_| omgui_util::error::err(Errc::Timeout, "omp timed out responding to the audio command"))??;
         Ok(match command {
             AudioCommand::StartLive => {
                 #[derive(Deserialize)]
@@ -51,5 +51,5 @@ pub fn request(client: &RpcClient, supported: bool, command: AudioCommand) -> Re
 }
 
 fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
-    serde_json::from_value(value).map_err(|error| Error::new(Errc::Protocol, error.to_string()))
+    serde_json::from_value(value).map_err(|error| omgui_util::error::err(Errc::Protocol, error.to_string()))
 }

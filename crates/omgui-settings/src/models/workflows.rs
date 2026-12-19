@@ -2,7 +2,8 @@ use std::fmt::Display;
 use std::ops::Range;
 use std::path::PathBuf;
 
-use omgui_util::error::{Context, Error, Result};
+use omgui_util::error::Context;
+use omgui_util_api::error::{Error, Result};
 use omgui_util::fs::{self, Snapshot};
 
 use super::config::OmpConfig;

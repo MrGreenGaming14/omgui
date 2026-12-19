@@ -1,26 +1,25 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub use omgui_contracts_base::agent_run::transcript_ref;
-pub use omgui_contracts_base::session_activity::{MAX_FULL_OUTPUT_BYTES, agent_title, attr_of, full_output_ref, job_kind, job_label, omp_bash_result, omp_bash_spill};
-use omgui_contracts_base::session::{SessionSummary, turn_prompt};
-use omgui_contracts_base::session_activity::{
+pub use omgui_contracts_harness::agent_run::transcript_ref;
+pub use omgui_contracts_harness::session_activity::{MAX_FULL_OUTPUT_BYTES, agent_title, attr_of, full_output_ref, job_kind, job_label, omp_bash_result, omp_bash_spill};
+use omgui_contracts_harness::session::{SessionSummary, turn_prompt};
+use omgui_contracts_harness::session_activity::{
     ChildSessionState, SessionActivitySnapshot, can_stop_job, job_detached,
     project_session_activity,
 };
-use omgui_contracts_base::session_tree::{
+use omgui_contracts_harness::session_tree::{
     SessionTreeSnapshot, TreeSessionInfo, TreeTurn, collect_family_ids, project_session_tree,
 };
 use omgui_contracts_harness::{
     BtwRecord, Feature, HarnessSession, SessionConfig, SessionEvent, SessionState,
 };
-use omgui_core::{Dom, JobKind, NodeId, attr};
+use omgui_core::{Dom, JobKind, attr};
+use omgui_core_api::NodeId;
 use omgui_session::rewind;
-use omgui_util::{
-    LockExt,
-    error::{Errc, Error, Result, fail},
-    time::now_ms,
-};
+use omgui_util::{LockExt, time::now_ms};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use serde::Serialize;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::AbortHandle;
@@ -204,21 +203,21 @@ impl Application {
         let job = dom
             .get(NodeId(node_id))
             .filter(|node| job_kind(node).is_some())
-            .ok_or_else(|| Error::new(Errc::NotFound, "Job not found"))?;
+            .ok_or_else(|| omgui_util::error::err(Errc::NotFound, "Job not found"))?;
         if job_detached(job) || !can_stop_job(job) {
             return Ok(());
         }
         if job_kind(job) == Some(JobKind::Subagent) {
             if job.attr(attr::DELEGATED_ACCESS).is_some() {
                 let child_id = attr_of(job, attr::SESSION)
-                    .ok_or_else(|| Error::new(Errc::NotFound, "Delegated child session not found"))?;
+                    .ok_or_else(|| omgui_util::error::err(Errc::NotFound, "Delegated child session not found"))?;
                 self.cancel_delegation(session_id, child_id);
                 return Ok(());
             }
             if let Some(agent_id) = attr_of(job, attr::ID) {
                 let running = self
                     .binding(session_id)
-                    .ok_or_else(|| Error::new(Errc::Closed, format!("Session {session_id} isn't running")))?;
+                    .ok_or_else(|| omgui_util::error::err(Errc::Closed, format!("Session {session_id} isn't running")))?;
                 let _ = running.cancel_subagent(agent_id).await?;
                 return Ok(());
             }
@@ -231,12 +230,12 @@ impl Application {
         let job = dom
             .get(NodeId(node_id))
             .filter(|node| job_kind(node) == Some(JobKind::Subagent))
-            .ok_or_else(|| Error::new(Errc::NotFound, "Subagent not found"))?;
+            .ok_or_else(|| omgui_util::error::err(Errc::NotFound, "Subagent not found"))?;
         if job.attr(attr::DELEGATED_ACCESS).is_none() || job_detached(job) {
             return fail(Errc::Conflict, "This subagent cannot be detached");
         }
         let child_id = attr_of(job, attr::SESSION)
-            .ok_or_else(|| Error::new(Errc::NotFound, "Delegated child session not found"))?;
+            .ok_or_else(|| omgui_util::error::err(Errc::NotFound, "Delegated child session not found"))?;
         if !self.is_active_child(session_id, child_id) || self.library().live(child_id).is_none() {
             return fail(Errc::Conflict, "This subagent is no longer active");
         }
@@ -431,7 +430,7 @@ impl Application {
         }
         let (running, btw) = self
             .bound_btw_handle(id)
-            .ok_or_else(|| Error::new(Errc::Closed, "Send a message first to start this session"))?;
+            .ok_or_else(|| omgui_util::error::err(Errc::Closed, "Send a message first to start this session"))?;
         if !self
             .adapter(running.harness())
             .is_some_and(|a| a.capabilities().has(Feature::SessionExtras))
@@ -454,7 +453,7 @@ impl Application {
     pub async fn btw_cancel(&self, id: &str, record_id: Option<String>) -> Result<bool> {
         let (running, _) = self
             .bound_btw_handle(id)
-            .ok_or_else(|| Error::new(Errc::Closed, format!("Session {id} isn't running")))?;
+            .ok_or_else(|| omgui_util::error::err(Errc::Closed, format!("Session {id} isn't running")))?;
         running.btw_cancel(record_id).await
     }
 }
@@ -463,7 +462,8 @@ impl Application {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+    use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
+    use omgui_bus_api::NodeKey;
     use omgui_contracts_harness::{Adapter, Answer, Capabilities, Prompt};
     use omgui_core::{DomWriter, Draft, PatchSink};
     use omgui_session::library::Library;
@@ -483,7 +483,7 @@ mod tests {
         ask_entered: Arc<Notify>,
         release_history: Arc<Notify>,
         history_records: Arc<Mutex<Vec<BtwRecord>>>,
-        fail_start: Arc<Mutex<Option<Error>>>,
+        fail_start: Arc<Mutex<Option<omgui_util_api::error::Error>>>,
         hang_start: Arc<Mutex<Option<Arc<Notify>>>>,
     }
 
@@ -628,7 +628,7 @@ mod tests {
     }
 
     fn session_root(id: &str, title: &str) -> Draft {
-        Draft::insert(NodeId::DOCUMENT, omgui_core::ElementKind::Session, [
+        Draft::insert(omgui_core_api::DOCUMENT, omgui_core::ElementKind::Session, [
             (attr::ID, omgui_core::Value::from(id)),
             (attr::TITLE, title.into()),
             (attr::NODE, "test-node".into()),
@@ -762,7 +762,7 @@ mod tests {
 
     #[test]
     fn cold_tree_keeps_fork_points_and_legacy_delegation_during_external_writes() {
-        use omgui_contracts_base::session_tree::SessionTreeRowKind;
+        use omgui_contracts_harness::session_tree::SessionTreeRowKind;
         use omgui_core::ElementKind;
 
         let dir = tempfile::tempdir().unwrap();
@@ -941,7 +941,7 @@ mod tests {
     async fn failed_and_cancelled_launches_clear_starting_btw() {
         let dir = tempfile::tempdir().unwrap();
         let state = MockBtwState::new();
-        *state.fail_start.locked() = Some(Error::new(Errc::Unsupported, "launch failed"));
+        *state.fail_start.locked() = Some(omgui_util::error::err(Errc::Unsupported, "launch failed"));
         let app = test_app(dir.path(), state.clone());
         let err = app
             .start(

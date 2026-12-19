@@ -1,11 +1,14 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
-use omgui_contracts_base::{delegation::AccessLevel, session::role_note};
+use omgui_contracts_base::delegation::AccessLevel;
+use omgui_contracts_harness::session::role_note;
 use omgui_contracts_harness::{Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, SessionConfig, SessionState};
 use omgui_core::{Dom, Draft, Node, PatchSink, SessionMode, Value, attr};
 use omgui_harness::{omp::{HARNESS as OMP, account::{OmpLaunch, OmpService}}, registry};
 use omgui_settings::{app::ApprovalPreference, models::{config::{OmpConfig, RoleAssignment}, files::{OmpFiles, OmpFilesResolver as _}, rpc::OmpRpc as _}};
-use omgui_util::{LockExt as _, error::{Errc, Error, Result, fail}};
+use omgui_util::LockExt as _;
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::{Application, RegisteredAdapter, policy::project_access};
@@ -112,7 +115,7 @@ fn check_effort(reg: &RegisteredAdapter, effort: &str) -> Result<()> {
 }
 
 fn check_model_effort(models: &[ModelChoice], model: Option<&str>, effort: &str) -> Result<()> {
-    let model = model.ok_or_else(|| Error::new(Errc::NotFound, "Choose a model before selecting effort"))?;
+    let model = model.ok_or_else(|| omgui_util::error::err(Errc::NotFound, "Choose a model before selecting effort"))?;
     if !models.iter().any(|row| row.id == model && row.efforts.iter().any(|level| level == effort)) {
         return fail(Errc::Unsupported, format!("{model} does not report support for {effort} effort"));
     }
@@ -120,7 +123,7 @@ fn check_model_effort(models: &[ModelChoice], model: Option<&str>, effort: &str)
 }
 
 fn parse_mode(mode: &str) -> Result<SessionMode> {
-    SessionMode::parse(mode).ok_or_else(|| Error::new(Errc::InvalidArgument, "Unknown chat mode"))
+    SessionMode::parse(mode).ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, "Unknown chat mode"))
 }
 
 fn check_role(reg: &RegisteredAdapter, role: &str) -> Result<()> {
@@ -152,7 +155,7 @@ fn approval_record(pref: &ApprovalPreference) -> Value {
 }
 
 fn root(dom: &Dom) -> Result<&Node> {
-    dom.root().ok_or_else(|| Error::new(Errc::NotFound, "This session has no journal root"))
+    dom.root().ok_or_else(|| omgui_util::error::err(Errc::NotFound, "This session has no journal root"))
 }
 
 fn permission_is_locked(root: &Node) -> bool { root.attr(attr::DELEGATED_ACCESS).is_some() }
@@ -173,7 +176,7 @@ async fn omp_roles(launch: &OmpLaunch, locate: bool, resolved: Option<OmpFiles>)
     } else {
         let path = std::env::var_os("PI_CODING_AGENT_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from)
             .or_else(|| omgui_util::fs::home().map(|home| home.join(".omp/agent")))
-            .ok_or_else(|| Error::new(Errc::NotFound, "Can't locate OMP's agent folder"))?;
+            .ok_or_else(|| omgui_util::error::err(Errc::NotFound, "Can't locate OMP's agent folder"))?;
         OmpFiles::new(path)
     };
     let project = launch.cwd.as_ref().map(|cwd| cwd.join(".omp/config.yml"));
@@ -188,7 +191,7 @@ async fn omp_roles(launch: &OmpLaunch, locate: bool, resolved: Option<OmpFiles>)
             }
         }
         Ok((roles, project_default))
-    }).await?
+    }).await.map_err(omgui_util::error::join_error)?
 }
 
 async fn draft_catalog(omp: &OmpService) -> Result<Vec<ModelChoice>> {
@@ -302,7 +305,7 @@ impl Application {
         let project = |dom: Option<&Dom>| -> Result<_> {
             let root = dom.map(root).transpose()?;
             let harness = match root { Some(root) => root.str_attr(attr::HARNESS), None => harness }
-                .ok_or_else(|| Error::new(Errc::InvalidArgument, "Choose a harness"))?;
+                .ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, "Choose a harness"))?;
             let reg = self.require_adapter(harness)?;
             let delegated_access = root.and_then(permission_ceiling);
             let override_pref = dom.and_then(journal_approval);
@@ -355,7 +358,7 @@ impl Application {
                     draft_catalog(omp).await
                 } else {
                     let models = self.0.sessions.locked().model_catalogs.get(&harness).cloned();
-                    models.ok_or_else(|| Error::new(Errc::NotFound, "Start or resume a session to load its model choices."))
+                    models.ok_or_else(|| omgui_util::error::err(Errc::NotFound, "Start or resume a session to load its model choices."))
                 };
                 let (models, error) = catalog_result(result);
                 if bound && !models.is_empty() { self.0.sessions.locked().model_catalogs.insert(harness.clone(), models.clone()); }
@@ -441,7 +444,7 @@ impl Application {
             }
         };
         let root = root(&dom)?;
-        let harness = root.str_attr(attr::HARNESS).ok_or_else(|| Error::new(Errc::NotFound, "Session has no recorded harness"))?;
+        let harness = root.str_attr(attr::HARNESS).ok_or_else(|| omgui_util::error::err(Errc::NotFound, "Session has no recorded harness"))?;
         let reg = self.require_adapter(harness)?;
         match selection {
             Selection::Permission(mode) => {
@@ -489,7 +492,7 @@ impl Application {
             Selection::ResetModel => clear_if_set(writer.as_ref(), root, NEXT_MODEL)?,
             Selection::Effort(effort) => {
                 check_effort(&reg, &effort)?;
-                let running = running.ok_or_else(|| Error::new(Errc::Closed, "Resume the session to change effort"))?;
+                let running = running.ok_or_else(|| omgui_util::error::err(Errc::Closed, "Resume the session to change effort"))?;
                 idle(running.as_ref())?;
                 let models = live_catalog(running.as_ref()).await?;
                 check_model_effort(&models, root.str_attr(attr::MODEL), &effort)?;
@@ -502,11 +505,11 @@ impl Application {
 }
 
 fn assignment<'a>(roles: &'a [RoleAssignment], role: &str) -> Result<&'a RoleAssignment> {
-    roles.iter().find(|assignment| assignment.role == role).ok_or_else(|| Error::new(Errc::NotFound, format!("OMP has no configured model role {role}")))
+    roles.iter().find(|assignment| assignment.role == role).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("OMP has no configured model role {role}")))
 }
 
 fn role_pick(roles: &[RoleAssignment], role: String) -> Result<ModelPick> {
-    let candidate = assignment(roles, &role)?.candidates.first().ok_or_else(|| Error::new(Errc::NotFound, format!("No model is assigned to role {role}")))?;
+    let candidate = assignment(roles, &role)?.candidates.first().ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("No model is assigned to role {role}")))?;
     Ok(ModelPick { model: omgui_session::model_of(candidate)?.to_owned(), role: Some(role), effort: candidate.thinking().map(str::to_owned) })
 }
 
@@ -555,7 +558,7 @@ pub(super) fn finish_pending_model(sink: &omgui_bus::SessionWriter, selected_rol
     sink.commit(Draft::clear(id, NEXT_MODEL)).map(drop)
 }
 
-pub(super) fn prepare_role_note(sink: &omgui_bus::SessionWriter, prompt: &mut omgui_contracts_harness::Prompt) -> Option<omgui_core::NodeId> {
+pub(super) fn prepare_role_note(sink: &omgui_bus::SessionWriter, prompt: &mut omgui_contracts_harness::Prompt) -> Option<omgui_core_api::NodeId> {
     let (id, note) = sink.with_dom(|dom| {
         let root = dom.root()?;
         Some((root.id, role_note(root.str_attr(ROLE_NOTE)?)))
@@ -564,6 +567,6 @@ pub(super) fn prepare_role_note(sink: &omgui_bus::SessionWriter, prompt: &mut om
     Some(id)
 }
 
-pub(super) fn finish_role_note(sink: &omgui_bus::SessionWriter, root: omgui_core::NodeId) -> Result<()> {
+pub(super) fn finish_role_note(sink: &omgui_bus::SessionWriter, root: omgui_core_api::NodeId) -> Result<()> {
     sink.commit(Draft::clear(root, ROLE_NOTE)).map(drop)
 }

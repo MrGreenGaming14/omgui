@@ -1,5 +1,6 @@
 use super::*;
-use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
+use omgui_bus_api::NodeKey;
 use omgui_contracts_harness::{Adapter, Capabilities};
 use omgui_core::{Dom, Draft};
 use omgui_harness::testing::ScriptedAdapter;
@@ -212,7 +213,7 @@ async fn failed_mux_never_starts_a_private_analyzer() {
     let resources = Resources::new(omp, server, Scope::Environment(None));
     let key = key(&resources.service, root);
     let err = resources.service.acquire(key, || Ok(())).await.err().unwrap();
-    assert_eq!(err.code, Errc::Closed, "{}", err.msg);
+    assert_eq!(err.code, Errc::Closed, "{}", err.message);
     assert!(!root.join("bypass").exists());
     assert_eq!(resources.status()["rust_analyzer"]["allocated"], 0);
 }

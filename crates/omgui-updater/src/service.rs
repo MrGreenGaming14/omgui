@@ -10,7 +10,8 @@ use crate::model::{
     SignatureStatus,
 };
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::time::now_secs;
 use semver::Version;
 use std::collections::BTreeMap;
@@ -147,11 +148,11 @@ impl std::fmt::Debug for Updater {
 }
 
 fn nothing_offered(id: &str) -> Error {
-    Error::new(Errc::NotFound, format!("no update is offered for {id}"))
+    omgui_util::error::err(Errc::NotFound, format!("no update is offered for {id}"))
 }
 
 fn not_installed(id: &str, reason: &str) -> Error {
-    Error::new(Errc::NotFound, format!("{id} is not installed: {reason}"))
+    omgui_util::error::err(Errc::NotFound, format!("{id} is not installed: {reason}"))
 }
 
 fn app_version(products: &[Product]) -> Option<&Version> {
@@ -185,7 +186,7 @@ impl Updater {
     }
 
     fn product(&self, id: &str) -> Result<&Product> {
-        self.0.config.products.iter().find(|p| p.id == id).ok_or_else(|| Error::new(Errc::NotFound, format!("unknown product {id}")))
+        self.0.config.products.iter().find(|p| p.id == id).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("unknown product {id}")))
     }
 
     fn app_version(&self) -> Option<&Version> {
@@ -258,11 +259,11 @@ impl Updater {
     }
 
     fn installation(&self, id: &str) -> Result<&RwLock<()>> {
-        self.0.installations.get(id).ok_or_else(|| Error::new(Errc::NotFound, format!("unknown product {id}")))
+        self.0.installations.get(id).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("unknown product {id}")))
     }
 
     fn staged(&self, id: &str, version: &Version) -> Result<Staged> {
-        stage::staged(&self.0.config.root, id, version)?.ok_or_else(|| Error::new(Errc::NotFound, format!("{id} {version} is not staged")))
+        stage::staged(&self.0.config.root, id, version)?.ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("{id} {version} is not staged")))
     }
 
     async fn current_or_detect(&self, p: &Product) -> Result<Option<Current>> {
@@ -365,7 +366,7 @@ impl Updater {
         let status = if keys.is_empty() && attesters.is_empty() {
             SignatureStatus::NothingTrusted
         } else {
-            match tokio::task::spawn_blocking(move || stage::verify_proof(&staged, &keys, &attesters)).await.unwrap_or_else(|e| Err(e.into())) {
+            match tokio::task::spawn_blocking(move || stage::verify_proof(&staged, &keys, &attesters)).await.unwrap_or_else(|e| Err(omgui_util::error::join_error(e))) {
                 Ok(Proof::Attested) => SignatureStatus::Attested,
                 Ok(Proof::Signed) => SignatureStatus::Signed,
                 Err(e) if e.code == Errc::NotFound => SignatureStatus::Unsigned,
@@ -497,7 +498,7 @@ impl Updater {
                 Ok(exe)
             })();
             updater.note(id, result)
-        }).await?
+        }).await.map_err(omgui_util::error::join_error)?
     }
 
     pub fn electron_previous(&self) -> Result<Option<Version>> {
@@ -519,13 +520,13 @@ impl Updater {
         let id = crate::APP;
         let _installation = self.installation(id)?.write().await;
         if turns.busy() {
-            return Err(Error::new(Errc::Busy, "active work must finish before the desktop can be restored"));
+            return Err(omgui_util::error::err(Errc::Busy, "active work must finish before the desktop can be restored"));
         }
         let updater = self.clone();
         let expected = expected.clone();
         tokio::task::spawn_blocking(move || {
             let result = (|| {
-                let no_previous = || Error::new(Errc::NotFound, format!("{id} has no previous version to restore"));
+                let no_previous = || omgui_util::error::err(Errc::NotFound, format!("{id} has no previous version to restore"));
                 let running = updater.app_version().cloned().ok_or_else(|| not_installed(id, "the running version is unknown"))?;
                 let active = updater.active(id)?.ok_or_else(no_previous)?;
                 if active.current != running {
@@ -542,7 +543,7 @@ impl Updater {
                 Ok(exe)
             })();
             updater.note(id, result)
-        }).await?
+        }).await.map_err(omgui_util::error::join_error)?
     }
 
     pub fn electron_handoff(&self) -> Result<Option<PathBuf>> {
@@ -610,7 +611,7 @@ impl Updater {
             if turns.busy() {
                 return Ok(SwapOutcome::Deferred);
             }
-            let no_previous = || Error::new(Errc::NotFound, format!("{id} has no previous version"));
+            let no_previous = || omgui_util::error::err(Errc::NotFound, format!("{id} has no previous version"));
             let active = self.active(id)?.ok_or_else(no_previous)?;
             let previous = active.previous.ok_or_else(no_previous)?;
             self.verified(p, &previous)?;
@@ -730,7 +731,7 @@ fn staged_versions(root: &Path, product: &str) -> Vec<Version> {
 fn staged_executable(p: &Product, staged: &Staged) -> Result<PathBuf> {
     let version = &staged.manifest.version;
     let payload = staged.payload();
-    let none = |reason: String| Error::new(Errc::NotFound, format!("{} {version} has no executable: {reason}", p.id));
+    let none = |reason: String| omgui_util::error::err(Errc::NotFound, format!("{} {version} has no executable: {reason}", p.id));
     let path = match &p.executable {
         Some(pattern) => payload.join(pattern.replace("{version}", &version.to_string())),
         None if payload.join(&staged.manifest.artifact_name).is_file() => payload.join(&staged.manifest.artifact_name),

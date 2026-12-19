@@ -10,7 +10,8 @@ use futures::FutureExt;
 use omgui_contracts_account::{McpServerSpec, McpTransport};
 use omgui_contracts_base::tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
 use omgui_harness::omp::rpc::{Command, Event, Events, Incoming, PromptAck, RpcClient, SessionState, SpawnOptions};
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -37,7 +38,7 @@ struct Dumped {
 }
 
 fn rpc_failed(e: impl std::fmt::Display) -> Error {
-    Error::new(Errc::Protocol, format!("omp: {e}"))
+    omgui_util::error::err(Errc::Protocol, format!("omp: {e}"))
 }
 
 #[derive(Debug, Clone)]
@@ -57,7 +58,7 @@ impl OmpBridgeConfig {
     }
 
     fn parse(mut args: impl Iterator<Item = String>) -> Result<Self> {
-        let invalid = |msg: String| Error::new(Errc::InvalidArgument, msg);
+        let invalid = |msg: String| omgui_util::error::err(Errc::InvalidArgument, msg);
         let (mut state, mut cwd, mut program, mut tools, mut overlays): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>, _, _) = (None, None, None, None, Vec::new());
         while let Some(flag) = args.next() {
             let value = args.next().ok_or_else(|| invalid(format!("{flag} needs a value")))?;
@@ -212,7 +213,7 @@ impl Session {
         let (rpc, message, prompt_id) = (self.rpc.clone(), call_prompt(&call_id, name, arguments), id.clone());
         let mut ack = tokio::spawn(async move { rpc.request_as::<PromptAck>(prompt_id, Command::Prompt { message, images: Vec::new(), streaming_behavior: None }).await });
         let (mut acked, mut aborted, mut output, mut rejection) = (false, false, None, None);
-        let not_run = |reason: String| Error::new(Errc::Rejected, format!("omp ended the turn without running `{name}`: {reason}"));
+        let not_run = |reason: String| omgui_util::error::err(Errc::Rejected, format!("omp ended the turn without running `{name}`: {reason}"));
         loop {
             tokio::select! {
                 biased;
@@ -222,7 +223,7 @@ impl Session {
                 }
                 joined = &mut ack, if !acked => {
                     acked = true;
-                    match joined? {
+                    match joined.map_err(omgui_util::error::join_error)? {
                         Err(e) => rejection = Some(rpc_failed(e)),
                         Ok(PromptAck { agent_invoked: Some(false) }) => {
                             return output.ok_or_else(|| not_run("omp handled the prompt without an agent turn".into()));
@@ -254,7 +255,7 @@ impl Session {
 }
 
 fn select_tools(dumped: Vec<Value>, wanted: &[String]) -> Result<Vec<Dumped>> {
-    let failed = |message: String| Error::new(Errc::NotFound, message);
+    let failed = |message: String| omgui_util::error::err(Errc::NotFound, message);
     let pick = |name: &String| {
         let tool = dumped.iter().find(|tool| tool["name"] == name.as_str()).ok_or_else(|| failed(format!("omp has no tool `{name}`")))?;
         let schema = tool.get("parameters").filter(|p| p.is_object()).ok_or_else(|| failed(format!("omp reported no schema for `{name}`")))?;

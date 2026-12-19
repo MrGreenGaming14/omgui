@@ -1,5 +1,7 @@
 use crate::value::{Value, ValueType};
-use omgui_util::error::{Errc, Result, fail};
+use omgui_core_api::{DecisionKind, SurfaceMode};
+use crate::fail;
+use omgui_util_api::error::{Errc, Result};
 use serde::{Deserialize, Serialize};
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -17,7 +19,27 @@ macro_rules! schema {
         })*
     ) => {
         $(
-            omgui_util::str_enum! { pub $enum_name { $($variant => $text),+ } }
+            #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+            pub enum $enum_name { $(#[serde(rename = $text)] $variant),+ }
+
+            impl $enum_name {
+                pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+                pub const COUNT: usize = Self::ALL.len();
+                pub const VALUES: &'static [&'static str] = &[$($text),+];
+
+                pub const fn as_str(self) -> &'static str { match self { $(Self::$variant => $text),+ } }
+                pub fn parse(text: &str) -> Option<Self> { match text { $($text => Some(Self::$variant),)+ _ => None } }
+            }
+
+            impl std::str::FromStr for $enum_name {
+                type Err = String;
+                fn from_str(text: &str) -> Result<Self, String> { Self::parse(text).ok_or_else(|| format!("unknown {} `{text}`", stringify!($enum_name))) }
+            }
+
+            impl std::fmt::Display for $enum_name {
+                fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.as_str()) }
+            }
+
             impl From<$enum_name> for Value {
                 fn from(v: $enum_name) -> Self { Value::Str(v.as_str().to_owned()) }
             }
@@ -40,18 +62,16 @@ macro_rules! schema {
             }
 
             pub fn spec(self) -> &'static ElementSpec {
-                #[allow(unused_imports)]
-                use ElementKind::*;
                 match self {$(
-                    $kind => {
+                    ElementKind::$kind => {
                         static SPEC: ElementSpec = ElementSpec {
-                            kind: $kind,
+                            kind: ElementKind::$kind,
                             parents: schema!(@parents $parents),
                             attrs: &[$(AttrSpec {
                                 name: attr::$name,
                                 ty: ValueType::$ty,
                                 required: schema!(@req $q),
-                                values: { let _v: &[&str] = &[]; $(let _v = $enum::VALUES;)? _v },
+                                values: { let _v: &[&str] = &[]; $(let _v = schema!(@values $enum);)? _v },
                             }),*],
                             open: { let _o = false; $(let _o = $open;)? _o },
                         };
@@ -61,8 +81,11 @@ macro_rules! schema {
             }
         }
     };
+    (@values SurfaceMode) => { &["pixel", "document"] };
+    (@values DecisionKind) => { &["approval", "question", "plan", "form"] };
+    (@values $name:ident) => { $name::VALUES };
     (@parents *) => { ElementKind::ALL };
-    (@parents [$($p:ident),*]) => { &[$($p),*] };
+    (@parents [$($p:ident),*]) => { &[$(ElementKind::$p),*] };
     (@req req) => { true };
     (@req opt) => { false };
 }
@@ -74,12 +97,10 @@ schema! {
         MessageStatus { Streaming => "streaming", Done => "done", Error => "error", Cancelled => "cancelled" }
         TurnStatus { Running => "running", Waiting => "waiting", Done => "done", Error => "error", Cancelled => "cancelled" }
         CallStatus { Pending => "pending", Running => "running", Done => "done", Error => "error", Cancelled => "cancelled" }
-        DecisionKind { Approval => "approval", Question => "question", Plan => "plan", Form => "form" }
         DecisionStatus { Waiting => "waiting", Answered => "answered", Expired => "expired", Cancelled => "cancelled" }
         JobKind { Shell => "shell", Subagent => "subagent" }
         JobStatus { Running => "running", Done => "done", Error => "error", Cancelled => "cancelled" }
         TodoState { Pending => "pending", InProgress => "in_progress", Blocked => "blocked", Done => "done", Cancelled => "cancelled" }
-        SurfaceMode { Pixel => "pixel", Document => "document" }
         SurfaceStatus { Open => "open", Closed => "closed" }
         SessionMode { Normal => "normal", Plan => "plan" }
     }
@@ -229,13 +250,12 @@ impl std::fmt::Display for ElementKind {
     }
 }
 
-pub mod answer {
-    pub const ALLOW_ONCE: &str = "allow_once";
-    pub const ALLOW_SESSION: &str = "allow_session";
-    pub const DENY: &str = "deny";
-    pub const APPROVE: &str = "approve";
-    pub const EDIT: &str = "edit";
-    pub const REJECT: &str = "reject";
+impl From<SurfaceMode> for Value {
+    fn from(v: SurfaceMode) -> Self { Value::from(<&str>::from(v)) }
+}
+
+impl From<DecisionKind> for Value {
+    fn from(v: DecisionKind) -> Self { Value::from(<&str>::from(v)) }
 }
 
 #[derive(Debug)]

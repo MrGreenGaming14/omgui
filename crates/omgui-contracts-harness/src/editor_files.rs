@@ -1,6 +1,7 @@
 use super::{Prompt, model_text_with_context};
-use omgui_core::{Draft, Node, NodeId, attr};
-use omgui_util::error::Result;
+use omgui_core::{Draft, Node, attr};
+use omgui_core_api::NodeId;
+use omgui_util_api::error::Result;
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, collections::BTreeMap, path::PathBuf};
 

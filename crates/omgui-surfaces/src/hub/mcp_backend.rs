@@ -4,7 +4,7 @@ use super::{Listed, Origin};
 use omgui_contracts_base::surface::{Surface, SurfaceInfo};
 use omgui_mcp::{Manager, Status};
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Result};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -51,7 +51,7 @@ impl Catalog for McpBackend {
 
     async fn open(&self, server: &str, info: SurfaceInfo) -> Result<Arc<dyn Surface>> {
         let manager = self.manager.locked().clone();
-        let manager = manager.ok_or_else(|| Error::new(Errc::Closed, "the MCP servers aren't connected"))?;
+        let manager = manager.ok_or_else(|| omgui_util::error::err(Errc::Closed, "the MCP servers aren't connected"))?;
         Ok(Arc::new(McpSurface::new(manager, server.to_owned(), info)))
     }
 }

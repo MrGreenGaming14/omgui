@@ -1,11 +1,12 @@
 use crate::hub::Origin;
-use omgui_core::{Draft, ElementKind, NodeId, SurfaceStatus, Value, attr};
+use omgui_core::{Draft, ElementKind, SurfaceStatus, Value, attr};
+use omgui_core_api::NodeId;
 use omgui_contracts_base::surface::SurfaceInfo;
 
 pub fn opened(parent: NodeId, info: &SurfaceInfo, origin: &Origin) -> Draft {
     let mut attrs = vec![
         (attr::URI, Value::from(info.uri.as_str())),
-        (attr::MODE, Value::from(info.mode.as_str())),
+        (attr::MODE, Value::from(info.mode)),
         (attr::NAME, Value::from(info.name.as_str())),
         (attr::SERVER, Value::from(origin.server())),
         (attr::STATUS, Value::from(SurfaceStatus::Open.as_str())),

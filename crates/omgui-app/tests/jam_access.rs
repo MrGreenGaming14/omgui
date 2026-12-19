@@ -1,3 +1,4 @@
+#[path = "common/fixture.rs"]
 mod common;
 
 use std::{path::Path, sync::Arc, time::Duration};
@@ -6,7 +7,8 @@ use common::{application, until};
 use omgui_app::{Application, delegation::{OrchestrationEvent, delegations, git}, jam::DoneArgs};
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Adapter, Answer, Capabilities, SessionConfig};
-use omgui_core::{Draft, ElementKind, NodeId, PatchSink, TurnStatus, attr};
+use omgui_core::{Draft, ElementKind, PatchSink, TurnStatus, attr};
+use omgui_core_api::NodeId;
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_jam::{USER, board::Boards, graph::NodeKind, run::{FaultKind, NodeState, Run, Source}};
 use omgui_settings::app::ApprovalPreference;

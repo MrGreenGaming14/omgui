@@ -1,4 +1,5 @@
-use omgui_util::error::{Context, Errc, Error, Result};
+use omgui_util::error::Context;
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::fs::Snapshot;
 use serde_json::{Map, Value};
 use std::path::Path;
@@ -35,11 +36,11 @@ pub(crate) fn load(path: &Path) -> Result<(Snapshot, String)> {
 }
 
 fn not_a(what: &str, parent: &str, kind: &str) -> Error {
-    Error::new(Errc::Unsupported, format!("{what}: {parent:?} is not {kind}"))
+    omgui_util::error::err(Errc::Unsupported, format!("{what}: {parent:?} is not {kind}"))
 }
 
 fn empty_path() -> Error {
-    Error::new(Errc::InvalidArgument, "empty key path")
+    omgui_util::error::err(Errc::InvalidArgument, "empty key path")
 }
 
 pub(crate) struct JsonDoc {
@@ -49,7 +50,7 @@ pub(crate) struct JsonDoc {
 
 impl ConfigDoc for JsonDoc {
     fn parse(text: &str, what: &str) -> Result<Self> {
-        let value = if text.trim().is_empty() { Value::Object(Map::new()) } else { serde_json::from_str(text).map_err(|e| Error::new(Errc::Parse, format!("{what}: {e}")))? };
+        let value = if text.trim().is_empty() { Value::Object(Map::new()) } else { serde_json::from_str(text).map_err(|e| omgui_util::error::err(Errc::Parse, format!("{what}: {e}")))? };
         let Value::Object(root) = value else { return Err(not_a(what, "the root", "an object")) };
         Ok(Self { root, what: what.into() })
     }
@@ -99,7 +100,7 @@ pub(crate) struct TomlDoc {
 #[cfg(any(test, feature = "codex"))]
 impl ConfigDoc for TomlDoc {
     fn parse(text: &str, what: &str) -> Result<Self> {
-        let doc = DocumentMut::from_str(text).map_err(|e| Error::new(Errc::Parse, format!("{what}: {e}")))?;
+        let doc = DocumentMut::from_str(text).map_err(|e| omgui_util::error::err(Errc::Parse, format!("{what}: {e}")))?;
         Ok(Self { doc, what: what.into() })
     }
 

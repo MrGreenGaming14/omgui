@@ -1,6 +1,6 @@
 use std::fmt;
 
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 
 use super::files::invalid;
 

@@ -1,0 +1,12 @@
+[package]
+name = "omgui-node-mermaid"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+mermaid-rs-renderer = { version = "=0.3.1", default-features = false }
+napi.workspace = true
+napi-derive.workspace = true
+roxmltree = "0.20"
+tokio.workspace = true

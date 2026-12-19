@@ -13,7 +13,8 @@ use chromiumoxide::cdp::browser_protocol::page::EventScreencastFrame;
 use futures::StreamExt;
 use omgui_contracts_base::surface::SurfaceUri;
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 #[cfg(target_os = "linux")]
 use omgui_util::workload::{self, Owner};
 use std::collections::BTreeMap;
@@ -183,7 +184,7 @@ impl Drop for Instance {
 }
 
 fn closed() -> Error {
-    Error::new(Errc::Closed, "the browser is shut down")
+    omgui_util::error::err(Errc::Closed, "the browser is shut down")
 }
 
 pub struct BrowserServer {
@@ -279,7 +280,7 @@ impl BrowserServer {
                 tracing::warn!(%error, "keeping Xvfb's default refresh rate");
             }
             Ok::<_, Error>(capture)
-        }).await??;
+        }).await.map_err(omgui_util::error::join_error)??;
         let instance = Instance::launch(&self.config, Some(display), false).await?;
         let opened = async {
             let page = instance.new_page().await?;
@@ -302,7 +303,7 @@ impl BrowserServer {
 
     pub fn tab(&self, uri: &SurfaceUri) -> Result<Arc<Tab>> {
         let tab = self.tabs.locked().values().find(|t| t.uri() == uri).cloned();
-        tab.ok_or_else(|| Error::new(Errc::NotFound, format!("no tab {uri}")))
+        tab.ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("no tab {uri}")))
     }
 
     pub fn tabs(&self) -> Vec<Arc<Tab>> {

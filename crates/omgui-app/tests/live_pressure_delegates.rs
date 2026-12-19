@@ -1,6 +1,7 @@
 #![cfg(target_os = "linux")]
 use omgui_app::{Application, delegation::Delegate};
-use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
+use omgui_bus_api::NodeKey;
 use omgui_contracts_harness::SessionConfig;
 use omgui_core::{CallStatus, Dom, Draft, ElementKind, PatchSink, TurnStatus, Value, attr};
 use omgui_harness::{
@@ -8,10 +9,9 @@ use omgui_harness::{
     registry::OMP_APPROVAL_MODES,
 };
 use omgui_session::library::Library;
-use omgui_util::{
-    error::{Errc, Result, fail},
-    workload::{self, PressureState, Protection},
-};
+use omgui_util::workload::{self, PressureState, Protection};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use serde_json::json;
 use std::{
     fs,

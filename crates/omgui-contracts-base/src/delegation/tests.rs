@@ -4,7 +4,7 @@ use super::*;
 fn delegation_limit_boundaries() {
     let check = |chain: &[&str], child, siblings, total| {
         check_delegation_limits(chain, child, siblings, total, 3, 8, 32)
-            .map_err(|error| error.msg)
+            .map_err(|error| error.message)
     };
     assert_eq!(check(&["parent", "grandparent", "root"], "child", 7, 31), Ok(()));
     assert_eq!(check(&[], "child", 0, 0), Err("parent_not_active".into()));
@@ -34,13 +34,13 @@ fn delegated_access_obeys_request_target_and_caller() {
                     .filter_map(|(index, level)| (mask & (1 << index) != 0).then_some(level)).collect();
                 let selected = caller.for_child(requested, &target);
                 if limit > caller {
-                    assert_eq!(selected.unwrap_err().msg, "access_escalation_denied");
+                    assert_eq!(selected.unwrap_err().message, "access_escalation_denied");
                 } else {
                     let highest = (0..=caller_index).rev()
                         .find(|index| levels[*index] <= limit && (mask & (1 << index)) != 0);
                     match highest {
                         Some(index) => assert_eq!(selected.unwrap(), levels[index]),
-                        None => assert_eq!(selected.unwrap_err().msg, "target_access_unsupported"),
+                        None => assert_eq!(selected.unwrap_err().message, "target_access_unsupported"),
                     }
                 }
             }

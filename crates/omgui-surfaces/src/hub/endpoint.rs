@@ -2,10 +2,11 @@ use crate::hub::mcp_surface::SurfaceMeta;
 use crate::hub::{SurfaceHub, tools};
 use base64::Engine;
 use omgui_contracts_account::McpServerSpec;
-use omgui_contracts_base::surface::{SurfaceInfo, SurfaceMode, SurfaceUri};
+use omgui_contracts_base::surface::{SurfaceInfo, SurfaceUri};
+use omgui_core_api::SurfaceMode;
 use omgui_contracts_base::tools::CallCtx;
 use omgui_mcp::{HttpHost, ToolServer};
-use omgui_util::error::{Error, Result};
+use omgui_util_api::error::{Error, Result};
 use rmcp::RoleServer;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
@@ -24,7 +25,7 @@ pub const SERVER_PREFIX: &str = "surface-";
 const SERVERS: [&str; 3] = [crate::browser::SERVER_NAME, crate::docs::SERVER_NAME, crate::vnc::SERVER_NAME];
 
 fn resource(info: &SurfaceInfo) -> Value {
-    let meta = SurfaceMeta { width: info.width, height: info.height, mode: info.mode.as_str().to_owned() };
+    let meta = SurfaceMeta { width: info.width, height: info.height, mode: <&str>::from(info.mode).to_owned() };
     let mut resource = json!({ "uri": info.uri.as_str(), "name": info.name, "_meta": { crate::hub::mcp_surface::META_KEY: meta } });
     if let Some(mime) = &info.mime {
         resource["mimeType"] = json!(mime);
@@ -71,7 +72,7 @@ impl ServerHandler for Scoped {
         if !super::visible_to(opened.owner.as_deref(), owner) {
             return Err(not_found());
         }
-        let failed = |e: Error| ErrorData::internal_error(e.msg, None);
+        let failed = |e: Error| ErrorData::internal_error(e.message, None);
         let (mime, data) = match opened.info.mode {
             SurfaceMode::Document => {
                 let document = opened.surface.document().await.map_err(failed)?;

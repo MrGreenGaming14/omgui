@@ -1,5 +1,5 @@
 use crate::docs::{Format, Result, invalid};
-use omgui_util::error::Error;
+use omgui_util_api::error::Error;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::QName;
 use quick_xml::{Reader, XmlVersion};

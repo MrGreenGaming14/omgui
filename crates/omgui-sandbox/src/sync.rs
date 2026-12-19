@@ -1,6 +1,7 @@
 use crate::client::StubClient;
 use crate::proto::ExecRequest;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::exec::NoWindow;
 use omgui_util::workload::{Owner, track_tokio};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -29,7 +30,7 @@ pub struct Manifest { files: BTreeMap<String, Stamp>, dirs: BTreeSet<String> }
 struct Stamp { len: u64, modified: Option<SystemTime> }
 
 fn invalid(message: impl Into<String>) -> Error {
-    Error::new(Errc::InvalidArgument, format!("isolation: {}", message.into()))
+    omgui_util::error::err(Errc::InvalidArgument, format!("isolation: {}", message.into()))
 }
 
 fn stamp(path: &Path) -> Option<Stamp> {
@@ -335,7 +336,7 @@ fn apply(workspace: &Path, staging: &Path, base: &Manifest) -> Result<()> {
         let _ = std::fs::remove_dir(workspace.join(rel));
     }
     if !problems.is_empty() {
-        return Err(Error::new(Errc::Conflict, format!("isolation: these sandbox changes were not applied: {}", problems.join("; "))));
+        return Err(omgui_util::error::err(Errc::Conflict, format!("isolation: these sandbox changes were not applied: {}", problems.join("; "))));
     }
     Ok(())
 }

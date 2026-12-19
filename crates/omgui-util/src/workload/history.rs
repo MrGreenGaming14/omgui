@@ -1,6 +1,7 @@
 #[cfg(target_os = "linux")]
 use super::{CGROUP, MANAGER};
-use crate::{LockExt, workload::MemorySample};
+use crate::workload::MemorySample;
+use crate::LockExt;
 use std::{collections::BTreeMap, sync::Mutex};
 #[cfg(target_os = "linux")]
 use std::{fs, path::Path};

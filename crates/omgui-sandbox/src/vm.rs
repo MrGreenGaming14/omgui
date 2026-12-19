@@ -1,6 +1,7 @@
 use crate::provider::{Availability, Availability::*, Machine, Provider, Sandbox, SandboxSpec, WorkspaceMode, now, program};
 use crate::SandboxKind;
-use omgui_util::error::{Errc, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use omgui_util::exec::{NoWindow, which};
 use std::path::Path;
 use tokio::process::Command;
@@ -70,8 +71,8 @@ pub(crate) const QEMU: Provider = Provider {
 
 async fn qemu(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     let Some(disk) = m.config.vm_disk else { return fail(Errc::InvalidArgument, "vm: set a guest disk image") };
-    guest_file("Guest disk", &disk).map_err(|e| omgui_util::error::Error::new(Errc::InvalidArgument, e))?;
-    let disk = disk.to_str().ok_or_else(|| omgui_util::error::Error::new(Errc::InvalidArgument, "QEMU disk path must be UTF-8"))?.replace(',', ",,");
+    guest_file("Guest disk", &disk).map_err(|e| omgui_util::error::err(Errc::InvalidArgument, e))?;
+    let disk = disk.to_str().ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, "QEMU disk path must be UTF-8"))?.replace(',', ",,");
     let mut cmd = Command::new(program(QEMU_BIN)?);
     let scratch = tempfile::Builder::new().prefix("omgui-qemu-").tempdir()?;
     cmd.no_window().env_clear().args(["-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot", "-snapshot", "-m"])
@@ -86,7 +87,7 @@ async fn qemu(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
         cmd.args(["-accel", "kvm"]);
     }
     if let Some(kernel) = &m.config.vm_kernel {
-        guest_file("Guest kernel", kernel).map_err(|e| omgui_util::error::Error::new(Errc::InvalidArgument, e))?;
+        guest_file("Guest kernel", kernel).map_err(|e| omgui_util::error::err(Errc::InvalidArgument, e))?;
         cmd.arg("-kernel").arg(kernel).args(["-append", "root=/dev/vda rw quiet loglevel=0 console=ttyS0"]);
     }
     Ok(Sandbox::process("vm", cmd, WorkspaceMode::Copied, None)?.with_scratch(scratch))
@@ -99,12 +100,12 @@ async fn firecracker(_: Machine, _: SandboxSpec) -> Result<Sandbox> {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 async fn firecracker_reply(reader: impl tokio::io::AsyncRead + Unpin, path: &str) -> Result<()> {
-    use omgui_util::error::Error;
+    
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
     const MAX_HEADERS: u64 = 8 * 1024;
     const MAX_ERROR_BODY: usize = 16 * 1024;
-    let invalid = || Error::new(Errc::Protocol, format!("Firecracker {path}: malformed or oversized HTTP response"));
+    let invalid = || omgui_util::error::err(Errc::Protocol, format!("Firecracker {path}: malformed or oversized HTTP response"));
     let mut reader = BufReader::new(reader);
     let mut headers = (&mut reader).take(MAX_HEADERS);
     let mut line = String::new();
@@ -133,7 +134,8 @@ async fn firecracker_reply(reader: impl tokio::io::AsyncRead + Unpin, path: &str
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 async fn firecracker(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
-    use omgui_util::error::{Context, Error};
+    use omgui_util::error::Context;
+    
     use serde_json::json;
     use std::path::Path;
     use tokio::io::AsyncWriteExt;
@@ -154,13 +156,13 @@ async fn firecracker(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     };
     if !kvm_available() { return fail(Errc::Unsupported, "Firecracker needs access to /dev/kvm"); }
     guest_file("Kernel", &kernel).and_then(|()| guest_file("Root filesystem", &image))
-        .map_err(|e| Error::new(Errc::InvalidArgument, e))?;
+        .map_err(|e| omgui_util::error::err(Errc::InvalidArgument, e))?;
     let binary = program("firecracker")?;
     let run_dir = tokio::task::spawn_blocking(move || -> Result<_> {
         let dir = tempfile::Builder::new().prefix("omgui-fc-").tempdir()?;
         std::fs::copy(&image, dir.path().join("rootfs")).with_context(|| format!("firecracker: copying {}", image.display()))?;
         Ok(dir)
-    }).await.map_err(|e| Error::new(Errc::Io, format!("firecracker: copying root filesystem: {e}")))??;
+    }).await.map_err(|e| omgui_util::error::err(Errc::Io, format!("firecracker: copying root filesystem: {e}")))??;
     let (socket, rootfs) = (run_dir.path().join("api.sock"), run_dir.path().join("rootfs"));
     let mut cmd = Command::new(binary);
     cmd.env_clear().arg("--api-sock").arg(&socket);
@@ -208,7 +210,7 @@ mod tests {
             let result = timeout(Duration::from_secs(1), firecracker_reply(reader, "/actions")).await
                 .expect("a complete response arrives before the connection closes");
             if let Some(message) = expected_error {
-                assert!(result.unwrap_err().msg.contains(message));
+                assert!(result.unwrap_err().message.contains(message));
             } else {
                 result.unwrap();
             }

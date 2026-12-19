@@ -1,9 +1,11 @@
 use super::mapper::{EXT_MESSAGE, EXT_PART, HARNESS, Mapper, X_FILE, X_MESSAGE, X_OC, X_PART, int_at, parse_object, str_at};
 use crate::kit::{NativeCodec, NativeSession};
 use omgui_contracts_harness::SessionConfig;
-use omgui_core::{CallStatus, Dom, DomWriter, ElementKind as K, Node, NodeId, PatchSink, attr};
+use omgui_core::{CallStatus, Dom, DomWriter, ElementKind as K, Node, PatchSink, attr};
+use omgui_core_api::NodeId;
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
 use std::hash::{BuildHasher, Hasher};
@@ -76,7 +78,7 @@ impl NativeCodec for OpenCodeNative {
 }
 
 fn object(text: &str, node: &Node) -> Result<Json> {
-    parse_object(text).map_err(|e| Error::new(Errc::Parse, format!("node {}: {e}", node.id)))
+    parse_object(text).map_err(|e| omgui_util::error::err(Errc::Parse, format!("node {}: {e}", node.id)))
 }
 
 fn oc(node: &Node) -> Result<Json> {

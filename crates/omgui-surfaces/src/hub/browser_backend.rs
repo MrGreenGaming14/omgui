@@ -3,7 +3,7 @@ use crate::browser::{BrowserServer, Tab};
 use crate::not_found;
 use omgui_contracts_base::surface::SurfaceUri;
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Result};
 use std::sync::{Arc, Mutex};
 
 pub(super) struct BrowserBackend {
@@ -55,7 +55,7 @@ impl BrowserBackend {
             *slot = None;
         }
         let no_browser = "no Chrome or Chromium is installed (looked on PATH, in the usual install locations and in ~/.cache/ms-playwright)";
-        let mut browser = config.browser.clone().ok_or_else(|| Error::new(Errc::NotFound, no_browser))?;
+        let mut browser = config.browser.clone().ok_or_else(|| omgui_util::error::err(Errc::NotFound, no_browser))?;
         if mode == CaptureMode::VirtualDisplay {
             let setup = display(config)?;
             (browser.executable, browser.xvfb) = (setup.chrome, Some(setup.xvfb));
@@ -75,7 +75,7 @@ impl BrowserBackend {
 }
 
 fn display(config: &HubConfig) -> Result<VirtualDisplaySetup> {
-    let unavailable = |e| Error::new(Errc::Unsupported, format!("the virtual display can't run here: {e}"));
+    let unavailable = |e| omgui_util::error::err(Errc::Unsupported, format!("the virtual display can't run here: {e}"));
     config.virtual_display.clone().map_err(unavailable)
 }
 

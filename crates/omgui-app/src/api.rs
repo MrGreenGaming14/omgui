@@ -3,8 +3,9 @@ use std::path::PathBuf;
 
 pub use omgui_session::library::SessionRow;
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
-use omgui_core::{Dom, ElementKind, NodeId, SessionMode, attr};
-use omgui_util::error::Result;
+use omgui_core::{Dom, ElementKind, SessionMode, attr};
+use omgui_core_api::NodeId;
+use omgui_util_api::error::Result;
 use serde::{Deserialize, Serialize};
 
 use crate::Application;
@@ -71,14 +72,15 @@ pub fn keeps_history(dom: &Dom) -> bool {
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use omgui_bus::{NodeKey, SessionWriter};
+    use omgui_bus::SessionWriter;
+    use omgui_bus_api::NodeKey;
     use omgui_core::{Draft, PatchSink, Value};
 
     fn live_catalog() -> (tempfile::TempDir, Application, Arc<SessionWriter>, NodeId, NodeId) {
         let temp = tempfile::tempdir().unwrap();
         let app = Application::open_local(temp.path().into(), NodeKey([1; 32]), "local".into()).unwrap();
         let writer = app.library().create("s").unwrap().writer;
-        let root = writer.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = writer.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, Value::from("s")), (attr::HARNESS, "omp".into()),
             (attr::NODE, "local".into()), (attr::CREATED, 100_i64.into()),
         ], "")).unwrap().node;

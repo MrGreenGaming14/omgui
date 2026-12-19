@@ -16,6 +16,6 @@ fn every_image_format_decodes_scales_and_reports_corruption() {
         assert_eq!((page.width, page.height), (8, 4));
         let [r, _, b, a] = page.pixel(0, 0).unwrap();
         assert!(r > 150 && b < 120 && a == 255, "{format}");
-        assert_eq!(open(format, &bytes[..20]).err().map(|e| e.code), Some(omgui_util::error::Errc::Parse), "{format}");
+        assert_eq!(open(format, &bytes[..20]).err().map(|e| e.code), Some(omgui_util_api::error::Errc::Parse), "{format}");
     }
 }

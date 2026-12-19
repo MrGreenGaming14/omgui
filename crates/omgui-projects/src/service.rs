@@ -7,7 +7,8 @@ use omgui_core::{Dom, Draft, ElementKind, attr};
 use crate::model::{DigestState, Notes, ProjectOverview, ProjectSettings, SessionRow};
 use omgui_session::library::ProjectMember;
 use omgui_util::LockExt;
-use omgui_util::error::{Context, Errc, Result, fail};
+use omgui_util::error::{Context, fail};
+use omgui_util_api::error::{Errc, Result};
 use omgui_util::fs::Snapshot;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -29,7 +30,7 @@ pub struct ProjectSummary {
 
 fn session_row(info: &ProjectMember, dom: &Dom) -> SessionRow {
     let (id, created, last_active) = (info.id.clone(), info.created, info.last_active);
-    let title = omgui_contracts_base::session::title(dom);
+    let title = omgui_contracts_harness::session::title(dom);
     let harness = dom.root().and_then(|r| r.str_attr(attr::HARNESS)).map(str::to_owned);
     let turns = dom.children_of_kind(info.root, ElementKind::Turn).count();
     let (digest_state, digest_model, digest) = match digest_of(dom) {
@@ -219,7 +220,7 @@ impl ProjectService {
                     self.sessions.commit(id, Draft::set(root.id, attr::PROJECT, member.project.as_str())).map(drop)
                 });
                 if let Err(rollback) = restored {
-                    error.msg.push_str(&format!("; can't restore the project of session {id}: {rollback}"));
+                    error.message.push_str(&format!("; can't restore the project of session {id}: {rollback}"));
                 }
             }
             return Err(error);

@@ -23,6 +23,6 @@ fn invalid_persisted_jam_settings_name_the_setting() {
         std::fs::write(store.path(), format!("version = 1\n[jam]\n{key} = {value}\n")).unwrap();
         let error = store.load().unwrap_err();
         assert_eq!(error.code, Errc::InvalidArgument);
-        assert!(error.msg.contains(&format!("jam.{key}")) && error.msg.contains(reason), "{}", error.msg);
+        assert!(error.message.contains(&format!("jam.{key}")) && error.message.contains(reason), "{}", error.message);
     }
 }

@@ -2,14 +2,18 @@ use std::sync::Arc;
 
 use omgui_app::Application;
 use omgui_app::decision::{Secs, unattended_answer};
-use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
+use omgui_bus_api::NodeKey;
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
-use omgui_core::{DecisionKind, DecisionStatus, Dom, Draft, ElementKind, NodeId, PatchSink, answer, attr};
+use omgui_core::{DecisionStatus, Dom, Draft, ElementKind, PatchSink, attr};
+use omgui_core_api::NodeId;
+use omgui_core_api::{DecisionKind, answer};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_session::decision::{Decision, TIMEOUT_BY};
 use omgui_session::library::Library;
 use omgui_settings::app::{DecisionDefault, UnattendedSettings};
-use omgui_util::error::{Errc, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 
 fn approval() -> Decision {
     Decision {
@@ -26,6 +30,7 @@ fn policy(kind: DecisionKind, value: &str) -> UnattendedSettings {
         DecisionKind::Question => UnattendedSettings { question: default, ..Default::default() },
         DecisionKind::Plan => UnattendedSettings { plan: default, ..Default::default() },
         DecisionKind::Form => UnattendedSettings { form: default, ..Default::default() },
+        _ => panic!("no policy fixture for {kind:?}"),
     }
 }
 

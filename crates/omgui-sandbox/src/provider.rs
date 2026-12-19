@@ -1,5 +1,6 @@
-use omgui_settings::app::SandboxSettings;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_settings_api::SandboxSettings;
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::exec::{NoWindow, run_checked, shell_quote, which};
 use omgui_util::workload::{Owner, track_tokio};
 use serde::Deserialize;
@@ -81,7 +82,7 @@ pub struct PeerLink {
     pub open: Box<dyn Fn(String) -> Fut<Result<Channel>> + Send + Sync>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Machine {
     pub config: SandboxSettings,
     pub stub: Option<PathBuf>,
@@ -123,7 +124,7 @@ impl Sandbox {
     }
 
     pub async fn stop(self) -> Result<()> {
-        tokio::spawn(self.stop_owned()).await.map_err(|error| Error::new(Errc::Io, format!("Sandbox cleanup: {error}")))?
+        tokio::spawn(self.stop_owned()).await.map_err(|error| omgui_util::error::err(Errc::Io, format!("Sandbox cleanup: {error}")))?
     }
 
     async fn stop_owned(mut self) -> Result<()> {
@@ -264,11 +265,11 @@ pub async fn start(machine: &Machine, kind: SandboxKind, spec: SandboxSpec) -> R
 }
 
 pub(crate) fn program(name: &str) -> Result<PathBuf> {
-    which(name).ok_or_else(|| Error::new(Errc::NotFound, format!("{name} is not installed")))
+    which(name).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("{name} is not installed")))
 }
 
 fn stub(machine: &Machine) -> Result<PathBuf> {
-    machine.stub.clone().ok_or_else(|| Error::new(Errc::NotFound, NO_STUB))
+    machine.stub.clone().ok_or_else(|| omgui_util::error::err(Errc::NotFound, NO_STUB))
 }
 
 pub(crate) fn find_stub() -> Option<PathBuf> {
@@ -321,7 +322,7 @@ async fn bounded_command(command: Command, label: &str) -> Result<String> {
 
 async fn command_deadline(command: impl Into<omgui_util::workload::Tracked>, label: &str) -> Result<String> {
     tokio::time::timeout(Duration::from_secs(5), run_checked(command)).await
-        .map_err(|_| Error::new(Errc::Io, format!("{label} did not respond within 5 s")))?
+        .map_err(|_| omgui_util::error::err(Errc::Io, format!("{label} did not respond within 5 s")))?
 }
 
 async fn docker_cli(program: &Path, args: &[&str]) -> Result<String> {
@@ -334,7 +335,7 @@ async fn docker_endpoint(program: &Path) -> Result<String> {
     let endpoint = if std::env::var_os("DOCKER_CONTEXT").is_none_or(|value| value.is_empty())
         && let Some(host) = std::env::var_os("DOCKER_HOST").filter(|value| !value.is_empty())
     {
-        host.into_string().map_err(|_| Error::new(Errc::InvalidArgument, "DOCKER_HOST must be UTF-8"))?
+        host.into_string().map_err(|_| omgui_util::error::err(Errc::InvalidArgument, "DOCKER_HOST must be UTF-8"))?
     } else {
         docker_cli(program, &["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]).await?.trim().to_owned()
     };
@@ -387,8 +388,8 @@ fn docker_rm_request(program: &Path, endpoint: &str, id: &str) -> std::process::
 async fn docker_remove(program: &Path, endpoint: &str, id: &str) -> Result<()> {
     let remove = docker_rm_request(program, endpoint, id);
     if let Err(error) = command_deadline(Command::from(remove), "Docker container removal").await
-        && !error.msg.contains("No such container")
-        && !error.msg.contains("already in progress")
+        && !error.message.contains("No such container")
+        && !error.message.contains("already in progress")
     {
         return Err(error);
     }
@@ -410,7 +411,7 @@ async fn docker_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     let mut cmd = docker_cmd(&program, &endpoint);
     let network = if spec.options.network.unwrap_or(m.config.docker_network) { "bridge" } else { "none" };
     let stub = omgui_util::fs::canonicalize(stub)?;
-    let source = stub.to_str().ok_or_else(|| Error::new(Errc::InvalidArgument, "Docker stub path must be UTF-8"))?;
+    let source = stub.to_str().ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, "Docker stub path must be UTF-8"))?;
     let mount = format!("type=bind,\"src={}\",dst={MOUNTED_STUB},readonly", source.replace('"', "\"\""));
     cmd.args(["create", "--pull=never", "--rm", "-i", "--name", &spec.name, "--network", network, "--workdir", "/workspace", "--mount"])
         .arg(mount);
@@ -447,7 +448,7 @@ async fn docker_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
                 Err(error)
             }
         }
-    }).await.map_err(|error| Error::new(Errc::Io, format!("Docker startup: {error}")))?
+    }).await.map_err(|error| omgui_util::error::err(Errc::Io, format!("Docker startup: {error}")))?
 }
 
 fn ssh_hosts(config: &SandboxSettings) -> Vec<String> {

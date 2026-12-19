@@ -1,6 +1,7 @@
 use super::{ProfileStore, valid_control_id};
 use crate::app::invalid;
-use omgui_util::error::{Context, Result};
+use omgui_util::error::Context;
+use omgui_util_api::error::Result;
 use omgui_util::fs::write_atomic;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -67,7 +68,7 @@ impl ProfileStore {
     pub fn remove_tile_instance(&self, slug: &str, tab: &str) -> Result<()> {
         let path = self.tile_instance_path(slug, tab)?;
         match std::fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(omgui_util::error::Error::from(e)).with_context(|| path.display()),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(omgui_util_api::error::Error::from(e)).with_context(|| path.display()),
             _ => Ok(()),
         }
     }

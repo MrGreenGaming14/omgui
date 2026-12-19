@@ -47,7 +47,7 @@ async fn boot_and_mcp_timeouts_distinguish_stages_and_retry_only_registration() 
         if let Some(message) = message {
             let error = result.err().expect("startup should time out");
             assert_eq!(error.code, Errc::Timeout);
-            assert!(error.msg.contains(message), "{error}");
+            assert!(error.message.contains(message), "{error}", error = error.message);
         } else {
             result.expect("MCP retry should succeed").shutdown().await.unwrap();
         }
@@ -111,7 +111,7 @@ async fn reopening_a_confirmed_rewind_keeps_its_native_lineage_on_mcp_timeout() 
 
         let error = adapter.resume(config, &sink.dom(), sink.clone()).await.err().expect("a rewind must not launch a fresh conversation");
         assert_eq!(error.code, Errc::Timeout);
-        assert!(error.msg.contains("MCP registration"), "{error}");
+        assert!(error.message.contains("MCP registration"), "{error}", error = error.message);
         let launches = std::fs::read_to_string(path("attempts")).unwrap();
         assert_eq!(launches.lines().count(), 1);
         assert!(launches.contains(&format!("--resume={NATIVE_ID}")));

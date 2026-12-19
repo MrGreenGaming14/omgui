@@ -11,7 +11,7 @@ fn command_lines_parse() {
         assert_eq!(parse_command(line).unwrap(), want);
     }
     for (line, want) in [("  ", "empty"), ("A=1", "empty"), ("npx 'open", "unclosed")] {
-        assert!(parse_command(line).unwrap_err().to_string().contains(want), "{line}");
+        assert!(parse_command(line).unwrap_err().message.contains(want), "{line}");
     }
 }
 
@@ -20,7 +20,7 @@ fn urls_headers_and_names_are_checked() {
     assert!(http("https://mcp.example.com/mcp", []).is_ok());
     for (url, header, want) in [("ftp://example.com", "X", "scheme"), ("not a url", "X", "usable"), ("http://h/mcp", "Mcp-Session-Id", "can't be overridden"), ("http://h/mcp", "Bad Header", "valid HTTP header")] {
         let e = http(url, [(header.to_owned(), "x".to_owned())]).unwrap_err();
-        assert!(e.code == Errc::InvalidArgument && e.msg.contains(want), "{e}");
+        assert!(e.code == Errc::InvalidArgument && e.message.contains(want), "{e}", e = e.message);
     }
     assert_eq!(parse_header("Authorization:  Bearer abc ").unwrap(), ("Authorization".to_owned(), "Bearer abc".to_owned()));
     assert!(parse_header("no colon").is_err());

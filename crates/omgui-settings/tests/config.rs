@@ -1,8 +1,9 @@
 use omgui_contracts_account::McpTransport;
-use omgui_core::DecisionKind;
-use omgui_settings::app::{BusySendMode, CHAT_TEXT_SIZE_DEFAULT, Config, ConfigStore, Relay, TailscaleMode, TailscaleSettings, ThemeRef, UpdateChannel};
+use omgui_core_api::DecisionKind;
+use omgui_settings::app::{BusySendMode, CHAT_TEXT_SIZE_DEFAULT, Config, ConfigStore, Relay, ThemeRef, UpdateChannel};
+use omgui_settings_api::{TailscaleMode, TailscaleSettings};
 use omgui_settings::app::{ComposerGlowPalette, ComposerGlowSettings, ComposerGlowSource};
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -125,13 +126,13 @@ fn refused_files_name_the_key_and_are_left_alone() {
     for (snippet, key) in invalid {
         let text = if snippet.starts_with("version") { format!("{snippet}\n") } else { format!("version = 1\n{snippet}\n") };
         let err = store_with(&text).1.load().unwrap_err();
-        assert!(err.code == Errc::InvalidArgument && err.msg.starts_with(&format!("`{key}` ")), "{text}: {err:?}");
+        assert!(err.code == Errc::InvalidArgument && err.message.starts_with(&format!("`{key}` ")), "{text}: {err:?}");
     }
     for (text, code) in [("theme = \"dark\"\n", Errc::InvalidArgument), ("version = 1\n[network\n", Errc::Parse), ("version = 99\n", Errc::Unsupported), ("version = 0\n", Errc::Unsupported)] {
         assert_eq!(store_with(text).1.load().unwrap_err().code, code, "{text}");
     }
     let (_dir, store) = store_with(FULL);
-    assert!(store.edit(|c| c.network.port = 0).unwrap_err().msg.starts_with("`network.port` "));
+    assert!(store.edit(|c| c.network.port = 0).unwrap_err().message.starts_with("`network.port` "));
     assert_eq!(fs::read_to_string(store.path()).unwrap(), FULL);
 }
 
@@ -242,7 +243,7 @@ fn busy_message_mode_defaults_to_queue_and_preserves_steering_on_save() {
 fn chat_line_length_refuses_out_of_range_values() {
     for bad in [19, 481, -5] {
         let err = store_with(&format!("version = 1\nchat_line_length = {bad}\n")).1.load().unwrap_err();
-        assert!(err.code == Errc::InvalidArgument && err.msg.starts_with("`chat_line_length` "), "chat_line_length = {bad}: {err:?}");
+        assert!(err.code == Errc::InvalidArgument && err.message.starts_with("`chat_line_length` "), "chat_line_length = {bad}: {err:?}");
     }
 }
 
@@ -278,10 +279,10 @@ fn chat_text_size_refuses_values_off_the_step_or_out_of_range() {
     for bad in [70, 85, 199, 210, 0, -10] {
         let text = format!("version = 1\nchat_text_size = {bad}\n");
         let err = store_with(&text).1.load().unwrap_err();
-        assert!(err.code == Errc::InvalidArgument && err.msg.starts_with("`chat_text_size` "), "{text}: {err:?}");
+        assert!(err.code == Errc::InvalidArgument && err.message.starts_with("`chat_text_size` "), "{text}: {err:?}");
     }
     let (_dir, store) = store_with("version = 1\nchat_text_size = 120\n");
-    assert!(store.edit(|c| c.chat_text_size = 125).unwrap_err().msg.starts_with("`chat_text_size` "));
+    assert!(store.edit(|c| c.chat_text_size = 125).unwrap_err().message.starts_with("`chat_text_size` "));
     assert_eq!(fs::read_to_string(store.path()).unwrap(), "version = 1\nchat_text_size = 120\n");
 }
 
@@ -314,7 +315,7 @@ fn composer_glow_rejects_invalid_colors_and_unknown_choices() {
         "colors = ['#abcdef', '1234567', '#ffffff']", "colors = ['#abcdef', '#ffffff', '#12345g']"] {
         let (_dir, store) = store_with(&format!("version = 1\n[composer_glow]\n{bad}\n"));
         let err = store.load().unwrap_err();
-        assert!(err.code == Errc::InvalidArgument && err.msg.contains("composer_glow"), "{bad}: {err:?}");
+        assert!(err.code == Errc::InvalidArgument && err.message.contains("composer_glow"), "{bad}: {err:?}");
     }
     let (_dir, store) = store_with("version = 1\n");
     assert!(store.edit(|c| c.composer_glow.colors[0] = "#fff".into()).is_err());
@@ -359,11 +360,7 @@ fn tailscale_settings_preserve_legacy_opt_in_and_explicit_overrides() {
     let settings = "version = 1\n[network.tailscale]\nmode = 'builtin'\nhostname = 'omgui-dev'\nssh_routing = false\nx-future = 42\n";
     let (_dir, store) = store_with(settings);
     let config = store.load().unwrap();
-    let expected = TailscaleSettings {
-        mode: TailscaleMode::Builtin,
-        hostname: "omgui-dev".into(),
-        ssh_routing: false,
-    };
+    let expected = TailscaleSettings { mode: TailscaleMode::Builtin, hostname: "omgui-dev".into(), ssh_routing: false };
     assert_eq!(config.network.effective_tailscale(), expected);
     store.save(&config).unwrap();
     assert_eq!(load_from_disk(&store).network.effective_tailscale(), expected);
@@ -390,7 +387,7 @@ fn validates_tailscale_hostname() {
         } else {
             let err = result.unwrap_err();
             assert_eq!(err.code, Errc::InvalidArgument);
-            assert!(err.msg.starts_with(&format!("`network.tailscale.{key}` ")));
+            assert!(err.message.starts_with(&format!("`network.tailscale.{key}` ")));
         }
     }
 }

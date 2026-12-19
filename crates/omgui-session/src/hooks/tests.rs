@@ -40,7 +40,7 @@ fn alternatives_drop_markers_preambles_repeats_and_extras() {
 fn predictions_see_typed_prompts_and_final_replies_of_the_newest_turns() {
     let mut dom = Dom::new();
     let session = [(attr::ID, Value::from("s")), (attr::HARNESS, "echo".into()), (attr::NODE, "me".into()), (attr::CREATED, Value::Int(1))];
-    let root = dom.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, session, ""), 0).unwrap().node;
+    let root = dom.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, session, ""), 0).unwrap().node;
     let long_reply = format!("{} Done.", "x".repeat(3 * PREDICTION_CONTEXT));
     let add_turn = |dom: &mut Dom, messages: [(&str, &str, &str); 4]| {
         let turn = dom.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, "done")], ""), 0).unwrap().node;

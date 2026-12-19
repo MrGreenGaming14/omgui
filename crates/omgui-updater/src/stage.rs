@@ -4,7 +4,8 @@ use crate::unpack::{self, Entry};
 use omgui_util::fs::{read_json, write_json_atomic};
 use ed25519_dalek::{Signature, VerifyingKey};
 use crate::model::{ArchiveFormat, Artifact, Checksum, Release};
-use omgui_util::error::{Context, Errc, Error, Result, fail};
+use omgui_util::error::{Context, fail};
+use omgui_util_api::error::{Errc, Error, Result};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
@@ -82,7 +83,7 @@ pub(crate) async fn stage(
     client: &reqwest::Client, root: &Path, release: &Release,
     electron_trust: Option<(&[VerifyingKey], &[Attester])>,
 ) -> Result<Staged> {
-    let unverifiable = |what: &str| Error::new(Errc::PermissionDenied, format!("{} {} has no {what}; refusing to install it", release.product, release.version));
+    let unverifiable = |what: &str| omgui_util::error::err(Errc::PermissionDenied, format!("{} {} has no {what}; refusing to install it", release.product, release.version));
     let artifact = release.artifact.as_ref().ok_or_else(|| unverifiable("artifact for this platform"))?;
     let checksum = artifact.checksum.as_ref().ok_or_else(|| unverifiable("checksum"))?;
     single_name(&release.product)?;
@@ -146,7 +147,7 @@ pub(crate) async fn stage(
             crate::electron::executable(&payload, &staged.manifest.version)?;
         }
         Ok(staged)
-    }).await.context("unpacking")??;
+    }).await.map_err(omgui_util::error::join_error).context("unpacking")??;
     write_json_atomic(&tmp.path().join(MANIFEST_FILE), &prepared.manifest)?;
     if let Err(e) = fs::rename(tmp.path(), &final_dir) {
         return match staged(root, &release.product, &release.version)? {
@@ -166,7 +167,7 @@ async fn reuse(staged: Staged, electron_trust: Option<(&[VerifyingKey], &[Attest
         verify_proof(&staged, &keys, &attesters)?;
         crate::electron::executable(&staged.payload(), &staged.manifest.version)?;
         Ok(staged)
-    }).await.context("verifying staged update")?
+    }).await.map_err(omgui_util::error::join_error).context("verifying staged update")?
 }
 
 struct Downloaded {
@@ -176,7 +177,7 @@ struct Downloaded {
 }
 
 async fn download(client: &reqwest::Client, url: &str, dest: &Path, limit: u64, sha512: bool) -> Result<Downloaded> {
-    let too_large = || Error::new(Errc::InvalidArgument, format!("{url} sent more than {limit} bytes"));
+    let too_large = || omgui_util::error::err(Errc::InvalidArgument, format!("{url} sent more than {limit} bytes"));
     let mut response = client.get(url).send().await.map_err(http(url))?;
     if !response.status().is_success() {
         return fail(Errc::Rejected, format!("{url} answered HTTP {}", response.status().as_u16()));
@@ -203,7 +204,7 @@ async fn download(client: &reqwest::Client, url: &str, dest: &Path, limit: u64, 
 }
 
 fn mismatch(what: &str, expected: &str, actual: &str) -> Error {
-    Error::new(Errc::Corrupt, format!("artifact {what} mismatch: expected {expected}, got {actual}"))
+    omgui_util::error::err(Errc::Corrupt, format!("artifact {what} mismatch: expected {expected}, got {actual}"))
 }
 
 fn verify(artifact: &Artifact, checksum: &Checksum, got: &Downloaded) -> Result<()> {
@@ -236,8 +237,8 @@ pub(crate) enum Proof {
 
 pub(crate) fn verify_proof(staged: &Staged, trusted: &[VerifyingKey], attesters: &[Attester]) -> Result<Proof> {
     let artifact = staged.artifact_file(&staged.manifest.artifact_name);
-    let unsigned = || Error::new(Errc::NotFound, format!("signature check failed: {} has no signature or build attestation", artifact.display()));
-    let digest = digest_file(&artifact).map_err(|e| Error::new(Errc::Corrupt, format!("{}: {e}", artifact.display())))?;
+    let unsigned = || omgui_util::error::err(Errc::NotFound, format!("signature check failed: {} has no signature or build attestation", artifact.display()));
+    let digest = digest_file(&artifact).map_err(|e| omgui_util::error::err(Errc::Corrupt, format!("{}: {e}", artifact.display())))?;
     let (actual, expected) = (hex::encode(digest), staged.manifest.sha256.to_ascii_lowercase());
     if actual != expected {
         return Err(mismatch("sha256", &expected, &actual));
@@ -263,7 +264,7 @@ pub(crate) fn verify_proof(staged: &Staged, trusted: &[VerifyingKey], attesters:
 }
 
 fn verify_signature(text: &[u8], digest: &[u8; 32], trusted: &[VerifyingKey], artifact: &Path) -> Result<()> {
-    let refused = |why: String| Error::new(Errc::PermissionDenied, format!("signature check failed: {why}"));
+    let refused = |why: String| omgui_util::error::err(Errc::PermissionDenied, format!("signature check failed: {why}"));
     let text = std::str::from_utf8(text).map_err(|e| refused(format!("malformed signature: {e}")))?;
     let bytes = hex::decode(text.trim_end_matches(['\n', '\r'])).map_err(|e| refused(format!("malformed signature: {e}")))?;
     let bytes: [u8; 64] = bytes.try_into().map_err(|b: Vec<u8>| refused(format!("signature has {} bytes, expected 64", b.len())))?;
@@ -278,9 +279,9 @@ fn verify_signature(text: &[u8], digest: &[u8; 32], trusted: &[VerifyingKey], ar
 pub(crate) fn verify_payload(staged: &Staged) -> Result<()> {
     let format = staged.format()?;
     let payload = staged.payload();
-    let actual = tree(&payload).map_err(|e| Error::new(Errc::Corrupt, format!("staged payload {} cannot be checked: {e}", payload.display())))?;
+    let actual = tree(&payload).map_err(|e| omgui_util::error::err(Errc::Corrupt, format!("staged payload {} cannot be checked: {e}", payload.display())))?;
     let expected = unpack::expected_tree(format, &staged.artifact())?;
-    let differs = |rel: &Path, why: &str| Error::new(Errc::Corrupt, format!("staged payload {} {why}", rel.display()));
+    let differs = |rel: &Path, why: &str| omgui_util::error::err(Errc::Corrupt, format!("staged payload {} {why}", rel.display()));
     for (rel, want) in &expected {
         match actual.get(rel) {
             Some(have) if have == want => {}
@@ -348,7 +349,7 @@ fn digest_into(path: &Path, buf: &mut [u8]) -> io::Result<[u8; 32]> {
 }
 
 pub fn parse_public_key(key_hex: &str) -> Result<VerifyingKey> {
-    let invalid = |e: String| Error::new(Errc::InvalidArgument, format!("invalid public key: {e}"));
+    let invalid = |e: String| omgui_util::error::err(Errc::InvalidArgument, format!("invalid public key: {e}"));
     let bytes: [u8; 32] = hex::decode(key_hex.trim())
         .map_err(|e| invalid(e.to_string()))?
         .try_into()

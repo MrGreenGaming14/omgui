@@ -3,7 +3,7 @@ mod support;
 use std::collections::BTreeMap;
 
 use omgui_contracts_account::McpTransport;
-use omgui_settings::app::RemoteHost;
+use omgui_settings_api::RemoteHost;
 use omgui_remote::{Action, Approval, Host, OpenSshCli, Outcome, REMOTE_BASH, REMOTE_FILE, RemoteHttp, import_aliases, load};
 use serde_json::{Value, json};
 use support::*;
@@ -92,7 +92,7 @@ async fn proxyjump_chains_resolve_with_ssh_g_and_tunnel_through_each_hop() {
     assert_eq!(import_aliases(&mut entries, &ssh), ["outer", "inner", "target", "a", "b"]);
     assert!(entries["target"].read_only && !entries["target"].commands && import_aliases(&mut entries, &ssh).is_empty());
     let (hosts, failed) = load(&entries, &ssh);
-    let failed: Vec<_> = failed.iter().map(|(name, e)| (name.as_str(), e.msg.contains("loops back"))).collect();
+    let failed: Vec<_> = failed.iter().map(|(name, e)| (name.as_str(), e.message.contains("loops back"))).collect();
     assert_eq!(failed, [("a", true), ("b", true)]);
     let host = hosts.into_iter().find(|h| h.name == "target").unwrap();
     assert_eq!(host.hops().map(|e| (e.port, e.user.as_str())).collect::<Vec<_>>(), [(outer, USER), (mid, USER), (end, USER)]);

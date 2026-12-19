@@ -69,15 +69,19 @@ impl Pen<'_, '_> {
         text_layout::measure(self.fonts, FONT, bold, size * self.text_scale, text)
     }
 
-    #[expect(clippy::too_many_arguments)]
-    fn text(&mut self, text: &str, x: f32, y: f32, ax: f32, ay: f32, size: f32, bold: bool, c: Color) {
-        let line = text_layout::label(self.fonts, FONT, bold, size * self.text_scale, c, text, 0.0, 0.0);
+    fn label(&self, text: &str, size: f32, color: Color) -> text_layout::Line {
+        let style = text_layout::LabelStyle { family: FONT, bold: false, size: size * self.text_scale, color };
+        text_layout::label(self.fonts, text, (0.0, 0.0), style)
+    }
+
+    fn text(&mut self, text: &str, (x, y): (f32, f32), (ax, ay): (f32, f32), size: f32, color: Color) {
+        let line = self.label(text, size, color);
         let (dx, dy) = (x - line.width * ax, y - line.height * ay);
         text_layout::draw_line(self.px, &line, self.ts.pre_translate(dx, dy), self.alpha);
     }
 
     fn line_height(&self, size: f32) -> f32 {
-        text_layout::label(self.fonts, FONT, false, size * self.text_scale, TEXT, "Ag", 0.0, 0.0).height
+        self.label("Ag", size, TEXT).height
     }
 }
 
@@ -129,7 +133,7 @@ pub(crate) fn draw(px: &mut PixmapMut, chart: &Chart, w: f32, h: f32, fonts: &Fo
     let mut pen = Pen { px, ts, alpha, fonts, text_scale };
     let (mut l, mut t, mut r, mut b) = (PAD, PAD, w - PAD, h - PAD);
     if let Some(title) = &chart.title {
-        pen.text(title, w / 2.0, t, 0.5, 0.0, TITLE, false, TEXT);
+        pen.text(title, (w / 2.0, t), (0.5, 0.0), TITLE, TEXT);
         t += pen.line_height(TITLE) + 4.0;
     }
     let Some(first) = chart.plots.first() else { return };
@@ -153,7 +157,7 @@ pub(crate) fn draw(px: &mut PixmapMut, chart: &Chart, w: f32, h: f32, fonts: &Fo
                 let mut y = if pos == LegendPosition::TopRight { t } else { (t + b - total) / 2.0 };
                 for (name, color) in &entries {
                     pen.rect(x, y + (lh - key) / 2.0, key, key, *color);
-                    pen.text(name, x + key + 4.0, y, 0.0, 0.0, LABEL, false, TEXT);
+                    pen.text(name, (x + key + 4.0, y), (0.0, 0.0), LABEL, TEXT);
                     y += lh;
                 }
                 if pos == LegendPosition::Left {
@@ -169,7 +173,7 @@ pub(crate) fn draw(px: &mut PixmapMut, chart: &Chart, w: f32, h: f32, fonts: &Fo
                 let y = if pos == LegendPosition::Top { t } else { b - lh };
                 for ((name, color), width) in entries.iter().zip(&widths) {
                     pen.rect(x, y + (lh - key) / 2.0, key, key, *color);
-                    pen.text(name, x + key + 4.0, y, 0.0, 0.0, LABEL, false, TEXT);
+                    pen.text(name, (x + key + 4.0, y), (0.0, 0.0), LABEL, TEXT);
                     x += width + gap;
                 }
                 if pos == LegendPosition::Top {
@@ -218,7 +222,7 @@ fn draw_pie(pen: &mut Pen, plot: &ChartPlot, doughnut: bool, (l, t, r, b): (f32,
         pen.polyline(&pts, 0.0, point_color(series, i), true, true);
         pen.polyline(&pts, 0.75, Color([255, 255, 255, 255]), true, false);
         let (lx, ly) = at(angle + sweep / 2.0, if doughnut { (radius + inner) / 2.0 } else { radius * 0.65 });
-        pen.text(&format_value(*v, false), lx, ly, 0.5, 0.5, LABEL, false, Color([64, 64, 64, 255]));
+        pen.text(&format_value(*v, false), (lx, ly), (0.5, 0.5), LABEL, Color([64, 64, 64, 255]));
         angle += sweep;
     }
 }
@@ -283,12 +287,12 @@ fn draw_category(pen: &mut Pen, chart: &Chart, (l, t, r, b): (f32, f32, f32, f32
         if horizontal {
             pen.rect(p - 0.375, pt, 0.75, pb - pt, GRID);
             if show_val {
-                pen.text(&format_value(*v, percent), p, pb + 4.0, 0.5, 0.0, LABEL, false, TEXT);
+                pen.text(&format_value(*v, percent), (p, pb + 4.0), (0.5, 0.0), LABEL, TEXT);
             }
         } else {
             pen.rect(pl, p - 0.375, pr - pl, 0.75, GRID);
             if show_val {
-                pen.text(&format_value(*v, percent), pl - 4.0, p, 1.0, 0.5, LABEL, false, TEXT);
+                pen.text(&format_value(*v, percent), (pl - 4.0, p), (1.0, 0.5), LABEL, TEXT);
             }
         }
     }
@@ -314,9 +318,9 @@ fn draw_category(pen: &mut Pen, chart: &Chart, (l, t, r, b): (f32, f32, f32, f32
         for (i, c) in categories.iter().enumerate().step_by(label_every) {
             let mid = cat(i) + band / 2.0;
             if horizontal {
-                pen.text(c, pl - 4.0, mid, 1.0, 0.5, LABEL, false, TEXT);
+                pen.text(c, (pl - 4.0, mid), (1.0, 0.5), LABEL, TEXT);
             } else {
-                pen.text(c, mid, pb + 4.0, 0.5, 0.0, LABEL, false, TEXT);
+                pen.text(c, (mid, pb + 4.0), (0.5, 0.0), LABEL, TEXT);
             }
         }
     }
@@ -430,11 +434,11 @@ fn draw_xy(pen: &mut Pen, chart: &Chart, (l, t, r, b): (f32, f32, f32, f32)) {
     let py = |y: f64| pb - ((y - y0) / (y1 - y0)) as f32 * (pb - pt);
     for v in &yticks {
         pen.rect(pl, py(*v) - 0.375, pr - pl, 0.75, GRID);
-        pen.text(&format_value(*v, false), pl - 4.0, py(*v), 1.0, 0.5, LABEL, false, TEXT);
+        pen.text(&format_value(*v, false), (pl - 4.0, py(*v)), (1.0, 0.5), LABEL, TEXT);
     }
     for v in &xticks {
         pen.rect(px(*v) - 0.375, pb, 0.75, 4.0, GRID);
-        pen.text(&format_value(*v, false), px(*v), pb + 4.0, 0.5, 0.0, LABEL, false, TEXT);
+        pen.text(&format_value(*v, false), (px(*v), pb + 4.0), (0.5, 0.0), LABEL, TEXT);
     }
     pen.rect(pl, pb - 0.375, pr - pl, 0.75, GRID);
     for s in series {
@@ -476,7 +480,9 @@ fn draw_radar(pen: &mut Pen, plot: &ChartPlot, (l, t, r, b): (f32, f32, f32, f32
         pen.polyline(&[(cx, cy), end], 0.75, GRID, false, false);
         if let Some(name) = categories.get(c) {
             let (dx, dy) = (end.0 - cx, end.1 - cy);
-            pen.text(name, end.0 + dx.signum() * 2.0, end.1 + dy.signum() * 2.0, if dx.abs() < 1.0 { 0.5 } else if dx > 0.0 { 0.0 } else { 1.0 }, if dy.abs() < 1.0 { 0.5 } else if dy > 0.0 { 0.0 } else { 1.0 }, LABEL, false, TEXT);
+            let anchor = |d: f32| if d.abs() < 1.0 { 0.5 } else if d > 0.0 { 0.0 } else { 1.0 };
+            let position = (end.0 + dx.signum() * 2.0, end.1 + dy.signum() * 2.0);
+            pen.text(name, position, (anchor(dx), anchor(dy)), LABEL, TEXT);
         }
     }
     for s in &plot.series {

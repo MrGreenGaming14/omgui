@@ -46,7 +46,7 @@ fn a_pdf_round_trips_to_sizes_reading_order_text_and_pixels() {
     assert_eq!((image.width, image.height, image.pixel(25, 25)), (792, 612, Some([255, 0, 0, 255])));
     assert_eq!(doc.render_page(0, 1.3, &Fonts::none()).map(|i| (i.width, i.height)).unwrap(), (796, 1030));
 
-    use omgui_util::error::Errc;
+    use omgui_util_api::error::Errc;
     let code = |r: Result<Rgba>| r.unwrap_err().code;
     assert_eq!(doc.query(&DataQuery::Text { page: Some(3) }).unwrap().unwrap_err().code, Errc::InvalidArgument);
     assert_eq!(code(doc.render_page(0, 200.0, &Fonts::none())), Errc::InvalidArgument);

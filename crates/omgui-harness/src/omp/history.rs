@@ -1,5 +1,6 @@
 use crate::kit::native;
-use omgui_util::error::{Context, Errc, Result, fail};
+use omgui_util::error::{Context, fail};
+use omgui_util_api::error::{Errc, Result};
 use serde_json::{Map, Value as Json};
 use std::collections::HashSet;
 use std::fs::File;

@@ -7,11 +7,13 @@ publish.workspace = true
 
 [dependencies]
 omgui-util.workspace = true
+omgui-util-api.workspace = true
 omgui-core.workspace = true
-omgui-contracts-base.workspace = true
+omgui-core-api.workspace = true
 omgui-contracts-harness.workspace = true
-omgui-settings = { path = "../omgui-settings" }
+omgui-settings-api = { path = "../omgui-settings-api" }
 omgui-bus = { path = "../omgui-bus" }
+omgui-bus-api = { path = "../omgui-bus-api" }
 omgui-session = { path = "../omgui-session" }
 omgui-trust = { path = "../omgui-trust" }
 omgui-net.workspace = true

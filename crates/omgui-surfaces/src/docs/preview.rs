@@ -1,5 +1,5 @@
 use super::{Fonts, Format, Paged, Rgba, invalid, open_pages, request};
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Result};
 use std::path::Path;
 
 pub const MAX_PREVIEW_EDGE: u32 = 2048;
@@ -45,7 +45,7 @@ fn fit(picture: Rgba, max_edge: u32) -> Result<Rgba> {
 pub fn preview_bytes(name: &str, bytes: &[u8], fonts: &Fonts, max_edge: u32) -> Result<DocPreview> {
     let name = Path::new(name).file_name().map_or(Path::new(name), Path::new);
     let format = Format::detect(name, bytes)
-        .ok_or_else(|| Error::new(Errc::Unsupported, format!("unsupported file type `{}`", name.display())))?;
+        .ok_or_else(|| omgui_util::error::err(Errc::Unsupported, format!("unsupported file type `{}`", name.display())))?;
     let pages = open_pages(format, bytes)?;
     if pages.page_count() == 0 {
         return Err(invalid(format, "no pages"));

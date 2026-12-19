@@ -34,7 +34,7 @@ fn render_all(deck: &dyn Paged, name: &str, fonts: &Fonts) -> Vec<Option<Rgba>> 
             if name == CORRUPT && i == CORRUPT_PAGE {
                 return result.ok();
             }
-            let image = result.unwrap_or_else(|e| panic!("{name} slide {}: {e}", i + 1));
+            let image = result.unwrap_or_else(|e| panic!("{name} slide {}: {e}", i + 1, e = e.message));
             assert!(image.width > 0 && image.height > 0 && image.data.len() == (image.width * image.height * 4) as usize);
             assert!(image.data.chunks(4).any(|px| px != &image.data[..4]), "{name} slide {} rendered blank", i + 1);
             Some(image)
@@ -47,7 +47,7 @@ fn every_fixture_renders_and_the_corrupt_slide_is_a_notice() {
     let fonts = Fonts::system();
     for path in decks() {
         let name = name(&path);
-        let deck = open_pages(Format::Pptx, &std::fs::read(&path).unwrap()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let deck = open_pages(Format::Pptx, &std::fs::read(&path).unwrap()).unwrap_or_else(|e| panic!("{name}: {e}", e = e.message));
         assert!(deck.page_count() > 0, "{name} has no pages");
         render_all(deck.as_ref(), &name, &fonts);
         for i in 0..deck.page_count() {

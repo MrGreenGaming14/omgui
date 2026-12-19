@@ -1,12 +1,14 @@
 use crate::context::{Candidate, rank_and_pack};
 use crate::digest::{Digest, build_prompt, digest_of, digest_state, parse_answer};
 use crate::*;
-use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, SessionWriter, Store};
+use omgui_bus::{Authorize, JournalOptions, SessionId, SessionWriter, Store};
+use omgui_bus_api::NodeKey;
 use omgui_session::library::Library;
 use omgui_contracts_base::tools::{CallCtx, call};
-use omgui_core::{Dom, Draft, ElementKind as K, NodeId, PatchSink, Value, attr};
+use omgui_core::{Dom, Draft, ElementKind as K, PatchSink, Value, attr};
+use omgui_core_api::NodeId;
 use crate::model::{DigestContent, DigestState, PinnedFile, ProjectSettings};
-use omgui_util::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result};
 use serde_json::{Value as Json, json};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -47,7 +49,7 @@ fn open(env: &Env, id: &str, project: Option<&str>, cwd: &str, at: i64) -> Arc<S
     let writer = env.library.create(id).unwrap().writer;
     let mut attrs = vec![(attr::ID, Value::from(id)), (attr::HARNESS, "omp".into()), (attr::NODE, "node".into()), (attr::CREATED, at.into()), (attr::CWD, cwd.into())];
     attrs.extend(project.map(|project| (attr::PROJECT, Value::from(project))));
-    writer.commit_at(Draft::insert(NodeId::DOCUMENT, K::Session, attrs, ""), at).unwrap();
+    writer.commit_at(Draft::insert(omgui_core_api::DOCUMENT, K::Session, attrs, ""), at).unwrap();
     writer
 }
 
@@ -453,7 +455,7 @@ async fn rename_preserves_project_files_and_live_and_closed_sessions() {
         digest_model: Some("digest-model".into()),
         folder: Some(folder.clone()),
         notes_in_context: true,
-        jam: omgui_settings::app::JamOverrides { model: Some("@smol".into()), ..Default::default() },
+        jam: omgui_settings_api::JamOverrides { model: Some("@smol".into()), ..Default::default() },
     };
     svc.create(from, &settings).unwrap();
     let note = "- original note\r\n";

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 use omgui_util::fs::Snapshot;
 
 use super::files::SettingsValidator;

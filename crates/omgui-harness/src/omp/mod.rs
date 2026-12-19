@@ -16,7 +16,8 @@ pub use native::OmpNative;
 pub use session::{MemoryMode, OmpAdapter, OmpAdapterConfig};
 
 use omgui_util::LockExt;
-use omgui_util::error::{Context, Errc, Error, Result, fail};
+use omgui_util::error::{Context, fail};
+use omgui_util_api::error::{Errc, Result};
 use omgui_util::exec::NoWindow;
 use omgui_util::workload::{Owner, track_tokio};
 use std::path::{Path, PathBuf};
@@ -123,19 +124,19 @@ impl OneShot {
         let shown = executable.display();
         let mut cmd = track_tokio(cmd, Owner::Job("OMP one-shot".into())).with_context(|| format!("can't run {shown}"))?;
         let mut child = crate::kit::proc::spawn(&mut cmd).with_context(|| format!("can't run {shown}"))?;
-        let mut stdin = child.stdin.take().ok_or_else(|| Error::new(Errc::Io, "no stdin pipe"))?;
+        let mut stdin = child.stdin.take().ok_or_else(|| omgui_util::error::err(Errc::Io, "no stdin pipe"))?;
         let feed = async move {
             stdin.write_all(prompt.as_bytes()).await?;
             stdin.shutdown().await
         };
         let run = tokio::time::timeout(self.timeout, async { tokio::join!(feed, child.wait_with_output()) });
-        let (fed, output) = run.await.map_err(|_| Error::new(Errc::Timeout, format!("omp gave no answer within {:?}", self.timeout)))?;
+        let (fed, output) = run.await.map_err(|_| omgui_util::error::err(Errc::Timeout, format!("omp gave no answer within {:?}", self.timeout)))?;
         let output = output.with_context(|| format!("running {shown}"))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return fail(Errc::Io, format!("omp exited with {}: {}", output.status, omgui_util::text::clip(stderr.trim(), 2000)));
         }
         fed.context("writing the prompt to omp")?;
-        String::from_utf8(output.stdout).map_err(|_| Error::new(Errc::Parse, "omp printed invalid UTF-8"))
+        String::from_utf8(output.stdout).map_err(|_| omgui_util::error::err(Errc::Parse, "omp printed invalid UTF-8"))
     }
 }

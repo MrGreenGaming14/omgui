@@ -28,9 +28,9 @@ buttons = ["ok"]
     assert!(warnings.iter().any(|w| w.contains("Bar #1 `weird` skipped")), "{warnings:?}");
 
     let err = ProfileStore::decode(b"version = 1\nname = 7\n").unwrap_err();
-    assert!(err.to_string().contains("name"), "{err}");
+    assert!(err.message.contains("name"), "{err}", err = err.message);
     let err = ProfileStore::decode(b"version = \"high\"\n").unwrap_err();
-    assert!(err.to_string().contains("version"), "{err}");
+    assert!(err.message.contains("version"), "{err}", err = err.message);
     let err = ProfileStore::decode(b"version = 1\nname = \"X\"\nbuttons = \"oops\"\n").unwrap_err();
-    assert!(err.to_string().contains("buttons"), "{err}");
+    assert!(err.message.contains("buttons"), "{err}", err = err.message);
 }

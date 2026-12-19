@@ -7,7 +7,7 @@ use omgui_remote::{
     AgentSocket, Approval, Audit, AuditRecord, Endpoint, Host, Prompt, PromptQueue, RemoteService,
     RemoteServiceConfig, tools,
 };
-use omgui_settings::app::RemoteHost;
+use omgui_settings_api::RemoteHost;
 use omgui_util::exec::NoWindow;
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -238,7 +238,7 @@ impl Rig {
         {
             Ok(out) if !out.is_error => Ok(out.joined_text()),
             Ok(out) => Err(out.joined_text()),
-            Err(e) => Err(e.msg),
+            Err(e) => Err(e.message),
         }
     }
 

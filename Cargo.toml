@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "desktop/addon"]
+members = ["crates/*", "desktop/addon", "desktop/addon/bindings/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,7 +8,9 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+omgui-util-api = { path = "crates/omgui-util-api" }
 omgui-util = { path = "crates/omgui-util" }
+omgui-core-api = { path = "crates/omgui-core-api" }
 omgui-core = { path = "crates/omgui-core" }
 omgui-contracts-base = { path = "crates/omgui-contracts-base" }
 omgui-contracts-account = { path = "crates/omgui-contracts-account" }
@@ -18,12 +20,16 @@ omgui-net = { path = "crates/omgui-net" }
 async-trait = "0.1"
 bytes = "1"
 futures = "0.3"
+napi = { version = "3", features = ["tokio_rt"] }
+napi-derive = "3"
+proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 prost = "0.14"
 schemars = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+syn = { version = "2.0.119", features = ["full", "visit"] }
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }

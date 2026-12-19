@@ -1,7 +1,9 @@
 use crate::kit::{LaunchGuard, RpcError};
 use async_trait::async_trait;
-use omgui_util::error::{Errc, Error, Result, fail};
-use omgui_util::time::{format_iso_ms, now_ms, now_secs};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
+use omgui_util::time::{format_iso_ms, now_secs};
+use omgui_util::time::now_ms;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
@@ -82,7 +84,7 @@ impl RateGuard {
     }
 
     async fn enter(&self) -> Result<()> {
-        std::fs::create_dir_all(&self.dir).map_err(|err| Error::new(Errc::Io, format!("{}: {err}", self.dir.display())))?;
+        std::fs::create_dir_all(&self.dir).map_err(|err| omgui_util::error::err(Errc::Io, format!("{}: {err}", self.dir.display())))?;
         let gap_ms = i64::try_from(self.min_gap.as_millis()).unwrap_or(i64::MAX);
         loop {
             let lock = self.acquire().await?;
@@ -121,12 +123,12 @@ impl RateGuard {
                 Ok(()) => {
                     if let Err(err) = std::fs::write(path.join(TOKEN), format!("{token}\n")) {
                         let _ = std::fs::remove_dir(&path);
-                        return Err(Error::new(Errc::Io, format!("{}: {err}", path.join(TOKEN).display())));
+                        return Err(omgui_util::error::err(Errc::Io, format!("{}: {err}", path.join(TOKEN).display())));
                     }
                     return Ok(DirLock { path, token });
                 }
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(err) => return Err(Error::new(Errc::Io, format!("{}: {err}", path.display()))),
+                Err(err) => return Err(omgui_util::error::err(Errc::Io, format!("{}: {err}", path.display()))),
             }
             if stale(&path) {
                 let stale_path = self.dir.join(format!("{LOCK}.stale.{}", unique("omgui")));
@@ -161,8 +163,8 @@ impl RateGuard {
             .create(true)
             .append(true)
             .open(&path)
-            .map_err(|err| Error::new(Errc::Io, format!("{}: {err}", path.display())))?;
-        writeln!(file, "{now} omgui").map_err(|err| Error::new(Errc::Io, format!("{}: {err}", path.display())))
+            .map_err(|err| omgui_util::error::err(Errc::Io, format!("{}: {err}", path.display())))?;
+        writeln!(file, "{now} omgui").map_err(|err| omgui_util::error::err(Errc::Io, format!("{}: {err}", path.display())))
     }
 
     fn observe(&self, text: &str) {

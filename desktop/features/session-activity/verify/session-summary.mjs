@@ -63,7 +63,7 @@ export async function exerciseSessionSummary(window, native, data, {clickButton,
   const row = async () => JSON.parse(await native.listSessions(data)).find(row => row.id === id);
   const transcript = async () => JSON.parse(await native.transcript(data, id));
   const running = ({button, nav}, title) => button(title, nav)?.getAttribute('aria-description') === 'Running';
-  assert.equal((await native.send(data, id, prompt)).state, 'accepted');
+  assert.equal((await native.send({dataDir: data, id, text: prompt})).state, 'accepted');
   await expectPage(contents, 'the live session in the sidebar', running, prompt);
   await clickButton(contents, prompt, 'nav');
   await expectPage(contents, 'the background worker reply', ({hasMessage}, text) => hasMessage(text), reply);

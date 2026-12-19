@@ -47,7 +47,7 @@ impl PromptQueue {
     }
 
     pub(super) fn reject_undelivered(&mut self, writer: &SessionWriter) {
-        let count = self.reject(Error::new(Errc::Closed, "The session closed before sending the queued message"));
+        let count = self.reject(omgui_util::error::err(Errc::Closed, "The session closed before sending the queued message"));
         report_undelivered(writer, count);
     }
 
@@ -57,7 +57,7 @@ impl PromptQueue {
 impl Drop for PromptQueue {
     fn drop(&mut self) {
         if let Some(task) = self.task.take() { task.abort(); }
-        self.reject(Error::new(Errc::Closed, "The session closed before sending the queued message"));
+        self.reject(omgui_util::error::err(Errc::Closed, "The session closed before sending the queued message"));
     }
 }
 
@@ -103,7 +103,7 @@ impl Application {
         let queue = current_queue(&mut state, running).ok_or_else(|| DeliveryError::Rejected(missing_binding(id)))?;
         if !busy && queue.prompts.is_empty() { return Ok(ControlFlow::Continue(prompt)); }
         if queue.prompts.len() == MAX_QUEUED_PROMPTS {
-            return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "This session's message queue is full")));
+            return Err(DeliveryError::Rejected(omgui_util::error::err(Errc::Busy, "This session's message queue is full")));
         }
         let (receipt, received) = oneshot::channel();
         let sequence = NEXT_PROMPT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -134,7 +134,7 @@ async fn drain(inner: Weak<crate::Inner>, id: String, running: Arc<dyn HarnessSe
                 if let Err(error) = running.wait_idle().await { break error; }
             }
             Ok(Drain::WaitJournal) => tokio::select! {
-                () = running.wait_closed() => break Error::new(Errc::Closed, "The session closed before sending the queued message"),
+                () = running.wait_closed() => break omgui_util::error::err(Errc::Closed, "The session closed before sending the queued message"),
                 () = changed.notified() => {}
             },
             Err(error) => break error,
@@ -169,7 +169,7 @@ fn record_problem(writer: &SessionWriter, message: String) {
     if let Some(root) = root {
         let attrs = [(attr::ROLE, Value::from(Role::System))];
         if let Err(error) = writer.commit(Draft::insert(root, ElementKind::Message, attrs, message)) {
-            tracing::warn!(%error, "could not record a queued message delivery failure");
+            tracing::warn!(error = %error.message, "could not record a queued message delivery failure");
         }
     }
 }
@@ -202,8 +202,8 @@ async fn dispatch_next(app: &Application, id: &str, expected: &Arc<dyn HarnessSe
     let delivery = app.dispatch_prompt(id, &running, &live, prompt, PromptTarget::Send).await;
     if let Err(error) = &delivery {
         let message = match error {
-            DeliveryError::Rejected(error) => format!("Could not send a queued message: {error}"),
-            DeliveryError::Uncertain(error) => format!("Could not confirm delivery of a queued message: {error}"),
+            DeliveryError::Rejected(error) => format!("Could not send a queued message: {error}", error = error.message),
+            DeliveryError::Uncertain(error) => format!("Could not confirm delivery of a queued message: {error}", error = error.message),
         };
         app.publish(AppEvent::Problem { session: id.to_owned(), message: message.clone() });
         record_problem(&live.writer, message);

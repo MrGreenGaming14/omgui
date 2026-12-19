@@ -4,7 +4,7 @@ use omgui_core::{Draft, MemorySink, PatchSink};
 fn setup() -> (MemorySink, Mapper) {
     let sink = MemorySink::new();
     let attrs: Vec<(&str, Value)> = vec![(attr::ID, "s1".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "n1".into()), (attr::CREATED, 1_i64.into())];
-    let session = sink.commit(Draft::insert(NodeId::DOCUMENT, K::Session, attrs, "")).unwrap().node;
+    let session = sink.commit(Draft::insert(omgui_core_api::DOCUMENT, K::Session, attrs, "")).unwrap().node;
     (sink, Mapper::new(session))
 }
 

@@ -9,9 +9,11 @@ use omgui_contracts_base::tools::{CallCtx, interop_tool};
 use omgui_contracts_harness::{LspBroker, SessionConfig};
 use omgui_core::attr;
 use omgui_mcp::lsp::{Launch, LspConnection, LspMuxStrategy, OmpLspMux};
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::workload::{self, PressureState, broker::{Lease, Pool}, pressure_status};
-use omgui_util::{LockExt, fs::canonicalize};
+use omgui_util::fs::canonicalize;
+use omgui_util::LockExt;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
@@ -229,7 +231,7 @@ impl Delegation {
 
 fn disabled(tool: &str) -> bool { matches!(interop_tool(tool), Some("lsp" | "read")) }
 
-fn denied() -> Error { Error::new(Errc::PermissionDenied, "Shared LSP requires a live local Full access session") }
+fn denied() -> Error { omgui_util::error::err(Errc::PermissionDenied, "Shared LSP requires a live local Full access session") }
 
 impl Client {
     fn authorize(&self) -> Result<()> {
@@ -280,7 +282,7 @@ impl LanguageServers {
             let _starting = self.starting.lock().await;
             let file = if let Some(sha256) = &self.sha256 {
                 let (sha256, key) = (sha256.clone(), key.clone());
-                Some(tokio::task::spawn_blocking(move || trust::verified_file(&key.launch.executable, &sha256)).await??)
+                Some(tokio::task::spawn_blocking(move || trust::verified_file(&key.launch.executable, &sha256)).await.map_err(omgui_util::error::join_error)??)
             } else { None };
             if let Err(error) = admission() {
                 self.pool.evict_idle();
@@ -294,7 +296,7 @@ impl LanguageServers {
             Ok(started)
         }, |server| server.healthy()).await;
         if let Err(error) = &result {
-            *self.failure.locked() = Some(format!("Last Rust server start refused: {}", error.msg));
+            *self.failure.locked() = Some(format!("Last Rust server start refused: {}", error.message));
         }
         result
     }
@@ -303,7 +305,7 @@ impl LanguageServers {
 fn admit() -> Result<()> {
     let pressure = pressure_status();
     check_budget(pressure.enforce && pressure.state == PressureState::Hold, workload::task_budget())?;
-    workload::analyzer_admission().map_err(|error| Error::new(Errc::Busy, format!("Rust analyzer memory budget: {error}")))
+    workload::analyzer_admission().map_err(|error| omgui_util::error::err(Errc::Busy, format!("Rust analyzer memory budget: {error}")))
 }
 
 fn check_budget(hold: bool, tasks: Option<workload::TaskBudget>) -> Result<()> {

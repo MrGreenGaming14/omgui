@@ -12,7 +12,7 @@ const longDraft = Array.from({length: 30}, (_, line) => `Station draft line ${li
 
 export async function seedChat(native, data, root, waitFor) {
   async function turn(id, prompt, reply, rows) {
-    await native.send(data, id, prompt);
+    await native.send({dataDir: data, id, text: prompt});
     let transcript;
     await waitFor(async () => {
       transcript = JSON.parse(await native.transcript(data, id));
