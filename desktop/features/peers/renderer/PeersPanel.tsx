@@ -1,5 +1,5 @@
 import {client} from './client';
-import {useSlots} from '../../../ui/slots';
+import {useSlots} from './slots';
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
@@ -10,13 +10,13 @@ import {Selector} from '@astryxdesign/core/Selector';
 import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import type {Transcript} from '../../../app/shared/api';
+import type {Transcript} from '../../transcript/shared/api';
 import {PEERS_REFRESH_MS, PERMISSIONS, REMOTE_SESSION_REFRESH_MS} from '../shared/peers';
 import type {
   FolderEntry, GrantRow, PeerRow, PeersScreen, PeersSnapshot, Permission, ResourceRow, RemoteSessionRow,
   SharedFolderRow, StatusLine,
 } from '../shared/api';
-import {isLatestNotice} from '../../transcript/renderer/api';
+import {isLatestNotice} from '../../transcript/shared/api';
 import {remoteFeed} from '../../../ui/remoteFeed';
 import {errorMessage} from '../../../app/shared/errorMessage';
 import {

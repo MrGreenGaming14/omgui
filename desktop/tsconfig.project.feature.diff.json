@@ -14,9 +14,6 @@
       "path": "./tsconfig.project.feature.diff.contracts.json"
     },
     {
-      "path": "./tsconfig.project.feature.diff.slots.json"
-    },
-    {
       "path": "./tsconfig.project.shared.json"
     },
     {

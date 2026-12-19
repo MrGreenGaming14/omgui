@@ -23,4 +23,9 @@ function parseLibrary(value: unknown): JamLibraryRequest {
 const request = requestsFor<JamApi>();
 
 export const jamLibraryRequest = request('jamLibrary', 2,
-  ([session, action]) => [parseSessionId(session), parseLibrary(action)]);
+  ([session, action]) => [parseSessionId(session), parseLibrary(action)],
+  ([, action], hasGesture) => {
+    if ((action.kind === 'run' || action.kind === 'save') && !hasGesture('jamLibrary')) {
+      throw new Error('Running or saving a Jam requires a user gesture.');
+    }
+  });

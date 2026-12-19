@@ -3,15 +3,13 @@
   "files": [
     "features/mermaid/renderer/MermaidPreview.tsx",
     "features/mermaid/renderer/client.ts",
+    "features/mermaid/renderer/markdown.tsx",
     "features/mermaid/renderer/wiring.ts",
     "features/mermaid/shared/wiring.ts"
   ],
   "references": [
     {
       "path": "./tsconfig.project.feature.mermaid.contracts.json"
-    },
-    {
-      "path": "./tsconfig.project.feature.mermaid.slots.json"
     },
     {
       "path": "./tsconfig.project.ui.json"

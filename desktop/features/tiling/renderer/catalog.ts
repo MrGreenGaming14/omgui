@@ -1,3 +1,5 @@
+import {jamTiles} from '../../jam/shared/api';
+import {surfaceTiles} from '../../surfaces/shared/api';
 import type {IconName} from '@astryxdesign/core/Icon';
 import type {BuiltinTile} from '../shared/api';
 
@@ -14,11 +16,9 @@ export const TILE_CATALOG = {
   files: {title: 'Files', icon: 'folder', lifecycle: 'pause'},
   terminal: {title: 'Terminal', icon: 'script', lifecycle: 'own'},
   'process-manager': {title: 'Process Manager', icon: 'arrowsUpDown', lifecycle: 'own'},
-  surfaces: {title: 'Surfaces', icon: 'viewColumns', lifecycle: 'own'},
+  ...surfaceTiles,
   diff: {title: 'Diff', icon: 'viewColumns', lifecycle: 'pause'},
-  jam: {title: 'Jam', icon: 'folder', lifecycle: 'pause'},
-  'jam.board': {title: 'Jam Board', icon: 'chat', lifecycle: 'pause'},
-  'jam.graph': {title: 'Jam Graph', icon: 'viewColumns', lifecycle: 'pause'},
+  ...jamTiles,
   agents: {title: 'Live Agents', icon: 'viewColumns', lifecycle: 'own'},
   jobs: {title: 'Background Jobs', icon: 'clock', lifecycle: 'own'},
   session: {title: 'Session tree', icon: 'arrowsUpDown', lifecycle: 'own'},

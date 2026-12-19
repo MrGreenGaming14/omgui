@@ -110,3 +110,27 @@ export interface JamApi {
   jamSnapshot(sessionId: string, revision: string | null, detail: string | null, waitMs: number): Promise<JamSnapshot | null>;
   jamAction(sessionId: string, action: JamAction): Promise<void>;
 }
+
+export function jamNoticeLabel(text: string) {
+  if (text.startsWith('Jam board pings:')) {
+    let count = 0;
+    for (const line of text.split('\n')) if (line.startsWith('- ')) count++;
+    return `Jam board · ${count} ${count === 1 ? 'ping' : 'pings'}`;
+  }
+  return text.startsWith('Jam incident ') ? 'Jam incident' : 'Jam notice';
+}
+
+export const jamNotices = {jam: jamNoticeLabel};
+
+export const jamTiles = {
+  jam: {title: 'Jam', icon: 'folder', lifecycle: 'pause'},
+  'jam.board': {title: 'Jam Board', icon: 'chat', lifecycle: 'pause'},
+  'jam.graph': {title: 'Jam Graph', icon: 'viewColumns', lifecycle: 'pause'},
+} as const;
+
+const jamActions = ['jamLibrary', 'jamReview'] as const;
+
+export const jamGestures = {
+  jam: jamActions, 'jam.graph': jamActions, 'jam.board': jamActions,
+  chat: ['jamReview'], decisions: ['jamReview'],
+} as const;

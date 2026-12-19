@@ -1,5 +1,5 @@
 import {client} from './client';
-import {useSlots} from '../../../ui/slots';
+import {useSlots} from './slots';
 import {Button} from '@astryxdesign/core/Button';
 import {Stack, VStack} from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';

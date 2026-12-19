@@ -4,11 +4,11 @@
   max-inline-size: 100%;
 }
 
-.composer-icon {
+.input-icon {
   flex: none;
 }
 
-.astryx-button :has(> .composer-icon) {
+.astryx-button :has(> .input-icon) {
   inline-size: fit-content;
   block-size: fit-content;
 }
@@ -27,7 +27,7 @@
   gap: var(--spacing-1-5);
 }
 
-.session-control-trigger :is(.astryx-selector-indicator-icon, .composer-icon[data-icon='down']) {
+.session-control-trigger :is(.astryx-selector-indicator-icon, .input-icon[data-icon='down']) {
   inline-size: 1.1875rem;
   block-size: 1.1875rem;
   stroke-width: 1.65;
@@ -68,7 +68,7 @@
 }
 
 @container composer-footer (width < 26rem) {
-  .session-controls .composer-icon:is([data-icon='model'], [data-icon='effort']) {
+  .session-controls .input-icon:is([data-icon='model'], [data-icon='effort']) {
     display: none;
   }
 

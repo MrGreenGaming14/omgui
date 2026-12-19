@@ -40,7 +40,19 @@ function parseRevision(value: unknown): string | null {
   return value;
 }
 
-const surfaceRequest = requestsFor<SurfacesApi>();
+const surface = 'Opening or closing a surface requires a user gesture.';
+const surfaceRequest = requestsFor<SurfacesApi>({
+  gesture: {
+    surfacesOpenUrl: surface,
+    surfacesOpenFile: surface,
+    surfacesOpenSessionFile: surface,
+    surfacesConnect: surface,
+    surfacesOpenAvailable: surface,
+    surfacesClose: surface,
+    surfacesSetCapture: surface,
+    surfacesOpenLink: surface,
+  },
+});
 
 function surfaceArgs([session, uri]: readonly unknown[]): [string | null, string] {
   return [parseSurfaceSession(session), parseSurfaceUri(uri)];

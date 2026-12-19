@@ -4,7 +4,7 @@ import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {ModelCatalog} from '../shared/api';
-import {applyModelChoice} from '../../session-controls/renderer/api';
+import {useSlots} from './slots';
 
 export type SessionTarget = {session: string | null; harness: string | null; project?: string | null};
 let queuedCatalog: Promise<ModelCatalog> | undefined;
@@ -33,6 +33,7 @@ export function ResourceStatus({error, reload, loading}: {error?: string; reload
 }
 
 export function useApplyModel({session, harness, project}: SessionTarget) {
+  const {applyModelChoice} = useSlots();
   const [notice, setNotice] = useState<string>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);

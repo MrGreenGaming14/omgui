@@ -1,13 +1,13 @@
 import {client} from './client';
 import {createContext, createElement, useContext, useLayoutEffect, useState, useSyncExternalStore, type ReactNode} from 'react';
-import {useTranscriptChanges} from '../../sessions/renderer/api';
+import {useMessageChanges} from '../../../ui/sessionFeed';
 import {createTranscriptStore, type TranscriptStore} from './transcriptModel';
 import type {TranscriptRead} from '../shared/api';
 
 const Selection = createContext<TranscriptStore | null>(null);
 
 function useSelection(store: TranscriptStore, id: string | null) {
-  const subscribe = useTranscriptChanges();
+  const subscribe = useMessageChanges();
   useLayoutEffect(() => {
     const unsubscribe = subscribe(store.invalidate);
     return () => {

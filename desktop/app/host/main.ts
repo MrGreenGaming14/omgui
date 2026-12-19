@@ -1,10 +1,12 @@
 import {MAIN_WINDOW_TILE_KEY} from '../shared/window';
 import type {BusySendMode} from '../../features/preferences/shared/api';
-import {parseTileNode, parseUserTileReview, parseUserTiles} from '../../features/user-tiles/shared/wiring';
+import {NOTES_CLOSE_CHANNEL} from '../../features/notes/shared/wiring';
+import {registerUserTiles, trackDetachedUserTiles, type UserTilesNative} from '../../features/user-tiles/host/wiring';
 import {registerFiles, type ProjectFilesNative} from '../../features/files/host/wiring';
 import {registerDiff, type DiffProjectFs} from '../../features/diff/host/wiring';
 import {registerTerminal, registerBrowserTerminals} from '../../features/terminal/host/wiring';
 import {workspaceBranch, projectRoot, registerProjects, type ProjectsNative} from '../../features/projects/host/wiring';
+import {allowsDetachedGesture} from '../composition/detachedGestures';
 import {createDetachedGestureGate} from '../../features/tiling/host/wiring';
 import {applyAppIdentity, handoffArguments, stableLauncher, windowAppDetails} from './appIdentity';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, screen, session, shell, Tray, utilityProcess, type IpcMainInvokeEvent } from "electron";
@@ -24,7 +26,7 @@ import type {ClientHandle, DesktopHandle} from './api';
 import {
   assertRendererSender, MAX_LAYOUT_BYTES, parseStoredLayout,
   bridgeRequests, HARNESSES_CHANGED_CHANNEL, RENDERER_URL_ARG, requests,
-  NOTES_CLOSE_CHANNEL, SESSION_CHANGES_CHANNEL, SOURCE_RENDERER_ARG, SOURCE_RENDERER_CHANNEL, tileWindowPolicy,
+  SESSION_CHANGES_CHANNEL, SOURCE_RENDERER_ARG, SOURCE_RENDERER_CHANNEL, tileWindowPolicy,
 } from '../composition/ipc';
 import {parseHarnesses, parseSessionRows} from '../../features/sessions/shared/wiring';
 import {parseTranscript} from '../../features/transcript/shared/api';
@@ -52,8 +54,7 @@ import {createNotesCloseGate} from '../../features/notes/host/wiring';
 import type {LocalImageStatus, InspectedImage} from '../../features/images/shared/api';
 import {nativeImagePath} from '../../features/images/shared/wiring';
 import {registerJam, type JamNative} from '../../features/jam/host/wiring';
-import {registerSurfaces, type SurfacesNative} from '../../features/surfaces/host/wiring';
-import {SURFACE_DOCUMENT_EXTENSIONS, SURFACE_HTML_EXTENSIONS} from '../../features/surfaces/shared/api';
+import {chooseSurfaceFile, registerSurfaces, SURFACES_NATIVE_EXPORTS, type SurfacesNative} from '../../features/surfaces/host/wiring';
 import {registerTheme, type ThemeNative} from '../../features/theme/host/wiring';
 import {PEERS_NATIVE_EXPORTS, registerPeers, type PeersNative} from '../../features/peers/host/wiring';
 import {REMOTE_SHELL_NATIVE_EXPORTS, registerRemoteShell, type RemoteShellNative} from '../../features/remote-shell/host/wiring';
@@ -67,7 +68,7 @@ import {
 } from './window-placement';
 import {parseStoredTileKey, tilePlacementKey} from '../composition/tilePlacement';
 
-interface NativeBinding extends WebNative, AccountsNative, DecisionNoticesNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, SessionStartNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectFilesNative, DiffProjectFs, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
+interface NativeBinding extends UserTilesNative, WebNative, AccountsNative, DecisionNoticesNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, SessionStartNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectFilesNative, DiffProjectFs, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -93,12 +94,6 @@ interface NativeBinding extends WebNative, AccountsNative, DecisionNoticesNative
   withdrawQueuedMessage(dataDir: string, id: string, rowId: string): Promise<void>;
   interrupt(dataDir: string, id: string): Promise<void>;
   answer(dataDir: string, id: string, decision: string, values: string[], reason: string): Promise<void>;
-  userTiles(dataDir: string, revision: string | null): Promise<string | null | undefined>;
-  userTilePreview(source: string, sessionRead: boolean): Promise<string>;
-  saveUserTile(dataDir: string, definitionJson: string): Promise<void>;
-  reviewUserTile(dataDir: string, id: string): Promise<string>;
-  grantUserTile(dataDir: string, id: string, allow: boolean, reviewedJson?: string): Promise<void>;
-  runUserTile(dataDir: string, instance: string, session: string | null, eventJson: string | null, revision: string): Promise<string>;
   probeSessionImage(dataDir: string, id: string, path: string): Promise<LocalImageStatus>;
   readSessionImage(dataDir: string, id: string, path: string): Promise<InspectedImage | null | undefined>;
   updatesAppHandoff(dataDir: string): Promise<string | null | undefined>;
@@ -275,9 +270,7 @@ async function start(): Promise<void> {
     "interrupt", "answer",
     "pendingDecisionNotices",
     "probeSessionImage", "readSessionImage", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
-    "surfacesSnapshot", "surfacesOpenUrl", "surfacesOpenFile", "surfacesConnect", "surfacesOpenAvailable", "surfacesClose",
-    "surfacesSetCapture", "surfacesFrame", "surfacesRelease", "surfacesInput", "surfacesDocument", "surfacesPage",
-    "surfacesLinkUrl", "surfacesOpenSessionFile", "surfacesPreview",
+    ...SURFACES_NATIVE_EXPORTS,
     ...PEERS_NATIVE_EXPORTS, ...REMOTE_SHELL_NATIVE_EXPORTS,
     ...TOOLS_NATIVE_EXPORTS,
   ] as const) {
@@ -612,7 +605,8 @@ async function start(): Promise<void> {
   registerDiff(handle, native, resolveRoot);
   const bindTerminal = registerTerminal(handle, resolveRoot);
   registerSurfaces(handle, native, dataDir, {
-    chooseFile: window => chooseSurfaceFile(window),
+    chooseFile: window => chooseSurfaceFile(window, dialog, () => quitState !== 'running',
+      senderFrame => requireMainWindow({sender: window.webContents, senderFrame})),
     openExternal: url => shell.openExternal(url),
   });
   const clientHandle: ClientHandle = (request, run) => {
@@ -792,49 +786,8 @@ async function start(): Promise<void> {
     return write;
   });
 
-  handle(requests.userTiles, async (_window, revision) => {
-    const catalog = await native.userTiles(dataDir, revision);
-    return catalog == null ? null : parseUserTiles(catalog);
-  });
-  handle(requests.userTilePreview, async (_window, source, sessionRead) =>
-    parseTileNode(await native.userTilePreview(source, sessionRead)));
-  handle(requests.saveUserTile, (_window, definition) => native.saveUserTile(dataDir, JSON.stringify(definition)));
-  handle(requests.runUserTile, async (_window, instance, selectedSession, event, revision) =>
-    parseTileNode(await native.runUserTile(dataDir, instance, selectedSession, event === null ? null : JSON.stringify(event), revision)));
-
-  let reviewingUserTile = false;
-  handle(requests.grantUserTile, async (window, id, allow) => {
-    if (!allow) return native.grantUserTile(dataDir, id, false);
-    if (reviewingUserTile) throw new Error("A user tile permission is already being reviewed");
-    reviewingUserTile = true;
-    try {
-      const frame = window.webContents.mainFrame;
-      const reviewed = await native.reviewUserTile(dataDir, id);
-      const definition = parseUserTileReview(reviewed);
-      if (definition.id !== id || !definition.sessionRead) {
-        throw new Error("This user tile does not request session transcript access");
-      }
-      if (definition.granted || quitState !== "running" || window.isDestroyed()) return;
-      requireMainWindow({ sender: window.webContents, senderFrame: frame });
-
-      const title = definition.title.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
-      const { response } = await dialog.showMessageBox(window, {
-        type: "warning",
-        title: "Allow session transcript access?",
-        message: `Allow “${title}” (${id}) to read the selected session’s transcript?`,
-        detail: "This read-only permission applies to the current script. Changing the script requires a new grant.",
-        buttons: ["Cancel", "Allow"],
-        defaultId: 0,
-        cancelId: 0,
-        noLink: true,
-      });
-      if (response !== 1 || quitState !== "running" || window.isDestroyed()) return;
-      requireMainWindow({ sender: window.webContents, senderFrame: frame });
-      await native.grantUserTile(dataDir, id, true, reviewed);
-    } finally {
-      reviewingUserTile = false;
-    }
-  });
+  registerUserTiles(handle, native, dataDir, dialog, () => quitState !== 'running',
+    (window, senderFrame) => requireMainWindow({sender: window.webContents, senderFrame}));
 
   let choosingFolder = false;
   async function chooseExecutable(window: BrowserWindow, harness: string): Promise<string | null> {
@@ -846,20 +799,6 @@ async function start(): Promise<void> {
     if (canceled || !executable || quitState !== "running" || window.isDestroyed()) return null;
     requireMainWindow({ sender: window.webContents, senderFrame: frame });
     return executable;
-  }
-
-  async function chooseSurfaceFile(window: BrowserWindow): Promise<string | null> {
-    const frame = window.webContents.mainFrame;
-    const { canceled, filePaths: [path] } = await dialog.showOpenDialog(window, {
-      title: "Open a file as a surface",
-      properties: ["openFile"],
-      filters: [
-        { name: "Documents and pages", extensions: [...SURFACE_DOCUMENT_EXTENSIONS, ...SURFACE_HTML_EXTENSIONS] },
-      ],
-    });
-    if (canceled || !path || quitState !== "running" || window.isDestroyed()) return null;
-    requireMainWindow({ sender: window.webContents, senderFrame: frame });
-    return path;
   }
 
   async function chooseFolder(window: BrowserWindow, title = "Choose a project folder"): Promise<string | null> {
@@ -1011,8 +950,8 @@ async function start(): Promise<void> {
     });
     const popupPolicy = tileWindowPolicy();
     const detached = new Set<Tile>();
-    const detachedGesture = createDetachedGestureGate();
-    let detachedUserTiles = 0;
+    const detachedGesture = createDetachedGestureGate(allowsDetachedGesture);
+    const trackDetached = trackDetachedUserTiles(contents);
     const authorize = bridgeRequests.authorizeTileWindow;
     contents.ipc.on(authorize.channel, (event, ...args: unknown[]) => {
       let frameName: string | null = null;
@@ -1068,11 +1007,9 @@ async function start(): Promise<void> {
           childContents.setWindowOpenHandler(() => ({ action: "deny" }));
           detached.add(tile);
           detachedGesture.attach(child, tile);
-          const userTile = tile.startsWith("user:");
-          if (userTile && ++detachedUserTiles === 1) contents.setBackgroundThrottling(false);
+          trackDetached(tile, child);
           child.on("closed", () => {
             detached.delete(tile);
-            if (userTile && --detachedUserTiles === 0 && !contents.isDestroyed()) contents.setBackgroundThrottling(true);
             if (dismissed && !background && !detached.size && quitState === "running") window.close();
           });
           return childContents;

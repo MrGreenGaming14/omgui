@@ -1,8 +1,6 @@
-import type {TranscriptActivityPreview} from '../../../app/shared/api';
+import type {ActivityPreview} from '../../../app/shared/api';
 
-export {filePreviewLineCounts} from './toolPreviewModel';
-
-export type ToolPreviewProps = (TranscriptActivityPreview | {kind: 'text'; output: string}) & {
+export type ToolPreviewProps = (ActivityPreview | {kind: 'text'; output: string}) & {
   live: boolean; animateInitially: boolean;
 };
 

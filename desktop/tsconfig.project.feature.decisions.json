@@ -2,9 +2,13 @@
   "extends": "./tsconfig.composite.json",
   "files": [
     "features/decisions/renderer/DecisionCard.tsx",
+    "features/decisions/renderer/slots.ts",
     "features/decisions/renderer/wiring.ts"
   ],
   "references": [
+    {
+      "path": "./tsconfig.project.feature.decisions.contracts.json"
+    },
     {
       "path": "./tsconfig.project.shared.json"
     },

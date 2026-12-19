@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {allowsDetachedGesture, DETACHED_GESTURE_ACTIONS} from './wiring';
+import {allowsDetachedGesture, DETACHED_GESTURE_ACTIONS} from '../../../app/composition/detachedGestures';
 import {createDetachedGestureGrants, DETACHED_GESTURE_MS} from './detachedGesture';
 
 function clock() {
@@ -15,7 +15,7 @@ function clock() {
 
 test('a detached tile gesture needs native input and only authorizes that tile action once', () => {
   const time = clock();
-  const grants = createDetachedGestureGrants(time.now);
+  const grants = createDetachedGestureGrants(allowsDetachedGesture, time.now);
   grants.register(7, 'surfaces');
 
   assert.equal(grants.authorize(7, 'surfacesOpenFile'), false, 'no native input yet');
@@ -30,7 +30,7 @@ test('a detached tile gesture needs native input and only authorizes that tile a
 
 test('detached tile gestures expire quickly and are discarded on blur or close', () => {
   const time = clock();
-  const grants = createDetachedGestureGrants(time.now);
+  const grants = createDetachedGestureGrants(allowsDetachedGesture, time.now);
   grants.register(1, 'peers');
   grants.register(2, 'profiles');
 
@@ -54,7 +54,7 @@ test('detached tile gestures expire quickly and are discarded on blur or close',
 
 test('native input in one popup cannot authorize another popup', () => {
   const time = clock();
-  const grants = createDetachedGestureGrants(time.now);
+  const grants = createDetachedGestureGrants(allowsDetachedGesture, time.now);
   grants.register(1, 'surfaces');
   grants.register(2, 'peers');
 

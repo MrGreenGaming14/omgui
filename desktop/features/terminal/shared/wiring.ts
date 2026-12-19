@@ -11,7 +11,12 @@ function terminalTarget([session, handle]: readonly unknown[]): [string, string]
   return [parseSessionId(session), handle];
 }
 
-const request = requestsFor<TerminalApi>();
+const request = requestsFor<TerminalApi>({
+  activation: {
+    terminalStart: 'Using the local shell requires a user gesture.',
+    terminalSubmit: 'Using the local shell requires a user gesture.',
+  },
+});
 
 export const terminalRequests = {
   terminalStart: request('terminalStart', 3, args => [...terminalTarget(args), parseProjectName(args[2])]),

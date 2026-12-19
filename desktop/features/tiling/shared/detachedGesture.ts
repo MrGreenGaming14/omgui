@@ -1,4 +1,4 @@
-import {allowsDetachedGesture} from './wiring';
+export type AllowsDetachedGesture = (tile: string, action: string) => boolean;
 
 export const DETACHED_GESTURE_MS = 1_500;
 
@@ -10,7 +10,8 @@ interface DetachedGestureGrants {
   authorize(focusedWindowId: number | null, action: string): boolean;
 }
 
-export function createDetachedGestureGrants(now: () => number = () => performance.now()): DetachedGestureGrants {
+export function createDetachedGestureGrants(allowsDetachedGesture: AllowsDetachedGesture,
+  now: () => number = () => performance.now()): DetachedGestureGrants {
   const windows = new Map<number, {tile: string; until: number}>();
   return {
     register(windowId, tile) {

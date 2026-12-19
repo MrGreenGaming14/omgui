@@ -14,9 +14,6 @@
       "path": "./tsconfig.project.feature.files.contracts.json"
     },
     {
-      "path": "./tsconfig.project.feature.files.slots.json"
-    },
-    {
       "path": "./tsconfig.project.shared.json"
     },
     {

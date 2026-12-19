@@ -15,7 +15,7 @@ import {JamProgramReviews} from './JamProgramReviews';
 import {useJamSession} from './jamSession';
 import './jamPanel.css';
 
-type Tile = 'jam' | 'jam.board' | 'jam.graph';
+type Tile = keyof typeof import('../shared/api').jamTiles;
 type RunCommand = 'pause' | 'resume' | 'cancel' | 'rerun';
 const commands = {pause: 'Pause', resume: 'Resume', cancel: 'Cancel run', rerun: 'Run again'};
 const live = (run: JamRun) => run.state === 'running' || run.state === 'paused';
@@ -144,7 +144,15 @@ function SessionJam({tile, sessionId}: {tile: Tile; sessionId: string}) {
   </>;
 }
 
-export function JamPanel({tile, sessionId}: {tile: Tile; sessionId: string | null}) {
+export function jamRenderers(sessionId: string | null) {
+  return {
+    jam: () => <JamPanel tile="jam" sessionId={sessionId} />,
+    'jam.board': () => <JamPanel tile="jam.board" sessionId={sessionId} />,
+    'jam.graph': () => <JamPanel tile="jam.graph" sessionId={sessionId} />,
+  };
+}
+
+function JamPanel({tile, sessionId}: {tile: Tile; sessionId: string | null}) {
   return <VStack as="section" className="jam-workspace" aria-label={tile === 'jam.graph' ? 'Jam Graph' : tile === 'jam.board' ? 'Jam Board' : 'Jam'} gap={0}>
     {sessionId ? <SessionJam key={sessionId} tile={tile} sessionId={sessionId} />
       : <Text className="jam-notice">Select a conversation to open its Jam workspace.</Text>}

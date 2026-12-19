@@ -9,7 +9,7 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import type {SessionRow} from '../../../app/shared/api';
 import {errorMessage} from '../../../app/shared/errorMessage';
 import type {SessionExportFormat} from '../shared/api';
-import {sessionTitle} from './history';
+import {sessionTitle} from '../shared/api';
 import type {HistoryState, SessionAction} from './api';
 import {HistoryList, ListHeader, ListNotice, PinButton, useHistoryList} from '../../../ui/HistoryList';
 import {SessionActionDialog} from './SessionActionDialog';
@@ -138,7 +138,7 @@ export function SessionsScreen({
       </Card>
 
       <VStack gap={2}>
-        <HistoryList
+        <HistoryList keepRowsWhileLoading
           title="Sessions"
           placeholder="Search sessions by title, project, or harness…"
           query={query}

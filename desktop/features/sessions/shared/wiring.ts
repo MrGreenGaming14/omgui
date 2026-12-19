@@ -5,7 +5,12 @@ import {parseSessionExportFormat} from './sessions';
 import type {SessionRow, HarnessChoice} from '../../../app/shared/api';
 import {isHarnessId} from '../../../app/shared/ipc';
 
-const request = requestsFor<SessionsApi>();
+const request = requestsFor<SessionsApi>({
+  activation: {
+    importSession: 'Importing a session requires a user gesture.',
+    exportSession: 'Exporting a session requires a user gesture.',
+  },
+});
 
 export const sessionsRequests = {
   importSession: request('importSession', 0, (): [] => []),

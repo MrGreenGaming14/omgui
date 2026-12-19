@@ -1,4 +1,5 @@
-import type {FullOutputRef, Transcript} from '../../../app/shared/api';
+import type {OutputRef} from '../../../app/shared/api';
+import type {Transcript} from '../../transcript/shared/api';
 
 export type AgentPresence = 'live' | 'idle' | 'asleep';
 export type ActivityTone = 'accent' | 'ok' | 'warn' | 'danger' | 'muted';
@@ -73,7 +74,7 @@ export interface BackgroundJobItem {
   canStop: boolean;
   output: string;
   outputPreview?: string;
-  fullOutput?: FullOutputRef;
+  fullOutput?: OutputRef;
 }
 
 export interface SessionActivitySnapshot {

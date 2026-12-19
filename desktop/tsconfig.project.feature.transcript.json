@@ -2,43 +2,30 @@
   "extends": "./tsconfig.composite.json",
   "files": [
     "features/transcript/renderer/ConversationContent.tsx",
-    "features/transcript/renderer/api.ts",
     "features/transcript/renderer/client.ts",
     "features/transcript/renderer/previewGalleryModel.ts",
+    "features/transcript/renderer/slots.ts",
     "features/transcript/renderer/transcriptFootnoteModel.ts",
     "features/transcript/renderer/transcriptMathCopy.ts",
     "features/transcript/renderer/transcriptModel.ts",
     "features/transcript/renderer/useTranscript.ts",
-    "features/transcript/renderer/wiring.ts",
-    "ui/slots/transcript.ts"
+    "features/transcript/renderer/wiring.ts"
   ],
   "references": [
     {
       "path": "./tsconfig.project.feature.files.contracts.json"
     },
     {
-      "path": "./tsconfig.project.feature.files.slots.json"
+      "path": "./tsconfig.project.feature.full-output.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.images.contracts.json"
     },
     {
-      "path": "./tsconfig.project.feature.images.slots.json"
-    },
-    {
-      "path": "./tsconfig.project.feature.mermaid.slots.json"
-    },
-    {
-      "path": "./tsconfig.project.feature.sessions.slots.json"
-    },
-    {
       "path": "./tsconfig.project.feature.surfaces.contracts.json"
     },
     {
-      "path": "./tsconfig.project.feature.surfaces.slots.json"
-    },
-    {
-      "path": "./tsconfig.project.feature.tools.slots.json"
+      "path": "./tsconfig.project.feature.tools.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.transcript.contracts.json"

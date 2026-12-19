@@ -1,5 +1,5 @@
 import {client} from './client';
-import {useSlots} from '../../../ui/slots/remote-shell';
+import {useSlots} from './slots';
 import {useEffect, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
@@ -182,7 +182,7 @@ export function RemoteShellPanel() {
           <TerminalView text={state?.output ?? ''} label="Remote shell output" />
           <form onSubmit={event => { event.preventDefault(); void submit(); }}>
             <VStack gap={2} align="start">
-              <TextArea label="Command" controlClassName="terminal-command" width="100%" rows={1} value={command?.text ?? ''}
+              <TextArea label="Command" controlClassName="terminal-command reserves-keyboard" width="100%" rows={1} value={command?.text ?? ''}
                 enterKeyHint="go" hasAutoCorrect={false} hasSpellCheck={false} autoCapitalize="none"
                 isDisabled={!running || busy} onChange={text => {
                   setCommands(current => ({...current, [shellId]: {text}}));

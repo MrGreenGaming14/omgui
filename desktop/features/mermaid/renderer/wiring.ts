@@ -1,1 +1,1 @@
-export {MermaidPreview} from './MermaidPreview';
+export {mermaidFences} from './markdown';

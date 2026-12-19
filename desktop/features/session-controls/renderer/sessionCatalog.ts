@@ -1,6 +1,6 @@
 import type {SessionControlState} from '../shared/api';
 import {missingOmpDefault} from './draftModel';
-import {modelErrorText} from './modelError';
+import {modelErrorText} from '../shared/api';
 
 interface SessionCatalogWatchOptions {
   projectScoped?: boolean;

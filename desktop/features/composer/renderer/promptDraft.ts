@@ -3,7 +3,7 @@ import type {PromptFile, SendOutcome} from '../../../app/shared/api';
 import {parseSend} from '../shared/wiring';
 import type {BusySendMode} from '../../preferences/shared/api';
 import {
-  hasPngSignature, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES,
+  hasPngSignature, MAX_PROMPT_FILE_COUNT, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_IMAGE_COUNT, MAX_PROMPT_IMAGE_BYTES,
   PNG_SIGNATURE, validatePromptFileName,
 } from '../../../app/shared/attachments';
 
@@ -81,7 +81,7 @@ function retainImages(previous: Draft, draft: Draft, active = activeImages(draft
   for (let index = ordered.length - 1; index >= 0; index--) {
     const image = ordered[index];
     if (active.includes(image)) continue;
-    if (count === MAX_PROMPT_IMAGES || bytes + image.file.size > MAX_PROMPT_IMAGE_BYTES) {
+    if (count === MAX_PROMPT_IMAGE_COUNT || bytes + image.file.size > MAX_PROMPT_IMAGE_BYTES) {
       (evicted ??= new Set()).add(image);
       continue;
     }
@@ -97,14 +97,14 @@ export function changeDraftText(draft: Draft, text: string) {
 }
 
 function imageLimit(images: DraftImage[]) {
-  if (images.length > MAX_PROMPT_IMAGES) return `Attach at most ${MAX_PROMPT_IMAGES} PNG images per message.`;
+  if (images.length > MAX_PROMPT_IMAGE_COUNT) return `Attach at most ${MAX_PROMPT_IMAGE_COUNT} PNG images per message.`;
   if (images.reduce((size, {file}) => size + file.size, 0) > MAX_PROMPT_IMAGE_BYTES) {
     return `Pasted images must total at most ${MAX_PROMPT_IMAGE_BYTES / 1024 ** 2} MiB.`;
   }
 }
 
 function fileLimit(files: DraftFile[]) {
-  if (files.length > MAX_PROMPT_FILES) return `Attach at most ${MAX_PROMPT_FILES} files per message.`;
+  if (files.length > MAX_PROMPT_FILE_COUNT) return `Attach at most ${MAX_PROMPT_FILE_COUNT} files per message.`;
   if (files.reduce((size, {file}) => size + file.size, 0) > MAX_PROMPT_FILE_BYTES) {
     return `Attached files must total at most ${MAX_PROMPT_FILE_BYTES / 1024 ** 2} MiB.`;
   }

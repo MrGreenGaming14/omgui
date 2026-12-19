@@ -10,7 +10,12 @@ const MAX_PIN_PATH_BYTES = 1024;
 const MAX_PIN_NOTE_BYTES = 2048;
 const MAX_MODEL_BYTES = 256;
 
-const request = requestsFor<ProjectsApi>();
+const request = requestsFor<ProjectsApi>({
+  activation: {
+    chooseProjectFolder: 'Choosing a project folder requires a user gesture.',
+    setProjectFolder: 'Changing a project folder requires a user gesture.',
+  },
+});
 
 function parseProjectNameInput(value: unknown): string {
   if (typeof value !== 'string' || /[\p{Cc}\uD800-\uDFFF]/u.test(value)) {

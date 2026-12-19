@@ -133,3 +133,25 @@ export function surfaceTarget(href: string): SurfacePreviewTarget | undefined {
     if (value.includes('.') && formats.has(extension) && !isRasterLink(href)) return {kind: 'file', value};
   } catch {  }
 }
+
+export const surfaceTiles = {
+  surfaces: {title: 'Surfaces', icon: 'viewColumns', lifecycle: 'own'},
+} as const;
+
+export const surfaceGestures = {
+  surfaces: [
+    'surfacesOpenUrl', 'surfacesOpenFile', 'surfacesOpenSessionFile', 'surfacesConnect', 'surfacesOpenAvailable',
+    'surfacesClose', 'surfacesSetCapture', 'surfacesOpenLink',
+  ],
+  chat: ['surfacesOpenSessionFile'],
+} as const;
+
+export function imageSurfaceTarget(src: string) {
+  const target = surfaceTarget(src);
+  return target?.kind === 'url' ? undefined : target;
+}
+
+export function previewableReference(url: string, fallback: (url: string) => boolean): boolean {
+  const target = surfaceTarget(url);
+  return target ? target.kind !== 'url' : fallback(url);
+}

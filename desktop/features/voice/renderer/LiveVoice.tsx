@@ -1,13 +1,12 @@
 import {client} from './client';
-import {useSlots} from '../../../ui/slots';
 import {createContext, useCallback, useContext, useSyncExternalStore, type ReactNode, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import {HStack} from '@astryxdesign/core/Layout';
-import {ComposerIcon} from '../../../ui/ComposerIcons';
+import {InputIcon} from '../../../ui/InputIcons';
 import type {VoiceSignal} from '../../composer/shared/api';
-import {useGlowSettings} from '../../preferences/renderer/api';
+import {useSlots} from './slots';
 import {Text} from '@astryxdesign/core/Text';
 import type {VoicePhase, VoiceStatus} from '../shared/api';
 import {createVoiceTranscriptStore, type VoiceTranscriptStore} from './liveVoiceTranscript';
@@ -68,7 +67,7 @@ export function LiveVoice({session, ...props}: LiveVoiceProps) {
 }
 
 function SessionVoice({session, controlsHost, after, transcriptReady, onSignal, onLabel}: LiveVoiceProps & {session: string}) {
-  const {Elapsed} = useSlots();
+  const {Elapsed, useGlowSettings} = useSlots();
   const onTranscript = useContext(History)!.update;
   const glow = useGlowSettings()?.glow;
   const [available, setAvailable] = useState(false);
@@ -241,7 +240,7 @@ function SessionVoice({session, controlsHost, after, transcriptReady, onSignal, 
   const muteLabel = status?.muted ? 'Unmute' : 'Mute';
   const controls = phase === 'ended'
     ? available && <Button label="Live voice" tooltip="Live voice" isIconOnly variant="ghost" size="sm"
-        icon={<ComposerIcon name="microphone" />} isDisabled={!transcriptReady} onClick={() => void start()} />
+        icon={<InputIcon name="microphone" />} isDisabled={!transcriptReady} onClick={() => void start()} />
     : <HStack gap={3} vAlign="center" className="live-voice">
         <VisuallyHidden role="status">{label}</VisuallyHidden>
         {status?.voice != null && phase !== 'stopping' && <>
@@ -250,12 +249,12 @@ function SessionVoice({session, controlsHost, after, transcriptReady, onSignal, 
             <meter aria-label="Speaker level" min={0} max={1} value={status.output} />
           </VisuallyHidden>
           <Button label={muteLabel} tooltip={muteLabel} variant="ghost" size="sm" isIconOnly
-            className={status.muted ? 'voice-muted' : 'voice-active'} icon={<ComposerIcon name="microphone" />}
+            className={status.muted ? 'voice-muted' : 'voice-active'} icon={<InputIcon name="microphone" />}
             isDisabled={muteRequest || status.mutePending} onClick={() => void toggleMute()} />
         </>}
         {active.current && <Elapsed startedAt={active.current.startedAt} />}
         <Button label="End live voice" tooltip="End live voice" variant="secondary" size="sm" isIconOnly
-          className="composer-stop" icon={<ComposerIcon name="stop" />} isDisabled={phase === 'stopping'}
+          className="composer-stop" icon={<InputIcon name="stop" />} isDisabled={phase === 'stopping'}
           onClick={() => { if (active.current) void end(active.current); }} />
       </HStack>;
   return <>

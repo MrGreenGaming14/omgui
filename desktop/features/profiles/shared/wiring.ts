@@ -6,7 +6,15 @@ import {
   parseProfileButtonContext, parsePlanId,
 } from './profiles';
 
-const request = requestsFor<ProfilesApi>();
+const request = requestsFor<ProfilesApi>({
+  gesture: {
+    profilesExport: 'Exporting a profile requires a user gesture.',
+    profilesImport: 'Importing a profile requires a user gesture.',
+    profilesOpenFolder: 'Opening the profile folder requires a user gesture.',
+    profilesDelete: 'Deleting a profile requires a user gesture.',
+    profilesPrepareButton: 'Running a profile button requires a user gesture.',
+  },
+});
 
 function parseCreateProfileInput(value: unknown): CreateProfileInput {
   const obj = hasExactKeys(value, ['name', 'sourceSlug', 'chatFirstPreview'], 'Invalid create profile input', 'layout');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {TranscriptActivity} from '../../../app/shared/api';
+import type {MessageActivity} from '../../../app/shared/api';
 import {thoughtStreamMode, thoughtStreams} from './thoughtStream';
 
 test('older snapshots and unknown theme values keep native disclosure behavior', () => {
@@ -25,7 +25,7 @@ test('unstructured transcript text is inspectable without inventing missing exec
 
 test('Claude hides ordinary activity but keeps decisions, failures, and interruptions inspectable', () => {
   const mode = thoughtStreamMode({'chat.thought_stream': 'claude'});
-  const call: TranscriptActivity = {kind: 'command', label: 'Check', durationMs: null, status: 'running'};
+  const call: MessageActivity = {kind: 'command', label: 'Check', durationMs: null, status: 'running'};
   assert.equal(thoughtStreams[mode].show('tool', call), null);
   assert.equal(thoughtStreams[mode].anchorPolicy.show('tool', call), call);
   assert.equal(thoughtStreams[mode].show('reasoning'), null);

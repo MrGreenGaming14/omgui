@@ -1,5 +1,5 @@
 import {client} from './client';
-import {useSlots} from '../../../ui/slots';
+import {useSlots} from './slots';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
@@ -10,9 +10,10 @@ import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import type {FullOutputRef, Transcript} from '../../../app/shared/api';
+import type {OutputRef} from '../../../app/shared/api';
+import type {Transcript} from '../../transcript/shared/api';
 import type {AgentItem, AgentPresence, AgentTranscriptPayload, BackgroundJobItem} from '../shared/api';
-import {isLatestNotice, isNotice, latestToolIndex} from '../../transcript/renderer/api';
+import {isLatestNotice, isNotice, latestToolIndex} from '../../transcript/shared/api';
 import {
   AGENT_TAIL_LINES,
   agentCountsByPresence,
@@ -27,7 +28,8 @@ import {
   useSessionActivity,
 } from './sessionActivityModel';
 import {errorMessage} from '../../../app/shared/errorMessage';
-import {paintTerminalRange, parseTerminalOutput, type TerminalOutput} from '../../terminal/renderer/api';
+import {paintAnsiRange} from '../../../ui/ansiText';
+import {parseAnsiOutput, type AnsiOutput} from '../../../ui/ansi';
 import './sessionActivity.css';
 
 function toggleId(set: React.Dispatch<React.SetStateAction<ReadonlySet<number>>>, nodeId: number) {
@@ -58,7 +60,7 @@ function Elapsed({elapsedMs, sampledAt, running}: {
   );
 }
 
-function jobOutputPreview(output: TerminalOutput) {
+function jobOutputPreview(output: AnsiOutput) {
   const text = output.text.trimEnd();
   if (!text) return null;
   const line = text.slice(text.lastIndexOf('\n') + 1).trimStart();
@@ -67,7 +69,7 @@ function jobOutputPreview(output: TerminalOutput) {
   for (let count = 0; count < 200 && end < text.length; count++) {
     end += text.codePointAt(end)! > 0xffff ? 2 : 1;
   }
-  return <>{paintTerminalRange(output, start, end)}{end < text.length ? '…' : null}</>;
+  return <>{paintAnsiRange(output, start, end)}{end < text.length ? '…' : null}</>;
 }
 
 function OutputSection({
@@ -86,13 +88,13 @@ function OutputSection({
   shell?: boolean;
   expanded: boolean;
   sessionId?: string;
-  fullOutput?: FullOutputRef;
+  fullOutput?: OutputRef;
   showAll: boolean;
   onToggleExpand: () => void;
   onToggleShowAll: () => void;
 }) {
   const {FullOutputAction} = useSlots();
-  const terminal = useMemo(() => shell ? parseTerminalOutput(output) : undefined, [shell, output]);
+  const terminal = useMemo(() => shell ? parseAnsiOutput(output) : undefined, [shell, output]);
   const text = terminal?.text ?? output;
   if (!text && (terminal || !preview)) return <FullOutputAction sessionId={sessionId} output={fullOutput} />;
   const collapsed = expanded ? null : terminal && text !== output ? jobOutputPreview(terminal) : preview;
@@ -126,7 +128,7 @@ function OutputSection({
       </HStack>
       {expanded && tail && (
         <pre className="activity-output-pre">
-          {tail.shown ? terminal?.spans ? paintTerminalRange(terminal, text.length - tail.shown.length) : tail.shown : '(no output)'}
+          {tail.shown ? terminal?.spans ? paintAnsiRange(terminal, text.length - tail.shown.length) : tail.shown : '(no output)'}
         </pre>
       )}
       {expanded && <FullOutputAction sessionId={sessionId} output={fullOutput} />}

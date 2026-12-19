@@ -3,7 +3,7 @@ import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {compareActivityIds} from '../shared/sessionTimeline';
 import type {ActivityRow, TimelineUpdate} from '../shared/api';
 import {errorMessage} from '../../../app/shared/errorMessage';
-import {useSessionChanges} from '../../sessions/renderer/api';
+import {useSessionChanges} from '../../../ui/sessionFeed';
 
 export function applyTimelineUpdate(previous: readonly ActivityRow[] | undefined, update: TimelineUpdate): readonly ActivityRow[] {
   const {removed, reset} = update;

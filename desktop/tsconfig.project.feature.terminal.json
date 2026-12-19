@@ -15,9 +15,6 @@
       "path": "./tsconfig.project.feature.terminal.contracts.json"
     },
     {
-      "path": "./tsconfig.project.feature.terminal.slots.json"
-    },
-    {
       "path": "./tsconfig.project.shared.json"
     },
     {

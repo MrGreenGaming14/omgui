@@ -1,9 +1,6 @@
 import type {SessionRow} from '../../../app/shared/api';
 import type {WorkspaceShortcutId} from '../../../ui/keymap';
 
-export {sessionTitle} from './history';
-export {useSessionChanges, useTranscriptChanges, sessionStateChanged} from './sessionChanges';
-
 export type HistoryState =
   | { status: 'loading' }
   | { status: 'ready'; rows: SessionRow[] }

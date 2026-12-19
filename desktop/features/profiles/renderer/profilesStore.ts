@@ -1,7 +1,7 @@
 import {client} from './client';
 import {errorMessage} from '../../../app/shared/errorMessage';
 import {useEffect, useState, useSyncExternalStore} from 'react';
-import {BAR_PLACE_LABELS} from './profilesModel';
+import {BAR_PLACE_LABELS} from '../shared/api';
 import type {BarEditInput, CreateProfileInput, ProfileBar, ProfileButton, ProfileLayout, ProfilesSnapshot, SaveButtonInput} from '../shared/api';
 
 type ProfilesState = {snapshot?: ProfilesSnapshot; error?: string; loading: boolean; busy: boolean};

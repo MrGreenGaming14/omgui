@@ -96,7 +96,7 @@ export function nonBlankInput(value: unknown, max: number, label: string): strin
 }
 
 export function parseStream(value: unknown): string {
-  if (typeof value !== 'string' || !value || value.length > 128) throw new TypeError('Invalid transcript stream');
+  if (typeof value !== 'string' || !value || value.length > 128) throw new TypeError('Invalid message stream');
   return value;
 }
 

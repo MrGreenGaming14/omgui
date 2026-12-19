@@ -4,7 +4,14 @@ import {parseHostName, parseNativeId} from './remoteShell';
 import {isInt} from '../../../app/shared/validation';
 import {assertTerminalCommand} from '../../terminal/shared/api';
 
-const request = requestsFor<RemoteShellApi>();
+const request = requestsFor<RemoteShellApi>({
+  gesture: {
+    remoteShellOpen: 'Opening a remote shell requires a user gesture.',
+    remoteShellSubmit: 'Using a remote shell requires a user gesture.',
+    remoteShellKey: 'Using a remote shell requires a user gesture.',
+    remoteShellAnswerHostKey: 'Trusting a remote host key requires a user gesture.',
+  },
+});
 
 export const remoteShellRequests = {
   remoteShellState: request('remoteShellState', 0, (): [] => []),

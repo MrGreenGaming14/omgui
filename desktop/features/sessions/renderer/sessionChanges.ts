@@ -1,21 +1,5 @@
-import {createContext, useContext} from 'react';
 import {sessionStateIds, type SessionChanges} from '../../../app/shared/api';
-
-export type SessionInvalidation = Pick<SessionChanges, 'resync' | 'changed' | 'removed' | 'deltas'>;
-
-type StateChange = Omit<SessionInvalidation, 'deltas'>;
-interface SessionReads {
-  subscribe(listener: (changes: StateChange) => void, id?: string): () => void;
-  subscribeTranscript(listener: (changes: SessionInvalidation) => void): () => void;
-}
-
-export const SessionFeed = createContext<SessionReads | null>(null);
-export const useSessionChanges = () => useContext(SessionFeed)!.subscribe;
-export const useTranscriptChanges = () => useContext(SessionFeed)!.subscribeTranscript;
-
-export function sessionStateChanged({resync, changed, removed}: StateChange, id: string) {
-  return resync || changed.includes(id) || removed.includes(id);
-}
+import {sessionStateChanged, type SessionInvalidation, type StateChange} from '../../../ui/sessionFeed';
 
 const resync: SessionInvalidation = {resync: true, changed: [], removed: []};
 const fallbackIntervalMs = 4_000;
@@ -31,7 +15,7 @@ export function createSessionChangeFeed() {
     for (const listener of listeners) listener(state);
   }
   return {
-    subscribeTranscript(listener: (changes: SessionInvalidation) => void) {
+    subscribeMessages(listener: (changes: SessionInvalidation) => void) {
       transcripts.add(listener);
       return () => { transcripts.delete(listener); };
     },

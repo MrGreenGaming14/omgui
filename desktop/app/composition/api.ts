@@ -15,4 +15,6 @@ import type {FeatureApi} from './features';
 export interface OmguiApi extends FeatureApi, HostApi, WorkspaceApi, ProjectActionsApi, SessionActionsApi, SessionLaunchApi,
   ComposerApi, FullOutputApi, TranscriptApi, MermaidApi, ImagesApi, LayoutApi, NotesApi, WindowSettingsApi, WebApi {}
 
+export type RequestBridge = Pick<OmguiApi, keyof AsyncApi | 'authorizeTileWindow'>;
+
 export type AsyncApi = Omit<OmguiApi, 'host' | 'onHarnessesChanged' | 'webAccess' | 'fastRefresh' | 'watchSessionChanges' | 'onNotesCloseRequested' | 'authorizeTileWindow'>;

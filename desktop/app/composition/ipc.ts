@@ -8,11 +8,12 @@ import {parseFullOutputId, parseSentImageKey} from '../../features/transcript/sh
 import {parseSessionId} from '../shared/sessionId';
 import {parseSend} from '../../features/composer/shared/wiring';
 import {type Tile, type LayoutState, isTile} from '../../features/tiling/shared/api';
-import {parseLayout, DETACHED_GESTURE_ACTIONS} from '../../features/tiling/shared/wiring';
+import {DETACHED_GESTURE_ACTIONS} from './detachedGestures';
+import {parseLayout} from '../../features/tiling/shared/wiring';
 import type {SessionLaunchChoices} from '../../features/sessions/shared/api';
 import {parseSessionLaunchChoices} from '../../features/session-controls/shared/wiring';
 import {parseProjectName} from '../shared/projectName';
-import {isNoteRevision} from '../../features/notes/shared/wiring';
+import {isNoteRevision, isNotesCloseId} from '../../features/notes/shared/wiring';
 import {nativeImagePath} from '../../features/images/shared/wiring';
 import {isMermaidPreviewSource} from '../../features/mermaid/shared/wiring';
 
@@ -24,11 +25,6 @@ export const SOURCE_RENDERER_ARG = '--omgui-source-renderer';
 export const SOURCE_RENDERER_CHANNEL = 'omgui:sourceRenderer';
 export const SESSION_CHANGES_CHANNEL = 'omgui:sessionChanges';
 export const HARNESSES_CHANGED_CHANNEL = 'omgui:harnessesChanged';
-export const NOTES_CLOSE_CHANNEL = 'omgui:notesCloseRequested';
-
-export function isNotesCloseId(id: unknown): id is number {
-  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
-}
 
 function parseHarnessId(value: unknown): string {
   if (!isHarnessId(value)) throw new TypeError('Invalid harness ID');
@@ -100,7 +96,16 @@ interface BridgeApi {
   authorizeTileWindow(tile: Tile): string | null;
 }
 type CoreApi = Omit<AsyncApi, keyof FeatureApi>;
-const request = requestsFor<CoreApi & BridgeApi>();
+const request = requestsFor<CoreApi & BridgeApi>({
+  activation: {
+    deleteSession: 'Deleting a session requires a user gesture.',
+    copyFullOutput: 'Copying the full output requires a user gesture.',
+    setBackgroundMode: 'Changing background mode requires a user gesture.',
+    quitApp: 'Quitting requires a user gesture.',
+    readSessionImage: 'Opening a local image requires a user gesture.',
+    chooseNoteProject: 'Choosing a project folder requires a user gesture.',
+  },
+});
 
 export const requests = {
   ...features,
@@ -232,9 +237,7 @@ export function tileWindowPolicy() {
   };
 }
 
-declare module '../shared/features' {
-  interface IpcRegistry {
-    requests: typeof requests;
-    bridgeRequests: typeof bridgeRequests;
-  }
+export interface IpcRegistry {
+  requests: typeof requests;
+  bridgeRequests: typeof bridgeRequests;
 }

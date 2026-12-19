@@ -1,9 +1,7 @@
 import type {HistoryState, SessionSections, SessionGroups} from './api';
 import type { SessionRow } from '../../../app/shared/api';
 
-export function sessionTitle(row: SessionRow) {
-  return row.title.trim() || 'Untitled session';
-}
+import {sessionTitle} from '../shared/api';
 
 export function showSession(row: SessionRow, pins: ReadonlySet<string> | null, showDelegated: boolean) {
   return showDelegated || !row.delegated || pins?.has(row.id) === true;

@@ -17,8 +17,8 @@ const imports = !!values.observed || !values.comments || values.imports;
 
 function repositoryFiles() {
   const args = ['ls-files', '-z', '--cached'];
-  if (comments) args.push('--others', '--exclude-standard');
-  else args.push('--', 'desktop');
+  args.push('--others', '--exclude-standard');
+  if (!comments) args.push('--', 'desktop');
   const paths = execFileSync('git', args, {cwd: root, encoding: 'utf8'}).split('\0');
   return paths.filter(path => path && statSync(join(root, path), {throwIfNoEntry: false})?.isFile());
 }

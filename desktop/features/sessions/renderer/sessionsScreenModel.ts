@@ -1,6 +1,6 @@
 import type {SessionRow} from '../../../app/shared/api';
 import {formatRelativeTime, historyFilter} from '../../../ui/history';
-import {sessionTitle} from './history';
+import {sessionTitle} from '../shared/api';
 
 const NON_EXPORTABLE_HARNESSES = new Set(['acp', 'omp2']);
 

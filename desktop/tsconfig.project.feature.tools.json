@@ -7,6 +7,7 @@
     "features/tools/renderer/ToolPreview.tsx",
     "features/tools/renderer/ToolsPanel.tsx",
     "features/tools/renderer/client.ts",
+    "features/tools/renderer/toolPreviewModel.ts",
     "features/tools/renderer/toolsModel.ts",
     "features/tools/renderer/wiring.ts",
     "features/tools/shared/tools.ts",
@@ -14,13 +15,7 @@
   ],
   "references": [
     {
-      "path": "./tsconfig.project.feature.terminal.slots.json"
-    },
-    {
       "path": "./tsconfig.project.feature.tools.contracts.json"
-    },
-    {
-      "path": "./tsconfig.project.feature.tools.slots.json"
     },
     {
       "path": "./tsconfig.project.shared.json"

@@ -5,7 +5,12 @@ import {parseNodeId, parseHarnessId, SESSION_ACTIVITY_MAX_QUESTION_LENGTH} from 
 import {isTimelineRevision} from './sessionTimeline';
 import {nonBlankInput} from '../../../app/shared/validation';
 
-const request = requestsFor<SessionActivityApi>();
+const request = requestsFor<SessionActivityApi>({
+  activation: {
+    harnessesChooseExecutable: 'Changing a harness program requires a user gesture.',
+    harnessesResetExecutable: 'Changing a harness program requires a user gesture.',
+  },
+});
 
 function sessionNode([id, nodeId]: readonly unknown[]): [string, number] {
   return [parseSessionId(id), parseNodeId(nodeId)];

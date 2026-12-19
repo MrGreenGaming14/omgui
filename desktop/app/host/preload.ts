@@ -2,7 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron';
 import {bridgeRequests, HARNESSES_CHANGED_CHANNEL, SOURCE_RENDERER_ARG, SOURCE_RENDERER_CHANNEL} from '../composition/ipc';
 import type {OmguiApi} from '../composition/api';
 import type {WebAccessApi, WebState} from '../../features/web/shared/api';
-import { createFastRefreshBridge, createNotesCloseBridge, createOmguiBridge, createSessionChangesBridge, shouldExposeOmguiBridge } from '../composition/bridge';
+import {createNotesCloseBridge} from '../../features/notes/shared/wiring';
+import { createFastRefreshBridge, createOmguiBridge, createSessionChangesBridge, shouldExposeOmguiBridge } from '../composition/bridge';
 
 const source = process.isMainFrame && process.argv.includes(SOURCE_RENDERER_ARG);
 const authorized = source
@@ -38,7 +39,7 @@ if (authorized) {
     webAccess,
     ...(source && {fastRefresh: createFastRefreshBridge(ipcRenderer, window.location.protocol === 'http:', hasUserActivation)}),
     watchSessionChanges: createSessionChangesBridge(ipcRenderer),
-    onNotesCloseRequested: createNotesCloseBridge(ipcRenderer),
+    onNotesCloseRequested: createNotesCloseBridge(ipcRenderer, bridgeRequests.notesCloseReady.channel),
   };
   contextBridge.exposeInMainWorld('omgui', api);
 }

@@ -1,9 +1,9 @@
-import type {TranscriptDelta, SessionChanges} from '../../../app/shared/api';
+import type {MessageDelta, SessionChanges} from '../../../app/shared/api';
 import {hasExactKeys, parseStream} from '../../../app/shared/validation';
 import {isNodeId} from '../../../app/shared/ipc';
 import {parseSessionId} from '../../../app/shared/sessionId';
 
-function parseDelta(value: unknown): TranscriptDelta {
+function parseDelta(value: unknown): MessageDelta {
   if (!hasExactKeys(value, ['session', 'stream', 'from', 'to', 'id', 'role', 'text'])) {
     throw new TypeError('Invalid transcript delta');
   }

@@ -1,4 +1,4 @@
-import type {TranscriptActivity, TranscriptActivityPreview} from '../../../app/shared/api';
+import type {MessageActivity, ActivityPreview} from '../../../app/shared/api';
 
 const lexicalToken = /\s*(?:[\p{L}\p{M}\p{N}_]+|[^\s])?\s*/uy;
 const maxAnimatedLength = 1_024;
@@ -121,7 +121,7 @@ function requestedPatchCounts(input: string): LineCounts | undefined {
     : diffCounts(lines, false);
 }
 
-export function filePreviewLineCounts({kind, input, output}: TranscriptActivityPreview, status: TranscriptActivity['status']):
+export function filePreviewLineCounts({kind, input, output}: ActivityPreview, status: MessageActivity['status']):
   (LineCounts & {source: 'write' | 'request' | 'diff'}) | undefined {
   if (kind === 'command') return;
   if (kind === 'write') {

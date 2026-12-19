@@ -11,9 +11,6 @@
       "path": "./tsconfig.project.feature.full-output.contracts.json"
     },
     {
-      "path": "./tsconfig.project.shared.json"
-    },
-    {
       "path": "./tsconfig.project.ui.json"
     }
   ]

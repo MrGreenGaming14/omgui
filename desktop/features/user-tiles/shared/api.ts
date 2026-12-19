@@ -66,3 +66,25 @@ export interface TileEvent {
   id: string;
   value: unknown;
 }
+
+const PROFILE_USER_TAB = /^tile\.([a-z0-9-]+)(?:#[1-9][0-9]*)?$/;
+
+export function newUserTile(id: string, instance: string = crypto.randomUUID()): UserTileInstance {
+  return `user:${id}:${instance}`;
+}
+
+export function userTileFromProfile(tab: string, newInstanceId: () => string) {
+  const match = PROFILE_USER_TAB.exec(tab);
+  return match && newUserTile(match[1], newInstanceId());
+}
+
+export function userTileProfileWriter() {
+  const instances = new Map<string, number>();
+  return (tile: string) => {
+    const user = parseUserTileInstance(tile);
+    if (!user) return;
+    const n = (instances.get(user.definitionId) ?? 0) + 1;
+    instances.set(user.definitionId, n);
+    return n === 1 ? `tile.${user.definitionId}` : `tile.${user.definitionId}#${n}`;
+  };
+}

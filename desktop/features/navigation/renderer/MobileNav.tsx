@@ -1,5 +1,5 @@
-import type {MobileActions} from '../../../ui/slots';
-import {useSlots} from '../../../ui/slots/navigation';
+import type {MobileActions} from './api';
+import {useSlots} from './slots';
 import {createContext, useContext, useState, type ReactNode, type RefObject} from 'react';
 import {BottomSheet} from '@astryxdesign/core/BottomSheet';
 import {Button} from '@astryxdesign/core/Button';
@@ -8,7 +8,7 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {SessionRow} from '../../../app/shared/api';
-import {sessionTitle} from '../../sessions/renderer/api';
+import {sessionTitle} from '../../sessions/shared/api';
 import {FolderIcon} from '../../../ui/SidebarIcons';
 
 export const WebConnected = createContext(false);

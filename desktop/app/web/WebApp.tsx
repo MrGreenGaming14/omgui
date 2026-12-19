@@ -9,7 +9,7 @@ import {Spinner} from '@astryxdesign/core/Spinner';
 import {Text} from '@astryxdesign/core/Text';
 import {projectChoice, type ProjectChoice} from './api';
 import type {WebClient, WebConnection} from './connection';
-import {useMobileWeb} from '../../ui/responsive';
+import {useMobileBrowser} from '../../ui/responsive';
 
 interface WebAppProps {
   web: WebClient;
@@ -23,7 +23,7 @@ export function WebWorkspace({state, WebConnected, children}: Pick<WebAppProps, 
 }
 
 function MountedWorkspace({attachTheme, children}: Pick<WebAppProps, 'attachTheme' | 'children'>) {
-  const mobile = useMobileWeb();
+  const mobile = useMobileBrowser();
   useLayoutEffect(() => {
     const view = window.visualViewport;
     if (!mobile || !view) return;

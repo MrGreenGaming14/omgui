@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
-  MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_FILE_NAME_BYTES, MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES,
+  MAX_PROMPT_FILE_COUNT, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_FILE_NAME_BYTES, MAX_PROMPT_IMAGE_COUNT, MAX_PROMPT_IMAGE_BYTES,
 } from '../../../app/shared/attachments';
 import {parseSend} from './wiring';
 
@@ -34,8 +34,8 @@ test('rejects paths and non-PNG byte values as prompt images', () => {
 });
 
 test('enforces both prompt image count and aggregate byte limits', () => {
-  const images = Array<Uint8Array>(MAX_PROMPT_IMAGES).fill(png);
-  assert.equal(parseSend([session, '', images])[2]?.length, MAX_PROMPT_IMAGES);
+  const images = Array<Uint8Array>(MAX_PROMPT_IMAGE_COUNT).fill(png);
+  assert.equal(parseSend([session, '', images])[2]?.length, MAX_PROMPT_IMAGE_COUNT);
   assert.throws(() => parseSend([session, '', [...images, png]]), /at most/);
 
   const half = new Uint8Array(MAX_PROMPT_IMAGE_BYTES / 2);
@@ -99,8 +99,8 @@ test('accepts valid file-only and mixed prompts while rejecting unsafe filenames
 
 test('enforces prompt file count and aggregate byte limits', () => {
   const file = { name: 'notes.txt', bytes: Uint8Array.of(1, 2, 3) };
-  const files = Array.from({ length: MAX_PROMPT_FILES }, () => file);
-  assert.equal(parseSend([session, '', undefined, undefined, files])[4]?.length, MAX_PROMPT_FILES);
+  const files = Array.from({ length: MAX_PROMPT_FILE_COUNT }, () => file);
+  assert.equal(parseSend([session, '', undefined, undefined, files])[4]?.length, MAX_PROMPT_FILE_COUNT);
   assert.throws(() => parseSend([session, '', undefined, undefined, [...files, file]]), /at most 16 files/);
 
   const half = { name: 'part.bin', bytes: new Uint8Array(MAX_PROMPT_FILE_BYTES / 2) };

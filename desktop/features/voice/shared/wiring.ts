@@ -3,7 +3,11 @@ import type {VoiceApi} from './api';
 import {hexToken} from '../../../app/shared/validation';
 import {parseSessionId} from '../../../app/shared/sessionId';
 
-const request = requestsFor<VoiceApi>();
+const request = requestsFor<VoiceApi>({
+  activation: {
+    voiceStart: 'Starting live voice requires a user gesture.',
+  },
+});
 
 function scope([session, token]: readonly unknown[]): [session: string, token: string] {
   const id = hexToken(token, 'live voice token');

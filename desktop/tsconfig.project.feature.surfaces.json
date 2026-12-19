@@ -7,7 +7,9 @@
     "features/surfaces/renderer/SurfacePreviews.tsx",
     "features/surfaces/renderer/SurfacesTile.tsx",
     "features/surfaces/renderer/client.ts",
+    "features/surfaces/renderer/surfaceReferenceModel.ts",
     "features/surfaces/renderer/surfacesModel.ts",
+    "features/surfaces/renderer/useSurfaceWorkspace.tsx",
     "features/surfaces/renderer/wiring.ts",
     "features/surfaces/shared/surfaces.ts",
     "features/surfaces/shared/wiring.ts"
@@ -15,12 +17,6 @@
   "references": [
     {
       "path": "./tsconfig.project.feature.surfaces.contracts.json"
-    },
-    {
-      "path": "./tsconfig.project.feature.surfaces.slots.json"
-    },
-    {
-      "path": "./tsconfig.project.feature.tiling.json"
     },
     {
       "path": "./tsconfig.project.shared.json"

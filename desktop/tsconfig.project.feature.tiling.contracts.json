@@ -1,9 +1,17 @@
 {
   "extends": "./tsconfig.composite.json",
   "files": [
-    "features/tiling/shared/api.ts"
+    "features/tiling/shared/api.ts",
+    "features/tiling/verify/api.ts",
+    "features/tiling/verify/arrange.d.mts"
   ],
   "references": [
+    {
+      "path": "./tsconfig.project.feature.jam.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.surfaces.contracts.json"
+    },
     {
       "path": "./tsconfig.project.feature.user-tiles.contracts.json"
     }

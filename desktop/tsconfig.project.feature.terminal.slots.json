@@ -1,9 +1,0 @@
-{
-  "extends": "./tsconfig.composite.json",
-  "files": [
-    "features/terminal/renderer/api.ts",
-    "features/terminal/renderer/terminalOutputText.tsx",
-    "features/terminal/renderer/terminalPalette.ts"
-  ],
-  "references": []
-}

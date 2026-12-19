@@ -1,5 +1,5 @@
 import {
-  MAX_PROMPT_IMAGES, hasPngSignature, MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_FILES, validatePromptFileName,
+  MAX_PROMPT_IMAGE_COUNT, hasPngSignature, MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_FILE_COUNT, validatePromptFileName,
   MAX_PROMPT_FILE_BYTES,
 } from '../../../app/shared/attachments';
 import type {PromptFile} from '../../../app/shared/api';
@@ -11,8 +11,8 @@ import type {ComposerApi} from './api';
 const MAX_MESSAGE_LENGTH = 65_536;
 
 function parsePromptImages(value: unknown): Uint8Array[] {
-  if (!Array.isArray(value) || value.length > MAX_PROMPT_IMAGES) {
-    throw new TypeError(`Invalid prompt images: expected an array of at most ${MAX_PROMPT_IMAGES} PNG images`);
+  if (!Array.isArray(value) || value.length > MAX_PROMPT_IMAGE_COUNT) {
+    throw new TypeError(`Invalid prompt images: expected an array of at most ${MAX_PROMPT_IMAGE_COUNT} PNG images`);
   }
   let totalBytes = 0;
   for (const image of value) {
@@ -28,8 +28,8 @@ function parsePromptImages(value: unknown): Uint8Array[] {
 }
 
 function parsePromptFiles(value: unknown): PromptFile[] {
-  if (!Array.isArray(value) || value.length > MAX_PROMPT_FILES) {
-    throw new TypeError(`Invalid prompt files: expected an array of at most ${MAX_PROMPT_FILES} files`);
+  if (!Array.isArray(value) || value.length > MAX_PROMPT_FILE_COUNT) {
+    throw new TypeError(`Invalid prompt files: expected an array of at most ${MAX_PROMPT_FILE_COUNT} files`);
   }
   let totalBytes = 0;
   const parsed: PromptFile[] = [];
