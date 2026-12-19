@@ -21,6 +21,21 @@
   "xvfb": "2:21.1.12-1ubuntu1.9",
   "xauth": "1:1.1.2-1build1",
   "strace": "6.8-0ubuntu2",
+  "windowsX64Sha256": {
+    "nodeCI": "4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366",
+    "nodeRelease": "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc",
+    "go": "d32fac0b088b92c35df5c230fd5e8a71f3b68c5196c5c53dd349cbcb989e1847"
+  },
+  "macosArm64Sha256": {
+    "nodeCI": "3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b",
+    "nodeRelease": "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
+    "go": "fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0"
+  },
+  "macosX64Sha256": {
+    "nodeCI": "c31d8e8e0312aa534472f9bbc08745cc00df11ec32038a29a52c34a486478741",
+    "nodeRelease": "584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272",
+    "go": "830cfc7aa9cac957f03908131bee2a0e0e5d5b22f1596e2b5dcdd8740e1ee597"
+  },
   "linuxX64Sha256": {
     "nodeCI": "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2",
     "nodeRelease": "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17",

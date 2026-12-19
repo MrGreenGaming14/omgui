@@ -42,11 +42,14 @@ jobs:
     runs-on: ${{ inputs.os }}
     steps:
       - name: Inputs ${{ inputs.rust_key }}
+        timeout-minutes: 10
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
+        timeout-minutes: 10
       - uses: ./.github/actions/rust/cache
+        timeout-minutes: 10
         with:
           cache-key: backend-ci
           save-cache: 'false'
@@ -67,11 +70,14 @@ jobs:
       source: ${{ steps.plan.outputs.source }}
     steps:
       - name: Inputs ${{ inputs.rust_key }}
+        timeout-minutes: 10
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
+        timeout-minutes: 10
       - name: Resolve the Rust backend build plan
+        timeout-minutes: 15
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -87,6 +93,7 @@ jobs:
         env:
           HIT: ${{ steps.plan.outputs.artifact != '' }}
       - uses: ./.github/actions/rust/cache
+        timeout-minutes: 10
         if: steps.plan.outputs.artifact == '' || runner.os == 'Linux'
         with:
           cache-key: backend-ci
@@ -96,6 +103,7 @@ jobs:
       - uses: ./.github/actions/toolchains
         id: pins
       - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814
+        timeout-minutes: 10
         if: runner.os == 'Linux'
         with:
           tool: cargo-machete@${{ steps.pins.outputs.machete }}
@@ -104,6 +112,7 @@ jobs:
         if: runner.os == 'Linux'
         run: python .github/ci/ci-rust.py backend --check-only
       - name: Restore the sandbox stub
+        timeout-minutes: 10
         if: steps.plan.outputs.artifact == '' && steps.plan.outputs.stub == 'true'
         id: stub
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -120,18 +129,19 @@ jobs:
           path: ${{ steps.plan.outputs.stub_path }}
           key: ${{ steps.plan.outputs.stub_key }}
       - name: Restore the test-tagged omgui-netd
+        timeout-minutes: 10
         if: steps.plan.outputs.artifact == '' && steps.plan.outputs.netd == 'true'
         id: netd
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ steps.plan.outputs.netd_path }}
           key: netd-test-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('netd/**', 'go.work', 'go.work.sum', '.gitattributes', '.github/workflows/ci-rust-backend.yml', 'tooling/toolchains.json') }}
-      - name: Set up Go (v5)
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      - name: Set up Go
+        timeout-minutes: 10
+        uses: ./.github/actions/runtime
         if: steps.netd.outcome == 'success' && steps.netd.outputs.cache-hit != 'true'
         with:
-          go-version-file: ${{ steps.pins.outputs.goMod }}
-          cache-dependency-path: netd/go.sum
+          tool: go
       - name: Build the test-tagged omgui-netd
         if: steps.netd.outcome == 'success' && steps.netd.outputs.cache-hit != 'true'
         run: go build -C netd -buildvcs=false -tags omgui_netd_test -o "$NETD" ./cmd/omgui-netd
@@ -144,6 +154,7 @@ jobs:
           path: ${{ steps.plan.outputs.netd_path }}
           key: ${{ steps.netd.outputs.cache-primary-key }}
       - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814
+        timeout-minutes: 10
         if: steps.plan.outputs.artifact == ''
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.nextest }}
@@ -198,11 +209,13 @@ jobs:
         if: env.REUSED_SUITE == 'true'
         run: echo 'Reused a successful test stage for these exact inputs.' >> "$GITHUB_STEP_SUMMARY"
       - name: Inputs ${{ inputs.rust_key }}
+        timeout-minutes: 10
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         if: env.REUSED_SUITE != 'true'
         with:
           persist-credentials: false
       - name: Download the exact backend test archive (v4)
+        timeout-minutes: 10
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         if: env.REUSED_SUITE != 'true'
         with:

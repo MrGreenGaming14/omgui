@@ -46,16 +46,17 @@ jobs:
         os: ${{ fromJSON(inputs.go_os) }}
     steps:
       - name: Inputs ${{ fromJSON(inputs.go_key)[matrix.os] }}
+        timeout-minutes: 10
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - uses: ./.github/actions/toolchains
         id: pins
-      - name: Set up Go (v5)
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      - name: Set up Go
+        timeout-minutes: 10
+        uses: ./.github/actions/runtime
         with:
-          go-version-file: ${{ steps.pins.outputs.goMod }}
-          cache-dependency-path: netd/go.sum
+          tool: go
       - name: Test omgui-netd with the race detector
         env:
           CI_INPUT_KEY: ${{ fromJSON(inputs.go_key)[matrix.os] }}
@@ -71,6 +72,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
       - name: Enforce SSH agent-only authentication (lint action v9)
+        timeout-minutes: 15
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a
         with:
           version: v${{ steps.pins.outputs.golangciLint }}
