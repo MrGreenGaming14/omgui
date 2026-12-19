@@ -25,6 +25,7 @@ impl Names {
                 Item::Trait(i) => &i.ident,
                 Item::Type(i) => &i.ident,
                 Item::Const(i) => &i.ident,
+                Item::Fn(i) => &i.sig.ident,
                 Item::Use(i) => {
                     names.collect("", &i.tree);
                     continue;
@@ -64,12 +65,7 @@ impl Names {
         } else if let Some(full) = self.imports.get(&first) {
             full.clone()
         } else {
-            match first.as_str() {
-                "From" | "TryFrom" => format!("core::convert::{first}"),
-                "Default" => "core::default::Default".to_owned(),
-                "Eq" | "PartialEq" | "Ord" | "PartialOrd" => format!("core::cmp::{first}"),
-                _ => first,
-            }
+            first
         };
         for segment in segments {
             name.push_str("::");
@@ -79,15 +75,7 @@ impl Names {
     }
 
     pub fn known(&self, name: &str) -> bool {
-        let root = name.split("::").next().unwrap();
-        self.local.contains(root) || self.roots.contains(root) || matches!(root,
-            "crate" | "self" | "super" | "Self" | "std" | "core" | "alloc" |
-            "bool" | "char" | "str" | "f32" | "f64" | "usize" | "isize" |
-            "u8" | "u16" | "u32" | "u64" | "u128" | "i8" | "i16" | "i32" | "i64" | "i128" |
-            "Option" | "Result" | "Vec" | "String" | "Box" | "Copy" | "Clone" | "Drop" |
-            "Sized" | "Send" | "Sync" | "Unpin" | "Fn" | "FnOnce" | "FnMut" | "ToOwned" |
-            "ToString" | "AsRef" | "AsMut" | "Into" | "TryInto" | "Iterator" | "IntoIterator" |
-            "DoubleEndedIterator" | "ExactSizeIterator" | "Extend" | "FromIterator" | "Future" | "IntoFuture"
-        )
+        let Some((root, _)) = name.split_once("::") else { return true };
+        self.roots.contains(root) || matches!(root, "crate" | "self" | "super" | "Self" | "std" | "core" | "alloc")
     }
 }

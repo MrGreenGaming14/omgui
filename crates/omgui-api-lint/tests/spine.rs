@@ -10,9 +10,12 @@ fn package(root: &Path, name: &str, manifest: &str, source: &str) {
     fs::write(dir.join("src/lib.rs"), source).unwrap();
 }
 
-fn workspace() -> TempDir {
+fn workspace(budget: usize) -> TempDir {
     let root = tempfile::tempdir().unwrap();
-    fs::write(root.path().join("Cargo.toml"), "[workspace]\nmembers = ['*']\nresolver = '3'\n").unwrap();
+    fs::write(root.path().join("Cargo.toml"), "[workspace]\nmembers = ['omgui-*']\nresolver = '3'\n").unwrap();
+    let lint = root.path().join("crates/omgui-api-lint");
+    fs::create_dir_all(&lint).unwrap();
+    fs::write(lint.join("implementation-edges.txt"), budget.to_string()).unwrap();
     root
 }
 
@@ -25,7 +28,7 @@ fn lint(root: &Path, success: bool) -> (String, String) {
 
 #[test]
 fn declarations_and_local_exports_pass_and_only_implementation_edges_are_reported() {
-    let temp = workspace();
+    let temp = workspace(1);
     let root = temp.path();
     package(root, "omgui-util-api", "", "pub struct Id(pub u64);");
     package(root, "omgui-data-api", "[dependencies]\nomgui-util-api = {path='../omgui-util-api'}\nserde = {version='1', features=['derive']}", r#"
@@ -47,23 +50,41 @@ pub trait Reader { type Error; fn read(&self) -> Result<Rows, Self::Error>; }
     package(root, "omgui-client", deps, "fn open() {}");
     package(root, "omgui-app-node", deps, "fn wire() {}");
     let (summary, _) = lint(root, true);
-    assert_eq!(summary, "Implementation edges (report only): 1\nomgui-client -> omgui-store\n");
+    assert_eq!(summary, "Implementation edges: 1 (budget: 1)\nomgui-client -> omgui-store\n");
+}
+
+#[test]
+fn normal_edges_must_match_the_ratcheted_budget() {
+    let temp = workspace(1);
+    let root = temp.path();
+    package(root, "omgui-store", "", "");
+    package(root, "omgui-utils", "", "");
+    let deps = "[dev-dependencies]\nomgui-store = {path='../omgui-store'}\n[build-dependencies]\nomgui-utils = {path='../omgui-utils'}";
+    package(root, "omgui-client", deps, "");
+    let (_, errors) = lint(root, false);
+    assert!(errors.contains("lower the implementation edge budget from 1 to 0"), "{errors}");
+
+    package(root, "omgui-client", "[dependencies]\nomgui-store = {path='../omgui-store'}", "");
+    lint(root, true);
+    package(root, "omgui-store", "[dependencies]\nomgui-utils = {path='../omgui-utils'}", "");
+    let (summary, errors) = lint(root, false);
+    assert!(errors.contains("2 normal implementation edges exceed budget 1"), "{errors}");
+    assert!(summary.contains("omgui-store -> omgui-utils"), "{summary}");
 }
 
 #[test]
 fn forbidden_items_report_source_lines_even_in_nested_and_conditional_modules() {
-    let temp = workspace();
+    let temp = workspace(0);
     let root = temp.path();
     let cases = [
-        ("fn free() {}", "free functions"),
-        ("impl Record { fn method() {} }", "manual impl"),
-        ("impl Clone for Record { fn clone(&self) -> Self { Record } }", "manual impl"),
-        ("trait T { fn defaulted() {} }", "default bodies"),
-        ("macro_rules! make { () => {} }", "macro_rules!"),
-        ("include!(\"other.rs\");", "macro invocations"),
+        ("unsafe fn free() {}", "unsafe functions"),
+        ("impl Record { unsafe fn method() {} }", "unsafe functions"),
+        ("unsafe impl Send for Record {}", "unsafe impls"),
+        ("impl Record { fn method() { unsafe {} } }", "unsafe blocks"),
+        ("include!(\"other.rs\");", "include! is forbidden"),
         ("static VALUE: u8 = 0;", "static items"),
         ("unsafe trait Dangerous {}", "unsafe traits"),
-        ("trait T { unsafe fn run(); }", "unsafe methods"),
+        ("trait T { unsafe fn run(); }", "unsafe functions"),
         ("type Handler = unsafe fn();", "unsafe function types"),
         ("const VALUE: u8 = unsafe { 1 };", "unsafe blocks"),
         ("extern crate serde;", "extern items"),
@@ -73,11 +94,6 @@ fn forbidden_items_report_source_lines_even_in_nested_and_conditional_modules() 
         ("pub use std::fmt::Display;", "pub use"),
         ("pub use {Record, std::fmt::Debug};", "pub use"),
         ("pub use super::super::super::*;", "pub use must re-export a declaration from this crate"),
-        ("impl Default for Record { fn default() -> Self { vendor::DEFAULT } }", "type path vendor::DEFAULT is outside this crate and its declared dependencies"),
-        ("impl Ord for Record { fn cmp(&self, other: &Self) -> std::cmp::Ordering { compare(self, other) } }", "manual impl method must be one pure expression"),
-        ("impl std::fmt::Display for Record { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { writeln!(f, \"record\") } }", "manual impl method must be one pure expression"),
-        ("const SUM: u8 = 1 + 2;", "literal or const constructor"),
-        ("const BAD: Option<u8> = Some({ 1 });", "literal or const constructor"),
         ("union Bits { x: u32 }", "only API declarations"),
     ];
     package(root, "omgui-data-api", "", "#[cfg(any())] mod outer { mod nested; }");
@@ -93,7 +109,7 @@ fn forbidden_items_report_source_lines_even_in_nested_and_conditional_modules() 
 
 #[test]
 fn manifests_reject_build_scripts_proc_macros_and_forbidden_edges() {
-    let temp = workspace();
+    let temp = workspace(0);
     let root = temp.path();
     package(root, "omgui-util-api", "[dependencies]\nomgui-data-api = {path='../omgui-data-api'}", "");
     package(root, "omgui-store", "", "");
@@ -115,7 +131,7 @@ const ERROR: &str = "pub struct Error { code: Errc, message: String }\npub enum 
 
 #[test]
 fn pure_vocabulary_impls_can_convert_and_format_declared_types() {
-    let temp = workspace();
+    let temp = workspace(0);
     let root = temp.path();
     let forms = r#"
 use core::{convert::From as Convert, fmt::Display, error::Error as StdError};
@@ -158,47 +174,63 @@ impl std::fmt::Display for Message {
 }
 
 #[test]
-fn rejects_impure_methods_and_undeclared_types() {
-    let temp = workspace();
+fn helpers_constructors_and_extension_traits_need_no_dependencies() {
+    let temp = workspace(0);
     let root = temp.path();
-    let mut source = String::from(ERROR);
-    for table in [
-        "match e.kind() { _ if true => Errc::Io }",
-        "match e.kind() { _ => compute() }",
-        "match e.kind() { _ => { Errc::Io } }",
-        "match e.kind() { _ => match e.kind() { _ => Errc::Io } }",
-        "match other.kind() { _ => Errc::Io }",
-        "if e.is_io() { Errc::Io } else { Errc::Parse }",
-        "loop {}",
-        "|| Errc::Io",
-        "e.kind()?",
-        "Other::compute()",
-        "unsafe { Errc::Io }",
-        "match e.kind() { v => Errc::Io }",
-    ] {
-        source.push_str(&format!("impl From<std::io::Error> for Error {{ fn from(e: std::io::Error) -> Self {{ Self {{ code: {table}, message: e.to_string() }} }} }}\n"));
+    package(root, "omgui-data-api", "", r#"
+pub struct Error(String);
+impl Error {
+    pub fn new(message: impl Into<String>) -> Self { Self(message.into()) }
+    pub fn message(&self) -> &str { &self.0 }
+}
+pub fn err(message: &str) -> Error { Error::new(message) }
+pub fn fail<T>(message: &str) -> Result<T, Error> { Err(err(message)) }
+pub trait Context<T>: Sized {
+    fn context(self, label: &str) -> Result<T, Error>;
+    fn fallback(self) -> Result<T, Error> { self.context("unknown") }
+}
+impl<T, E: std::fmt::Display> Context<T> for Result<T, E> {
+    fn context(self, label: &str) -> Result<T, Error> {
+        let label = label.trim();
+        self.map_err(|e| Error::new(format!("{label}: {e}")))
     }
-    for item in [
-        "impl From<std::io::Error> for Error { fn from(e: std::io::Error) -> Self { let code = Errc::Io; Self { code, message: e.to_string() } } }",
-        "impl std::fmt::Display for Error { fn fmt(&self, f: &mut std::fmt::Formatter) { write!(f, \"{}\", compute()) } }",
-        "impl From<std::io::Error> for Error { fn from(e: std::io::Error) -> Self { log(); Self { code: Errc::Io, message: e.to_string() } } }",
-        "impl From<std::io::Error> for Error { fn from(e: std::io::Error) -> Self { Self { code: Errc::Io, message: compute() } } }",
-        "impl std::error::Error for Error { fn extra() {} }",
-        "impl std::fmt::Display for Error { fn fmt() { write!(f, \"x\") } fn extra() {} }",
-        "impl std::fmt::Display for Error { fn fmt() { writeln!(f, \"x\") } }",
-        "impl other::error::Error for Error {}",
-    ] {
-        source.push_str(item);
-        source.push('\n');
-    }
-    package(root, "omgui-util-api", "", &source);
+}
+"#);
+    lint(root, true);
+}
+
+#[test]
+fn vocabulary_macros_can_generate_types_used_by_inherent_methods() {
+    let temp = workspace(0);
+    package(temp.path(), "omgui-data-api", "", r#"
+macro_rules! schema {
+    ($name:ident { $($variant:ident => $wire:literal),+ }) => {
+        pub enum $name { $($variant),+ }
+        impl $name {
+            pub fn as_str(&self) -> &'static str {
+                match self { $(Self::$variant => $wire),+ }
+            }
+        }
+    };
+}
+schema! { Kind { Text => "text", Image => "image" } }
+pub struct Draft(Vec<Kind>);
+impl Draft {
+    pub fn insert(&mut self, kind: Kind) { self.0.push(kind); }
+}
+"#);
+    lint(temp.path(), true);
+}
+
+#[test]
+fn rejects_impure_methods_and_undeclared_types() {
+    let temp = workspace(0);
+    let root = temp.path();
+    package(root, "omgui-util-api", "", "struct Error; impl Error { fn run() { unsafe {} } }");
     package(root, "omgui-data-api", "", "use third_party::Value as External;\npub struct Data(External);\npub trait Read { fn read() -> vendor::Data; }\nimpl From<serde_json::Error> for Data { fn from(_: serde_json::Error) -> Self { Self } }");
     let (_, errors) = lint(root, false);
+    assert!(errors.contains("omgui-util-api/src/lib.rs:1: unsafe blocks are forbidden"), "{errors}");
     for name in ["third_party::Value", "vendor::Data", "serde_json::Error"] {
         assert!(errors.contains(&format!("type path {name} is outside")), "{errors}");
-    }
-    for line in ERROR.lines().count() + 1..=source.lines().count() {
-        let expected = format!("omgui-util-api/src/lib.rs:{line}: manual impl");
-        assert!(errors.contains(&expected), "missing {expected} in {errors}");
     }
 }
