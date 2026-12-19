@@ -409,11 +409,6 @@ async function main() {
     assert.equal(contents.getURL(), expectedURL, 'Renderer navigated to an outside file');
     await attempt(`${expectedURL}?probe=1`);
     assert.equal(contents.getURL(), expectedURL, 'Renderer navigated to an unexpected renderer URL');
-    for (const target of ['https://example.com/', pathToFileURL(outside).href]) {
-      await assertBlockedLoad(contents, target);
-      await contents.loadURL(expectedURL);
-      assert.equal(contents.getURL(), expectedURL, 'Renderer failed to recover from a blocked load');
-    }
     const framePolicy = await contents.executeJavaScript(`document.querySelector('meta[http-equiv="Content-Security-Policy"]').content`);
     assert.deepEqual(framePolicy.split(';').map(rule => rule.trim()).filter(rule => rule.startsWith('frame-src')),
       ['frame-src omgui-frame:'], 'Only extension frames may be embedded');
@@ -448,6 +443,11 @@ async function main() {
       await assertFrameDenied(`omgui-frame://${id}/${entry}`);
     } finally {
       await toggle(true);
+    }
+    for (const target of ['https://example.com/', pathToFileURL(outside).href]) {
+      await assertBlockedLoad(contents, target);
+      await contents.loadURL(expectedURL);
+      assert.equal(contents.getURL(), expectedURL, 'Renderer failed to recover from a blocked load');
     }
     const frameProbe = await contents.executeJavaScript(`(async () => {
       const element = document.createElement('iframe');
