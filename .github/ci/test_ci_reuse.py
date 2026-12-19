@@ -47,6 +47,52 @@ class QueueHistory(unittest.TestCase):
         self.assertEqual(base, 'base')
         return receipts
 
+    def test_a_timeout_does_not_discard_other_receipts(self):
+        def jobs(path):
+            if path.startswith('runs/22/'):
+                raise subprocess.TimeoutExpired('gh', 15)
+            if path.startswith('runs/'):
+                return dict(jobs=[])
+            return dict(workflow_runs=[self.pr, self.group, self.group | dict(id=23)])
+
+        def download(command, **kwargs):
+            (Path(command[-1]) / 'verified.json').write_text('{}')
+
+        group = dict(base_sha='base', head_sha='merged', base_ref='refs/heads/main')
+        with (patch.dict(os.environ, GITHUB_REPOSITORY='test/project'),
+              patch.object(reuse, 'api', side_effect=jobs),
+              patch.object(subprocess, 'check_output', side_effect=['merged', 'merged base topic\n']),
+              patch.object(subprocess, 'run', side_effect=download)):
+            _, receipts = reuse.history(dict(merge_group=group))
+        self.assertEqual([run for run, _, _ in receipts], [21, 23])
+
+    def test_group_bounds_unique_downloads_per_head_and_queue(self):
+        runs = [self.pr | dict(id=i) for i in (1, 1, 2, 3)]
+        runs.extend(self.group | dict(id=i) for i in (4, 4, 5, 6, 7))
+        receipts = self.history(runs, 'merge_group', {})
+        self.assertEqual([run for run, _, _ in receipts], [1, 2, 4, 5, 6])
+
+    def test_pr_behind_main_reuses_matching_jobs_without_moving_the_diff_base(self):
+        repo = self.pr['head_repository']
+        pr = dict(number=4, base={'sha': 'base'}, head=dict(repo=repo, ref='topic', sha='current'))
+        previous = self.pr | dict(head_branch='topic', pull_requests=[pr])
+        failed = previous | dict(id=20, conclusion='failure', head_sha='older')
+
+        def ancestor(command):
+            return subprocess.CompletedProcess(command, int(command[-2] == 'base'))
+
+        def receipt(run):
+            return run['id'], {'lint': ['Inputs current']}, {'lint': 'current'}
+
+        with (patch.dict(os.environ, GITHUB_REPOSITORY=repo['full_name'], GITHUB_EVENT_NAME='pull_request'),
+              patch.object(reuse, 'api', return_value=dict(workflow_runs=[previous, failed])),
+              patch.object(reuse, 'receipt', side_effect=receipt),
+              patch.object(subprocess, 'run', side_effect=ancestor)):
+            base, receipts = reuse.history(dict(pull_request=pr))
+        self.assertEqual(base, 'base')
+        self.assertEqual([run for run, _, _ in receipts], [21, 20])
+        self.assertFalse(reuse.schedule(self.plan, receipts)[0]['lint'])
+
     def test_group_reuses_a_pr_head_or_prior_queue_job_only_for_matching_inputs(self):
         for run in (self.pr, self.group):
             receipts = self.history([run], 'merge_group', {'lint': 'current'})

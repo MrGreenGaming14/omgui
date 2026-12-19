@@ -138,7 +138,7 @@ def history(root, attempt):
                     if not isinstance(row, dict) or row.get('attempt') != attempt:
                         continue
                     scope = 'tooling' if job == 'lint' and row.get('id') != 'repo.lint' else job
-                    if scope == 'doctests':
+                    if scope in ('doctests', 'clippy'):
                         scope = 'rust'
                     if scope in keys:
                         row['inputKey'] = keys[scope]

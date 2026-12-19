@@ -101,7 +101,7 @@ export function certificate(raw: Inventory, {plan, paths, catalog, windows}: Ana
     }
     if (platform !== 'macos' && raw.rust.directories.size) {
       const scheduled = outputs.rust_os.includes(os) && !outputs.rust_done.includes(`clippy:${os}`);
-      obligation('clippy', 'job:rust', platform, `rust:${os}`, !!plan.rust[os], scheduled ? outputs.rust_key[os] : '', ['clippy'], ':clippy');
+      obligation('clippy', 'job:clippy', platform, `rust:${os}`, !!plan.rust[os], scheduled ? outputs.rust_key[os] : '', ['clippy'], ':clippy');
     }
     const row = plan.desktop.find(r => r.platform === platform && r.os === os);
     const matrix = platform === 'macos'

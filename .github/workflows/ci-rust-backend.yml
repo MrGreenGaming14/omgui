@@ -50,16 +50,17 @@ jobs:
         with:
           cache-key: backend-ci
           save-cache: 'false'
-          trusted: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
+          trusted: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' }}
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
       - name: Lint the backend with Clippy
         run: python .github/ci/evidence.py command clippy python .github/ci/ci-rust.py clippy --skip-dependency-check
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
           name: coverage-clippy-${{ inputs.os }}
           path: |
             ${{ runner.temp }}/results.jsonl
-            ${{ runner.temp }}/passed.jsonl
+            ${{ job.status == 'success' && format('{0}/passed.jsonl', runner.temp) || '' }}
           if-no-files-found: error
           overwrite: true
       - name: Report Rust compiler cache stats
@@ -100,8 +101,8 @@ jobs:
         if: steps.plan.outputs.artifact == '' || runner.os == 'Linux'
         with:
           cache-key: backend-ci
-          save-cache: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
-          trusted: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
+          save-cache: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' }}
+          trusted: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' }}
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
       - uses: ./.github/actions/toolchains
         id: pins
@@ -124,7 +125,7 @@ jobs:
         if: steps.stub.outcome == 'success' && steps.stub.outputs.cache-hit != 'true'
         run: cargo build --locked --profile ci -p omgui-sandbox-stub
       - name: Cache the sandbox stub
-        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && steps.stub.outcome == 'success' && steps.stub.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && steps.stub.outcome == 'success' && steps.stub.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ steps.plan.outputs.stub_path }}
@@ -148,7 +149,7 @@ jobs:
         env:
           NETD: ${{ steps.plan.outputs.netd_path }}
       - name: Cache the test-tagged omgui-netd
-        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && steps.netd.outcome == 'success' && steps.netd.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && steps.netd.outcome == 'success' && steps.netd.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ steps.plan.outputs.netd_path }}

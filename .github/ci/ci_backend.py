@@ -40,10 +40,10 @@ def runtime_paths(requirements):
     return paths
 
 
-def build_environment():
+def build_environment(*, include_go=True):
     flags = {key: value for key, value in os.environ.items()
-             if key.startswith(('CARGO_BUILD_', 'CARGO_PROFILE_', 'CARGO_TARGET_', 'CARGO_ENCODED_',
-                                'CMAKE_', 'GO', 'CGO_'))
+             if key.startswith(('CARGO_BUILD_', 'CARGO_PROFILE_', 'CARGO_TARGET_', 'CARGO_ENCODED_', 'CMAKE_'))
+             or (include_go and key.startswith(('GO', 'CGO_')))
              or key in {'RUSTFLAGS', 'RUSTC', 'CARGO_HOME', 'CARGO_INCREMENTAL', 'CC', 'CXX', 'CFLAGS', 'CXXFLAGS', 'LDFLAGS'}}
     compiler = (subprocess.check_output(('rustc', '-vV'), text=True),
                 subprocess.check_output(('cargo', '-V'), text=True))

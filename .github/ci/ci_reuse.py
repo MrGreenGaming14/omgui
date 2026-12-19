@@ -1,3 +1,4 @@
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,12 @@ def same_pr(run, pr, repo):
 
 def runs(event, **filters):
     query = urlencode(dict(event=event, status='completed', per_page=8, **filters))
-    for run in api('workflows/ci.yml/runs?' + query)['workflow_runs']:
+    try:
+        candidates = api('workflows/ci.yml/runs?' + query)['workflow_runs']
+    except (subprocess.SubprocessError, OSError, json.JSONDecodeError, KeyError) as error:
+        print(f'::warning::Cannot list CI runs for {query}: {error}', file=sys.stderr)
+        return
+    for run in candidates:
         if (run['event'] == event and run['status'] == 'completed'
                 and run['conclusion'] in ('success', 'failure')
                 and str(run['id']) != os.getenv('GITHUB_RUN_ID')
@@ -34,11 +40,17 @@ def runs(event, **filters):
 
 
 def receipt(run):
+    try:
+        return download_receipt(run)
+    except (subprocess.SubprocessError, OSError, json.JSONDecodeError, KeyError) as error:
+        print(f"::warning::Cannot use receipt for run {run['id']}: {error}", file=sys.stderr)
+        return None
+
+
+def download_receipt(run):
     with tempfile.TemporaryDirectory() as folder:
-        download = subprocess.run(['gh', 'run', 'download', str(run['id']), '--name', 'verified-jobs', '--dir', folder],
-                                  timeout=15, stdout=subprocess.DEVNULL)
-        if download.returncode:
-            return None
+        subprocess.run(['gh', 'run', 'download', str(run['id']), '--name', 'verified-jobs', '--dir', folder],
+                       timeout=15, check=True, stdout=subprocess.DEVNULL)
         verified = json.loads((Path(folder) / 'verified.json').read_bytes())
     jobs = api(f"runs/{run['id']}/jobs?per_page=100")['jobs']
     passed = {job['name']: [step['name'] for step in job['steps'] if step['conclusion'] == 'success']
@@ -55,11 +67,18 @@ def queue_runs(**filters):
 def group_runs(base, head):
     merges = subprocess.check_output(['git', 'rev-list', '--first-parent', '--merges', '--parents',
                                       f'{base}..{head}'], text=True)
-    for sha in dict.fromkeys(parent for line in merges.splitlines() for parent in line.split()[2:]):
-        for run in runs('pull_request', head_sha=sha):
-            if run['head_sha'] == sha:
+    seen = set()
+
+    def unique(candidates):
+        for run in candidates:
+            if run['id'] not in seen:
+                seen.add(run['id'])
                 yield run
-    yield from queue_runs()
+
+    for sha in dict.fromkeys(parent for line in merges.splitlines() for parent in line.split()[2:]):
+        matching = (run for run in runs('pull_request', head_sha=sha) if run['head_sha'] == sha)
+        yield from islice(unique(matching), 2)
+    yield from islice(unique(queue_runs()), 3)
 
 
 def history(event):
@@ -97,14 +116,11 @@ def history(event):
             head = run['head_sha']
             if pr and not same_pr(run, pr, repo):
                 continue
-            if base and subprocess.run(['git', 'merge-base', '--is-ancestor', base, head]).returncode:
-                continue
             if subprocess.run(['git', 'merge-base', '--is-ancestor', head, current]).returncode:
                 continue
-            if run['conclusion'] == 'success':
-                if head != current:
-                    return head, receipts
-                continue
+            if (run['conclusion'] == 'success' and head != current
+                    and (not base or not subprocess.run(['git', 'merge-base', '--is-ancestor', base, head]).returncode)):
+                return head, receipts
             if item := receipt(run):
                 receipts.append(item)
         return base, receipts

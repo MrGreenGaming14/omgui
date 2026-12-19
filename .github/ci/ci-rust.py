@@ -71,7 +71,7 @@ def artifact_key(package, profile, *extra_inputs):
     if package == "omgui-app-node":
         build.append(os.environ["NODE_VERSION"])
     digest = hashlib.sha256(files)
-    digest.update(backend.build_environment())
+    digest.update(backend.build_environment(include_go=False))
     digest.update(json.dumps(build, sort_keys=True).encode())
     return f"{package}-{os.environ['RUNNER_OS']}-{os.environ['RUNNER_ARCH']}-{digest.hexdigest()}"
 

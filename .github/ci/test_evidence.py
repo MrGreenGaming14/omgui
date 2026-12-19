@@ -47,6 +47,19 @@ class ExecutionEvidence(unittest.TestCase):
             self.assertEqual(len(rows), 2)
             self.assertEqual(rows[0]['inputKey'], rows[1]['inputKey'])
 
+    def test_failed_clippy_and_doctests_share_rust_history_inputs(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for scope in ('clippy', 'doctests', 'rust'):
+                job = root / f'coverage-{scope}-ubuntu-24.04'
+                job.mkdir()
+                row = dict(attempt=1, id=scope, status='failed', inputKey=scope)
+                (job / 'results.jsonl').write_text(json.dumps(row))
+            history(root, 1)
+            inputs = {row['id']: row['inputKey'] for row in map(json.loads, (root / 'results.jsonl').read_text().splitlines())}
+            self.assertEqual(inputs['clippy'], inputs['rust'])
+            self.assertEqual(inputs['doctests'], inputs['rust'])
+
     def test_flake_inputs_ignore_unrelated_edits_but_include_the_check_and_runner(self):
         tree = b'object\ttooling/test.ts\0'
         keys = flake_keys(tree)

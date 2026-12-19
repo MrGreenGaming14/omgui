@@ -115,7 +115,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && steps.lean.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && steps.lean.outputs.cache-hit != 'true'
         with:
           path: ${{ runner.temp }}/lean.tar.zst
           key: ${{ steps.lean.outputs.cache-primary-key }}
@@ -375,7 +375,7 @@ jobs:
         with:
           cache-key: backend-ci
           save-cache: 'false'
-          trusted: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
+          trusted: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' }}
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
       - name: Check standalone native addon dependencies for all targets
         if: matrix.check_addon && needs.setup.outputs.rust != 'true'
@@ -433,12 +433,12 @@ jobs:
           if-no-files-found: error
           overwrite: true
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && steps.timings.outcome == 'success' && steps.timings.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && steps.timings.outcome == 'success' && steps.timings.outputs.cache-hit != 'true'
         with:
           key: ${{ steps.telemetry.outputs.key }}
           path: ${{ runner.temp }}/omgui-timings.json
       - name: Save tested native addon
-        if: env.NATIVE_TESTS != 'none' && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && steps.addon.outputs.cache-hit != 'true'
+        if: env.NATIVE_TESTS != 'none' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && steps.addon.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           key: ${{ steps.addon-key.outputs.key }}
@@ -534,8 +534,8 @@ jobs:
         if: env.MACOS_RUST == 'true'
         with:
           cache-key: backend-ci
-          save-cache: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
-          trusted: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
+          save-cache: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' }}
+          trusted: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' }}
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
       - name: Restore the sandbox stub
         if: env.MACOS_RUST == 'true' && steps.rust-plan.outputs.stub == 'true'
@@ -552,7 +552,7 @@ jobs:
           CARGO_BUILD_BUILD_DIR: target
         run: cargo build --locked --profile ci -p omgui-sandbox-stub
       - name: Cache the sandbox stub
-        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && steps.stub.outcome == 'success' && steps.stub.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && steps.stub.outcome == 'success' && steps.stub.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ steps.rust-plan.outputs.stub_path }}
@@ -576,7 +576,7 @@ jobs:
         env:
           NETD: ${{ steps.rust-plan.outputs.netd_path }}
       - name: Cache the test-tagged omgui-netd
-        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && steps.netd.outcome == 'success' && steps.netd.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && steps.netd.outcome == 'success' && steps.netd.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ steps.rust-plan.outputs.netd_path }}
@@ -682,7 +682,7 @@ jobs:
         with:
           cache-key: backend-ci
           save-cache: 'false'
-          trusted: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
+          trusted: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' }}
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
       - name: Check standalone native addon dependencies for all targets
         if: env.MACOS_DESKTOP == 'true' && fromJSON(needs.setup.outputs.macos).desktop.check_addon && needs.setup.outputs.rust != 'true'
@@ -761,12 +761,12 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && steps.timings.outcome == 'success' && steps.timings.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && steps.timings.outcome == 'success' && steps.timings.outputs.cache-hit != 'true'
         with:
           key: ${{ steps.telemetry.outputs.key }}
           path: ${{ runner.temp }}/omgui-timings.json
       - name: Save tested native addon
-        if: env.NATIVE_TESTS != 'none' && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && steps.addon.outputs.cache-hit != 'true'
+        if: env.NATIVE_TESTS != 'none' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && steps.addon.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           key: ${{ steps.addon-key.outputs.key }}

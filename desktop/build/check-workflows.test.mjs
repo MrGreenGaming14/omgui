@@ -92,6 +92,7 @@ function checkPinOrder(path, steps) {
 }
 
 function checkDocuments(documents, goMod) {
+  const main = "(github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main'";
   for (const [path, doc] of documents) {
     const steps = [];
     if (path.startsWith('.github/workflows/')) {
@@ -109,6 +110,15 @@ function checkDocuments(documents, goMod) {
       const reusable = Object.values(doc.jobs ?? {}).includes(step);
       checkUses(step.uses, documents, reusable);
       const action = step.uses.toLowerCase().split('@', 1)[0];
+      if (action === 'actions/cache/save') {
+        const prAddon = path === '.github/workflows/ci.yml' && step.with.path === 'desktop/native'
+          && step.if?.startsWith("github.event_name == 'pull_request' && ");
+        assert.ok(prAddon || step.if?.includes(main), `${path} cache save must be guarded by main push or schedule`);
+      }
+      if (action === './.github/actions/rust/cache' && /^\.github\/workflows\/ci(?:-rust-backend)?\.yml$/.test(path)) {
+        assert.equal(step.with.trusted, '${{ ' + main + ' }}');
+        if (step.with['save-cache'] !== 'false') assert.equal(step.with['save-cache'], step.with.trusted);
+      }
       if (action === 'actions/checkout') assert.equal(step.with?.['persist-credentials'], false, `${path} checkout must not persist credentials`);
       if (action === 'actions/setup-node') assert.equal(step.with?.['node-version'], pin(path === release ? 'nodeRelease' : 'nodeCI'));
       if (action === 'actions/setup-go') {
@@ -144,13 +154,9 @@ function checkDocuments(documents, goMod) {
     assert.equal(job.permissions.actions, 'read');
     assert.ok(job.steps.some(step => step.uses === './.github/actions/restore-addon'));
   }
-  for (const job of [...Object.values(ci.jobs), ...Object.values(rustBackend.jobs)]) {
-    for (const step of job.steps ?? []) {
-      if (step.uses?.startsWith('actions/cache/save@') && !step.if.includes("github.event_name == 'pull_request'")) {
-        assert.ok(step.if.includes("github.event_name == 'schedule' && github.ref == 'refs/heads/main'"));
-      }
-    }
-  }
+  const clippy = rustBackend.jobs.clippy.steps.find(step => step.with?.name?.startsWith('coverage-clippy-'));
+  assert.equal(clippy.if, 'always()');
+  assert.equal(clippy.with.path.trim(), "${{ runner.temp }}/results.jsonl\n${{ job.status == 'success' && format('{0}/passed.jsonl', runner.temp) || '' }}");
   assert.equal(rustBackend.jobs.clippy.needs, undefined);
   assert.equal(rustBackend.jobs.test.needs, 'compile');
   assert.ok(!rustBackend.jobs.compile.steps.some(step => String(step.run ?? '').includes('ci-rust.py clippy')));
@@ -184,6 +190,12 @@ test('repository workflows and composite actions enforce release security policy
   assert.match(lean, /^\s*curl .*--proto ['"]?=https['"]? /m);
   const { goMod } = JSON.parse(readFileSync(resolve(root, 'tooling/toolchains.json'), 'utf8'));
   checkDocuments(documents, readFileSync(resolve(root, goMod), 'utf8'));
+});
+
+test('composite actions cannot save shared caches without a trusted main event', () => {
+  const save = { uses: `actions/cache/save@${'a'.repeat(40)}`, if: "steps.binary.outputs.cache-hit != 'true'" };
+  const documents = new Map([['.github/actions/example/action.yml', { runs: { steps: [save] } }]]);
+  assert.throws(() => checkDocuments(documents), /cache save must be guarded/);
 });
 
 test('pin consumers require a preceding unconditional toolchains step in the same job', () => {
