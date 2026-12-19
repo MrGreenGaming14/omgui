@@ -1,0 +1,117 @@
+name: Install runtime
+description: Restore or download a pinned Node or Go archive and verify it before use.
+inputs:
+  tool:
+    description: nodeCI, nodeRelease or go
+    required: true
+  cache:
+    description: Set to npm to cache desktop packages
+    required: false
+outputs:
+  node-version:
+    description: Installed Node version
+    value: ${{ steps.packages.outputs.node-version }}
+runs:
+  using: composite
+  steps:
+    - id: pin
+      shell: bash
+      env:
+        TOOL: ${{ inputs.tool }}
+      run: |
+        set -euo pipefail
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64) platform=linuxX64; node=linux-x64.tar.xz; go=linux-amd64.tar.gz ;;
+          Windows-X64) platform=windowsX64; node=win-x64.zip; go=windows-amd64.zip ;;
+          macOS-ARM64) platform=macosArm64; node=darwin-arm64.tar.gz; go=darwin-arm64.tar.gz ;;
+          macOS-X64) platform=macosX64; node=darwin-x64.tar.gz; go=darwin-amd64.tar.gz ;;
+          *) echo "::error::Unsupported runtime platform: $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
+        esac
+        pins=tooling/toolchains.json
+        sha=$(jq -er ".${platform}Sha256.$TOOL" "$pins" | tr -d '\r')
+        if [[ $TOOL == go ]]; then
+          mod=$(jq -er .goMod "$pins" | tr -d '\r')
+          version=$(awk '/^go / {v=$2} /^toolchain go/ {v=substr($2,3); exit} END {print v}' "$mod" | tr -d '\r')
+          url="https://go.dev/dl/go$version.$go"
+        else
+          version=$(jq -er ".$TOOL" "$pins" | tr -d '\r')
+          url="https://nodejs.org/dist/v$version/node-v$version-$node"
+        fi
+        {
+          echo "url=$url"
+          echo "sha=$sha"
+          echo "key=runtime-$RUNNER_OS-$RUNNER_ARCH-$TOOL-$version-$sha"
+        } >> "$GITHUB_OUTPUT"
+    - id: archive
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ${{ runner.temp }}/${{ inputs.tool }}.archive
+        key: ${{ steps.pin.outputs.key }}
+    - name: Verify and extract runtime
+      shell: bash
+      env:
+        TOOL: ${{ inputs.tool }}
+        HIT: ${{ steps.archive.outputs.cache-hit }}
+        URL: ${{ steps.pin.outputs.url }}
+        SHA: ${{ steps.pin.outputs.sha }}
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP"
+        archive="$TOOL.archive"
+        if [[ $HIT != true ]]; then
+          curl -fsSL --proto '=https' --connect-timeout 10 --max-time 90 --retry 2 --retry-all-errors --retry-max-time 190 -o "$archive" "$URL"
+        fi
+        if [[ $(openssl dgst -sha256 -r "$archive" | cut -d ' ' -f1) != "$SHA" ]]; then
+          echo "::error::SHA-256 mismatch for $URL"
+          exit 1
+        fi
+        mkdir -p "$TOOL"
+        if [[ $RUNNER_OS == Windows ]]; then
+          "$SYSTEMROOT/System32/tar.exe" -xf "$archive" -C "$TOOL" --strip-components=1
+        else
+          tar -xf "$archive" -C "$TOOL" --strip-components=1
+        fi
+        if [[ $TOOL == go ]]; then
+          echo "GOROOT=$RUNNER_TEMP/go" >> "$GITHUB_ENV"
+          echo 'GOTOOLCHAIN=local' >> "$GITHUB_ENV"
+        fi
+        if [[ $RUNNER_OS == Windows && $TOOL != go ]]; then
+          echo "$RUNNER_TEMP/$TOOL" >> "$GITHUB_PATH"
+        else
+          echo "$RUNNER_TEMP/$TOOL/bin" >> "$GITHUB_PATH"
+        fi
+    - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && steps.archive.outputs.cache-hit != 'true'
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/${{ inputs.tool }}.archive
+        key: ${{ steps.pin.outputs.key }}
+    - id: packages
+      shell: bash
+      env:
+        TOOL: ${{ inputs.tool }}
+        CACHE: ${{ inputs.cache }}
+      run: |
+        set -euo pipefail
+        if [[ $TOOL == go ]]; then
+          go version
+          gopath=$(go env GOPATH)
+          echo "$gopath/bin" >> "$GITHUB_PATH"
+          {
+            echo 'paths<<EOF'
+            go env GOMODCACHE GOCACHE
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+        else
+          version=$(node --version)
+          echo "node-version=$version" >> "$GITHUB_OUTPUT"
+          if [[ $CACHE == npm ]]; then
+            path=$(npm config get cache)
+            echo "paths=$path" >> "$GITHUB_OUTPUT"
+          fi
+        fi
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      if: inputs.cache == 'npm' || inputs.tool == 'go'
+      with:
+        path: ${{ steps.packages.outputs.paths }}
+        key: packages-${{ steps.pin.outputs.key }}-${{ hashFiles(inputs.tool == 'go' && 'netd/go.sum' || 'desktop/package-lock.json') }}

@@ -16,6 +16,7 @@ const release = '.github/workflows/release.yml';
 const nightly = '.github/workflows/nightly.yml';
 const checks = '.github/workflows/nightly-checks.yml';
 const rust = '.github/actions/rust/action.yml';
+const runtime = './.github/actions/runtime';
 
 function checkUses(uses, documents, reusable = false) {
   if (uses.startsWith('./')) {
@@ -91,6 +92,17 @@ function checkPinOrder(path, steps) {
   }
 }
 
+function checkSetup(path, action, step) {
+  assert.ok(!['actions/setup-node', 'actions/setup-go'].includes(action), `${path}: install Node and Go through ${runtime}`);
+  if (action === runtime) {
+    assert.ok(['go', path === release ? 'nodeRelease' : 'nodeCI'].includes(step.with?.tool), `${path}: select the correct runtime pin`);
+  }
+  if ([runtime, './.github/actions/rust', './.github/actions/rust/cache', 'taiki-e/install-action', 'golangci/golangci-lint-action'].includes(action)) {
+    const minutes = step['timeout-minutes'];
+    assert.ok(Number.isInteger(minutes) && minutes > 0, `${path}: ${action} needs timeout-minutes`);
+  }
+}
+
 function checkDocuments(documents, goMod) {
   const main = "(github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main'";
   for (const [path, doc] of documents) {
@@ -120,11 +132,7 @@ function checkDocuments(documents, goMod) {
         if (step.with['save-cache'] !== 'false') assert.equal(step.with['save-cache'], step.with.trusted);
       }
       if (action === 'actions/checkout') assert.equal(step.with?.['persist-credentials'], false, `${path} checkout must not persist credentials`);
-      if (action === 'actions/setup-node') assert.equal(step.with?.['node-version'], pin(path === release ? 'nodeRelease' : 'nodeCI'));
-      if (action === 'actions/setup-go') {
-        assert.equal(step.with?.['go-version-file'], pin('goMod'));
-        assert.equal(step.with?.['go-version'], undefined);
-      }
+      checkSetup(path, action, step);
       if (action === 'dtolnay/rust-toolchain') assert.equal(step.with?.toolchain, pin('rust'));
       if (action === 'golangci/golangci-lint-action') assert.equal(step.with?.version, `v${pin('golangciLint')}`);
       if (action === 'taiki-e/install-action') checkToolPins(path, step.with?.tool);
@@ -170,11 +178,11 @@ function checkDocuments(documents, goMod) {
   const { env, steps } = documents.get(release).jobs.package;
   const setup = (list, action) => list.find(step => step.uses?.startsWith(`${action}@`))?.with ?? {};
   assert.equal(env.GOTOOLCHAIN, 'local');
-  assert.equal(setup(steps, 'actions/setup-go')['go-version-file'], pin('goMod'));
+  const runtimes = steps.filter(step => step.uses === runtime).map(step => step.with.tool);
+  assert.ok(runtimes.includes('go') && runtimes.includes('nodeRelease'));
   assert.match(goMod, /^go \d+\.\d+\.\d+$/m);
   const toolchain = /^toolchain\s+(\S+)$/m.exec(goMod);
   if (toolchain) assert.match(toolchain[1], /^go\d+\.\d+\.\d+$/);
-  assert.equal(setup(steps, 'actions/setup-node')['node-version'], pin('nodeRelease'));
   assert.equal(setup(documents.get(rust).runs.steps, 'dtolnay/rust-toolchain').toolchain, pin('rust'));
 }
 
@@ -207,6 +215,16 @@ test('pin consumers require a preceding unconditional toolchains step in the sam
   for (const override of [{ uses: './.github/actions/rust' }, { if: 'false' }, { 'continue-on-error': true }]) {
     assert.throws(() => checkPinOrder('job', [{ ...setup, ...override }, consumer]), assert.AssertionError);
   }
+});
+
+test('runtime setup cannot bypass the shared installer, release pin or timeout', () => {
+  for (const action of ['actions/setup-go', 'actions/setup-node']) {
+    assert.throws(() => checkSetup(release, action, { 'timeout-minutes': 10 }), /through/);
+  }
+  for (const tool of ['go', 'nodeRelease']) {
+    assert.throws(() => checkSetup(release, runtime, { with: { tool } }), /timeout-minutes/);
+  }
+  assert.throws(() => checkSetup(release, runtime, { with: { tool: 'nodeCI' }, 'timeout-minutes': 10 }), /runtime pin/);
 });
 
 test('every installed tool requires its own pin, including later entries in lists', () => {

@@ -33,6 +33,7 @@ jobs:
       draft: ${{ steps.release.outputs.draft }}
     steps:
       - name: Checkout (v4)
+        timeout-minutes: 10
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
@@ -96,28 +97,31 @@ jobs:
       GOTOOLCHAIN: local
     steps:
       - name: Checkout (v4)
+        timeout-minutes: 10
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
+        timeout-minutes: 10
       - uses: ./.github/actions/rust/cache
+        timeout-minutes: 10
         with:
           cache-key: release
           save-cache: 'true'
           trusted: 'false'
           sccache: 'false'
-      - uses: ./.github/actions/toolchains
-        id: pins
-      - name: Set up Go (v5)
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      - name: Set up Go
+        timeout-minutes: 10
+        uses: ./.github/actions/runtime
         with:
-          go-version-file: ${{ steps.pins.outputs.goMod }}
-          cache-dependency-path: netd/go.sum
-      - name: Set up Node (v4)
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+          tool: go
+      - name: Set up Node
+        timeout-minutes: 10
+        uses: ./.github/actions/runtime
         with:
-          node-version: ${{ steps.pins.outputs.nodeRelease }}
+          tool: nodeRelease
       - name: Prepare Linux virtual display
+        timeout-minutes: 10
         if: matrix.os == 'linux'
         shell: bash
         run: |
@@ -131,10 +135,12 @@ jobs:
           command -v xauth
           xvfb-run -a true
       - name: Install desktop dependencies without lifecycle scripts
+        timeout-minutes: 10
         shell: bash
         working-directory: desktop
         run: npm ci --ignore-scripts
       - name: Install Electron runtime
+        timeout-minutes: 10
         shell: bash
         working-directory: desktop
         run: npm run postinstall

@@ -50,6 +50,7 @@ jobs:
       node: ${{ steps.node.outputs.node-version }}
     steps:
       - name: Checkout (v4)
+        timeout-minutes: 10
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
@@ -63,14 +64,15 @@ jobs:
         run: python3 .github/ci/ci_reuse.py history >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/toolchains
         id: pins
-      - name: Set up Node (v4)
+      - name: Set up Node
+        timeout-minutes: 10
         id: node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: ./.github/actions/runtime
         with:
-          node-version: ${{ steps.pins.outputs.nodeCI }}
+          tool: nodeCI
           cache: npm
-          cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
+        timeout-minutes: 10
         working-directory: desktop
       - name: Audit coverage against the PR or merge group base
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
@@ -83,16 +85,19 @@ jobs:
           node tooling/omgui-dev.mjs audit --base "$BASE" | tee "$RUNNER_TEMP/audit.json"
           echo "observe=$(jq -c .changedChecks "$RUNNER_TEMP/audit.json")" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/rust
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        timeout-minutes: 10
+      - uses: ./.github/actions/runtime
+        timeout-minutes: 10
         with:
-          go-version-file: ${{ steps.pins.outputs.goMod }}
-          cache-dependency-path: netd/go.sum
+          tool: go
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        timeout-minutes: 10
         id: lean
         with:
           path: ${{ runner.temp }}/lean.tar.zst
           key: ${{ steps.pins.outputs.leanKey }}
       - name: Verify coverage of the scheduled jobs and reused receipts
+        timeout-minutes: 15
         id: plan
         shell: bash
         env:
@@ -130,35 +135,41 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Inputs ${{ needs.setup.outputs.lint_key }}
+        timeout-minutes: 10
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - uses: ./.github/actions/toolchains
         id: pins
-      - name: Set up Node (v4)
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - name: Set up Node
+        timeout-minutes: 10
+        uses: ./.github/actions/runtime
         with:
-          node-version: ${{ steps.pins.outputs.nodeCI }}
+          tool: nodeCI
           cache: npm
-          cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
+        timeout-minutes: 10
         working-directory: desktop
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      - uses: ./.github/actions/runtime
+        timeout-minutes: 10
         with:
-          go-version-file: ${{ steps.pins.outputs.goMod }}
-          cache-dependency-path: netd/go.sum
+          tool: go
       - uses: ./.github/actions/rust
+        timeout-minutes: 10
       - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814
+        timeout-minutes: 10
         with:
           tool: cargo-mutants@${{ steps.pins.outputs.mutants }},cargo-nextest@${{ steps.pins.outputs.nextest }}
           fallback: none
       - run: node --experimental-strip-types tooling/doctor/linux.ts actionlint
+        timeout-minutes: 15
       - run: actionlint
       - name: Check CI archive, evidence and reuse contracts
         run: python3 .github/ci/evidence.py unittest
       - name: Check release attempt isolation
         run: python3 .github/ci/evidence.py command .github/ci/test-release-attempt.sh bash .github/ci/test-release-attempt.sh
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        timeout-minutes: 10
         with:
           path: ${{ runner.temp }}/lean.tar.zst
           key: ${{ steps.pins.outputs.leanKey }}
@@ -196,18 +207,18 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Inputs ${{ needs.setup.outputs.theme_key }}
+        timeout-minutes: 10
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: ./.github/actions/toolchains
-        id: pins
-      - name: Set up Node (v4)
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - name: Set up Node
+        timeout-minutes: 10
+        uses: ./.github/actions/runtime
         with:
-          node-version: ${{ steps.pins.outputs.nodeCI }}
+          tool: nodeCI
           cache: npm
-          cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
+        timeout-minutes: 10
         working-directory: desktop
       - run: python3 ../.github/ci/evidence.py command theme npm run theme:check
         env:
@@ -231,20 +242,21 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Inputs ${{ needs.setup.outputs.formal_key }}
+        timeout-minutes: 10
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: ./.github/actions/toolchains
-        id: pins
-      - name: Set up Node (v4)
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - name: Set up Node
+        timeout-minutes: 10
+        uses: ./.github/actions/runtime
         with:
-          node-version: ${{ steps.pins.outputs.nodeCI }}
+          tool: nodeCI
           cache: npm
-          cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
+        timeout-minutes: 10
         working-directory: desktop
       - run: node --experimental-strip-types tooling/doctor/linux.ts formal
+        timeout-minutes: 15
       - run: python3 .github/ci/evidence.py command formal node tooling/omgui-dev.mjs formal
         env:
           CI_INPUT_KEY: ${{ needs.setup.outputs.formal_key }}
@@ -300,21 +312,22 @@ jobs:
         working-directory: desktop
     steps:
       - name: Inputs ${{ matrix.key }}
+        timeout-minutes: 10
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
+        timeout-minutes: 10
         if: matrix.addon
-      - uses: ./.github/actions/toolchains
-        id: pins
-      - name: Set up Node (v4)
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - name: Set up Node
+        timeout-minutes: 10
+        uses: ./.github/actions/runtime
         id: node
         with:
-          node-version: ${{ steps.pins.outputs.nodeCI }}
+          tool: nodeCI
           cache: npm
-          cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
+        timeout-minutes: 10
       - run: node tooling/omgui-dev.mjs features --json
         if: matrix.platform == 'windows'
         working-directory: .
@@ -326,11 +339,13 @@ jobs:
           echo "OMGUI_RESULT_DIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
           echo "key=desktop-timings-v1-$RUNNER_OS-$(date -u +%F)" >> "$GITHUB_OUTPUT"
       - name: Prepare Linux verification tools
+        timeout-minutes: 15
         if: runner.os == 'Linux' && (matrix.smoke || env.OMGUI_OBSERVE_FILES != '[]')
         env:
           SMOKE: ${{ matrix.smoke }}
         run: node --experimental-strip-types ../tooling/doctor/linux.ts
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        timeout-minutes: 10
         id: timings
         if: matrix.units || matrix.smoke || matrix.native != 'none'
         with:
@@ -338,6 +353,7 @@ jobs:
           restore-keys: desktop-timings-v1-${{ runner.os }}-
           path: ${{ runner.temp }}/omgui-timings.json
       - run: npm run postinstall
+        timeout-minutes: 10
         if: matrix.smoke
       - run: python ../.github/ci/evidence.py command repo.typecheck npm run typecheck
         if: matrix.typecheck
@@ -364,6 +380,7 @@ jobs:
           NODE_VERSION: ${{ steps.node.outputs.node-version }}
         run: python .github/ci/ci-rust.py addon --cache-key >> "$GITHUB_OUTPUT"
       - if: matrix.addon
+        timeout-minutes: 10
         id: addon
         uses: ./.github/actions/restore-addon
         with:
@@ -481,6 +498,7 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        timeout-minutes: 10
         with:
           persist-credentials: false
       - uses: ./.github/actions/toolchains
@@ -489,18 +507,19 @@ jobs:
         id: macos-go-start
         if: env.MACOS_GO == 'true'
         run: ':'
-      - name: Set up Go (v5)
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      - name: Set up Go
+        timeout-minutes: 10
+        uses: ./.github/actions/runtime
         if: env.MACOS_GO == 'true'
         with:
-          go-version-file: ${{ steps.pins.outputs.goMod }}
-          cache-dependency-path: netd/go.sum
+          tool: go
       - name: Test omgui-netd with the race detector
         if: env.MACOS_GO == 'true'
         env:
           CI_INPUT_KEY: ${{ fromJSON(needs.setup.outputs.macos).go_key }}
         run: python .github/ci/ci_go.py test
       - name: Enforce SSH agent-only authentication (lint action v9)
+        timeout-minutes: 15
         if: env.MACOS_GO == 'true'
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a
         with:
@@ -516,12 +535,14 @@ jobs:
           files=("$RUNNER_TEMP"/results*.jsonl "$RUNNER_TEMP"/passed.jsonl)
           if (( ${#files[@]} )); then mv "${files[@]}" "$RUNNER_TEMP/evidence/go/"; fi
       - uses: ./.github/actions/rust
+        timeout-minutes: 10
         if: env.MACOS_RUST == 'true' || (env.MACOS_DESKTOP == 'true' && fromJSON(needs.setup.outputs.macos).desktop.addon)
       - name: Inputs ${{ fromJSON(needs.setup.outputs.macos).rust_key }}
         id: macos-rust-start
         if: env.MACOS_RUST == 'true'
         run: ':'
       - name: Resolve the Rust backend build plan
+        timeout-minutes: 15
         id: rust-plan
         if: env.MACOS_RUST == 'true'
         env:
@@ -538,6 +559,7 @@ jobs:
           trusted: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' }}
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
       - name: Restore the sandbox stub
+        timeout-minutes: 10
         if: env.MACOS_RUST == 'true' && steps.rust-plan.outputs.stub == 'true'
         id: stub
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -558,18 +580,19 @@ jobs:
           path: ${{ steps.rust-plan.outputs.stub_path }}
           key: ${{ steps.rust-plan.outputs.stub_key }}
       - name: Restore the test-tagged omgui-netd
+        timeout-minutes: 10
         if: env.MACOS_RUST == 'true' && steps.rust-plan.outputs.netd == 'true'
         id: netd
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ steps.rust-plan.outputs.netd_path }}
           key: netd-test-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('netd/**', 'go.work', 'go.work.sum', '.gitattributes', '.github/workflows/ci.yml', 'tooling/toolchains.json') }}
-      - name: Set up Go for omgui-netd (v5)
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      - name: Set up Go for omgui-netd
+        timeout-minutes: 10
+        uses: ./.github/actions/runtime
         if: env.MACOS_GO != 'true' && steps.netd.outcome == 'success' && steps.netd.outputs.cache-hit != 'true'
         with:
-          go-version-file: ${{ steps.pins.outputs.goMod }}
-          cache-dependency-path: netd/go.sum
+          tool: go
       - name: Build the test-tagged omgui-netd
         if: steps.netd.outcome == 'success' && steps.netd.outputs.cache-hit != 'true'
         run: go build -C netd -buildvcs=false -tags omgui_netd_test -o "$NETD" ./cmd/omgui-netd
@@ -582,6 +605,7 @@ jobs:
           path: ${{ steps.rust-plan.outputs.netd_path }}
           key: ${{ steps.netd.outputs.cache-primary-key }}
       - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814
+        timeout-minutes: 10
         if: env.MACOS_RUST == 'true'
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.nextest }}
@@ -621,15 +645,16 @@ jobs:
         id: macos-desktop-start
         if: env.MACOS_DESKTOP == 'true'
         run: ':'
-      - name: Set up Node (v4)
+      - name: Set up Node
+        timeout-minutes: 10
         if: env.MACOS_DESKTOP == 'true'
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: ./.github/actions/runtime
         id: node
         with:
-          node-version: ${{ steps.pins.outputs.nodeCI }}
+          tool: nodeCI
           cache: npm
-          cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
+        timeout-minutes: 10
         if: env.MACOS_DESKTOP == 'true'
         working-directory: desktop
       - name: Prepare verification telemetry
@@ -640,6 +665,7 @@ jobs:
           echo "OMGUI_RESULT_DIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
           echo "key=desktop-timings-v1-$RUNNER_OS-$(date -u +%F)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        timeout-minutes: 10
         id: timings
         if: env.MACOS_DESKTOP == 'true' && (fromJSON(needs.setup.outputs.macos).desktop.units || env.NATIVE_TESTS != 'none')
         with:
@@ -671,6 +697,7 @@ jobs:
           NODE_VERSION: ${{ steps.node.outputs.node-version }}
         run: python .github/ci/ci-rust.py addon --cache-key >> "$GITHUB_OUTPUT"
       - if: env.MACOS_DESKTOP == 'true' && fromJSON(needs.setup.outputs.macos).desktop.addon
+        timeout-minutes: 10
         id: addon
         uses: ./.github/actions/restore-addon
         with:
@@ -781,19 +808,23 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        timeout-minutes: 10
         with:
           persist-credentials: false
       - uses: ./.github/actions/toolchains
         id: pins
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        timeout-minutes: 10
         with:
           pattern: coverage-*
           path: ${{ runner.temp }}/coverage
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        timeout-minutes: 10
         with:
           path: ${{ runner.temp }}/lean.tar.zst
           key: ${{ steps.pins.outputs.leanKey }}
       - name: Prove execution coverage and reject incomplete certificates
+        timeout-minutes: 15
         shell: bash
         run: |
           source .github/ci/lean.sh
@@ -825,9 +856,11 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        timeout-minutes: 10
         with:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        timeout-minutes: 10
         with:
           pattern: coverage-*
           path: ${{ runner.temp }}/history
@@ -839,11 +872,10 @@ jobs:
           path: ${{ runner.temp }}/history/results.jsonl
           if-no-files-found: error
           overwrite: true
-      - uses: ./.github/actions/toolchains
-        id: pins
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: ./.github/actions/runtime
+        timeout-minutes: 10
         with:
-          node-version: ${{ steps.pins.outputs.nodeCI }}
+          tool: nodeCI
       - name: Report flaky checks
         env:
           GH_TOKEN: ${{ github.token }}
