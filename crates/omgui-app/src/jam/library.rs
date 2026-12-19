@@ -84,7 +84,7 @@ fn check_name(name: &str) -> Result<(), String> {
 }
 
 fn project_dir(cwd: &Path, relative: &Path) -> Result<PathBuf, String> {
-    let mut dir = omgui_util::fs::canonicalize(cwd).map_err(|error| at(cwd, error))?;
+    let mut dir = omgui_fs::canonicalize(cwd).map_err(|error| at(cwd, error))?;
     for part in relative.components() {
         let name = match part {
             Component::Normal(name) => name,

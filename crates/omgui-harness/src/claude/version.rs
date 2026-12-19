@@ -31,7 +31,7 @@ pub(super) async fn custom_endpoint(config: &SessionConfig) -> Option<String> {
             env("HOME")
                 .filter(|home| !home.is_empty())
                 .map(PathBuf::from)
-                .or_else(omgui_util::fs::home)
+                .or_else(omgui_fs::home)
                 .map(|home| home.join(".claude"))
         });
     let project = config.cwd.join(".claude");

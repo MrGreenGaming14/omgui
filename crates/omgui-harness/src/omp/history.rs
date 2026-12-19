@@ -1,6 +1,5 @@
 use crate::kit::native;
-use omgui_util::error::{Context, fail};
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Context, Errc, Result, fail};
 use serde_json::{Map, Value as Json};
 use std::collections::HashSet;
 use std::fs::File;
@@ -65,7 +64,7 @@ fn inspect_session(path: &Path, folder: &Path) -> Result<Option<ProjectSession>>
     if !cwd.is_absolute() {
         return Ok(None);
     }
-    match omgui_util::fs::canonicalize(&cwd).map_err(omgui_util_api::error::Error::from) {
+    match omgui_fs::canonicalize(&cwd).map_err(omgui_util_api::error::Error::from) {
         Ok(cwd) if cwd == folder => {}
         Ok(_) => return Ok(None),
         Err(err) if matches!(err.code, Errc::NotFound | Errc::InvalidArgument) => return Ok(None),
@@ -97,5 +96,5 @@ pub(super) fn read_header(file: &File) -> Result<Option<SessionHeader>> {
 }
 
 fn canonicalize(path: &Path) -> Result<PathBuf> {
-    Ok(omgui_util::fs::canonicalize(crate::platform::omp::session_path(path))?)
+    Ok(omgui_fs::canonicalize(crate::platform::omp::session_path(path))?)
 }

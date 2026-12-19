@@ -36,7 +36,7 @@ fn env() -> Env {
         let summarize: omgui_contracts_base::Summarize = Arc::new(move |_: String, _: String| -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
             let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
             let answer = format!(r#"{{"summary":"digest {n}","decisions":[],"files":[],"open_items":[],"pointers":["T1"]}}"#);
-            Box::pin(async move { if fail { omgui_util::error::fail(Errc::Closed, "model unavailable") } else { Ok(answer) } })
+            Box::pin(async move { if fail { omgui_util_api::error::fail(Errc::Closed, "model unavailable") } else { Ok(answer) } })
         });
         (summarize, model.map(str::to_owned))
     });

@@ -13,11 +13,10 @@ pub use lsp_broker::configure_lsp_broker;
 pub use native::OmpNative;
 pub use session::{MemoryMode, OmpAdapter, OmpAdapterConfig};
 
-use omgui_util::LockExt;
-use omgui_util::error::{Context, fail};
-use omgui_util_api::error::{Errc, Result};
-use omgui_util::exec::NoWindow;
-use omgui_util::workload::{Owner, track_tokio};
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Context, Errc, Result, fail};
+use omgui_exec::exec::NoWindow;
+use omgui_exec::workload::{Owner, track_tokio};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -111,7 +110,7 @@ impl OneShot {
         let mut overlay = tempfile::Builder::new().prefix("omgui-oneshot-").suffix(".yml").tempfile().context("creating the memory overlay")?;
         std::io::Write::write_all(&mut overlay, MEMORY_OFF.as_bytes()).context("writing the memory overlay")?;
         let executable = self.program.path();
-        let mut cmd = tokio::process::Command::new(omgui_util::exec::resolve(&executable));
+        let mut cmd = tokio::process::Command::new(omgui_exec::exec::resolve(&executable));
         cmd.no_window();
         cmd.args(["-p", "--mode", "text", "--no-session", "--no-tools", "--no-title", "--no-context-files", "--no-rules", "--no-skills", "--no-extensions", "--no-lsp"]);
         cmd.arg("--model").arg(model).arg("--config").arg(overlay.path()).arg("--cwd").arg(&self.cwd);
@@ -122,19 +121,19 @@ impl OneShot {
         let shown = executable.display();
         let mut cmd = track_tokio(cmd, Owner::Job("OMP one-shot".into())).with_context(|| format!("can't run {shown}"))?;
         let mut child = crate::kit::proc::spawn(&mut cmd).with_context(|| format!("can't run {shown}"))?;
-        let mut stdin = child.stdin.take().ok_or_else(|| omgui_util::error::err(Errc::Io, "no stdin pipe"))?;
+        let mut stdin = child.stdin.take().ok_or_else(|| omgui_util_api::error::err(Errc::Io, "no stdin pipe"))?;
         let feed = async move {
             stdin.write_all(prompt.as_bytes()).await?;
             stdin.shutdown().await
         };
         let run = tokio::time::timeout(self.timeout, async { tokio::join!(feed, child.wait_with_output()) });
-        let (fed, output) = run.await.map_err(|_| omgui_util::error::err(Errc::Timeout, format!("omp gave no answer within {:?}", self.timeout)))?;
+        let (fed, output) = run.await.map_err(|_| omgui_util_api::error::err(Errc::Timeout, format!("omp gave no answer within {:?}", self.timeout)))?;
         let output = output.with_context(|| format!("running {shown}"))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return fail(Errc::Io, format!("omp exited with {}: {}", output.status, omgui_util::text::clip(stderr.trim(), 2000)));
+            return fail(Errc::Io, format!("omp exited with {}: {}", output.status, omgui_util_api::text::clip(stderr.trim(), 2000)));
         }
         fed.context("writing the prompt to omp")?;
-        String::from_utf8(output.stdout).map_err(|_| omgui_util::error::err(Errc::Parse, "omp printed invalid UTF-8"))
+        String::from_utf8(output.stdout).map_err(|_| omgui_util_api::error::err(Errc::Parse, "omp printed invalid UTF-8"))
     }
 }

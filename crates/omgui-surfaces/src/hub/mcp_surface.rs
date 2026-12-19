@@ -11,10 +11,9 @@ use omgui_core_api::SurfaceMode;
 use omgui_contracts_base::tools::{OutputBlock, ToolOutput};
 use omgui_mcp::Manager;
 use omgui_mcp::model::{Resource, ResourceContents};
-use omgui_util::LockExt;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
-use omgui_util::time::now_us;
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Errc, Result, fail};
+use omgui_util_api::time::now_us;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -79,13 +78,13 @@ impl Shared {
     async fn screenshot(&self) -> Result<Bytes> {
         let output = self.call(SCREENSHOT, json!({ "uri": self.uri() })).await?;
         let image = output.blocks.into_iter().find_map(|b| if let OutputBlock::Image { data, .. } = b { Some(data) } else { None });
-        image.ok_or_else(|| omgui_util::error::err(Errc::Protocol, format!("{SCREENSHOT} returned no image")))
+        image.ok_or_else(|| omgui_util_api::error::err(Errc::Protocol, format!("{SCREENSHOT} returned no image")))
     }
 
     async fn publish(&self) -> Result<()> {
         let input_seq = self.input_done.load(Ordering::Acquire);
         let png = self.screenshot().await?;
-        let (width, height) = png_size(&png).ok_or_else(|| omgui_util::error::err(Errc::Protocol, format!("{SCREENSHOT} isn't a PNG")))?;
+        let (width, height) = png_size(&png).ok_or_else(|| omgui_util_api::error::err(Errc::Protocol, format!("{SCREENSHOT} isn't a PNG")))?;
         {
             let mut info = self.info.locked();
             (info.width, info.height) = (width, height);
@@ -215,7 +214,7 @@ impl Surface for McpSurface {
             ResourceContents::TextResourceContents { text, mime_type, .. } => Some((mime_type, Bytes::from(text))),
             _ => None,
         });
-        let (mime, data) = found.ok_or_else(|| omgui_util::error::err(Errc::Protocol, format!("{} has no contents", info.uri)))?;
+        let (mime, data) = found.ok_or_else(|| omgui_util_api::error::err(Errc::Protocol, format!("{} has no contents", info.uri)))?;
         let mime = mime.or(info.mime).unwrap_or_else(|| "application/octet-stream".to_owned());
         Ok(Document { name: info.name, mime, data })
     }

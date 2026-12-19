@@ -14,7 +14,8 @@ omgui-harness = { workspace = true, features = ["omp", "acp", "claude", "codex",
 omgui-models = { path = "../../../../crates/omgui-models" }
 omgui-node-workspace = { path = "../workspace" }
 omgui-settings = { path = "../../../../crates/omgui-settings" }
-omgui-util.workspace = true
+omgui-id.workspace = true
+omgui-time.workspace = true
 omgui-util-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true

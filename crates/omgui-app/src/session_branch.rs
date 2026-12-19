@@ -6,8 +6,7 @@ use omgui_contracts_harness::{Feature, HarnessSession, SessionConfig};
 use omgui_core_api::{Dom, Draft, PatchSink, attr};
 use omgui_core_api::NodeId;
 use omgui_session::{Compaction, hooks::SMALL_MODEL};
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result, fail};
 
 use crate::Application;
 
@@ -63,7 +62,7 @@ impl Application {
     }
 
     pub async fn compact(&self, id: &str, mut next: SessionConfig, instructions: Option<&str>) -> Result<Option<Arc<dyn HarnessSession>>> {
-        let running = self.binding(id).ok_or_else(|| omgui_util::error::err(Errc::Closed, "Compaction requires a live session"))?;
+        let running = self.binding(id).ok_or_else(|| omgui_util_api::error::err(Errc::Closed, "Compaction requires a live session"))?;
         next = self.session_config(running.harness(), next, None);
         self.ensure_native_interop(running.harness(), &mut next).await?;
         self.compact_inner(id, next, instructions, None).await
@@ -74,8 +73,8 @@ impl Application {
     }
 
     async fn compact_inner(&self, id: &str, next: SessionConfig, instructions: Option<&str>, summarize: Option<Summarize>) -> Result<Option<Arc<dyn HarnessSession>>> {
-        let slot = self.existing_slot(id).ok_or_else(|| omgui_util::error::err(Errc::Closed, "Compaction requires a live session"))?;
-        let _lane = slot.lane.try_write().map_err(|_| omgui_util::error::err(Errc::Busy, "The session is handling another operation"))?;
+        let slot = self.existing_slot(id).ok_or_else(|| omgui_util_api::error::err(Errc::Closed, "Compaction requires a live session"))?;
+        let _lane = slot.lane.try_write().map_err(|_| omgui_util_api::error::err(Errc::Busy, "The session is handling another operation"))?;
         let (running, live) = self.running_journal(id, &slot)?;
         let source = live.writer.with_dom(Dom::clone);
         branch_allowed(&source, "compact")?;
@@ -97,7 +96,7 @@ impl Application {
         let running = self.launch_with(&next_id, async {
             self.stage_branch(running.harness(), &mut request.next, prepared).await;
             omgui_session::compact(adapter.as_ref(), self.library(), &summarize, request).await?
-                .map(Arc::from).ok_or_else(|| omgui_util::error::err(Errc::Conflict, "Compaction didn't create a successor"))
+                .map(Arc::from).ok_or_else(|| omgui_util_api::error::err(Errc::Conflict, "Compaction didn't create a successor"))
         }).await?;
         self.unbind_closed(id).await;
         Ok(Some(running))
@@ -119,4 +118,4 @@ fn branch_allowed(dom: &Dom, verb: &str) -> Result<()> {
     Ok(())
 }
 
-fn no_harness() -> Error { omgui_util::error::err(Errc::NotFound, "Session has no recorded harness") }
+fn no_harness() -> Error { omgui_util_api::error::err(Errc::NotFound, "Session has no recorded harness") }

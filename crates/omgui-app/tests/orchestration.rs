@@ -125,7 +125,7 @@ async fn native_targets_hide_unqualified_versions_and_require_review_before_laun
         let exe = dir.path().join("cli");
         let entry = omgui_harness::registry::find(harness).unwrap();
         let install = |version: &str| {
-            omgui_util::exec::write_executable(&exe, format!(
+            omgui_exec::exec::write_executable(&exe, format!(
                 "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '{version}'; else touch launched; exit 1; fi\n"
             )).unwrap();
             app.register_adapter((entry.build)(&Default::default(), Some(exe.clone())), entry.traits.approval_modes);
@@ -269,7 +269,7 @@ async fn unknown_delegation_target_is_probed_again_on_the_next_request() {
     start(&app, dir.path(), "parent").await;
 
     let executable = dir.path().join("omp");
-    omgui_util::exec::write_executable(&executable, r#"#!/bin/sh
+    omgui_exec::exec::write_executable(&executable, r#"#!/bin/sh
 case "$1" in
     --version) printf '%s\n' '19.4.1' ;;
     --help)

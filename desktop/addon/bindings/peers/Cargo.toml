@@ -21,7 +21,8 @@ omgui-settings = { path = "../../../../crates/omgui-settings" }
 omgui-settings-api = { path = "../../../../crates/omgui-settings-api" }
 omgui-trust = { path = "../../../../crates/omgui-trust" }
 omgui-updater = { path = "../../../../crates/omgui-updater" }
-omgui-util.workspace = true
+omgui-exec.workspace = true
+omgui-fs.workspace = true
 omgui-util-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true

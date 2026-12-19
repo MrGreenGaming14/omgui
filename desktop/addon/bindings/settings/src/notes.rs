@@ -6,7 +6,7 @@ use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_projects::FileSettingsStore;
 use omgui_util_api::error::Errc;
-use omgui_util::fs::Snapshot;
+use omgui_fs::Snapshot;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 

@@ -3,9 +3,8 @@ use omgui_contracts_harness::{OMP_REWIND_TODOS_ATTR, OmpRewindTodo, RewindBindin
 use omgui_core::omp_root_todos;
 use omgui_core_api::{Dom, Draft, ElementKind, Node, Op, PatchSink, Value, attr};
 use omgui_core_api::NodeId;
-use omgui_util::LockExt;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Errc, Result, fail};
 use serde::{Deserialize, Serialize};
 
 use omgui_core_api::attr::PENDING_REWIND as MARKER;
@@ -108,7 +107,7 @@ pub(crate) fn detach_for_fork(dom: &Dom) -> Option<Draft> {
 fn read(dom: &Dom) -> Result<Option<Record>> {
     let Some(root) = dom.root() else { return Ok(None) };
     let Some(value) = root.attr(MARKER) else { return Ok(None) };
-    let encoded = value.as_str().ok_or_else(|| omgui_util::error::err(Errc::Corrupt, "invalid rewind journal marker"))?;
+    let encoded = value.as_str().ok_or_else(|| omgui_util_api::error::err(Errc::Corrupt, "invalid rewind journal marker"))?;
     let record: Record = serde_json::from_str(encoded)?;
     let session = crate::session_id(dom)?;
     match &record {
@@ -189,7 +188,7 @@ pub fn begin(live: &Live, source_revision: u64, target: NodeId, draft: &str) -> 
         let attachments = message.map(DraftAttachments::from_message).transpose()?.unwrap_or_default();
         Ok((NodeId(dom.seq() + 1), crate::session_id(dom)?.to_owned(), truncate_from(dom, target), attachments))
     })?;
-    let first = removals.first().ok_or_else(|| omgui_util::error::err(Errc::NotFound, "rewind point is outside the timeline"))?;
+    let first = removals.first().ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, "rewind point is outside the timeline"))?;
     let mut checkpoint = None;
     for patch in live.journal.patches(1)? {
         let patch = patch?;
@@ -198,7 +197,7 @@ pub fn begin(live: &Live, source_revision: u64, target: NodeId, draft: &str) -> 
             break;
         }
     }
-    let checkpoint = checkpoint.ok_or_else(|| omgui_util::error::err(Errc::Corrupt, "rewind point has no journal checkpoint"))?;
+    let checkpoint = checkpoint.ok_or_else(|| omgui_util_api::error::err(Errc::Corrupt, "rewind point has no journal checkpoint"))?;
     let binding = RewindBinding { session_id, operation_id: id.to_string(), target };
     let draft = RewindDraft { text: draft.to_owned(), attachments };
     write(live, Some(Record::Rewind(Operation { id, binding, checkpoint, draft, source_revision, phase: Phase::Pending })), Some(source_revision))?;
@@ -263,7 +262,7 @@ fn verified_revision(live: &Live, op: &Operation, root: &Node, receipt: &Confirm
         if patch.seq > revision { break }
         match &patch.op {
             Op::Set { name, value: Some(encoded) } if patch.node == root.id && name == MARKER => {
-                let encoded = encoded.as_str().ok_or_else(|| omgui_util::error::err(Errc::Corrupt, "invalid rewind phase"))?;
+                let encoded = encoded.as_str().ok_or_else(|| omgui_util_api::error::err(Errc::Corrupt, "invalid rewind phase"))?;
                 let Record::Rewind(saved) = serde_json::from_str(encoded)? else { return fail(Errc::Conflict, "rewind is already complete") };
                 match saved.phase {
                     Phase::Pending if !confirmed && patch.seq == op.id.0 && saved.binding == op.binding => {}
@@ -435,7 +434,7 @@ fn advance_delivery(live: &Live, operation: NodeId, id: NodeId, state: DeliveryS
     let _guard = live.rewind.locked();
     let mut saved = editor_draft(live, operation)?;
     let submission = saved.submission.as_mut().filter(|submission| submission.id == id)
-        .ok_or_else(|| omgui_util::error::err(Errc::Conflict, "recovered draft delivery is no longer current"))?;
+        .ok_or_else(|| omgui_util_api::error::err(Errc::Conflict, "recovered draft delivery is no longer current"))?;
     match (submission.state, state) {
         (current, next) if current == next => return live.journal.sync(),
         (DeliveryState::Prepared, DeliveryState::Dispatched | DeliveryState::Rejected)

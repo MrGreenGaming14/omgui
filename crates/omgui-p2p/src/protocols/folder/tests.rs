@@ -81,7 +81,7 @@ struct FolderHarness {
 impl FolderHarness {
     fn new(initial_ms: i64) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let base = omgui_util::fs::canonicalize(dir.path()).unwrap();
+        let base = omgui_fs::canonicalize(dir.path()).unwrap();
         let share_dir = base.join("share");
         std::fs::create_dir_all(share_dir.join("docs")).unwrap();
         #[cfg(any(target_os = "linux", windows))]
@@ -766,7 +766,7 @@ async fn node_open_with_clock_respects_injected_clock_for_grants_and_shared_fold
     let guest = open_node("guest", &guest_id);
     let share = dir.path().join("shared");
     std::fs::create_dir_all(&share).unwrap();
-    let folder = omgui_util::fs::canonicalize(&share).unwrap().to_str().unwrap().to_owned();
+    let folder = omgui_fs::canonicalize(&share).unwrap().to_str().unwrap().to_owned();
     let scope = Scope::new(Resource::Folder { path: folder.clone() }, [Action::Read]).unwrap();
 
     let id = owner.issue_grant(&guest.key().to_string(), vec![scope], Some(5_000), false).await.unwrap();

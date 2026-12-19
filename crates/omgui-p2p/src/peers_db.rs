@@ -2,16 +2,16 @@ use crate::discovery::{NearbyPeer, NearbySource, merge_addresses};
 use crate::transport::TransportKind;
 use crate::wire::{self, Hello};
 use crate::{NodeId, protocol};
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::time::now_ms;
+use omgui_util_api::time::now_ms;
 use rusqlite::{Connection, OptionalExtension, ToSql, params};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Mutex;
 
-omgui_util::str_enum! {
+omgui_util_api::str_enum! {
     pub DiscoverySource { Manual => "manual", Mdns => "mdns", Tailscale => "tailscale" }
 }
 
@@ -66,7 +66,7 @@ impl PeerDirectory {
     }
 
     pub fn save_nearby(&self, key: &NodeId) -> Result<()> {
-        let nearby = self.seen.locked().nearby.get(key).cloned().ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("unknown peer {key}")))?;
+        let nearby = self.seen.locked().nearby.get(key).cloned().ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, format!("unknown peer {key}")))?;
         let source = match nearby.source {
             NearbySource::Mdns => DiscoverySource::Mdns,
             NearbySource::Tailscale => DiscoverySource::Tailscale,
@@ -167,7 +167,7 @@ impl PeerDirectory {
     }
 }
 
-fn db_error(e: rusqlite::Error) -> Error { omgui_util::error::err(Errc::Io, format!("peers database: {e}")) }
+fn db_error(e: rusqlite::Error) -> Error { omgui_util_api::error::err(Errc::Io, format!("peers database: {e}")) }
 
 fn json(addresses: &[SocketAddr]) -> String { serde_json::to_string(addresses).unwrap_or_else(|_| "[]".into()) }
 

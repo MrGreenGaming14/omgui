@@ -2,9 +2,8 @@ use std::fmt::Display;
 use std::ops::Range;
 use std::path::PathBuf;
 
-use omgui_util::error::Context;
-use omgui_util_api::error::{Error, Result};
-use omgui_util::fs::{self, Snapshot};
+use omgui_util_api::error::{Context, Error, Result};
+use omgui_fs::Snapshot;
 
 use super::config::OmpConfig;
 use super::files::{OmpFiles, SettingsValidator, invalid, read_optional};
@@ -442,7 +441,7 @@ impl WorkflowFiles {
             match read_optional(&self.config) {
                 Ok(current) if current.as_deref() == Some(config.text()) => {
                     let restored = match snapshot.config.contents() {
-                        Some(bytes) => fs::write_atomic(&self.config, bytes, None),
+                        Some(bytes) => omgui_fs::write_atomic(&self.config, bytes, None),
                         None => std::fs::remove_file(&self.config),
                     };
                     return match restored { Ok(()) => Err(err), Err(e) => Err(invalid("workflow", format!("writing RULES.md failed ({err}); restoring config.yml failed ({e})"))) };

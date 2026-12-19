@@ -250,7 +250,7 @@ fn claude_task_history_survives_confirmed_rewind_reopen_and_fork() {
     struct LocalOnly;
     impl Authorize for LocalOnly {
         fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> Result<()> {
-            omgui_util::error::fail(omgui_util_api::error::Errc::PermissionDenied, "local only")
+            omgui_util_api::error::fail(omgui_util_api::error::Errc::PermissionDenied, "local only")
         }
     }
     let prompt = |text: &str| Prompt { text: text.into(), by: "me".into(), ..Default::default() };

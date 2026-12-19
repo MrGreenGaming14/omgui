@@ -13,8 +13,7 @@ use omgui_core_api::{DecisionKind, answer};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_jam::USER;
 use omgui_mcp::{Manager, ServerSpec, allow_all, to_output};
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result, fail};
 use serde_json::{Value as Json, json};
 
 const LEAD: &str = "lead";
@@ -482,7 +481,7 @@ struct ApprovalCall(Arc<dyn PatchSink>, &'static str);
 
 impl PatchSink for ApprovalCall {
     fn commit(&self, draft: Draft) -> Result<Patch> {
-        self.commit_at(draft, omgui_util::time::now_ms())
+        self.commit_at(draft, omgui_util_api::time::now_ms())
     }
 
     fn commit_at(&self, mut draft: Draft, ts: i64) -> Result<Patch> {

@@ -6,7 +6,7 @@ use omgui_bus::{SessionId, SessionWriter};
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
 use omgui_p2p::{Node, NodeConfig, NodeEvent, NodeId as PeerId, NodeSlot, RemoteView};
 use omgui_trust::{Action, GrantStore, KeySource, NodeIdentity};
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Error, Result};
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
@@ -86,7 +86,7 @@ impl Drop for OpenRemote {
     fn drop(&mut self) { self.view.writer().close(); }
 }
 
-fn no_peer() -> Error { omgui_util::error::err(Errc::Closed, "the peer node isn't running") }
+fn no_peer() -> Error { omgui_util_api::error::err(Errc::Closed, "the peer node isn't running") }
 
 impl Application {
     pub fn peer_slot(&self) -> &NodeSlot { &self.0.remote.peer }
@@ -123,7 +123,7 @@ impl Application {
         let generation = {
             let mut bindings = self.0.remote.bindings.locked();
             if bindings.events.is_some() {
-                return Err(omgui_util::error::err(Errc::AlreadyExists, "a peer node is already attached"));
+                return Err(omgui_util_api::error::err(Errc::AlreadyExists, "a peer node is already attached"));
             }
             let events = node.events();
             bindings.events = Some(PeerEvents(tokio::spawn(accept_peer_requests(Arc::downgrade(&self.0), events))));
@@ -245,7 +245,7 @@ impl Application {
     }
 }
 
-fn expired_origin() -> Error { omgui_util::error::err(Errc::Conflict, "the peer's target journal was replaced or closed") }
+fn expired_origin() -> Error { omgui_util_api::error::err(Errc::Conflict, "the peer's target journal was replaced or closed") }
 
 async fn accept_peer_requests(app: Weak<Inner>, events: broadcast::Receiver<NodeEvent>) {
     let app = &app;

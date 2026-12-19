@@ -21,7 +21,7 @@ pub struct WatchSink {
 
 impl PatchSink for WatchSink {
     fn commit(&self, draft: Draft) -> Result<Patch> {
-        self.commit_at(draft, omgui_util::time::now_ms())
+        self.commit_at(draft, omgui_util_api::time::now_ms())
     }
 
     fn commit_at(&self, draft: Draft, ts: i64) -> Result<Patch> {

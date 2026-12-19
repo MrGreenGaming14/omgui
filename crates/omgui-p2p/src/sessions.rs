@@ -4,7 +4,7 @@ use omgui_core_api::{Dom, ElementKind, attr};
 use omgui_core_api::NodeId;
 use omgui_session::library::Library;
 use omgui_trust::SessionFacts;
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 

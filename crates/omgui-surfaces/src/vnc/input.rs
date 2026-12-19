@@ -1,6 +1,5 @@
 use crate::vnc::keysym::{self, ALT_L, CONTROL_L, SHIFT_L, SUPER_L};
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result, fail};
 use crate::vnc::proto::Msg;
 use omgui_contracts_base::surface::{Input, Modifiers, MouseButton};
 
@@ -59,7 +58,7 @@ impl InputState {
                 self.wheel(buf, clicks_x, WHEEL_RIGHT, WHEEL_LEFT);
             }
             Input::Key { key, code, pressed, .. } => {
-                let no_key = || omgui_util::error::err(Errc::Unsupported, format!("no X11 keysym for key {key:?}"));
+                let no_key = || omgui_util_api::error::err(Errc::Unsupported, format!("no X11 keysym for key {key:?}"));
                 let sym = keysym::keysym(key, code).ok_or_else(no_key)?;
                 let held = &mut self.held;
                 match key.as_str() {
@@ -77,7 +76,7 @@ impl InputState {
                     if c == '\r' && chars.peek() == Some(&'\n') {
                         continue;
                     }
-                    let sym = keysym::char_keysym(c).ok_or_else(|| omgui_util::error::err(Errc::Unsupported, format!("no X11 keysym for key {c:?}")))?;
+                    let sym = keysym::char_keysym(c).ok_or_else(|| omgui_util_api::error::err(Errc::Unsupported, format!("no X11 keysym for key {c:?}")))?;
                     Msg::Key { down: true, keysym: sym }.write(buf);
                     Msg::Key { down: false, keysym: sym }.write(buf);
                 }

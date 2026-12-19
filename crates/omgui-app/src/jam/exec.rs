@@ -8,7 +8,7 @@ use omgui_jam::board::{CONTENT_MAX, TITLE_MAX};
 use omgui_jam::run::{Action, Exec, FaultKind, NodeState, PendingExec, ResolvedInvocation, Run, Status};
 use omgui_jam::USER;
 use crate::platform::{self, Job};
-use omgui_util::workload::{Owner, track_tokio};
+use omgui_exec::workload::{Owner, track_tokio};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::{oneshot, watch};
 

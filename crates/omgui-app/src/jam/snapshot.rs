@@ -7,7 +7,7 @@ use omgui_jam::USER;
 use omgui_jam::board::{AutoState, Board, BoardSnapshot, Post};
 use omgui_jam::graph::Edge;
 use omgui_jam::run::{FaultKind, Incident, NodeState, Resolution, Run, RunStatus, RunStore};
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use serde::{Deserialize, Serialize};
 
 use crate::{Application, delegation::{self, Runtime}};

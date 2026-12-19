@@ -3,9 +3,8 @@ use crate::SessionId;
 use omgui_bus_api::NodeKey;
 use omgui_core_api::{Dom, Draft, Op, Patch, PatchSink, TextUpdate};
 use omgui_core_api::NodeId;
-use omgui_util::LockExt;
-use omgui_util::error::{Context, fail};
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Context, Errc, Result, fail};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::{Notify, watch};
@@ -144,7 +143,7 @@ impl SessionWriter {
     pub fn commit_if_revision(&self, revision: u64, draft: Draft) -> Result<Patch> {
         let mut inner = self.writable()?;
         inner.check_revision(Some(revision))?;
-        let patch = inner.dom.prepare(draft, omgui_util::time::now_ms());
+        let patch = inner.dom.prepare(draft, omgui_util_api::time::now_ms());
         inner.write(patch)
     }
 
@@ -153,7 +152,7 @@ impl SessionWriter {
         inner.check_revision(Some(revision))?;
         let mut dom = inner.dom.clone();
         let result = drafts.into_iter().map(|draft| {
-            let patch = dom.commit(draft, omgui_util::time::now_ms())?;
+            let patch = dom.commit(draft, omgui_util_api::time::now_ms())?;
             inner.observers.retain_mut(|observe| observe(Observation::Stage(&dom, &patch)));
             Ok(patch)
         }).collect::<Result<Vec<_>>>().and_then(|patches| {
@@ -252,7 +251,7 @@ impl Inner {
 
 impl PatchSink for SessionWriter {
     fn commit(&self, draft: Draft) -> Result<Patch> {
-        self.commit_at(draft, omgui_util::time::now_ms())
+        self.commit_at(draft, omgui_util_api::time::now_ms())
     }
 
     fn commit_at(&self, draft: Draft, ts: i64) -> Result<Patch> {

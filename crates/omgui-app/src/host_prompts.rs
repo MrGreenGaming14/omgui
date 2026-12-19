@@ -8,7 +8,7 @@ use omgui_core_api::{DecisionStatus, Draft, ElementKind, Node, PatchSink, Value,
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
 use omgui_remote::{Approval, Audit, Prompt, PromptQueue, PromptView, RemoteService, RemoteServiceConfig};
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Error, Result};
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
@@ -194,7 +194,7 @@ pub(crate) fn is_host_card(node: &Node) -> bool {
     node.kind == ElementKind::Decision && node.str_attr(attr::REQUEST_ID).is_some_and(|id| id.starts_with(REQUEST_PREFIX))
 }
 
-fn unavailable() -> Error { omgui_util::error::err(Errc::Rejected, UNAVAILABLE) }
+fn unavailable() -> Error { omgui_util_api::error::err(Errc::Rejected, UNAVAILABLE) }
 
 fn raise(writer: &SessionWriter, prompt: &PromptView) -> Result<NodeId> {
     let parent = writer.with_dom(|dom| dom.root().map(|root| dom.children_of_kind(root.id, ElementKind::Turn).last().map_or(root.id, |turn| turn.id)))
@@ -205,7 +205,7 @@ fn raise(writer: &SessionWriter, prompt: &PromptView) -> Result<NodeId> {
         (attr::TITLE, title(&prompt.prompt).into()),
         (attr::OPTIONS, Value::List(APPROVAL_OPTIONS.iter().map(|option| (*option).into()).collect())),
         (attr::REQUEST_ID, format!("{REQUEST_PREFIX}{}", prompt.id).into()),
-        (attr::CREATED, Value::Int(omgui_util::time::now_ms())),
+        (attr::CREATED, Value::Int(omgui_util_api::time::now_ms())),
     ];
     writer.commit(Draft::insert(parent, ElementKind::Decision, attrs, body(&prompt.prompt))).map(|patch| patch.node)
 }

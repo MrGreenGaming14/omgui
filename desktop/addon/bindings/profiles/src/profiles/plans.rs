@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use omgui_settings::app::Origin;
-use omgui_util::text::random_hex;
+use omgui_id::random_hex;
 use tokio::sync::watch;
 
 pub(crate) const MAX_PLANS: usize = 8;

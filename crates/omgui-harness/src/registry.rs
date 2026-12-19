@@ -55,7 +55,7 @@ pub static HARNESSES: &[Harness] = &[
         traits: HarnessTraits { approval_modes: crate::claude::PERMISSION_MODES, ..PLAIN },
         build: |_, exe| Arc::new(crate::claude::ClaudeAdapter::with_executable(exe.unwrap_or_else(|| crate::claude::EXECUTABLE.into()))),
         account: |exe| {
-            let settings = crate::claude::home(&omgui_util::fs::home().unwrap_or_default()).join("settings.json");
+            let settings = crate::claude::home(&omgui_fs::home().unwrap_or_default()).join("settings.json");
             Some(Arc::new(crate::claude::account::ClaudeCode::new(exe.unwrap_or_else(|| crate::claude::EXECUTABLE.into()), settings)))
         },
     },
@@ -69,7 +69,7 @@ pub static HARNESSES: &[Harness] = &[
         traits: HarnessTraits { approval_modes: crate::codex::APPROVAL_MODES, ..PLAIN },
         build: |env, exe| Arc::new(crate::codex::CodexAdapter::new(env.node.as_str()).with_executable(exe.unwrap_or_else(|| crate::codex::EXECUTABLE.into()))),
         account: |exe| {
-            let config = crate::codex::home(&omgui_util::fs::home().unwrap_or_default()).join("config.toml");
+            let config = crate::codex::home(&omgui_fs::home().unwrap_or_default()).join("config.toml");
             Some(Arc::new(crate::codex::account::Codex::new(exe.unwrap_or_else(|| crate::codex::EXECUTABLE.into()), config)))
         },
     },
@@ -134,7 +134,7 @@ const ACP_AGENTS: [(&str, &[&str]); 2] = [("opencode", &["acp"]), ("gemini", &["
 
 #[cfg(feature = "acp")]
 pub fn detected_acp_executable() -> Option<PathBuf> {
-    ACP_AGENTS.iter().find_map(|(name, _)| omgui_util::exec::which(name))
+    ACP_AGENTS.iter().find_map(|(name, _)| omgui_exec::exec::which(name))
 }
 
 #[cfg(feature = "acp")]

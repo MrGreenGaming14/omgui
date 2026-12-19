@@ -40,7 +40,7 @@ mod tests {
         with_workspace(async |dir| {
             let status = async || response(process_manager_rust_status(dir.into()).await);
             let name = if cfg!(windows) { "rust-analyzer.exe" } else { "rust-analyzer" };
-            let root = omgui_util::fs::canonicalize(dir).unwrap();
+            let root = omgui_fs::canonicalize(dir).unwrap();
             let workspace = root.to_str().unwrap();
             let exe = root.join(name);
             let bytes = "#!/bin/sh\nexit 1\n";

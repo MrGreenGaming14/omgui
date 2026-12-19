@@ -7,9 +7,8 @@ use crate::{NodeId, protocol};
 use data_encoding::{BASE64, HEXLOWER, HEXLOWER_PERMISSIVE};
 use futures::future::BoxFuture;
 use omgui_net::NetdClient;
-use omgui_util::error::OrCode;
-use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::LockExt;
+use omgui_util_api::error::{Errc, Error, OrCode, Result};
+use omgui_util_api::LockExt;
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -159,9 +158,9 @@ impl Connection {
 
     pub async fn open_stream(&self) -> Result<Stream> {
         let resp: Value = self.inner.netd.call("p2p.open_stream", &json!({ "conn_id": self.inner.conn_id }))
-            .await.map_err(|e| omgui_util::error::err(e.code, format!("opening a stream on {}: {}", self.inner.peer, e.message)))?;
+            .await.map_err(|e| omgui_util_api::error::err(e.code, format!("opening a stream on {}: {}", self.inner.peer, e.message)))?;
         let token = hex16(resp.get("stream_token").and_then(Value::as_str).ok_or_else(|| protocol("p2p.open_stream returned no stream_token"))?)?;
-        let (recv, send) = self.inner.netd.open_data_stream(token).await.map_err(|e| omgui_util::error::err(e.code, format!("connecting the stream pipe: {}", e.message)))?;
+        let (recv, send) = self.inner.netd.open_data_stream(token).await.map_err(|e| omgui_util_api::error::err(e.code, format!("connecting the stream pipe: {}", e.message)))?;
         Ok(Stream { send, recv })
     }
 
@@ -252,7 +251,7 @@ fn parse_peer(value: &Value) -> Option<NearbyPeer> {
 
 fn parse_addr(value: Option<&Value>) -> Result<SocketAddr> {
     let text = value.and_then(Value::as_str).ok_or_else(|| protocol("missing address"))?;
-    text.parse().map_err(|e| omgui_util::error::err(Errc::Protocol, format!("invalid address {text:?}: {e}")))
+    text.parse().map_err(|e| omgui_util_api::error::err(Errc::Protocol, format!("invalid address {text:?}: {e}")))
 }
 
 fn parse_addrs(value: Option<&Value>) -> Result<Vec<SocketAddr>> {
@@ -261,12 +260,12 @@ fn parse_addrs(value: Option<&Value>) -> Result<Vec<SocketAddr>> {
 }
 
 fn hex16(text: &str) -> Result<[u8; 16]> {
-    let bytes = HEXLOWER_PERMISSIVE.decode(text.as_bytes()).map_err(|e| omgui_util::error::err(Errc::Protocol, format!("invalid hex {text:?}: {e}")))?;
-    bytes.try_into().map_err(|_| omgui_util::error::err(Errc::Protocol, format!("expected 32 hex characters, got {}", text.len())))
+    let bytes = HEXLOWER_PERMISSIVE.decode(text.as_bytes()).map_err(|e| omgui_util_api::error::err(Errc::Protocol, format!("invalid hex {text:?}: {e}")))?;
+    bytes.try_into().map_err(|_| omgui_util_api::error::err(Errc::Protocol, format!("expected 32 hex characters, got {}", text.len())))
 }
 
 fn closed() -> Error {
-    omgui_util::error::err(Errc::Closed, "the connection ended")
+    omgui_util_api::error::err(Errc::Closed, "the connection ended")
 }
 
 fn try_reserve_inbound(
@@ -452,7 +451,7 @@ impl Net {
             "peer_hex": HEXLOWER.encode(peer.as_bytes()),
             "hints": hint_strs,
             "alpn": label,
-        })).await.map_err(|e| omgui_util::error::err(e.code, format!("connecting to {peer}: {}", e.message)))?;
+        })).await.map_err(|e| omgui_util_api::error::err(e.code, format!("connecting to {peer}: {}", e.message)))?;
         let conn_id = resp.get("conn_id").and_then(Value::as_u64).ok_or_else(|| protocol("p2p.dial returned no conn_id"))?;
         let got = resp.get("peer_hex").and_then(Value::as_str).and_then(|hex| NodeId::from_hex(hex).ok()).ok_or_else(|| protocol("p2p.dial returned no peer"))?;
         let alpn = resp.get("alpn").and_then(Value::as_str).unwrap_or_default().as_bytes().to_vec();
@@ -494,14 +493,14 @@ impl Net {
     pub async fn web_start(&self, mode: &str, port: u16, token: &str) -> Result<String> {
         let args = json!({ "mode": mode, "port": port, "token": token });
         let resp: Value = tokio::time::timeout(std::time::Duration::from_secs(75), self.netd.call("web.start", &args))
-            .await.map_err(|_| omgui_util::error::err(Errc::Timeout, "starting the web app timed out"))??;
+            .await.map_err(|_| omgui_util_api::error::err(Errc::Timeout, "starting the web app timed out"))??;
         resp.get("url").and_then(Value::as_str).filter(|url| url.starts_with("https://")).map(str::to_owned)
             .ok_or_else(|| protocol("web.start returned no HTTPS url"))
     }
 
     pub async fn web_stop(&self) -> Result<()> {
         tokio::time::timeout(std::time::Duration::from_secs(5), self.netd.call::<_, Value>("web.stop", &json!({})))
-            .await.map_err(|_| omgui_util::error::err(Errc::Timeout, "stopping the web app timed out"))?.map(drop)
+            .await.map_err(|_| omgui_util_api::error::err(Errc::Timeout, "stopping the web app timed out"))?.map(drop)
     }
 
     pub async fn tsnet_logout(&self) -> Result<()> {

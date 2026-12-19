@@ -2,7 +2,7 @@ use crate::{Feed, Product, UpdaterConfig};
 use base64::Engine as _;
 use crate::model::{ArchiveFormat, Artifact, Checksum, RateLimit, Release};
 use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::time::now_secs;
+use omgui_util_api::time::now_secs;
 use reqwest::header::{ACCEPT, ETAG, HeaderMap, IF_NONE_MATCH};
 use reqwest::{RequestBuilder, StatusCode};
 use semver::Version;
@@ -20,8 +20,8 @@ pub(crate) struct CachedFeed {
 pub(crate) type Fetched = Option<(CachedFeed, Option<RateLimit>)>;
 
 pub(crate) fn client() -> Result<reqwest::Client> {
-    let failed = |e: &dyn std::fmt::Display| omgui_util::error::err(Errc::Internal, format!("building the HTTP client: {e}"));
-    let tls = omgui_util::tls::client_config()?;
+    let failed = |e: &dyn std::fmt::Display| omgui_util_api::error::err(Errc::Internal, format!("building the HTTP client: {e}"));
+    let tls = omgui_tls::client_config()?;
     reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
         .user_agent(concat!("omgui-updater/", env!("CARGO_PKG_VERSION")))
@@ -32,7 +32,7 @@ pub(crate) fn client() -> Result<reqwest::Client> {
 }
 
 pub(crate) fn http(url: &str) -> impl Fn(reqwest::Error) -> Error + '_ {
-    move |e| omgui_util::error::err(Errc::Io, format!("request to {url} failed: {e}"))
+    move |e| omgui_util_api::error::err(Errc::Io, format!("request to {url} failed: {e}"))
 }
 
 pub(crate) fn newest<'a>(releases: &'a [Release], current: &Version, prereleases: bool, pin: Option<&Version>) -> Option<&'a Release> {
@@ -82,7 +82,7 @@ async fn conditional<T: DeserializeOwned>(request: RequestBuilder, url: &str, ca
         return Err(reject(url, response.status(), &headers));
     }
     let body = response.bytes().await.map_err(http(url))?;
-    let value = serde_json::from_slice(&body).map_err(|e| omgui_util::error::err(Errc::Protocol, format!("{url} returned malformed JSON: {e}")))?;
+    let value = serde_json::from_slice(&body).map_err(|e| omgui_util_api::error::err(Errc::Protocol, format!("{url} returned malformed JSON: {e}")))?;
     let etag = headers.get(ETAG).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let rate_limit = header(&headers, "x-ratelimit-remaining").zip(header(&headers, "x-ratelimit-reset"));
     Ok(Some((value, etag, rate_limit.map(|(remaining, reset_unix)| RateLimit { remaining, reset_unix }))))
@@ -97,10 +97,10 @@ pub(crate) fn reject(url: &str, status: StatusCode, headers: &HeaderMap) -> Erro
             _ => None,
         };
         if let Some(at) = retry_at {
-            return omgui_util::error::err(Errc::Rejected, format!("rate limited until unix time {at}"));
+            return omgui_util_api::error::err(Errc::Rejected, format!("rate limited until unix time {at}"));
         }
     }
-    omgui_util::error::err(Errc::Rejected, format!("{url} answered HTTP {}", status.as_u16()))
+    omgui_util_api::error::err(Errc::Rejected, format!("{url} answered HTTP {}", status.as_u16()))
 }
 
 fn header(headers: &HeaderMap, name: &str) -> Option<u64> {
@@ -224,7 +224,7 @@ async fn npm(client: &reqwest::Client, config: &UpdaterConfig, product: &Product
     let Some((packument, etag, _)) = conditional::<Packument>(request, &url, cached).await? else { return Ok(None) };
     let cap = match packument.dist_tags.get("latest") {
         Some(tag) if !product.prereleases => {
-            Some(Version::parse(tag).map_err(|e| omgui_util::error::err(Errc::Protocol, format!("{url}: invalid version {tag:?}: {e}")))?)
+            Some(Version::parse(tag).map_err(|e| omgui_util_api::error::err(Errc::Protocol, format!("{url}: invalid version {tag:?}: {e}")))?)
         }
         _ => None,
     };
@@ -258,9 +258,9 @@ struct Manifest {
 async fn manifest(client: &reqwest::Client, product: &Product, url: &str, cached: Option<&CachedFeed>) -> Result<Fetched> {
     let request = client.get(url).header(ACCEPT, "application/json");
     let Some((manifest, etag, _)) = conditional::<Manifest>(request, url, cached).await? else { return Ok(None) };
-    let artifact_url = reqwest::Url::parse(&manifest.url).map_err(|e| omgui_util::error::err(Errc::Protocol, format!("{url}: invalid artifact URL: {e}")))?;
+    let artifact_url = reqwest::Url::parse(&manifest.url).map_err(|e| omgui_util_api::error::err(Errc::Protocol, format!("{url}: invalid artifact URL: {e}")))?;
     let name = artifact_url.path_segments().and_then(|mut parts| parts.next_back()).filter(|name| !name.is_empty())
-        .ok_or_else(|| omgui_util::error::err(Errc::Protocol, format!("{url}: missing artifact filename")))?;
+        .ok_or_else(|| omgui_util_api::error::err(Errc::Protocol, format!("{url}: missing artifact filename")))?;
     let checksum = hex_digest(&manifest.sha512, 128).map(Checksum::Sha512);
     let artifact = Artifact { name: name.to_owned(), url: manifest.url, size: None, checksum, format: archive_format(name), signature_url: None, attestation_url: None };
     let release = Release { product: product.id.clone(), version: manifest.version, notes: String::new(), published_at: None, artifact: Some(artifact) };

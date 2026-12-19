@@ -1,4 +1,4 @@
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::Mutex;

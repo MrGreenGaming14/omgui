@@ -4,9 +4,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use omgui_contracts_base::surface::{Document, Frame, InputEvent, Surface, SurfaceInfo, SurfaceUri};
 use omgui_core_api::SurfaceMode;
-use omgui_util::LockExt;
-use omgui_util::error::Context;
-use omgui_util_api::error::{Errc, Error, Result};
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Context, Errc, Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -75,7 +74,7 @@ fn load(path: &Path) -> Result<Loaded> {
 
 fn parse(name: &Path, bytes: Vec<u8>) -> Result<Loaded> {
     let format = Format::detect(name, &bytes)
-        .ok_or_else(|| omgui_util::error::err(Errc::Unsupported, format!("unsupported file type `{}`", name.display())))?;
+        .ok_or_else(|| omgui_util_api::error::err(Errc::Unsupported, format!("unsupported file type `{}`", name.display())))?;
     Ok(Loaded { parsed: open_pages(format, &bytes)?, format, bytes: Bytes::from(bytes) })
 }
 
@@ -85,12 +84,12 @@ pub struct DocSurface(Arc<Inner>);
 impl DocSurface {
     pub async fn data(&self, query: DataQuery) -> Result<Value> {
         let this = self.clone();
-        tokio::task::spawn_blocking(move || this.answer(query)).await.map_err(omgui_util::error::join_error)?
+        tokio::task::spawn_blocking(move || this.answer(query)).await.map_err(omgui_task::join_error)?
     }
 
     pub async fn reload(&self) -> Result<()> {
         let Some(path) = self.0.path.clone() else { return Ok(()) };
-        let loaded = tokio::task::spawn_blocking(move || load(&path)).await.map_err(omgui_util::error::join_error)??;
+        let loaded = tokio::task::spawn_blocking(move || load(&path)).await.map_err(omgui_task::join_error)??;
         *self.0.loaded.locked() = Arc::new(loaded);
         Ok(())
     }
@@ -187,7 +186,7 @@ impl Surface for DocSurface {
             return Ok(loaded.bytes.clone());
         }
         let scale = if loaded.format.is_image() { 1.0 } else { SCREENSHOT_SCALE };
-        let png = tokio::task::spawn_blocking(move || loaded.parsed.render_page(0, scale, &this.0.fonts)?.to_png()).await.map_err(omgui_util::error::join_error)??;
+        let png = tokio::task::spawn_blocking(move || loaded.parsed.render_page(0, scale, &this.0.fonts)?.to_png()).await.map_err(omgui_task::join_error)??;
         Ok(Bytes::from(png))
     }
 }
@@ -206,7 +205,7 @@ impl DocsServer {
     pub async fn open_file(&self, path: impl Into<PathBuf>) -> Result<DocSurface> {
         let path = path.into();
         let read = path.clone();
-        let loaded = tokio::task::spawn_blocking(move || load(&read)).await.map_err(omgui_util::error::join_error)??;
+        let loaded = tokio::task::spawn_blocking(move || load(&read)).await.map_err(omgui_task::join_error)??;
         let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
         self.register(name, Some(path), loaded)
     }
@@ -215,7 +214,7 @@ impl DocsServer {
         let name = Path::new(name).file_name().ok_or_else(|| request(format!("`{name}` has no file name")))?;
         let name = name.to_string_lossy().into_owned();
         let hint = PathBuf::from(&name);
-        let loaded = tokio::task::spawn_blocking(move || parse(&hint, bytes)).await.map_err(omgui_util::error::join_error)??;
+        let loaded = tokio::task::spawn_blocking(move || parse(&hint, bytes)).await.map_err(omgui_task::join_error)??;
         self.register(name, None, loaded)
     }
 

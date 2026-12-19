@@ -9,7 +9,13 @@ publish = false
 
 [workspace.dependencies]
 omgui-util-api = { path = "crates/omgui-util-api" }
-omgui-util = { path = "crates/omgui-util" }
+omgui-exec = { path = "crates/omgui-exec" }
+omgui-fs = { path = "crates/omgui-fs" }
+omgui-id = { path = "crates/omgui-id" }
+omgui-ssh = { path = "crates/omgui-ssh" }
+omgui-task = { path = "crates/omgui-task" }
+omgui-time = { path = "crates/omgui-time" }
+omgui-tls = { path = "crates/omgui-tls" }
 omgui-core-api = { path = "crates/omgui-core-api" }
 omgui-core = { path = "crates/omgui-core" }
 omgui-contracts-base = { path = "crates/omgui-contracts-base" }

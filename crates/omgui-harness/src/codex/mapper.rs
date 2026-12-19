@@ -8,9 +8,8 @@ use omgui_core::{DomWriter, is_harness_root_todo};
 use omgui_core_api::{CallStatus, DecisionStatus, Dom, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, Role, TextUpdate, TodoState, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
-use omgui_util::time::now_ms;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::time::now_ms;
+use omgui_util_api::error::{Errc, Result, fail};
 use serde_json::{Map, Value as Json, json};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -213,7 +212,7 @@ impl Mapper {
         if !self.ledger.turn().is_some_and(|current| current.node == turn) {
             return fail(Errc::Conflict, "The selected Codex turn has already ended.");
         }
-        self.turn_id().ok_or_else(|| omgui_util::error::err(Errc::Busy, "Codex has not acknowledged the previous prompt."))
+        self.turn_id().ok_or_else(|| omgui_util_api::error::err(Errc::Busy, "Codex has not acknowledged the previous prompt."))
     }
 
     pub fn model(&self) -> Option<&str> {
@@ -300,7 +299,7 @@ impl Mapper {
         } else if let Some(id) = turn_id {
             self.turn_accepted(id, w)?;
         }
-        self.ledger.turn().map(|t| t.node).ok_or_else(|| omgui_util::error::err(Errc::Protocol, "no turn"))
+        self.ledger.turn().map(|t| t.node).ok_or_else(|| omgui_util_api::error::err(Errc::Protocol, "no turn"))
     }
 
     fn error(&mut self, params: &Json, w: &DomWriter) -> Result<()> {
@@ -761,10 +760,10 @@ impl Mapper {
     }
 
     pub fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Option<Reply>> {
-        let unknown_decision = || omgui_util::error::err(Errc::NotFound, format!("unknown decision {decision}"));
+        let unknown_decision = || omgui_util_api::error::err(Errc::NotFound, format!("unknown decision {decision}"));
         let (_, pending) = self.decisions.get(&decision).ok_or_else(unknown_decision)?;
         let first = answer.values.first().map(String::as_str);
-        let unknown = || omgui_util::error::err(Errc::InvalidArgument, format!("`{}` isn't an answer to this decision", first.unwrap_or_default()));
+        let unknown = || omgui_util_api::error::err(Errc::InvalidArgument, format!("`{}` isn't an answer to this decision", first.unwrap_or_default()));
         let approval = |session: bool| match first {
             Some(answer::ALLOW_ONCE) => Ok("accept"),
             Some(answer::ALLOW_SESSION) if session && !self.once_approvals_only => Ok("acceptForSession"),

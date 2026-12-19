@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use omgui_util_api::error::Result;
 #[cfg(unix)]
-use omgui_util::error::Context;
+use omgui_util_api::error::Context;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 

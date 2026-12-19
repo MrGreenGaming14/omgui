@@ -71,7 +71,7 @@ impl Application {
         let settings = FileSettingsStore::in_data_dir(self.data_dir());
         let (name, id) = (project.clone(), config.session_id.clone());
         let result = tokio::task::spawn_blocking(move || project_context(&sessions, &settings, &name, Some(&id), ""))
-            .await.map_err(omgui_util::error::join_error).and_then(|context| context);
+            .await.map_err(omgui_task::join_error).and_then(|context| context);
         match result {
             Ok(Some(context)) => match &mut config.context {
                 Some(caller) => {

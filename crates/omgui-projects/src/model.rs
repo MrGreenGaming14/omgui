@@ -1,6 +1,6 @@
 use omgui_core_api::NodeId;
 use omgui_settings_api::JamOverrides;
-use omgui_util::fs::Snapshot;
+use omgui_fs::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 

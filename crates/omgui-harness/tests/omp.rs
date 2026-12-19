@@ -681,7 +681,7 @@ fn version_counting_wrapper(dir: &Path, fake: &FakeProcess) -> std::path::PathBu
     #[cfg(windows)]
     std::fs::write(&wrapper, format!("@echo off\r\nif \"%~1\"==\"--version\" echo x>>\"{}\"\r\n\"{}\" %*\r\n", count.display(), harness)).unwrap();
     #[cfg(not(windows))]
-    omgui_util::exec::write_executable(&wrapper, format!("#!/bin/sh\ncase \"$1\" in --version) printf x >> \"{}\" ;; esac\nexec \"{}\" \"$@\"\n", count.display(), harness)).unwrap();
+    omgui_exec::exec::write_executable(&wrapper, format!("#!/bin/sh\ncase \"$1\" in --version) printf x >> \"{}\" ;; esac\nexec \"{}\" \"$@\"\n", count.display(), harness)).unwrap();
     wrapper
 }
 
@@ -2498,7 +2498,7 @@ async fn closing_omp_persists_unfinished_work_without_overwriting_completed_work
     struct LocalOnly;
     impl Authorize for LocalOnly {
         fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> omgui_util_api::error::Result<()> {
-            Err(omgui_util::error::err(Errc::PermissionDenied, "local only"))
+            Err(omgui_util_api::error::err(Errc::PermissionDenied, "local only"))
         }
     }
 

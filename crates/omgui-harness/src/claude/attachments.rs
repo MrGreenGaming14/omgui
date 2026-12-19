@@ -1,8 +1,7 @@
 use crate::kit::attachment::{SIGNATURE_BYTES, read_bounded, sniff_mime};
 use base64::Engine as _;
 use omgui_contracts_harness::Attachment;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result, fail};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 

@@ -256,7 +256,7 @@ fn xdg_root(base: &Path, profile: Option<&str>) -> Option<PathBuf> {
     root.is_dir().then_some(root)
 }
 
-fn canonical(path: &Path) -> PathBuf { omgui_util::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned()) }
+fn canonical(path: &Path) -> PathBuf { omgui_fs::canonicalize(path).unwrap_or_else(|_| path.to_owned()) }
 
 fn project_plugins(cwd: &Path, home: &Path, user_config: &Path, legacy: &Path) -> Option<PathBuf> {
     let cwd = canonical(cwd);

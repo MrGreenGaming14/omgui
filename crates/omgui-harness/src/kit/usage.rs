@@ -22,7 +22,7 @@ pub(crate) fn agent_dir() -> Option<PathBuf> {
     std::env::var_os("PI_CODING_AGENT_DIR")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
-        .or_else(|| omgui_util::fs::home().map(|home| home.join(".omp").join("agent")))
+        .or_else(|| omgui_fs::home().map(|home| home.join(".omp").join("agent")))
 }
 
 pub(crate) fn append(agent_dir: &Path, call: &Call) -> std::io::Result<()> {

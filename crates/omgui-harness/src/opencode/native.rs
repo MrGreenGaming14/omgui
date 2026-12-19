@@ -4,9 +4,8 @@ use omgui_contracts_harness::SessionConfig;
 use omgui_core::DomWriter;
 use omgui_core_api::{CallStatus, Dom, ElementKind as K, Node, PatchSink, attr};
 use omgui_core_api::NodeId;
-use omgui_util::LockExt;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Errc, Result, fail};
 use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
 use std::hash::{BuildHasher, Hasher};
@@ -79,7 +78,7 @@ impl NativeCodec for OpenCodeNative {
 }
 
 fn object(text: &str, node: &Node) -> Result<Json> {
-    parse_object(text).map_err(|e| omgui_util::error::err(Errc::Parse, format!("node {}: {e}", node.id)))
+    parse_object(text).map_err(|e| omgui_util_api::error::err(Errc::Parse, format!("node {}: {e}", node.id)))
 }
 
 fn oc(node: &Node) -> Result<Json> {

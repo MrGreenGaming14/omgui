@@ -1,5 +1,5 @@
 use omgui_contracts_base::surface::Frame;
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

@@ -1,13 +1,12 @@
 use std::collections::BTreeMap;
 
 use omgui_contracts_account::McpTransport;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result, fail};
 
 const EMPTY: &str = "the command line is empty";
 
 fn invalid(msg: String) -> Error {
-    omgui_util::error::err(Errc::InvalidArgument, msg)
+    omgui_util_api::error::err(Errc::InvalidArgument, msg)
 }
 
 fn bad_header(header: &str) -> Error {

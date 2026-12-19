@@ -1,5 +1,5 @@
 use super::{ManagedChild, take_output};
-use omgui_util::workload::{Owner, track_tokio};
+use omgui_exec::workload::{Owner, track_tokio};
 use std::path::Path;
 #[cfg(windows)]
 use std::path::Component;
@@ -20,7 +20,7 @@ pub(crate) fn spawn_terminal(command: Command, _number: u64) -> std::io::Result<
     #[cfg(windows)]
     let mut command = {
         let mut command = command.wrapped();
-        omgui_util::exec::job_tree(&mut command);
+        omgui_exec::exec::job_tree(&mut command);
         command
     };
     #[cfg(not(windows))]

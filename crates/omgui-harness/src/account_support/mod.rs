@@ -5,8 +5,7 @@ pub mod configdoc;
 pub mod process;
 
 use omgui_contracts_account::UrlOpener;
-use omgui_util::error::{Context, fail};
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Context, Errc, Result, fail};
 use std::path::Path;
 
 #[cfg(any(test, feature = "claude", feature = "codex"))]
@@ -33,7 +32,7 @@ pub struct SystemUrlOpener;
 
 impl UrlOpener for SystemUrlOpener {
     fn open_url(&self, url: &str) -> Result<()> {
-        if !omgui_util::text::is_http_url(url) {
+        if !omgui_util_api::text::is_http_url(url) {
             return fail(Errc::InvalidArgument, format!("refusing to open a non-web URL: {url}"));
         }
         let (program, args) = opener_command(url);
@@ -64,8 +63,8 @@ fn spawn_opener(program: &str, args: &[impl AsRef<std::ffi::OsStr>]) -> Result<(
 #[cfg(test)]
 pub(crate) fn fake_program(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
     let path = dir.join(name);
-    omgui_util::exec::write_executable(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    omgui_util::exec::resolve(&path)
+    omgui_exec::exec::write_executable(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    omgui_exec::exec::resolve(&path)
 }
 
 #[cfg(test)]

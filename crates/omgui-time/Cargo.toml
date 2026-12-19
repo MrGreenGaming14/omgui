@@ -1,0 +1,9 @@
+[package]
+name = "omgui-time"
+description = "ISO timestamp parsing and formatting"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+time = { version = "0.3", features = ["formatting", "parsing", "macros"] }

@@ -2,7 +2,7 @@ use futures::FutureExt;
 use omgui_bus::SessionWriter;
 use omgui_core_api::{Dom, Draft, ElementKind, PatchSink, Value, attr};
 use omgui_core_api::NodeId as DomNodeId;
-use omgui_util::time::now_ms;
+use omgui_util_api::time::now_ms;
 use omgui_p2p::{AddedProtocol, DriveOutcome, Endpoint, GrantDirection, Node, NodeConfig, NodeEvent, NearbySource, Stream, TransportKind};
 use omgui_trust::{Action, GrantId, NodeIdentity, Resource, Scope};
 use omgui_util_api::error::Errc;
@@ -473,7 +473,7 @@ async fn added_protocols_serve_only_peers_with_a_covering_grant() {
 async fn folder_grants_list_read_and_write_only_inside_the_folder() {
     let (owner, guest) = pair("owner-box", "guest-box").await;
     let files = tempfile::tempdir().unwrap();
-    let base = omgui_util::fs::canonicalize(files.path()).unwrap();
+    let base = omgui_fs::canonicalize(files.path()).unwrap();
     let share = base.join("share");
     std::fs::create_dir_all(share.join("docs")).unwrap();
     std::fs::write(base.join("secret.txt"), "outside").unwrap();
@@ -530,7 +530,7 @@ async fn folder_grants_list_read_and_write_only_inside_the_folder() {
 async fn folder_operations_fail_closed_on_unsupported_platforms() {
     let (owner, guest) = pair("owner-box", "guest-box").await;
     let files = tempfile::tempdir().unwrap();
-    let share = omgui_util::fs::canonicalize(files.path()).unwrap();
+    let share = omgui_fs::canonicalize(files.path()).unwrap();
     std::fs::write(share.join("notes.txt"), "hello").unwrap();
     let folder = share.to_str().unwrap().to_owned();
     let (owner_key, g) = (owner.node.key().to_string(), &guest.node);
@@ -624,7 +624,7 @@ async fn folder_list_frame_and_entry_caps_work_end_to_end() {
     meet(&owner.node, &guest.node).await;
 
     let dir = tempfile::tempdir().unwrap();
-    let share = omgui_util::fs::canonicalize(dir.path()).unwrap();
+    let share = omgui_fs::canonicalize(dir.path()).unwrap();
     for i in 0..8 {
         std::fs::write(share.join(format!("item_{i:02}_long_filename.txt")), b"data").unwrap();
     }

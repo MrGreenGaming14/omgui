@@ -9,11 +9,10 @@ use omgui_contracts_base::tools::{CallCtx, interop_tool};
 use omgui_contracts_harness::{LspBroker, SessionConfig};
 use omgui_core_api::attr;
 use omgui_mcp::lsp::{Launch, LspConnection, LspMuxStrategy, OmpLspMux};
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::workload::{self, PressureState, broker::{Lease, Pool}, pressure_status};
-use omgui_util::fs::canonicalize;
-use omgui_util::LockExt;
+use omgui_util_api::error::{Errc, Error, Result, fail};
+use omgui_exec::workload::{self, PressureState, broker::{Lease, Pool}, pressure_status};
+use omgui_fs::canonicalize;
+use omgui_util_api::LockExt;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
@@ -100,7 +99,7 @@ impl Resources {
         };
         let mut route = LspBroker {
             command: self.bridge.clone(), endpoint: (Ipv4Addr::LOCALHOST, 0).into(),
-            token: omgui_util::text::random_hex(32),
+            token: omgui_id::random_hex(32),
         };
         match self.listen(app, config, root, delegated, &mut route) {
             Ok(listener) => {
@@ -231,7 +230,7 @@ impl Delegation {
 
 fn disabled(tool: &str) -> bool { matches!(interop_tool(tool), Some("lsp" | "read")) }
 
-fn denied() -> Error { omgui_util::error::err(Errc::PermissionDenied, "Shared LSP requires a live local Full access session") }
+fn denied() -> Error { omgui_util_api::error::err(Errc::PermissionDenied, "Shared LSP requires a live local Full access session") }
 
 impl Client {
     fn authorize(&self) -> Result<()> {
@@ -282,7 +281,7 @@ impl LanguageServers {
             let _starting = self.starting.lock().await;
             let file = if let Some(sha256) = &self.sha256 {
                 let (sha256, key) = (sha256.clone(), key.clone());
-                Some(tokio::task::spawn_blocking(move || trust::verified_file(&key.launch.executable, &sha256)).await.map_err(omgui_util::error::join_error)??)
+                Some(tokio::task::spawn_blocking(move || trust::verified_file(&key.launch.executable, &sha256)).await.map_err(omgui_task::join_error)??)
             } else { None };
             if let Err(error) = admission() {
                 self.pool.evict_idle();
@@ -305,7 +304,7 @@ impl LanguageServers {
 fn admit() -> Result<()> {
     let pressure = pressure_status();
     check_budget(pressure.enforce && pressure.state == PressureState::Hold, workload::task_budget())?;
-    workload::analyzer_admission().map_err(|error| omgui_util::error::err(Errc::Busy, format!("Rust analyzer memory budget: {error}")))
+    workload::analyzer_admission().map_err(|error| omgui_util_api::error::err(Errc::Busy, format!("Rust analyzer memory budget: {error}")))
 }
 
 fn check_budget(hold: bool, tasks: Option<workload::TaskBudget>) -> Result<()> {

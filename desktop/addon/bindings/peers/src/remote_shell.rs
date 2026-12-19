@@ -8,7 +8,7 @@ use omgui_remote::host_prompts::HostPrompts;
 use omgui_remote::{HostKeyChange, Prompt, RemoteService, ShellRead, ShellWriter};
 use omgui_settings::app::ConfigStore;
 use omgui_settings_api::RemoteHost;
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;

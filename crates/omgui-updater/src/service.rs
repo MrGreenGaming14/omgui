@@ -3,16 +3,15 @@ use crate::gates::{self, Adapters};
 use crate::attest::Attester;
 use crate::stage::{self, MANIFEST_FILE, Proof, Staged};
 use crate::{Feed, Gates, Installed, Product, SwapOutcome, UpdaterState};
-use omgui_util::fs::{read_json, write_json_atomic};
+use omgui_fs::{read_json, write_json_atomic};
 use ed25519_dalek::VerifyingKey;
 use crate::model::{
     Active, CheckResult, GateCheck, GateReport, HoldChoice, InstalledStatus, Overview, ProductKind, ProductStatus, RateLimit, Release,
     SignatureStatus,
 };
-use omgui_util::LockExt;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::time::now_secs;
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Errc, Error, Result, fail};
+use omgui_util_api::time::now_secs;
 use semver::Version;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -148,11 +147,11 @@ impl std::fmt::Debug for Updater {
 }
 
 fn nothing_offered(id: &str) -> Error {
-    omgui_util::error::err(Errc::NotFound, format!("no update is offered for {id}"))
+    omgui_util_api::error::err(Errc::NotFound, format!("no update is offered for {id}"))
 }
 
 fn not_installed(id: &str, reason: &str) -> Error {
-    omgui_util::error::err(Errc::NotFound, format!("{id} is not installed: {reason}"))
+    omgui_util_api::error::err(Errc::NotFound, format!("{id} is not installed: {reason}"))
 }
 
 fn app_version(products: &[Product]) -> Option<&Version> {
@@ -186,7 +185,7 @@ impl Updater {
     }
 
     fn product(&self, id: &str) -> Result<&Product> {
-        self.0.config.products.iter().find(|p| p.id == id).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("unknown product {id}")))
+        self.0.config.products.iter().find(|p| p.id == id).ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, format!("unknown product {id}")))
     }
 
     fn app_version(&self) -> Option<&Version> {
@@ -214,7 +213,7 @@ impl Updater {
         let probes = self.0.config.products.iter().filter_map(|p| {
             let Installed::Executable(name) = &p.installed else { return None };
             Some(async move {
-                let found = match omgui_util::exec::which(name) {
+                let found = match omgui_exec::exec::which(name) {
                     Some(path) => executable_version(&path, timeout).await.map(|v| (v, path)),
                     None => Err(format!("{} not found", name.display())),
                 };
@@ -259,11 +258,11 @@ impl Updater {
     }
 
     fn installation(&self, id: &str) -> Result<&RwLock<()>> {
-        self.0.installations.get(id).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("unknown product {id}")))
+        self.0.installations.get(id).ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, format!("unknown product {id}")))
     }
 
     fn staged(&self, id: &str, version: &Version) -> Result<Staged> {
-        stage::staged(&self.0.config.root, id, version)?.ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("{id} {version} is not staged")))
+        stage::staged(&self.0.config.root, id, version)?.ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, format!("{id} {version} is not staged")))
     }
 
     async fn current_or_detect(&self, p: &Product) -> Result<Option<Current>> {
@@ -370,7 +369,7 @@ impl Updater {
         let status = if keys.is_empty() && attesters.is_empty() {
             SignatureStatus::NothingTrusted
         } else {
-            match tokio::task::spawn_blocking(move || stage::verify_proof(&staged, &keys, &attesters)).await.unwrap_or_else(|e| Err(omgui_util::error::join_error(e))) {
+            match tokio::task::spawn_blocking(move || stage::verify_proof(&staged, &keys, &attesters)).await.unwrap_or_else(|e| Err(omgui_task::join_error(e))) {
                 Ok(Proof::Attested) => SignatureStatus::Attested,
                 Ok(Proof::Signed) => SignatureStatus::Signed,
                 Err(e) if e.code == Errc::NotFound => SignatureStatus::Unsigned,
@@ -502,7 +501,7 @@ impl Updater {
                 Ok(exe)
             })();
             updater.note(id, result)
-        }).await.map_err(omgui_util::error::join_error)?
+        }).await.map_err(omgui_task::join_error)?
     }
 
     pub fn electron_previous(&self) -> Result<Option<Version>> {
@@ -524,13 +523,13 @@ impl Updater {
         let id = crate::APP;
         let _installation = self.installation(id)?.write().await;
         if turns.busy() {
-            return Err(omgui_util::error::err(Errc::Busy, "active work must finish before the desktop can be restored"));
+            return Err(omgui_util_api::error::err(Errc::Busy, "active work must finish before the desktop can be restored"));
         }
         let updater = self.clone();
         let expected = expected.clone();
         tokio::task::spawn_blocking(move || {
             let result = (|| {
-                let no_previous = || omgui_util::error::err(Errc::NotFound, format!("{id} has no previous version to restore"));
+                let no_previous = || omgui_util_api::error::err(Errc::NotFound, format!("{id} has no previous version to restore"));
                 let running = updater.app_version().cloned().ok_or_else(|| not_installed(id, "the running version is unknown"))?;
                 let active = updater.active(id)?.ok_or_else(no_previous)?;
                 if active.current != running {
@@ -547,7 +546,7 @@ impl Updater {
                 Ok(exe)
             })();
             updater.note(id, result)
-        }).await.map_err(omgui_util::error::join_error)?
+        }).await.map_err(omgui_task::join_error)?
     }
 
     pub fn electron_handoff(&self) -> Result<Option<PathBuf>> {
@@ -607,7 +606,7 @@ impl Updater {
             if turns.busy() {
                 return Ok(SwapOutcome::Deferred);
             }
-            let no_previous = || omgui_util::error::err(Errc::NotFound, format!("{id} has no previous version"));
+            let no_previous = || omgui_util_api::error::err(Errc::NotFound, format!("{id} has no previous version"));
             let active = self.active(id)?.ok_or_else(no_previous)?;
             let previous = active.previous.ok_or_else(no_previous)?;
             self.verified(p, &previous)?;
@@ -710,8 +709,8 @@ impl Updater {
 }
 
 async fn executable_version(executable: &Path, timeout: Duration) -> std::result::Result<Version, String> {
-    let text = omgui_util::exec::probe_cli(&omgui_util::exec::resolve(executable), &["--version"], timeout).await.map_err(|e| e.to_string())?;
-    omgui_util::exec::parse_version(&text).and_then(|v| Version::parse(&v).ok()).ok_or_else(|| format!("no version in {:?}", text.trim()))
+    let text = omgui_exec::exec::probe_cli(&omgui_exec::exec::resolve(executable), &["--version"], timeout).await.map_err(|e| e.to_string())?;
+    omgui_exec::exec::parse_version(&text).and_then(|v| Version::parse(&v).ok()).ok_or_else(|| format!("no version in {:?}", text.trim()))
 }
 
 fn staged_versions(root: &Path, product: &str) -> Vec<Version> {
@@ -728,14 +727,14 @@ fn staged_versions(root: &Path, product: &str) -> Vec<Version> {
 fn staged_executable(p: &Product, staged: &Staged) -> Result<PathBuf> {
     let version = &staged.manifest.version;
     let payload = staged.payload();
-    let none = |reason: String| omgui_util::error::err(Errc::NotFound, format!("{} {version} has no executable: {reason}", p.id));
+    let none = |reason: String| omgui_util_api::error::err(Errc::NotFound, format!("{} {version} has no executable: {reason}", p.id));
     let path = match &p.executable {
         Some(pattern) => payload.join(pattern.replace("{version}", &version.to_string())),
         None if payload.join(&staged.manifest.artifact_name).is_file() => payload.join(&staged.manifest.artifact_name),
         None if payload.join("package.json").is_file() => payload.join(npm_bin(&payload.join("package.json"), &p.id).map_err(none)?),
         None => return Err(none("the payload is neither a single file nor an npm package".into())),
     };
-    if path.strip_prefix(&payload).ok().and_then(|rel| omgui_util::fs::confine(&payload, rel).ok()).is_none_or(|resolved| !resolved.is_file()) {
+    if path.strip_prefix(&payload).ok().and_then(|rel| omgui_fs::confine(&payload, rel).ok()).is_none_or(|resolved| !resolved.is_file()) {
         return Err(none(format!("{} is not a file in the payload", path.display())));
     }
     Ok(path)

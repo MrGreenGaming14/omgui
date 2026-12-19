@@ -19,11 +19,11 @@ use serde_json::Value;
 use std::path::Path;
 
 pub(crate) fn invalid(format: Format, message: impl std::fmt::Display) -> Error {
-    omgui_util::error::err(Errc::Parse, format!("invalid {format} file: {message}"))
+    omgui_util_api::error::err(Errc::Parse, format!("invalid {format} file: {message}"))
 }
 
 pub(crate) fn request(message: impl Into<String>) -> Error {
-    omgui_util::error::err(Errc::InvalidArgument, message)
+    omgui_util_api::error::err(Errc::InvalidArgument, message)
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]

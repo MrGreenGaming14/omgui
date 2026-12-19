@@ -58,7 +58,7 @@ impl Attester {
 }
 
 pub fn verify(bundle_json: &[u8], sha256_hex: &str, attesters: &[Attester]) -> Result<()> {
-    let rejected = |why: String| omgui_util::error::err(Errc::PermissionDenied, format!("build attestation rejected: {why}"));
+    let rejected = |why: String| omgui_util_api::error::err(Errc::PermissionDenied, format!("build attestation rejected: {why}"));
     let bundle: Bundle = serde_json::from_slice(bundle_json).map_err(|e| rejected(e.to_string()))?;
     let digest = Sha256Hash::from_hex(sha256_hex).map_err(|e| rejected(e.to_string()))?;
     let root = TrustedRoot::from_json(SIGSTORE_PRODUCTION_TRUSTED_ROOT).map_err(|e| rejected(e.to_string()))?;

@@ -311,7 +311,7 @@ pub fn load(name: &str, roots: &Roots, args: BTreeMap<String, String>) -> Result
         let path = if valid_name(name) { roots.global.join(format!("{name}.toml")) } else { roots.global.clone() };
         vec![load_error(&path, 0, format!("unknown graph {name:?}"))]
     })?;
-    let key = omgui_util::fs::canonicalize(&file).map_err(|error| vec![load_error(&file, 0, error.to_string())])?;
+    let key = omgui_fs::canonicalize(&file).map_err(|error| vec![load_error(&file, 0, error.to_string())])?;
     let mut loader = Loader { roots, files: HashMap::new(), errors: Vec::new() };
     let Some(root) = loader.read(&key) else { return Err(loader.errors) };
     loader.finish(key, root, Some(args))
@@ -335,7 +335,7 @@ fn load_source_with(
     text: &str, path: &Path, roots: &Roots, args: Option<BTreeMap<String, String>>,
 ) -> Result<Loaded, Vec<LoadError>> {
     let key = path.parent().zip(path.file_name())
-        .and_then(|(dir, name)| omgui_util::fs::canonicalize(dir).ok().map(|dir| dir.join(name)))
+        .and_then(|(dir, name)| omgui_fs::canonicalize(dir).ok().map(|dir| dir.join(name)))
         .unwrap_or_else(|| path.to_owned());
     let mut loader = Loader { roots, files: HashMap::new(), errors: Vec::new() };
     let root = parse_file(&key, text, roots.roles.as_deref(), &mut loader.errors).map_err(|error| vec![*error])?;
@@ -997,7 +997,7 @@ impl Loader<'_> {
                     self.errors.push(load_error(path, site.target, format!("recursive inclusion of graph {child_name:?}")).at_node(&node.id));
                     continue;
                 }
-                match omgui_util::fs::canonicalize(&child_path) {
+                match omgui_fs::canonicalize(&child_path) {
                     Ok(key) => { file.targets.insert(node.id.clone(), key); }
                     Err(error) => { self.errors.push(load_error(&child_path, 0, error.to_string())); }
                 }

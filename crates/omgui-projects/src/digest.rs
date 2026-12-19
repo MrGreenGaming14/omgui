@@ -6,7 +6,7 @@ use omgui_core_api::{CallStatus, Dom, Draft, ElementKind as K, JobStatus, Node, 
 use omgui_core_api::NodeId;
 use crate::model::{DigestContent, DigestState, FileNote};
 use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::text::clip;
+use omgui_util_api::text::clip;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -91,7 +91,7 @@ pub(crate) struct Prompt {
 pub(crate) fn build_prompt(dom: &Dom) -> Result<Prompt> {
     let root = dom.root();
     let turns: Vec<&Node> = root.map(|r| dom.children_of_kind(r.id, K::Turn).collect()).unwrap_or_default();
-    let (Some(root), false) = (root, turns.is_empty()) else { return Err(omgui_util::error::err(Errc::InvalidArgument, "the session has no turns to digest")) };
+    let (Some(root), false) = (root, turns.is_empty()) else { return Err(omgui_util_api::error::err(Errc::InvalidArgument, "the session has no turns to digest")) };
     let mut text = String::from("\n# Session\n");
     if let Some(title) = root.str_attr(attr::TITLE) {
         let _ = writeln!(text, "Title: {}", clip(title, BRIEF_CHARS));
@@ -213,7 +213,7 @@ struct Answer {
 }
 
 pub(crate) fn parse_answer(text: &str, prompt: &Prompt) -> Result<DigestContent> {
-    let bad = |why: &str| omgui_util::error::err(Errc::Parse, format!("invalid digest answer: {why}"));
+    let bad = |why: &str| omgui_util_api::error::err(Errc::Parse, format!("invalid digest answer: {why}"));
     let json = match (text.find('{'), text.rfind('}')) {
         (Some(start), Some(end)) if start < end => &text[start..=end],
         _ => return Err(bad("no JSON object in the answer")),
@@ -300,9 +300,9 @@ async fn handle(sessions: &LiveSessions, settings: &FileSettingsStore, summarize
         let model = session_project(&dom).map(|project| settings.load(&project)).transpose()?.and_then(|s| s.digest_model);
         let prompt = build_prompt(&dom)?;
         let (summarize, model) = summarizers(model.as_deref());
-        let answer = summarize(INSTRUCTIONS.to_owned(), prompt.text.clone()).await.map_err(|e| omgui_util::error::err(e.code, format!("summarizer failed: {e}")))?;
+        let answer = summarize(INSTRUCTIONS.to_owned(), prompt.text.clone()).await.map_err(|e| omgui_util_api::error::err(e.code, format!("summarizer failed: {e}")))?;
         let content = parse_answer(&answer, &prompt)?;
-        for draft in write_drafts(&dom, &content, dom.seq(), model.as_deref(), omgui_util::time::now_ms()) {
+        for draft in write_drafts(&dom, &content, dom.seq(), model.as_deref(), omgui_util_api::time::now_ms()) {
             sessions.commit(&session, draft)?;
         }
         Ok::<_, Error>(dom.seq())

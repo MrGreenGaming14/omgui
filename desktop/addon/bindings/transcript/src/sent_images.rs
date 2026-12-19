@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use omgui_session::library::Library;
 use omgui_contracts_harness::Attachment;
 use omgui_core_api::{Dom, ElementKind, Node, Role, Value, attr, schema::native_attr};
-use omgui_util::fs::sync_dir;
+use omgui_fs::sync_dir;
 
 pub const MAX_IMAGES: u32 = 8;
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;

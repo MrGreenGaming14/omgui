@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
 use omgui_settings::app::{ConfigStore, McpServer, ProjectTools};
-use omgui_util::error::{Context, fail};
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Context, Errc, Result, fail};
 use rmcp::model::Tool;
 
 use crate::Manager;
@@ -15,7 +14,7 @@ pub fn session_disabled_tools(settings: &ProjectTools) -> Vec<String> {
 }
 
 fn position(specs: &[ServerSpec], name: &str) -> Result<usize> {
-    specs.iter().position(|other| other.name == name).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("no server named `{name}`")))
+    specs.iter().position(|other| other.name == name).ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, format!("no server named `{name}`")))
 }
 
 fn free(specs: &[ServerSpec], name: &str) -> Result<()> {
@@ -39,7 +38,7 @@ pub struct Registry {
 impl Registry {
     pub async fn open(store: ConfigStore, manager: Manager) -> Result<Self> {
         let loading = store.clone();
-        let config = tokio::task::spawn_blocking(move || loading.load()).await.map_err(omgui_util::error::join_error)?.context("server config store")?;
+        let config = tokio::task::spawn_blocking(move || loading.load()).await.map_err(omgui_task::join_error)?.context("server config store")?;
         let specs: Vec<_> = config.mcp_servers.iter().map(|(name, server)| ServerSpec { name: name.clone(), enabled: server.enabled, transport: server.transport.clone() }).collect();
         for spec in &specs {
             if let Err(e) = manager.add(spec.clone()) {
@@ -63,7 +62,7 @@ impl Registry {
         let out = change(&mut next)?;
         let table: BTreeMap<_, _> = next.iter().map(|spec| (spec.name.clone(), McpServer { transport: spec.transport.clone(), enabled: spec.enabled })).collect();
         let store = self.store.clone();
-        tokio::task::spawn_blocking(move || store.edit(|config| config.mcp_servers = table)).await.map_err(omgui_util::error::join_error)?.context("server config store")?;
+        tokio::task::spawn_blocking(move || store.edit(|config| config.mcp_servers = table)).await.map_err(omgui_task::join_error)?.context("server config store")?;
         *specs = next;
         Ok(out)
     }

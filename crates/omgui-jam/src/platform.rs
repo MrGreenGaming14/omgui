@@ -34,7 +34,7 @@ pub(crate) fn shell_command(script: &str) -> (PathBuf, Vec<OsString>, Option<Str
 }
 
 pub(crate) fn resolve_executable(program: &Path, cwd: &Path, env: &[(String, String)]) -> Option<PathBuf> {
-    use omgui_util::exec::{is_path_var, which_in};
+    use omgui_exec::exec::{is_path_var, which_in};
 
     if program.as_os_str().is_empty() { return None; }
     let pathext = std::env::var_os("PATHEXT");
@@ -55,7 +55,7 @@ pub(crate) fn resolve_executable(program: &Path, cwd: &Path, env: &[(String, Str
 
 pub(crate) fn interpreter(script: &Path) -> &'static [&'static str] {
     #[cfg(unix)]
-    if omgui_util::exec::is_executable(script) { return &[]; }
+    if omgui_exec::exec::is_executable(script) { return &[]; }
     let extension = script.extension().and_then(OsStr::to_str);
     match extension.map(str::to_ascii_lowercase).as_deref() {
         Some("py") if cfg!(windows) => &["python"],

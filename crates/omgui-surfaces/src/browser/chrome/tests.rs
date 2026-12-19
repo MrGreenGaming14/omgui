@@ -5,7 +5,7 @@ fn touch_exe(path: &Path) {
     if cfg!(windows) {
         std::fs::write(path, "").unwrap();
     } else {
-        omgui_util::exec::write_executable(path, "#!/bin/sh\n").unwrap();
+        omgui_exec::exec::write_executable(path, "#!/bin/sh\n").unwrap();
     }
 }
 

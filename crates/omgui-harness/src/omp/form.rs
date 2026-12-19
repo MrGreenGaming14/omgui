@@ -210,7 +210,7 @@ impl ParsedForm {
         let Some(raw) = values.first().map(|s| s.trim()).filter(|s| !s.is_empty()) else { return Ok(None) };
         let mut data = match serde_json::from_str::<Value>(raw) {
             Ok(Value::Object(map)) => map,
-            _ => return Err(omgui_util::error::err(Errc::InvalidArgument, "form answer must be a JSON object")),
+            _ => return Err(omgui_util_api::error::err(Errc::InvalidArgument, "form answer must be a JSON object")),
         };
         for c in &self.choices {
             if c.multi && !c.is_array() && let Some(Value::Bool(on)) = data.get(&c.name).cloned() {

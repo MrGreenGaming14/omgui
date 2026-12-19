@@ -45,7 +45,7 @@ pub(crate) async fn image_base64<'a>(
     let Some(mime) = attachment.image_mime() else { return Ok(None) };
     let file = tokio::fs::File::open(&attachment.path).await?;
     let bytes = read_bounded(file, Vec::new(), *remaining).await?.ok_or_else(|| {
-        omgui_util::error::err(Errc::InvalidArgument, format!("Image exceeds the {remaining} bytes available in this prompt’s local image budget"))
+        omgui_util_api::error::err(Errc::InvalidArgument, format!("Image exceeds the {remaining} bytes available in this prompt’s local image budget"))
     })?;
     *remaining -= bytes.len();
     Ok(Some((mime, base64::engine::general_purpose::STANDARD.encode(bytes))))

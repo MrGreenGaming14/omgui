@@ -31,8 +31,8 @@ use omgui_core_api::NodeId;
 use omgui_mcp::HttpHost;
 use omgui_settings::app::InteropSettings;
 use omgui_settings::models::selector::{Selector, THINKING_LEVELS};
-use omgui_util::{LockExt, time::now_ms};
-use omgui_util::workload::{Owner, track};
+use omgui_util_api::{LockExt, time::now_ms};
+use omgui_exec::workload::{Owner, track};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
@@ -556,7 +556,7 @@ pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -
             status["resources"] = resources.status();
         }
         return Effects::job(move |_| async move {
-            let snapshot = tokio::task::spawn_blocking(omgui_util::workload::snapshot).await;
+            let snapshot = tokio::task::spawn_blocking(omgui_exec::workload::snapshot).await;
             status["largest_workload"] = snapshot.ok().and_then(|snapshot| {
                 let group = snapshot.largest_workload()?;
                 Some(json!({
@@ -1258,7 +1258,7 @@ pub fn record_lineage(writer: &SessionWriter, parent: &str, call: NodeId, title:
 pub struct Worktree { source: PathBuf, root: PathBuf, pub cwd: PathBuf, keep: bool }
 
 fn git_command(cwd: &Path, args: &[&str], path: Option<&Path>) -> std::process::Command {
-    use omgui_util::exec::NoWindow;
+    use omgui_exec::exec::NoWindow;
     let mut command = std::process::Command::new("git");
     command.no_window().current_dir(cwd).args(args).args(path);
     for key in ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX",
@@ -1285,7 +1285,7 @@ impl Worktree {
         let relative = cwd.strip_prefix(&source).map_err(|error| error.to_string())?;
         let parent = path.parent().ok_or("worktree_unavailable")?;
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        let parent = omgui_util::fs::canonicalize(parent).map_err(|error| error.to_string())?;
+        let parent = omgui_fs::canonicalize(parent).map_err(|error| error.to_string())?;
         let root = parent.join(path.file_name().ok_or("worktree_unavailable")?);
         let disabled_hooks = tempfile::tempdir_in(&parent).map_err(|error| error.to_string())?;
         let no_hooks = format!("core.hooksPath={}", disabled_hooks.path().display());

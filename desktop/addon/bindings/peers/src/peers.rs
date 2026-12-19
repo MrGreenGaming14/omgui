@@ -15,11 +15,10 @@ use omgui_settings_api::{TailscaleMode, TailscaleSettings};
 use omgui_trust::{Action, GrantId, GrantStore, NodeIdentity, Resource, Scope, load_app_identity};
 use omgui_updater::model::Standing;
 use omgui_updater::peers::{parse_version, standing};
-use omgui_util::error::Context as _;
-use omgui_util::error::fail;
+use omgui_util_api::error::{Context as _, fail};
 use omgui_util_api::error::{Errc, Error as UtilError, Result as UtilResult};
-use omgui_util::time::ago;
-use omgui_util::time::now_ms;
+use omgui_util_api::time::ago;
+use omgui_util_api::time::now_ms;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
@@ -201,7 +200,7 @@ async fn start(lease: &Lease, app: &Arc<dyn Peers>, inner: &mut Inner) -> Result
                 (identity, KeySource::Memory { reason: error.to_string() })
             }
         };
-        Ok((grants, identity, key_source, config, omgui_util::exec::which("tailscale").is_some()))
+        Ok((grants, identity, key_source, config, omgui_exec::exec::which("tailscale").is_some()))
     }).await?;
 
     let mut node = NodeConfig::new(p2p_data_dir(lease.data_dir()), hostname(), env!("CARGO_PKG_VERSION"));
@@ -295,17 +294,17 @@ fn scopes(mut resource: Resource, permission: Permission, future: bool, now: i64
             if !Path::new(&*path).is_absolute() {
                 return fail(Errc::InvalidArgument, format!("Can't share {path:?}: give the folder's full path"));
             }
-            let real = omgui_util::fs::canonicalize(&*path).with_context(|| format!("Can't share {path}"))?;
+            let real = omgui_fs::canonicalize(&*path).with_context(|| format!("Can't share {path}"))?;
             if !real.is_dir() {
                 return fail(Errc::InvalidArgument, format!("Can't share {path}: not a folder"));
             }
             *path = real.into_os_string().into_string()
-                .map_err(|_| omgui_util::error::err(Errc::InvalidArgument, format!("Can't share {path}: not a UTF-8 path")))?;
+                .map_err(|_| omgui_util_api::error::err(Errc::InvalidArgument, format!("Can't share {path}: not a UTF-8 path")))?;
         }
         _ => {}
     }
     let actions = permission.actions(&resource)
-        .ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, format!("{} does not apply to this resource", permission.as_str())))?;
+        .ok_or_else(|| omgui_util_api::error::err(Errc::InvalidArgument, format!("{} does not apply to this resource", permission.as_str())))?;
     let add_future = future && matches!(resource, Resource::Prompt { .. });
     let mut out = vec![Scope::new(resource, actions.iter().copied())?];
     if add_future {
@@ -1317,7 +1316,7 @@ mod tests {
         assert_eq!(future[0].resource, Resource::FutureSessions { after_ms: now });
 
         let resolved = scopes(folder, Permission::Drive, false, now).unwrap();
-        let real = omgui_util::fs::canonicalize(&path).unwrap().into_os_string().into_string().unwrap();
+        let real = omgui_fs::canonicalize(&path).unwrap().into_os_string().into_string().unwrap();
         assert_eq!(resolved[0].resource, Resource::Folder { path: real });
         assert_eq!(resolved[0].actions, [Action::Read, Action::Write].into());
     }

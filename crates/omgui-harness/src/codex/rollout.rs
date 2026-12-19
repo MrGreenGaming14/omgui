@@ -5,9 +5,8 @@ use omgui_contracts_harness::activity_timeline::{USAGE_MODE, UsageMode};
 use omgui_core::DomWriter;
 use omgui_core_api::{CallStatus, Dom, ElementKind as E, MessageKind, MessageStatus, Node, PatchSink, Role, SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::time::{format_iso_ms, parse_iso_ms};
+use omgui_util_api::error::{Errc, Error, Result, fail};
+use omgui_time::{format_iso_ms, parse_iso_ms};
 use serde_json::{Map, Value as Json, json};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -29,7 +28,7 @@ const REASONING: &str = "\n\n";
 const INJECTED: &[&str] = &["<environment_context>", "<user_instructions>", "# AGENTS.md instructions", "<permissions instructions>", "<turn_aborted>"];
 
 fn format_error(line: usize, detail: impl std::fmt::Display) -> Error {
-    omgui_util::error::err(Errc::Parse, format!("line {}: {detail}", line + 1))
+    omgui_util_api::error::err(Errc::Parse, format!("line {}: {detail}", line + 1))
 }
 
 fn take_str(obj: &mut Obj, key: &str) -> Option<String> {

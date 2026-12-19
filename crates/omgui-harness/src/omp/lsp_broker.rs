@@ -1,8 +1,7 @@
 use super::rpc::SpawnOptions;
 use omgui_contracts_harness::LspBroker;
-use omgui_util::error::{Context, fail};
-use omgui_util_api::error::{Errc, Result};
-use omgui_util::fs::write_atomic;
+use omgui_util_api::error::{Context, Errc, Result, fail};
+use omgui_fs::write_atomic;
 use serde_json::json;
 use std::ffi::OsString;
 use crate::platform::omp::{bridge_path, env_key, executable};
@@ -37,7 +36,7 @@ pub fn configure_lsp_broker(route: &LspBroker, cwd: &Path, dir: &Path, options: 
     }
 
     let bridge = bridge_path(&route.command, dir)?;
-    let command = bridge.to_str().ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, "OMP requires a UTF-8 bridge path"))?;
+    let command = bridge.to_str().ok_or_else(|| omgui_util_api::error::err(Errc::InvalidArgument, "OMP requires a UTF-8 bridge path"))?;
 
     let plugin = json!({"servers": {"rust-analyzer": {"command": command, "args": ["lsp-bridge"]}}});
     write_atomic(&dir.join(".lsp.json"), &serde_json::to_vec(&plugin)?, Some(0o600))?;

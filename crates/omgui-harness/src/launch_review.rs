@@ -13,7 +13,7 @@ pub(crate) fn review(cwd: &Path, project_files: &[&str]) -> Result<Vec<LaunchRev
 }
 
 pub(crate) fn visit(cwd: &Path, project_files: &[&str], mut found: impl FnMut(usize, PathBuf, fs::Metadata) -> Result<()>) -> Result<()> {
-    let cwd = omgui_util::fs::canonicalize(cwd)?;
+    let cwd = omgui_fs::canonicalize(cwd)?;
     for (level, ancestor) in cwd.ancestors().enumerate() {
         let mut checked_dir = None;
         let mut dir_exists = false;
@@ -37,9 +37,9 @@ pub(crate) fn visit(cwd: &Path, project_files: &[&str], mut found: impl FnMut(us
 fn entry(path: &Path, directory: bool) -> Result<Option<fs::Metadata>> {
     match fs::symlink_metadata(path) {
         Ok(meta) if !linked(&meta) && (if directory { meta.is_dir() } else { meta.is_file() }) => Ok(Some(meta)),
-        Ok(_) => Err(omgui_util::error::err(Errc::InvalidArgument, format!("{} isn't a plain {}; a delegated launch won't run a linked or special startup file", path.display(), if directory { "folder" } else { "file" }))),
+        Ok(_) => Err(omgui_util_api::error::err(Errc::InvalidArgument, format!("{} isn't a plain {}; a delegated launch won't run a linked or special startup file", path.display(), if directory { "folder" } else { "file" }))),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(omgui_util::error::err(Errc::Io, format!("{}: {err}", path.display()))),
+        Err(err) => Err(omgui_util_api::error::err(Errc::Io, format!("{}: {err}", path.display()))),
     }
 }
 
@@ -50,13 +50,13 @@ fn linked(meta: &fs::Metadata) -> bool {
 const REVIEW_LIMIT: u64 = 64 * 1024;
 
 fn content(path: &Path, meta: &fs::Metadata) -> Result<String> {
-    let too_large = |size: u64| omgui_util::error::err(Errc::InvalidArgument, format!("{} is {size} bytes; a startup file shown for approval must be at most 64 KiB", path.display()));
+    let too_large = |size: u64| omgui_util_api::error::err(Errc::InvalidArgument, format!("{} is {size} bytes; a startup file shown for approval must be at most 64 KiB", path.display()));
     if meta.len() > REVIEW_LIMIT { return Err(too_large(meta.len())); }
     let mut bytes = Vec::new();
     fs::File::open(path).and_then(|file| file.take(REVIEW_LIMIT + 1).read_to_end(&mut bytes))
-        .map_err(|err| omgui_util::error::err(Errc::Io, format!("{}: {err}", path.display())))?;
+        .map_err(|err| omgui_util_api::error::err(Errc::Io, format!("{}: {err}", path.display())))?;
     if bytes.len() as u64 > REVIEW_LIMIT { return Err(too_large(bytes.len() as u64)); }
-    String::from_utf8(bytes).map_err(|_| omgui_util::error::err(Errc::Parse, format!("{} isn't valid UTF-8", path.display())))
+    String::from_utf8(bytes).map_err(|_| omgui_util_api::error::err(Errc::Parse, format!("{} isn't valid UTF-8", path.display())))
 }
 
 #[cfg(test)]

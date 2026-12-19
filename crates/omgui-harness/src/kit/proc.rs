@@ -1,6 +1,6 @@
 use super::rpc::RpcError;
 use omgui_contracts_harness::SessionConfig;
-use omgui_util::exec::{NoWindow, StderrTail, retry_busy};
+use omgui_exec::exec::{NoWindow, StderrTail, retry_busy};
 use std::io;
 use std::path::Path;
 use std::process::Stdio;
@@ -24,7 +24,7 @@ pub struct Piped {
 }
 
 pub fn session_command(config: &SessionConfig, default: &Path) -> Command {
-    let mut cmd = Command::new(omgui_util::exec::resolve(config.executable.as_deref().unwrap_or(default)));
+    let mut cmd = Command::new(omgui_exec::exec::resolve(config.executable.as_deref().unwrap_or(default)));
     cmd.no_window();
     cmd.current_dir(&config.cwd).envs(&config.env);
     cmd
@@ -34,7 +34,7 @@ pub(crate) fn pipe_stdio(cmd: &mut Command) {
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
 }
 
-pub fn spawn(cmd: &mut omgui_util::workload::Tracked) -> io::Result<Child> {
+pub fn spawn(cmd: &mut omgui_exec::workload::Tracked) -> io::Result<Child> {
     pipe_stdio(cmd.command_mut());
     retry_busy(|| cmd.spawn())
 }

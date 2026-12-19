@@ -140,7 +140,7 @@ impl From<&omgui_core_api::Dom> for Dom {
     }
 }
 
-fn parse_error(msg: String) -> Error { omgui_util::error::err(Errc::Parse, msg) }
+fn parse_error(msg: String) -> Error { omgui_util_api::error::err(Errc::Parse, msg) }
 
 impl TryFrom<Value> for omgui_core_api::Value {
     type Error = Error;

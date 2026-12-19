@@ -1,7 +1,7 @@
 use super::proc;
 use super::proc::ExitCause;
 use async_trait::async_trait;
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Error};
 use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
@@ -66,7 +66,7 @@ impl From<RpcError> for Error {
         let code = err.errc();
         match &err {
             RpcError::Io(io) => Error::from(std::io::Error::new(io.kind(), err.to_string())),
-            _ => omgui_util::error::err(code, err.to_string()),
+            _ => omgui_util_api::error::err(code, err.to_string()),
         }
     }
 }
@@ -120,7 +120,7 @@ pub fn startup_error(harness: &str, stage: &str, error: RpcError) -> Error {
     } else {
         "Run the CLI in a terminal to see its error."
     };
-    omgui_util::error::err(error.errc(), format!("Could not start {harness} ({stage}): {detail}. {hint}"))
+    omgui_util_api::error::err(error.errc(), format!("Could not start {harness} ({stage}): {detail}. {hint}"))
 }
 
 pub type Result<T, E = RpcError> = std::result::Result<T, E>;
@@ -449,11 +449,11 @@ async fn reap_broken_stream(
 }
 
 impl<F: Framing> StdioRpc<F> {
-    pub fn spawn(cmd: impl Into<omgui_util::workload::Tracked>, framing: F, inbound: Arc<dyn Inbound>) -> Result<Self> {
+    pub fn spawn(cmd: impl Into<omgui_exec::workload::Tracked>, framing: F, inbound: Arc<dyn Inbound>) -> Result<Self> {
         Self::spawn_with_classifier(cmd, framing, inbound, |framing, msg, _| framing.classify(msg), |_| true)
     }
 
-    pub(crate) fn spawn_bound<I: Inbound>(cmd: impl Into<omgui_util::workload::Tracked>, framing: F, bind: impl FnOnce(Writer<F>) -> Arc<I>) -> Result<(Self, Arc<I>)> {
+    pub(crate) fn spawn_bound<I: Inbound>(cmd: impl Into<omgui_exec::workload::Tracked>, framing: F, bind: impl FnOnce(Writer<F>) -> Arc<I>) -> Result<(Self, Arc<I>)> {
         Self::start(cmd, framing, |rpc| {
             let inbound = bind(rpc.writer());
             (inbound.clone(), inbound)
@@ -461,14 +461,14 @@ impl<F: Framing> StdioRpc<F> {
     }
 
     pub(crate) fn spawn_with_classifier(
-        cmd: impl Into<omgui_util::workload::Tracked>, framing: F, inbound: Arc<dyn Inbound>, classify: Classifier<F>,
+        cmd: impl Into<omgui_exec::workload::Tracked>, framing: F, inbound: Arc<dyn Inbound>, classify: Classifier<F>,
         keep_stderr: impl FnMut(&[u8]) -> bool + Send + 'static,
     ) -> Result<Self> {
         Self::start(cmd, framing, |_| (inbound, ()), classify, keep_stderr).map(|(rpc, ())| rpc)
     }
 
     fn start<T>(
-        cmd: impl Into<omgui_util::workload::Tracked>, framing: F, bind: impl FnOnce(&Self) -> (Arc<dyn Inbound>, T), classify: Classifier<F>,
+        cmd: impl Into<omgui_exec::workload::Tracked>, framing: F, bind: impl FnOnce(&Self) -> (Arc<dyn Inbound>, T), classify: Classifier<F>,
         keep_stderr: impl FnMut(&[u8]) -> bool + Send + 'static,
     ) -> Result<(Self, T)> {
         let proc::Piped { mut child, mut stdin, stdout, stderr } = proc::spawn_filtered(cmd.into(), keep_stderr)?;

@@ -19,7 +19,7 @@ pub type Stream = UnixStream;
 pub type Stream = NamedPipeClient;
 
 pub fn new_endpoint() -> String {
-    let suffix = omgui_util::text::random_hex(16);
+    let suffix = omgui_id::random_hex(16);
     #[cfg(unix)]
     { std::env::temp_dir().join(format!("omgui-netd-{suffix}/ipc.sock")).to_string_lossy().into_owned()}
     #[cfg(windows)]

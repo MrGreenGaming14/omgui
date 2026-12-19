@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Display;
 
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result, fail};
 
 use super::config::{OmpConfig, ScopedEntry, ScopedList};
 use super::models_yml::{APIS, ApiKeySetting, ModelsYml};
@@ -91,7 +90,7 @@ fn tried(errors: &mut Vec<ValidationError>, location: &str, edit: Result<bool>) 
 
 fn pattern_matches(pattern: &str, provider: &str, id: &str) -> bool {
     let selector = format!("{provider}/{id}");
-    let glob = |text: &str| omgui_util::text::wildcard_match(pattern, text);
+    let glob = |text: &str| omgui_util_api::text::wildcard_match(pattern, text);
     pattern == selector || pattern == id || glob(&selector) || (!pattern.contains('/') && glob(id))
 }
 
@@ -298,7 +297,7 @@ fn write_custom_provider(models: &mut ModelsYml, old: Option<&CustomProvider>, n
     }
     let mut edits: Vec<(&str, Option<Yaml>)> = Vec::new();
     if changed(|p| &p.base_url) {
-        if !new.base_url.is_empty() && !omgui_util::text::is_http_url(&new.base_url) {
+        if !new.base_url.is_empty() && !omgui_util_api::text::is_http_url(&new.base_url) {
             return refuse("the base URL must be an http or https URL");
         }
         edits.push(("baseUrl", text(&new.base_url)));

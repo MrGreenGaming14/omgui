@@ -22,7 +22,7 @@ use omgui_settings::models::agents::{self, AgentDefinition, AgentSource, ModelSp
 use omgui_settings::models::config::OmpConfig;
 use omgui_settings::models::files::OmpFiles;
 use omgui_settings::models::selector::BUILTIN_ROLES;
-use omgui_util::time::now_ms;
+use omgui_util_api::time::now_ms;
 use schemars::JsonSchema;
 use serde::Deserialize;
 

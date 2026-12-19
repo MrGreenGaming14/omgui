@@ -14,7 +14,7 @@ pub const FOLDER: &[u8] = b"omp/folder/1";
 pub const MAX_FRAME_SIZE: usize = 1024 * 1024;
 
 fn timed_out(what: &str) -> Error {
-    omgui_util::error::err(Errc::Timeout, format!("{what} timed out"))
+    omgui_util_api::error::err(Errc::Timeout, format!("{what} timed out"))
 }
 
 pub async fn send<M: Message>(tx: &mut SendHalf, message: &M) -> Result<()> {

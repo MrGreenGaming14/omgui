@@ -208,8 +208,8 @@ async fn failed_mux_never_starts_a_private_analyzer() {
     let root = dir.path();
     let omp = root.join("omp");
     let server = root.join("rust-analyzer");
-    omgui_util::exec::write_executable(&omp, "#!/bin/sh\nexit 1\n").unwrap();
-    omgui_util::exec::write_executable(&server, "#!/bin/sh\ntouch bypass\n").unwrap();
+    omgui_exec::exec::write_executable(&omp, "#!/bin/sh\nexit 1\n").unwrap();
+    omgui_exec::exec::write_executable(&server, "#!/bin/sh\ntouch bypass\n").unwrap();
     let resources = Resources::new(omp, server, Scope::Environment(None));
     let key = key(&resources.service, root);
     let err = resources.service.acquire(key, || Ok(())).await.err().unwrap();
@@ -242,11 +242,11 @@ async fn one_restart_after_crash_and_no_cold_launch_on_hold() {
     let root = dir.path();
     let executable = root.join("count-starts");
     let starts = || std::fs::read_to_string(root.join("starts")).unwrap_or_default();
-    omgui_util::exec::write_executable(&executable, "#!/bin/sh\necho $$ >> starts\nexec rust-analyzer\n").unwrap();
+    omgui_exec::exec::write_executable(&executable, "#!/bin/sh\necho $$ >> starts\nexec rust-analyzer\n").unwrap();
     std::fs::write(root.join("Cargo.toml"), "[package]\nname = 'restart'\nversion = '0.1.0'\nedition = '2021'\n").unwrap();
     std::fs::create_dir(root.join("src")).unwrap();
     std::fs::write(root.join("src/lib.rs"), "pub fn test() {}").unwrap();
-    let resources = Resources::new(omgui_util::exec::which("omp").unwrap(), executable, Scope::Environment(None));
+    let resources = Resources::new(omgui_exec::exec::which("omp").unwrap(), executable, Scope::Environment(None));
     let service = &resources.service;
     let key = key(service, root);
     let hold = || check_budget(true, None);

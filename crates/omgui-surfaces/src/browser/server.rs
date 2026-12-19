@@ -7,9 +7,8 @@ use chromiumoxide::Page;
 use chromiumoxide::browser::Browser;
 use chromiumoxide::cdp::browser_protocol::page::EventScreencastFrame;
 use omgui_contracts_base::surface::SurfaceUri;
-use omgui_util::LockExt;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Error, Result};
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Errc, Error, Result, fail};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -76,7 +75,7 @@ impl Drop for Instance {
 }
 
 fn closed() -> Error {
-    omgui_util::error::err(Errc::Closed, "the browser is shut down")
+    omgui_util_api::error::err(Errc::Closed, "the browser is shut down")
 }
 
 pub struct BrowserServer {
@@ -160,7 +159,7 @@ impl BrowserServer {
 
     pub fn tab(&self, uri: &SurfaceUri) -> Result<Arc<Tab>> {
         let tab = self.tabs.locked().values().find(|t| t.uri() == uri).cloned();
-        tab.ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("no tab {uri}")))
+        tab.ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, format!("no tab {uri}")))
     }
 
     pub fn tabs(&self) -> Vec<Arc<Tab>> {

@@ -1,7 +1,7 @@
 use super::*;
 use crate::model::ArchiveFormat;
 use crate::stage::{MANIFEST_FILE, StagedManifest};
-use omgui_util::fs::write_json_atomic;
+use omgui_fs::write_json_atomic;
 use sha2::{Digest, Sha256};
 
 fn v(s: &str) -> Version { Version::parse(s).unwrap() }

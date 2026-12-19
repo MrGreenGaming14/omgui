@@ -149,12 +149,12 @@ struct Paths {
 
 impl Paths {
     fn load(cwd: &Path) -> Self {
-        let home = omgui_util::fs::home().filter(|path| path.is_absolute());
+        let home = omgui_fs::home().filter(|path| path.is_absolute());
         let user = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|path| path.is_absolute())
             .or_else(|| home.as_ref().map(|path| path.join(".config")))
             .map(|path| path.join("opencode"));
         Self {
-            project: omgui_util::fs::canonicalize(cwd).map_err(|err| at(cwd, err))
+            project: omgui_fs::canonicalize(cwd).map_err(|err| at(cwd, err))
                 .and_then(|path| path.is_dir().then_some(path).ok_or_else(|| "The selected OpenCode project directory does not exist.".into())),
             user,
             legacy_home: home.map(|path| path.join(".opencode")),
@@ -262,7 +262,7 @@ fn exists(path: &Path) -> Result<bool, String> {
 fn safe_parent(path: &Path) -> Result<(), String> {
     for directory in path.ancestors().skip(1) {
         match fs::symlink_metadata(directory) {
-            Ok(meta) if meta.is_dir() => return match omgui_util::fs::canonicalize(directory) {
+            Ok(meta) if meta.is_dir() => return match omgui_fs::canonicalize(directory) {
                 Ok(canonical) if canonical == directory => Ok(()),
                 Ok(_) => Err(at(path, format!("A config directory is redirected. {MANUAL}"))),
                 Err(err) => Err(at(directory, err)),
@@ -463,7 +463,7 @@ enum Identity { Local(PathBuf), Npm(String), Other(String) }
 
 fn identity(spec: &str, config: &Path) -> Identity {
     if let Some(path) = configured_local(spec, config) {
-        Identity::Local(omgui_util::fs::canonicalize(&path).unwrap_or(path))
+        Identity::Local(omgui_fs::canonicalize(&path).unwrap_or(path))
     } else if let Some((name, _)) = npm(spec) {
         Identity::Npm(name.into())
     } else {
@@ -476,7 +476,7 @@ fn selection(raw: &str, update: bool) -> Result<String, String> {
     let candidate = if Path::new(raw).is_absolute() { Some(PathBuf::from(raw)) }
         else if raw.starts_with("file://") { file_path(raw) } else { None };
     if let Some(path) = candidate {
-        let path = omgui_util::fs::canonicalize(&path).map_err(|err| at(&path, err))?;
+        let path = omgui_fs::canonicalize(&path).map_err(|err| at(&path, err))?;
         let js = path.extension().and_then(|extension| extension.to_str())
             .is_some_and(|ext| matches!(ext, "js" | "mjs" | "cjs" | "ts" | "tsx"));
         if !(js && path.is_file() || path.is_dir() && path.join("package.json").is_file()) {
@@ -642,7 +642,7 @@ impl Edit {
         }
         let result = if expected.is_some() { temporary.persist(path) } else { temporary.persist_noclobber(path) };
         result.map_err(|err| at(path, err.error))?;
-        omgui_util::fs::sync_dir(parent).map_err(|err| at(path, format!("Reference changed, but could not sync the config directory: {err}")))
+        omgui_fs::sync_dir(parent).map_err(|err| at(path, format!("Reference changed, but could not sync the config directory: {err}")))
     }
 }
 

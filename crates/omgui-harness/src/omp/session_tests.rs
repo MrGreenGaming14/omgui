@@ -11,7 +11,7 @@ async fn failed_access_probe_is_unknown_and_preserves_verified_support() {
     let dir = tempfile::tempdir().unwrap();
     let executable = dir.path().join("omp");
     let failed = dir.path().join("fail");
-    omgui_util::exec::write_executable(&executable, r#"#!/bin/sh
+    omgui_exec::exec::write_executable(&executable, r#"#!/bin/sh
 case "$1" in
     --version) printf '%s\n' '19.4.1' ;;
     --help)
@@ -54,7 +54,7 @@ async fn delegated_launch_reports_target_and_source_config_probe_failures() {
     std::fs::create_dir(&source).unwrap();
     std::fs::create_dir(&checkout).unwrap();
     let executable = dir.path().join("omp");
-    omgui_util::exec::write_executable(&executable, r#"#!/bin/sh
+    omgui_exec::exec::write_executable(&executable, r#"#!/bin/sh
 case "$*" in
     --help) printf '%s\n' '  --approval-mode <value>    always-ask|always-ask-cached|write|yolo' '  --no-extensions' ;;
     'config list --json') exec cat policy.json ;;

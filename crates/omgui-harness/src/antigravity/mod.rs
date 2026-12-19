@@ -5,9 +5,8 @@ use async_trait::async_trait;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Availability, LaunchReviewFile, SessionConfig, unsupported};
 use omgui_contracts_account::{CommandSpec, HarnessAccount, LoginKind, LoginStrategy, ModelSettings, SignInMethod, SignInState};
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::workload::{Owner, track_tokio};
+use omgui_util_api::error::{Errc, Error, Result, fail};
+use omgui_exec::workload::{Owner, track_tokio};
 use serde_json::{Value as Json, json};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -58,7 +57,7 @@ fn launch(command: &mut Command, config: &SessionConfig, start: &Start<'_>) -> R
         return fail(Errc::Unsupported, "launch_review_required: this folder has Antigravity startup files; start a new delegation to review them");
     }
     let gemini = private.join("gemini");
-    omgui_util::fs::write_atomic(&gemini.join(SETTINGS_FOLDER).join("settings.json"), SETTINGS.as_bytes(), None)?;
+    omgui_fs::write_atomic(&gemini.join(SETTINGS_FOLDER).join("settings.json"), SETTINGS.as_bytes(), None)?;
     let tmp = private.join("tmp");
     remove_dir(&tmp)?;
     std::fs::create_dir_all(&tmp)?;
@@ -93,7 +92,7 @@ pub(crate) fn check_version(version: Option<&str>, delegated: bool) -> Result<()
         }
         return Ok(());
     }
-    let unverified = || omgui_util::error::err(Errc::Unsupported, format!("Couldn't verify the agy version; delegating tasks to Antigravity needs agy {} or newer", version_text(VERIFIED_MIN)));
+    let unverified = || omgui_util_api::error::err(Errc::Unsupported, format!("Couldn't verify the agy version; delegating tasks to Antigravity needs agy {} or newer", version_text(VERIFIED_MIN)));
     let Some(found) = version.and_then(parse_version) else { return Err(unverified()) };
     if found < VERIFIED_MIN {
         return fail(Errc::Unsupported, format!("Update agy to {} or newer to delegate tasks to Antigravity", version_text(VERIFIED_MIN)));
@@ -192,7 +191,7 @@ mod version_tests {
 }
 
 pub(crate) fn sign_in_error() -> Error {
-    omgui_util::error::err(Errc::Rejected, "Sign in to Antigravity through Models → Sign in or run `agy acp --login`")
+    omgui_util_api::error::err(Errc::Rejected, "Sign in to Antigravity through Models → Sign in or run `agy acp --login`")
 }
 
 #[derive(Clone, Debug)]

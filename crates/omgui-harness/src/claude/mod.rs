@@ -39,7 +39,7 @@ fn servers_with_status(servers: &Value, status: &str) -> BTreeSet<String> {
 fn call_title(input: &Value) -> Option<String> {
     const KEYS: [&str; 9] = ["description", "command", "file_path", "notebook_path", "path", "pattern", "url", "query", "prompt"];
     let text = KEYS.iter().find_map(|key| input.get(*key)?.as_str().filter(|s| !s.trim().is_empty()))?;
-    Some(omgui_util::text::first_line(text, 120))
+    Some(omgui_util_api::text::first_line(text, 120))
 }
 
 pub(crate) fn home(user_home: &Path) -> PathBuf {

@@ -1239,7 +1239,7 @@ impl Adapter for FailingPlanResume {
         self.0.start(config, sink).await
     }
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
-        if config.app_plan { return Err(omgui_util::error::err(Errc::Unsupported, "no verified read-only roster")); }
+        if config.app_plan { return Err(omgui_util_api::error::err(Errc::Unsupported, "no verified read-only roster")); }
         self.0.resume(config, dom, sink).await
     }
 }

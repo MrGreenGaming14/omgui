@@ -1,4 +1,4 @@
-use omgui_util::workload::Usage;
+use omgui_exec::workload::Usage;
 use serde::Serialize;
 
 pub(crate) const REPORT_UNAVAILABLE: bool = cfg!(any(windows, target_os = "linux"));

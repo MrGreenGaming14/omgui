@@ -1,8 +1,7 @@
 use super::{permission::{self, Preset}, str_at};
 use omgui_contracts_base::delegation::{AccessLevel, mode_access};
 use omgui_contracts_harness::{LaunchReviewFile, SessionConfig};
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result, fail};
 use serde_json::{Value as Json, json};
 use std::{fs, io::{ErrorKind, Read}, path::{Path, PathBuf}};
 use tokio::process::Command;
@@ -32,7 +31,7 @@ impl Policy {
             AccessLevel::Full => &permission::FULL,
             AccessLevel::Edits => return fail(Errc::Unsupported, "target_access_unsupported"),
         };
-        config.cwd = omgui_util::fs::canonicalize(&config.cwd)?;
+        config.cwd = omgui_fs::canonicalize(&config.cwd)?;
         if config.cwd.to_str().is_none() {
             return fail(Errc::InvalidArgument, "Delegated Codex requires a UTF-8 workspace path");
         }
@@ -43,7 +42,7 @@ impl Policy {
         }
         if access != AccessLevel::Full {
             let native_home = if let Some(dir) = &codex_home {
-                omgui_util::fs::canonicalize(dir)?
+                omgui_fs::canonicalize(dir)?
             } else {
                 let Some(home) = std::env::home_dir() else { return fail(Errc::InvalidArgument, "Cannot locate Codex sign-in directory") };
                 home.join(".codex")

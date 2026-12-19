@@ -7,7 +7,10 @@ publish.workspace = true
 
 [dependencies]
 async-trait.workspace = true
-omgui-util.workspace = true
+omgui-exec.workspace = true
+omgui-fs.workspace = true
+omgui-id.workspace = true
+omgui-task.workspace = true
 omgui-util-api.workspace = true
 omgui-core.workspace = true
 omgui-core-api.workspace = true

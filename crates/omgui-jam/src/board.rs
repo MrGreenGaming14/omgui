@@ -7,8 +7,7 @@ pub use store::{BoardSnapshot, Boards};
 pub use crate::{MAIN, USER};
 use omgui_core_api::{Dom, ElementKind as K, Node, attr};
 use omgui_settings_api::JamOverrides;
-use omgui_util::error::Context;
-use omgui_util_api::error::Result;
+use omgui_util_api::error::{Context, Result};
 use std::collections::{HashMap, HashSet};
 
 pub const TITLE_MAX: usize = 100;

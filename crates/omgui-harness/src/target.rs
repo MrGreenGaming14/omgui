@@ -1,8 +1,7 @@
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Availability, AvailabilityStatus, SessionConfig};
-use omgui_util::{exec, workload};
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_exec::{exec, workload};
+use omgui_util_api::error::{Errc, Result, fail};
 use std::{fs, path::Path, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 use tokio::process::Command;
 
@@ -39,22 +38,22 @@ async fn version_line(exe: &Path) -> Result<String> {
     cmd.arg("--version");
     let mut cmd = workload::track_tokio(cmd, workload::Owner::Job("CLI version probe".into()))?;
     let output = tokio::time::timeout(Availability::PROBE_TIMEOUT, exec::output(&mut cmd)).await
-        .map_err(|_| omgui_util::error::err(Errc::Io, format!("`{}` didn't answer --version", exe.display())))??;
+        .map_err(|_| omgui_util_api::error::err(Errc::Io, format!("`{}` didn't answer --version", exe.display())))??;
     if !output.status.success() { return fail(Errc::Io, format!("`{} --version` failed ({})", exe.display(), output.status)); }
-    String::from_utf8(output.stdout).map_err(|_| omgui_util::error::err(Errc::Parse, "Invalid CLI version output"))
+    String::from_utf8(output.stdout).map_err(|_| omgui_util_api::error::err(Errc::Parse, "Invalid CLI version output"))
 }
 
 pub(crate) async fn prepare(config: &mut SessionConfig, default: &Path, harness: &str, levels: &[AccessLevel]) -> Result<()> {
     let Some(grant) = config.delegated_access else { return Ok(()) };
     if !levels.contains(&grant) { return fail(Errc::Unsupported, "target_access_unsupported"); }
     let exe = exec::which(config.executable.as_deref().unwrap_or(default))
-        .ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("{harness} executable not found")))?;
+        .ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, format!("{harness} executable not found")))?;
     let exe = std::path::absolute(exe)?;
     if !qualified(harness, &version_line(&exe).await?) {
         return fail(Errc::Unsupported, format!("This {harness} version has not been verified for delegated access"));
     }
     let dir = config.private_dir.as_deref().filter(|dir| dir.is_absolute())
-        .ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, "Delegated launch requires a private directory"))?;
+        .ok_or_else(|| omgui_util_api::error::err(Errc::InvalidArgument, "Delegated launch requires a private directory"))?;
     let mut builder = crate::platform::private_dir();
     builder.recursive(true).create(dir)?;
     if !fs::symlink_metadata(dir)?.is_dir() { return fail(Errc::InvalidArgument, "Unsafe delegated session directory"); }

@@ -35,7 +35,7 @@ impl PromptQueue {
     }
 
     pub(super) fn reject_undelivered(&mut self, writer: &SessionWriter) {
-        let count = self.reject(omgui_util::error::err(Errc::Closed, "The session closed before sending the queued message"));
+        let count = self.reject(omgui_util_api::error::err(Errc::Closed, "The session closed before sending the queued message"));
         report_undelivered(writer, count);
     }
 
@@ -45,7 +45,7 @@ impl PromptQueue {
 impl Drop for PromptQueue {
     fn drop(&mut self) {
         if let Some(task) = self.task.take() { task.abort(); }
-        self.reject(omgui_util::error::err(Errc::Closed, "The session closed before sending the queued message"));
+        self.reject(omgui_util_api::error::err(Errc::Closed, "The session closed before sending the queued message"));
     }
 }
 
@@ -87,7 +87,7 @@ impl Application {
         let queue = current_queue(&mut state, running).ok_or_else(|| DeliveryError::Rejected(missing_binding(id)))?;
         if !busy && queue.prompts.is_empty() { return Ok(ControlFlow::Continue(prompt)); }
         if queue.prompts.len() == MAX_QUEUED_PROMPTS {
-            return Err(DeliveryError::Rejected(omgui_util::error::err(Errc::Busy, "This session's message queue is full")));
+            return Err(DeliveryError::Rejected(omgui_util_api::error::err(Errc::Busy, "This session's message queue is full")));
         }
         let (receipt, received) = oneshot::channel();
         let sequence = NEXT_PROMPT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -118,7 +118,7 @@ async fn drain(inner: Weak<crate::Inner>, id: String, running: Arc<dyn HarnessSe
                 if let Err(error) = running.wait_idle().await { break error; }
             }
             Ok(Drain::WaitJournal) => tokio::select! {
-                () = running.wait_closed() => break omgui_util::error::err(Errc::Closed, "The session closed before sending the queued message"),
+                () = running.wait_closed() => break omgui_util_api::error::err(Errc::Closed, "The session closed before sending the queued message"),
                 () = changed.notified() => {}
             },
             Err(error) => break error,

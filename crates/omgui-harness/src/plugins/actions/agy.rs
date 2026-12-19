@@ -74,7 +74,7 @@ async fn list(program: &Path, cwd: &Path) -> Result<Vec<Plugin>, String> {
 }
 
 pub(in crate::plugins) fn executable(program: &Path) -> Result<PathBuf, String> {
-    omgui_util::exec::which(program).and_then(|path| omgui_util::fs::canonicalize(path).ok())
+    omgui_exec::exec::which(program).and_then(|path| omgui_fs::canonicalize(path).ok())
         .ok_or_else(|| "Cannot locate the configured agy executable. Install Antigravity or check its executable setting, then Refresh.".into())
 }
 

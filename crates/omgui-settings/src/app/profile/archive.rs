@@ -1,8 +1,7 @@
 use crate::app::schema::ThemeRef;
 use super::{Origin, PROFILE_FILE, Profile, ProfileStore, slug_from_name, walk_files};
 use crate::app::invalid;
-use omgui_util::error::{Context, fail};
-use omgui_util_api::error::{Errc, Error, Result};
+use omgui_util_api::error::{Context, Errc, Error, Result, fail};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -16,13 +15,13 @@ const BUILTIN_THEMES: &[&str] = &[ThemeRef::SYSTEM, "dark", "light", ThemeRef::A
 
 fn zip_error(e: zip::result::ZipError) -> Error {
     match e {
-        zip::result::ZipError::Io(err) => omgui_util::error::err(Errc::Io, format!("zip: {err}")),
-        other => omgui_util::error::err(Errc::Corrupt, format!("zip: {other}")),
+        zip::result::ZipError::Io(err) => omgui_util_api::error::err(Errc::Io, format!("zip: {err}")),
+        other => omgui_util_api::error::err(Errc::Corrupt, format!("zip: {other}")),
     }
 }
 
 fn io_error(e: std::io::Error) -> Error {
-    omgui_util::error::err(Errc::Io, format!("zip: {e}"))
+    omgui_util_api::error::err(Errc::Io, format!("zip: {e}"))
 }
 
 fn plain_component(s: &str) -> bool {
@@ -182,7 +181,7 @@ pub(super) fn export(store: &ProfileStore, slug: &str, profile: &Profile, dest: 
     }
     let out = bundle.zip.finish().map_err(zip_error)?;
     out.as_file().sync_all().with_context(|| dest.display())?;
-    out.persist(dest).map_err(|e| omgui_util::error::err(Errc::Io, format!("can't write {}: {}", dest.display(), e.error)))?;
+    out.persist(dest).map_err(|e| omgui_util_api::error::err(Errc::Io, format!("can't write {}: {}", dest.display(), e.error)))?;
     Ok(bundle.notices)
 }
 
@@ -334,8 +333,8 @@ fn install_theme_exclusive(dir: &Path, id: &str, slug: &str, bytes: &[u8]) -> Re
             continue;
         }
         let mut tmp = tempfile::NamedTempFile::new_in(dir).with_context(|| dir.display())?;
-        tmp.write_all(bytes).map_err(|e| omgui_util::error::err(Errc::Io, format!("can't write {}: {e}", candidate.display())))?;
-        tmp.as_file().sync_all().map_err(|e| omgui_util::error::err(Errc::Io, format!("can't write {}: {e}", candidate.display())))?;
+        tmp.write_all(bytes).map_err(|e| omgui_util_api::error::err(Errc::Io, format!("can't write {}: {e}", candidate.display())))?;
+        tmp.as_file().sync_all().map_err(|e| omgui_util_api::error::err(Errc::Io, format!("can't write {}: {e}", candidate.display())))?;
         match tmp.persist_noclobber(&candidate) {
             Ok(_) => return Ok(installed()),
             Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -520,7 +519,7 @@ pub(super) fn import(store: &ProfileStore, src: &Path) -> Result<(String, Vec<St
                 kind => {
                     let mut bytes = Vec::new();
                     entry.by_ref().take(remaining + 1).read_to_end(&mut bytes)
-                        .map_err(|e| omgui_util::error::err(Errc::Io, format!("can't read archive entry `{name}`: {e}")))?;
+                        .map_err(|e| omgui_util_api::error::err(Errc::Io, format!("can't read archive entry `{name}`: {e}")))?;
                     if bytes.len() as u64 > remaining {
                         return fail(Errc::Rejected, format!("the uncompressed archive exceeds the {} MiB limit", MAX_BYTES / (1024 * 1024)));
                     }
@@ -547,7 +546,7 @@ pub(super) fn import(store: &ProfileStore, src: &Path) -> Result<(String, Vec<St
             None => !matches!(name.split('/').next(), Some("scripts" | "fonts" | "themes")),
         };
         let n = io::copy(&mut entry.by_ref().take(remaining + 1), &mut io::sink())
-            .map_err(|e| omgui_util::error::err(Errc::Io, format!("can't read archive entry `{name}`: {e}")))?;
+            .map_err(|e| omgui_util_api::error::err(Errc::Io, format!("can't read archive entry `{name}`: {e}")))?;
         if n > remaining {
             return fail(Errc::Rejected, format!("the uncompressed archive exceeds the {} MiB limit", MAX_BYTES / (1024 * 1024)));
         }
@@ -634,7 +633,7 @@ pub(super) fn import(store: &ProfileStore, src: &Path) -> Result<(String, Vec<St
             write_new(&path, &bytes).with_context(|| path.display())?;
         }
         if retargeted {
-            file.sync_all().and_then(|()| omgui_util::fs::sync_dir(staging)).with_context(|| staging.display())?;
+            file.sync_all().and_then(|()| omgui_fs::sync_dir(staging)).with_context(|| staging.display())?;
         }
         Ok(())
     })?;

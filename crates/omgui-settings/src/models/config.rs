@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use omgui_util_api::error::Result;
-use omgui_util::fs::Snapshot;
+use omgui_fs::Snapshot;
 
 use super::files::{SettingsValidator, invalid};
 use super::selector::{Selector, validate_role_name};

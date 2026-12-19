@@ -265,7 +265,7 @@ fn desktop_startup_without_a_workload_manager() {
 #[cfg(windows)]
 async fn check_windows_stop(dir: &str) {
     use crate::workloads::*;
-    use omgui_util::workload::{Owner, track};
+    use omgui_exec::workload::{Owner, track};
     let mut command = std::process::Command::new("cmd.exe");
     command.args(["/d", "/q"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null());
     let mut child = track(&mut command, Owner::Terminal { id: 1, label: "shell".into() }).unwrap().spawn().unwrap();

@@ -10,9 +10,9 @@ use omgui_bus_api::NodeKey;
 use omgui_core_api::{Dom, Draft, ElementKind, Patch, attr};
 use omgui_core_api::NodeId as DomNodeId;
 use omgui_trust::Action;
-use omgui_util::LockExt;
-use omgui_util::error::fail;
-use omgui_util::time::now_ms;
+use omgui_util_api::LockExt;
+use omgui_util_api::error::fail;
+use omgui_util_api::time::now_ms;
 use omgui_util_api::error::{Errc, Result};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -59,7 +59,7 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream) -> R
     let mut closed = conn.closed_watch();
     tokio::select! {
         biased;
-        _ = closed.wait_for(Option::is_some) => Err(omgui_util::error::err(Errc::Cancelled, "session stream closed")),
+        _ = closed.wait_for(Option::is_some) => Err(omgui_util_api::error::err(Errc::Cancelled, "session stream closed")),
         result = serve_inner(&node, conn.remote(), &mut stream) => result,
     }
 }
@@ -69,7 +69,7 @@ async fn serve_inner(node: &Node, peer: NodeId, stream: &mut Stream) -> Result<(
     let request = wire::expect_idle::<Frame>(&mut stream.recv, limits.handshake_idle_timeout).await?.body;
     let lease = tokio::time::timeout(limits.handshake_idle_timeout, node.0.grants.challenge_leased(peer, stream))
         .await
-        .map_err(|_| omgui_util::error::err(Errc::Timeout, "session challenge timed out"))??;
+        .map_err(|_| omgui_util_api::error::err(Errc::Timeout, "session challenge timed out"))??;
     match request {
         Some(Body::ListSessions(_)) => {
             send_idle(&mut stream.send, Body::SessionList(SessionList { sessions: visible(node, peer) }), limits.io_idle_timeout).await
@@ -415,7 +415,7 @@ impl RemoteView {
         let mut in_flight = InFlight(Some(self));
         send_idle(&mut send_half, body, self.io_limit).await?;
         let reply = tokio::time::timeout(self.io_limit, rx).await
-            .map_err(|_| omgui_util::error::err(Errc::Timeout, "remote call reply timed out"))?
+            .map_err(|_| omgui_util_api::error::err(Errc::Timeout, "remote call reply timed out"))?
             .map_err(|_| refused(self.ended().unwrap_or_else(|| "the view closed".into())))?;
         in_flight.0 = None;
         reply
@@ -444,7 +444,7 @@ impl RemoteView {
 
 #[cfg(test)]
 mod test_hooks {
-    use omgui_util::LockExt;
+    use omgui_util_api::LockExt;
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
     use tokio::sync::oneshot;

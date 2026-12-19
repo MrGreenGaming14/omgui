@@ -10,9 +10,10 @@ use omgui_node_runtime::SessionHandle;
 use omgui_contracts_harness::SessionState;
 use omgui_core_api::{CallStatus, Dom, ElementKind, MessageStatus, Node, TurnStatus, attr};
 use omgui_session::rewind::recovery_block;
-use omgui_util::LockExt;
-use omgui_util::text::{ellipsize, random_hex};
-use omgui_util::workload::{
+use omgui_util_api::LockExt;
+use omgui_id::random_hex;
+use omgui_util_api::text::ellipsize;
+use omgui_exec::workload::{
     self, Control, Group, Limits, Owner, PressureReason, PressureScope, PressureState, PressureStatus,
     Protection, Snapshot,
 };
@@ -496,7 +497,7 @@ pub(crate) async fn process_manager_snapshot(data_dir: String) -> Result<String>
     drop(lease);
     blocking(move || {
         let sampled_ms = monotonic_ms();
-        let sampled_at_unix_ms = u64::try_from(omgui_util::time::now_ms().max(0)).unwrap_or(0);
+        let sampled_at_unix_ms = u64::try_from(omgui_util_api::time::now_ms().max(0)).unwrap_or(0);
         let snapshot = workload::snapshot();
         let pressure = workload::pressure_status();
         let sessions = collect_session_meta(app.as_ref(), &snapshot.groups);
@@ -724,12 +725,12 @@ pub(crate) async fn process_manager_confirm_stop(
 
 #[cfg(test)]
 mod tests {
-    use omgui_util::workload::Usage;
+    use omgui_exec::workload::Usage;
     use super::*;
     use omgui_node_runtime::test_host::with_workspace;
     use omgui_core::{DomWriter, MemorySink};
     use omgui_core_api::Value as Attr;
-    use omgui_util::workload::{
+    use omgui_exec::workload::{
         PressureReadings, PressureSignals, PressureThresholds, PressureTransition,
     };
 

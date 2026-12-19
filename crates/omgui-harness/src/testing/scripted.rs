@@ -9,10 +9,9 @@ use omgui_core::DomWriter;
 use omgui_core_api::{DecisionStatus, Dom, Draft, ElementKind, PatchSink, Role, SessionMode, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
-use omgui_util::time::now_ms;
-use omgui_util::LockExt;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::time::now_ms;
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Errc, Result, fail};
 
 #[derive(Clone, Debug, Default)]
 pub struct Seen {
@@ -132,7 +131,7 @@ impl Adapter for ScriptedAdapter {
     }
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
-        let root = dom.root().map(|root| root.id).ok_or_else(|| omgui_util::error::err(Errc::Corrupt, "empty DOM"))?;
+        let root = dom.root().map(|root| root.id).ok_or_else(|| omgui_util_api::error::err(Errc::Corrupt, "empty DOM"))?;
         Ok(self.session(config, sink, root))
     }
 }
@@ -222,7 +221,7 @@ impl HarnessSession for ScriptedSession {
 
     async fn steer_with_delivery(&self, _turn: NodeId, prompt: Prompt) -> Result<(), DeliveryError> {
         if !self.adapter.hold || !self.running.load(Ordering::Acquire) {
-            return Err(DeliveryError::Rejected(omgui_util::error::err(Errc::Unsupported,
+            return Err(DeliveryError::Rejected(omgui_util_api::error::err(Errc::Unsupported,
                 "This harness does not support steering a running turn. Use Queue to send after the turn ends.")));
         }
         self.adapter.seen.locked().steers.push(prompt.model_text().into_owned());
@@ -230,7 +229,7 @@ impl HarnessSession for ScriptedSession {
     }
 
     async fn answer(&self, decision: NodeId, answer: Answer) -> Result<()> {
-        let turn = self.waiting.locked().take().ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("unknown decision {decision}")))?;
+        let turn = self.waiting.locked().take().ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, format!("unknown decision {decision}")))?;
         DomWriter::new(self.sink.as_ref()).answer(decision, answer.values, &answer.by, answer.reason.as_deref())?;
         self.sink.commit(Draft::set(turn, attr::STATUS, TurnStatus::Running))?;
         self.end(turn)

@@ -1,6 +1,6 @@
 use omgui_contracts_base::tools::{CallCtx, ToolSpec};
 use omgui_contracts_harness::{NativeWorkerConfig, NativeWorkerStatus, unsupported};
-use omgui_util::exec::NoWindow;
+use omgui_exec::exec::NoWindow;
 use omgui_util_api::error::Result;
 use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
@@ -83,7 +83,7 @@ impl SpawnOptions {
     }
 
     pub(crate) fn command(&self) -> (tokio::process::Command, Option<oneshot::Sender<()>>, PendingLauncher) {
-        let mut command = tokio::process::Command::new(omgui_util::exec::resolve(&self.executable));
+        let mut command = tokio::process::Command::new(omgui_exec::exec::resolve(&self.executable));
         command.no_window();
         command.arg("--mode").arg(if self.rpc_ui { "rpc-ui" } else { "rpc" });
         if self.no_ui {
@@ -97,7 +97,7 @@ impl SpawnOptions {
         command.env_remove("OMGUI_LAUNCH_ADMISSION");
         #[cfg(target_os = "linux")]
         if (self.jam_extension.is_some() || self.args.iter().any(|arg| arg == "--omgui-shared-lsp"))
-            && let Some(marker) = omgui_util::workload::launch_marker()
+            && let Some(marker) = omgui_exec::workload::launch_marker()
         {
             command.env("OMGUI_LAUNCH_ADMISSION", marker);
         }

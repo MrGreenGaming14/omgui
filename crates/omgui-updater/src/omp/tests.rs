@@ -7,7 +7,7 @@ async fn ready_probe_reads_offered_versions_in_and_out_of_range() {
         let (exe, seen) = (dir.path().join(format!("omp{i}")), dir.path().join(format!("args{i}")));
         let ready = format!(r#"{{"type":"ready","protocolVersion":1,"supportedProtocolVersions":{versions}}}"#);
         let body = format!("#!/bin/sh\necho \"$@\" > '{}'\necho '{ready}'\nread ignored\n", seen.display().to_string().replace('\\', "/"));
-        omgui_util::exec::write_executable(&exe, body).unwrap();
+        omgui_exec::exec::write_executable(&exe, body).unwrap();
         let offered = protocol_versions(exe).await.unwrap();
         assert_eq!(serde_json::to_string(&offered).unwrap(), versions);
         assert_eq!(std::fs::read_to_string(&seen).unwrap().trim(), "--mode rpc --no-session");

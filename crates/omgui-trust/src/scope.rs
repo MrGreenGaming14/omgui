@@ -1,11 +1,10 @@
 use biscuit_auth::builder::{Term, int, string};
 use omgui_core_api::NodeId;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result, fail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-omgui_util::str_enum! {
+omgui_util_api::str_enum! {
     pub Action {
         View => "view",
         Suggest => "suggest",

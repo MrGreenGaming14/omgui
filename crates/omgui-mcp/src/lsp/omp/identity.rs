@@ -1,5 +1,5 @@
 use super::{BTreeMap, Errc, Launch, Path, PathBuf, Result, Value, fail, json};
-use omgui_util::fs::canonicalize;
+use omgui_fs::canonicalize;
 use url::Url;
 
 pub(super) const ENV: &[&str] = &[
@@ -11,7 +11,7 @@ pub(super) const ENV: &[&str] = &[
 
 fn file_path(uri: &Value) -> Result<PathBuf> {
     let path = uri.as_str().and_then(|s| Url::parse(s).ok()).and_then(|url| url.to_file_path().ok())
-        .ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, "Expected a local LSP workspace URI"))?;
+        .ok_or_else(|| omgui_util_api::error::err(Errc::InvalidArgument, "Expected a local LSP workspace URI"))?;
     Ok(canonicalize(&path)?)
 }
 
@@ -21,14 +21,14 @@ pub(super) fn launch(executable: &Path, session: &Path, overrides: &BTreeMap<Str
         return fail(Errc::PermissionDenied, "LSP workspace outside the authorized session");
     }
     if let Some(folders) = init.get("workspaceFolders").filter(|v| !v.is_null()) {
-        let folders = folders.as_array().ok_or_else(|| omgui_util::error::err(Errc::Protocol, "Invalid workspaceFolders"))?;
+        let folders = folders.as_array().ok_or_else(|| omgui_util_api::error::err(Errc::Protocol, "Invalid workspaceFolders"))?;
         for folder in folders {
             if file_path(&folder["uri"])? != root {
                 return fail(Errc::PermissionDenied, "Shared LSP requires one workspace root");
             }
         }
     }
-    let uri = Url::from_file_path(&root).map_err(|_| omgui_util::error::err(Errc::InvalidArgument, "Invalid workspace root"))?;
+    let uri = Url::from_file_path(&root).map_err(|_| omgui_util_api::error::err(Errc::InvalidArgument, "Invalid workspace root"))?;
     init["processId"] = json!(std::process::id());
     init["rootUri"] = json!(uri.as_str());
     init["rootPath"] = json!(root);

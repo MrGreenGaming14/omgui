@@ -2,9 +2,8 @@ use omgui_harness::kit::rpc::RpcError;
 use omgui_harness::omp::OneShot;
 use omgui_harness::omp::rpc::{CancellationResult, Command, RpcClient, SessionState, SpawnOptions};
 use crate::gates::{Adapters, Ask, ConfigSchema, ContractFailure, ToolSchema, USED_TOOLS};
-use omgui_util::error::{Context, fail};
-use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::workload::{Owner, track_tokio};
+use omgui_util_api::error::{Context, Errc, Error, Result, fail};
+use omgui_exec::workload::{Owner, track_tokio};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -49,7 +48,7 @@ async fn spawn(executable: &Path, args: &[String], cwd: &Path) -> std::result::R
 }
 
 async fn timed<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
-    tokio::time::timeout(PROBE_TIMEOUT, work).await.map_err(|_| omgui_util::error::err(Errc::Timeout, format!("omp did not answer within {PROBE_TIMEOUT:?}")))?
+    tokio::time::timeout(PROBE_TIMEOUT, work).await.map_err(|_| omgui_util_api::error::err(Errc::Timeout, format!("omp did not answer within {PROBE_TIMEOUT:?}")))?
 }
 
 async fn resume(executable: &Path, name: &str, jsonl: &str) -> Result<Resumed> {
@@ -142,10 +141,10 @@ async fn session_version(executable: PathBuf) -> Result<u32> {
 
 async fn config_keys(executable: PathBuf) -> Result<ConfigSchema> {
     let dir = workdir()?;
-    let mut cmd = tokio::process::Command::new(omgui_util::exec::resolve(&executable));
+    let mut cmd = tokio::process::Command::new(omgui_exec::exec::resolve(&executable));
     cmd.args(["config", "list", "--json"]).current_dir(dir.path());
     let cmd = track_tokio(cmd, Owner::Job("OMP configuration check".into())).context("config list")?;
-    let stdout = timed(omgui_util::exec::run_checked(cmd)).await.context("config list")?;
+    let stdout = timed(omgui_exec::exec::run_checked(cmd)).await.context("config list")?;
     parse_config_list(stdout.as_bytes())
 }
 
@@ -170,7 +169,7 @@ async fn contract(executable: PathBuf) -> Result<Vec<ContractFailure>> {
     Ok(failures)
 }
 
-fn protocol(msg: impl Into<String>) -> Error { omgui_util::error::err(Errc::Protocol, msg) }
+fn protocol(msg: impl Into<String>) -> Error { omgui_util_api::error::err(Errc::Protocol, msg) }
 
 fn parse_dump_tools(state: &Value) -> Result<Vec<ToolSchema>> {
     let tools = state.get("dumpTools").and_then(Value::as_array).ok_or_else(|| protocol("get_state has no dumpTools"))?;
@@ -285,14 +284,14 @@ fn subset_diff(expected: &Value, actual: &Value, path: &str, out: &mut Vec<Strin
     }
 }
 
-fn short(value: &Value) -> String { omgui_util::text::ellipsize(&value.to_string(), 80) }
+fn short(value: &Value) -> String { omgui_util_api::text::ellipsize(&value.to_string(), 80) }
 
 fn workdir() -> Result<TempDir> {
     tempfile::Builder::new().prefix("omgui-updater-probe-").tempdir().context("creating a probe directory")
 }
 
 fn path_arg(path: &Path) -> Result<String> {
-    path.to_str().map(str::to_owned).ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, format!("{} is not UTF-8", path.display())))
+    path.to_str().map(str::to_owned).ok_or_else(|| omgui_util_api::error::err(Errc::InvalidArgument, format!("{} is not UTF-8", path.display())))
 }
 
 #[cfg(test)]

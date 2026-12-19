@@ -38,7 +38,7 @@ pub struct RemoteBinding {
     closed: watch::Receiver<()>,
 }
 
-pub fn closed() -> Error { omgui_util::error::err(Errc::Closed, "the remote session is closed") }
+pub fn closed() -> Error { omgui_util_api::error::err(Errc::Closed, "the remote session is closed") }
 
 async fn until_closed<T>(mut lifetime: watch::Receiver<()>, work: impl Future<Output = Result<T>>) -> Result<T> {
     tokio::select! {

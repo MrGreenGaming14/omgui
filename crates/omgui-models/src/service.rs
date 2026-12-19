@@ -14,10 +14,9 @@ use omgui_settings::models::rpc::{self, LoginProvider, OmpRpc};
 use omgui_settings::models::selector::{Catalog, ModelInfo, ModelRef, RoleAssignment, Selector};
 use omgui_settings::models::settings::{self, HarnessModel, ModelSettings, Section, ValidationError};
 use omgui_settings::models::workflows::{Workflow, WorkflowFiles, WorkflowSnapshot};
-use omgui_util::LockExt;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::workload::{Owner, track_tokio};
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Errc, Error, Result, fail};
+use omgui_exec::workload::{Owner, track_tokio};
 use tokio::sync::OnceCell;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, timeout, timeout_at};
@@ -110,7 +109,7 @@ impl SettingsDocuments {
         Ok(Self { stamp, config, models })
     }
 
-    pub fn files(&self) -> [&omgui_util::fs::Snapshot; 2] {
+    pub fn files(&self) -> [&omgui_fs::Snapshot; 2] {
         [self.config.snapshot(), self.models.snapshot()]
     }
 }
@@ -182,7 +181,7 @@ impl Backend {
     }
 
     fn harness(&self, id: &str) -> Result<&Arc<dyn HarnessAccount>> {
-        self.0.parts.harnesses.iter().find(|h| h.id() == id).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("unknown harness {id}")))
+        self.0.parts.harnesses.iter().find(|h| h.id() == id).ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, format!("unknown harness {id}")))
     }
 
     async fn refresh_login_providers(&self) -> Result<Vec<LoginProvider>> {
@@ -275,7 +274,7 @@ impl Backend {
     }
 
     fn login_strategy(&self, key: &ProviderKey) -> Result<LoginTarget> {
-        let unsupported = |e: &dyn std::fmt::Display| omgui_util::error::err(Errc::Unsupported, e.to_string());
+        let unsupported = |e: &dyn std::fmt::Display| omgui_util_api::error::err(Errc::Unsupported, e.to_string());
         if key.harness == OMP {
             let known = self.0.login_providers.locked().iter().find(|p| p.id == key.provider).cloned();
             let provider = known.unwrap_or_else(|| LoginProvider { id: key.provider.clone(), name: key.provider.clone(), available: true, authenticated: false });
@@ -360,9 +359,9 @@ impl Backend {
                 if harness.sign_in_state().await != expected {
                     return fail(Errc::InvalidArgument, "The active sign in changed. Check the account again");
                 }
-                let process = omgui_util::exec::command(&command.program, &command.args, &command.env, command.current_dir.as_deref());
+                let process = omgui_exec::exec::command(&command.program, &command.args, &command.env, command.current_dir.as_deref());
                 let process = track_tokio(process, Owner::Job(format!("{} sign-out", key.harness)))?;
-                if let Err(error) = omgui_util::exec::run_checked(process).await {
+                if let Err(error) = omgui_exec::exec::run_checked(process).await {
                     return fail(Errc::Io, format!("`{}` failed: {error}", command_line(&command)));
                 }
                 Ok(match harness.sign_in_state().await {

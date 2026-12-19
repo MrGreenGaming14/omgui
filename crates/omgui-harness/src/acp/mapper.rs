@@ -26,10 +26,10 @@ const X_STOP_REASON: &str = "x-acp-stop-reason";
 const X_PRIORITY: &str = "x-acp-priority";
 pub const COMMANDS: &str = "available_commands_update";
 
-omgui_util::str_enum! { StopReason { EndTurn => "end_turn", MaxTokens => "max_tokens", MaxTurnRequests => "max_turn_requests", Refusal => "refusal", Cancelled => "cancelled" } }
-omgui_util::str_enum! { ToolCallStatus { Pending => "pending", InProgress => "in_progress", Completed => "completed", Failed => "failed" } }
-omgui_util::str_enum! { PlanStatus { Pending => "pending", InProgress => "in_progress", Completed => "completed" } }
-omgui_util::str_enum! { OptionKind { AllowOnce => "allow_once", AllowAlways => "allow_always", RejectOnce => "reject_once", RejectAlways => "reject_always" } }
+omgui_util_api::str_enum! { StopReason { EndTurn => "end_turn", MaxTokens => "max_tokens", MaxTurnRequests => "max_turn_requests", Refusal => "refusal", Cancelled => "cancelled" } }
+omgui_util_api::str_enum! { ToolCallStatus { Pending => "pending", InProgress => "in_progress", Completed => "completed", Failed => "failed" } }
+omgui_util_api::str_enum! { PlanStatus { Pending => "pending", InProgress => "in_progress", Completed => "completed" } }
+omgui_util_api::str_enum! { OptionKind { AllowOnce => "allow_once", AllowAlways => "allow_always", RejectOnce => "reject_once", RejectAlways => "reject_always" } }
 
 fn commands_key(raw: &Json) -> &'static str {
     if raw.get("commands").is_some() { "commands" } else { "availableCommands" }
@@ -356,9 +356,9 @@ impl AcpMapper {
     }
 
     pub fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Json> {
-        let (rpc_id, options) = self.decisions.get(&decision).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("unknown decision {decision}")))?;
-        let value = answer.values.first().ok_or_else(|| omgui_util::error::err(Errc::Protocol, "the answer is empty"))?;
-        let option = pick_option(options, value).ok_or_else(|| omgui_util::error::err(Errc::Protocol, format!("`{value}` matches none of the offered options")))?;
+        let (rpc_id, options) = self.decisions.get(&decision).ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, format!("unknown decision {decision}")))?;
+        let value = answer.values.first().ok_or_else(|| omgui_util_api::error::err(Errc::Protocol, "the answer is empty"))?;
+        let option = pick_option(options, value).ok_or_else(|| omgui_util_api::error::err(Errc::Protocol, format!("`{value}` matches none of the offered options")))?;
         let (rpc_id, option_id, canonical) = (rpc_id.clone(), option.option_id.clone(), canonical(option.kind));
         self.decisions.remove(&decision);
         w.answer(decision, vec![canonical.to_owned()], &answer.by, answer.reason.as_deref())?;

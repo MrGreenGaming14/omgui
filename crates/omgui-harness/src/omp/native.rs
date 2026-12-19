@@ -7,7 +7,6 @@ use omgui_core::DomWriter;
 use omgui_core_api::{CallStatus, Dom, Draft, ElementKind as K, JobStatus, MessageKind, MessageStatus, Node, PatchSink, Role, SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_util_api::error::{Errc, Result};
-use omgui_util::time;
 use serde_json::{Map, Value as Json, json};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -22,7 +21,7 @@ pub(super) fn message_entry_id(node: &omgui_core_api::Node) -> Result<Option<Str
     if !raw.trim_start().starts_with('{') { return Ok(Some(raw.to_owned())) }
     let entry: serde_json::Value = serde_json::from_str(raw)?;
     entry["id"].as_str().filter(|id| !id.is_empty()).map(|id| Some(id.to_owned()))
-        .ok_or_else(|| omgui_util::error::err(Errc::Parse, "native OMP message has no entry ID"))
+        .ok_or_else(|| omgui_util_api::error::err(Errc::Parse, "native OMP message has no entry ID"))
 }
 
 pub fn import(path: &Path, sink: &dyn PatchSink, node: &str) -> Result<()> {
@@ -97,7 +96,7 @@ fn latest_todos(entries: &[Line], path: &[usize]) -> Vec<OmpRewindTodo> {
 
 pub(crate) fn import_str(text: &str, sink: &dyn PatchSink, node: &str) -> Result<()> {
     let mut lines = lines(text);
-    let no_header = || omgui_util::error::err(Errc::Parse, "the file has no session header");
+    let no_header = || omgui_util_api::error::err(Errc::Parse, "the file has no session header");
     let mut first = lines.next().ok_or_else(no_header)?;
     let mut title_slot = None;
     if first.str("type") == Some("title") {
@@ -106,17 +105,17 @@ pub(crate) fn import_str(text: &str, sink: &dyn PatchSink, node: &str) -> Result
     }
     let mut header = first;
     if header.str("type") != Some("session") || header.str("id").is_none() {
-        return Err(omgui_util::error::err(Errc::Parse, format!("line {} isn't a session header", header.line)));
+        return Err(omgui_util_api::error::err(Errc::Parse, format!("line {} isn't a session header", header.line)));
     }
     let mut entries: Vec<Line> = lines.collect();
     migrate(&mut header, &mut entries);
     for line in std::iter::once(&mut header).chain(entries.iter_mut()).filter(|line| line.changed) {
         line.raw = serde_json::to_string(&line.json)?;
     }
-    header.ts = header.str("timestamp").and_then(time::parse_iso_ms).unwrap_or(0);
+    header.ts = header.str("timestamp").and_then(omgui_time::parse_iso_ms).unwrap_or(0);
     let mut previous = header.ts;
     for entry in &mut entries {
-        entry.ts = entry.str("timestamp").and_then(time::parse_iso_ms).unwrap_or(previous);
+        entry.ts = entry.str("timestamp").and_then(omgui_time::parse_iso_ms).unwrap_or(previous);
         previous = entry.ts;
     }
 
@@ -378,7 +377,7 @@ impl Importer<'_> {
     fn tool_start(&mut self, entry: &Line) -> Result<()> {
         let data = entry.json.get("data");
         let Some(id) = data.and_then(|data| data["toolCallId"].as_str()) else { return Ok(()) };
-        let Some(started) = data.and_then(|data| data["startedAt"].as_str().and_then(time::parse_iso_ms).or_else(|| data["startedAt"].as_i64())) else { return Ok(()) };
+        let Some(started) = data.and_then(|data| data["startedAt"].as_str().and_then(omgui_time::parse_iso_ms).or_else(|| data["startedAt"].as_i64())) else { return Ok(()) };
         match self.turn.as_mut().and_then(|open| open.calls.get_mut(id)) {
             Some((call, at)) => {
                 *at = started;
@@ -454,7 +453,7 @@ impl ArchivedEntry {
 }
 
 pub(crate) fn export_string(dom: &Dom) -> Result<String> {
-    let session = dom.root().filter(|node| node.kind == K::Session).ok_or_else(|| omgui_util::error::err(Errc::Parse, "the DOM has no <session> root"))?;
+    let session = dom.root().filter(|node| node.kind == K::Session).ok_or_else(|| omgui_util_api::error::err(Errc::Parse, "the DOM has no <session> root"))?;
     let mut raws: Vec<(i64, &str)> = Vec::new();
     for node in dom.iter() {
         let Some(line) = node.int_attr(X_LINE) else { continue };
@@ -462,7 +461,7 @@ pub(crate) fn export_string(dom: &Dom) -> Result<String> {
             K::Ext => Some(node.text.as_str()),
             _ => node.str_attr(X_ENTRY),
         };
-        raws.push((line, raw.ok_or_else(|| omgui_util::error::err(Errc::Parse, format!("<{}> {} has {X_LINE} but no {X_ENTRY}", node.kind, node.id)))?));
+        raws.push((line, raw.ok_or_else(|| omgui_util_api::error::err(Errc::Parse, format!("<{}> {} has {X_LINE} but no {X_ENTRY}", node.kind, node.id)))?));
     }
     raws.sort_by_key(|(line, _)| *line);
 
@@ -483,7 +482,7 @@ pub(crate) fn export_string(dom: &Dom) -> Result<String> {
     }
     if raws.is_empty() {
         let id = session.str_attr(attr::NATIVE_ID).or_else(|| session.str_attr(attr::ID)).unwrap_or_default();
-        let created = time::format_iso_ms(session.int_attr(attr::CREATED).unwrap_or(0));
+        let created = omgui_time::format_iso_ms(session.int_attr(attr::CREATED).unwrap_or(0));
         let mut header = json!({"type": "session", "version": 3, "id": id, "timestamp": created, "cwd": session.str_attr(attr::CWD).unwrap_or_default()});
         if let Some(title) = session.str_attr(attr::TITLE) {
             header["title"] = title.into();
@@ -503,7 +502,7 @@ pub(crate) fn export_string(dom: &Dom) -> Result<String> {
         let native = resume_selector(changes);
         if native != Some(model) {
             let ts = generated.peek().and_then(|child| child.int_attr(attr::STARTED).or_else(|| child.int_attr(attr::CREATED)))
-                .or_else(|| archive.last()?.timestamp.as_str().and_then(time::parse_iso_ms))
+                .or_else(|| archive.last()?.timestamp.as_str().and_then(omgui_time::parse_iso_ms))
                 .unwrap_or_else(|| session.int_attr(attr::CREATED).unwrap_or(0));
             writer.emit(session.id, ts, json!({"type": "model_change", "model": model, "resolvedModelIsFallback": false}));
         }
@@ -554,7 +553,7 @@ impl Writer {
         entry.insert("type".to_owned(), fields["type"].clone());
         entry.insert("id".to_owned(), Json::String(id.clone()));
         entry.insert("parentId".to_owned(), std::mem::replace(&mut self.parent, Json::String(id)));
-        entry.insert("timestamp".to_owned(), Json::String(time::format_iso_ms(ts)));
+        entry.insert("timestamp".to_owned(), Json::String(omgui_time::format_iso_ms(ts)));
         entry.extend(fields.into_iter().filter(|(name, _)| name != "type"));
         self.entries.push(entry);
     }
@@ -631,7 +630,7 @@ impl Writer {
         for call in group.drain(..).filter(|item| item.kind == K::Call) {
             let id = call.str_attr(attr::CALL_ID).unwrap_or_default();
             let started = call.int_attr(attr::STARTED).unwrap_or(ts);
-            self.emit(call.id, started, json!({"type": "custom", "customType": "tool_execution_start", "data": {"toolCallId": id, "startedAt": time::format_iso_ms(started)}}));
+            self.emit(call.id, started, json!({"type": "custom", "customType": "tool_execution_start", "data": {"toolCallId": id, "startedAt": omgui_time::format_iso_ms(started)}}));
             let Some(result) = dom.children_of_kind(call.id, K::Result).next() else { continue };
             let ended = call.int_attr(attr::ENDED).unwrap_or(started).max(started);
             let message = json!({"role": "toolResult", "toolCallId": id, "toolName": call.str_attr(attr::TOOL).unwrap_or_default(),
