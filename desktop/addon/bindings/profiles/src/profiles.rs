@@ -1,3 +1,4 @@
+use crate::platform::is_unc;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -781,26 +782,6 @@ fn canonical_workspace(path: &Path) -> Option<PathBuf> {
         return None;
     }
     cwd.is_dir().then_some(cwd)
-}
-
-fn is_unc(path: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-        let text = path.as_os_str().to_string_lossy();
-        if text.starts_with('/') || text.starts_with('\\') {
-            return true;
-        }
-        path.components().any(|component| match component {
-            Component::Prefix(prefix) => matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)),
-            _ => false,
-        })
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = path;
-        false
-    }
 }
 
 fn native_display(path: &Path) -> String {

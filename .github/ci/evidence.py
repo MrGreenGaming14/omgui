@@ -138,7 +138,7 @@ def history(root, attempt):
                     if not isinstance(row, dict) or row.get('attempt') != attempt:
                         continue
                     scope = 'tooling' if job == 'lint' and row.get('id') != 'repo.lint' else job
-                    if scope == 'doctests':
+                    if scope in ('doctests', 'clippy'):
                         scope = 'rust'
                     if scope in keys:
                         row['inputKey'] = keys[scope]
@@ -174,6 +174,8 @@ def finish(root):
     cert = json.loads((root / 'coverage-plan' / 'coverage.json').read_bytes())
     reports = (json.loads(line) for path in root.glob('coverage-*/passed.jsonl') for line in path.read_bytes().splitlines())
     verified = merge(cert, reports)
+    if 'queue_base' in cert:
+        verified.update(queue_base=cert['queue_base'], queue_receipts=cert['queue_receipts'])
     (root / 'verified.json').write_text(json.dumps(verified), encoding='utf8')
     path = root / 'executed.json'
     path.write_text(json.dumps(cert), encoding='utf8')

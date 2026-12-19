@@ -10,6 +10,7 @@
     "YAML literal blocks are data except workflow scripts",
     "license exemptions do not extend to code or unrelated text files",
     "only attached CI and formal theorem documentation is exempt from the Lean comment ban",
+    "only the exact GitHub CODEOWNERS file is recognized and its comments remain banned",
     "prose documents are rejected outside fixtures",
     "shell quotes, parameters, nested commands and heredocs",
     "unknown file types fail closed"
@@ -41,6 +42,18 @@
     "input provenance follows workbench helpers, arrays and reassignment, not local names",
     "scenario traversal resolves relative URLs and createRequire helpers outside verification roots",
     "verification calls must use synchronized input, including in nested sources"
+  ],
+  "tooling/lint/platform.test.ts": [
+    "desktop product layers reject platform branches outside their platform modules",
+    "platform lint catches OS names, path flavors, and Node platform access",
+    "platform modules, tooling, packaging, tests and verification scenarios are exempt"
+  ],
+  "tooling/lint/rust-platform.test.ts": [
+    "Rust build scripts, test files and inline test modules are exempt",
+    "Rust platform APIs include grouped imports and qualified paths",
+    "Rust platform homes accept OS code without exempting lookalike paths",
+    "Rust platform predicates report each offending line",
+    "Rust strings, comments and portable names are not platform code"
   ],
   "crates/omgui-api-lint/tests/spine.rs": [
     "declarations_and_local_exports_pass_and_only_implementation_edges_are_reported",

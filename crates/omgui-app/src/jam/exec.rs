@@ -7,7 +7,7 @@ use std::time::Duration;
 use omgui_jam::board::{CONTENT_MAX, TITLE_MAX};
 use omgui_jam::run::{Action, Exec, FaultKind, NodeState, PendingExec, ResolvedInvocation, Run, Status};
 use omgui_jam::USER;
-use omgui_util::exec::NoWindow as _;
+use crate::platform::{self, Job};
 use omgui_util::workload::{Owner, track_tokio};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::{oneshot, watch};
@@ -289,14 +289,6 @@ fn post(app: &mut Runtime, key: &Key, path: &str, main: &str, outcome: &str, sum
     app.report("Can't post jam program result", result.map_err(|error| error.message));
 }
 
-struct Job(Box<dyn process_wrap::tokio::ChildWrapper>);
-
-impl Drop for Job {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        let _ = self.0.start_kill();
-    }
-}
 
 async fn process(
     invocation: &ResolvedInvocation, label: &str, env: &[(String, String)], timeout_ms: u64, status: &watch::Sender<Option<Status>>,
@@ -305,9 +297,8 @@ async fn process(
         return ProcessResult::fault(format!("Could not find executable for {}", invocation.display_command()));
     };
     let mut command = tokio::process::Command::new(executable);
-    command.no_window().args(invocation.args()).envs(env.iter().map(|(k, v)| (k, v))).current_dir(invocation.cwd());
-    #[cfg(windows)]
-    if let Some(raw_arg) = invocation.raw_arg() { command.raw_arg(raw_arg); }
+    platform::configure_invocation(&mut command, invocation);
+    command.envs(env.iter().map(|(k, v)| (k, v))).current_dir(invocation.cwd());
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let mut command = match track_tokio(command, Owner::Job(format!("Jam: {label}"))) {
         Ok(tracked) => tracked.wrapped(),
@@ -315,10 +306,7 @@ async fn process(
         return ProcessResult::fault(format!("Could not start program {}: {error}", invocation.display_command()));
         }
     };
-    #[cfg(windows)]
-    omgui_util::exec::job_tree(&mut command);
-    #[cfg(unix)]
-    omgui_util::exec::tree(&mut command);
+    platform::job_tree(&mut command);
     let mut child = match command.spawn() {
         Ok(child) => Job(child),
         Err(err) => return ProcessResult::fault(format!("Could not start program {}: {err}", invocation.display_command())),

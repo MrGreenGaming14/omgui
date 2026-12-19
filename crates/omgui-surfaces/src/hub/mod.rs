@@ -52,7 +52,7 @@ pub struct VirtualDisplaySetup {
 
 impl VirtualDisplaySetup {
     pub fn find(path_var: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Result<Self, String> {
-        if !cfg!(target_os = "linux") {
+        if !crate::browser::platform::VIRTUAL_DISPLAY_SUPPORTED {
             return Err(crate::browser::VIRTUAL_DISPLAY_UNAVAILABLE.to_owned());
         }
         let xvfb = crate::browser::find_xvfb(path_var).ok_or("Xvfb isn't installed (install the xvfb package)")?;
@@ -66,7 +66,7 @@ impl HubConfig {
     pub fn discover(state_dir: &Path) -> Self {
         let browser = BrowserConfig::discover().map(|mut config| {
             config.profile_root = Some(state_dir.join("browser"));
-            config.sandbox = user_namespaces();
+            config.sandbox = crate::browser::platform::user_namespaces();
             config
         });
         let path = std::env::var_os("PATH");
@@ -78,13 +78,6 @@ impl HubConfig {
             virtual_display: VirtualDisplaySetup::find(path.as_deref(), omgui_util::fs::home().as_deref()),
         }
     }
-}
-
-fn user_namespaces() -> bool {
-    let flag = |path: &str| std::fs::read_to_string(path).ok().map(|s| s.trim() == "1");
-    let restricted = flag("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") == Some(true);
-    let disabled = flag("/proc/sys/kernel/unprivileged_userns_clone") == Some(false);
-    !(restricted || disabled)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

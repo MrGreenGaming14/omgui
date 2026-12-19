@@ -8,13 +8,10 @@ use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
 use omgui_contracts_harness::{GoalInfo, GoalOp};
 use omgui_util::LockExt;
-use omgui_util::exec::NoWindow;
 use omgui_util::workload::{Owner, track_tokio};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
-use std::ffi::OsString;
-use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -560,59 +557,7 @@ impl Incoming {
 
 pub type Events = mpsc::Receiver<Incoming>;
 
-#[derive(Clone)]
-pub struct SpawnOptions {
-    pub executable: PathBuf,
-    pub rpc_ui: bool,
-    pub no_ui: bool,
-    pub args: Vec<OsString>,
-    pub cwd: Option<PathBuf>,
-    pub env: Vec<(OsString, OsString)>,
-    pub env_remove: Vec<OsString>,
-    pub ready_timeout: Duration,
-    pub negotiate: bool,
-    pub host_tools: Vec<ToolSpec>,
-    pub ctx: CallCtx,
-    #[cfg(unix)]
-    pub(super) jam_extension: Option<PathBuf>,
-}
-
-impl SpawnOptions {
-    pub fn new(executable: impl Into<PathBuf>) -> Self {
-        let (args, env, env_remove, host_tools) = Default::default();
-        Self {
-            executable: executable.into(), rpc_ui: false, no_ui: false, args, cwd: None, env, env_remove,
-            ready_timeout: Duration::from_secs(60), negotiate: true, host_tools, ctx: CallCtx::default(),
-            #[cfg(unix)]
-            jam_extension: None,
-        }
-    }
-
-    fn command(&self) -> tokio::process::Command {
-        let mut command = tokio::process::Command::new(omgui_util::exec::resolve(&self.executable));
-        command.no_window();
-        command.arg("--mode").arg(if self.rpc_ui { "rpc-ui" } else { "rpc" });
-        if self.no_ui {
-            command.arg("--no-ui");
-        }
-        for key in &self.env_remove {
-            command.env_remove(key);
-        }
-        command.args(&self.args).envs(self.env.iter().map(|(k, v)| (k, v)));
-        command.env_remove("OMGUI_JAM_FD");
-        command.env_remove("OMGUI_LAUNCH_ADMISSION");
-        #[cfg(target_os = "linux")]
-        if (self.jam_extension.is_some() || self.args.iter().any(|arg| arg == "--omgui-shared-lsp"))
-            && let Some(marker) = omgui_util::workload::launch_marker()
-        {
-            command.env("OMGUI_LAUNCH_ADMISSION", marker);
-        }
-        if let Some(cwd) = &self.cwd {
-            command.current_dir(cwd);
-        }
-        command
-    }
-}
+pub use crate::platform::omp::SpawnOptions;
 
 fn resume_stderr(events: &mpsc::Sender<Incoming>) -> impl FnMut(&[u8]) -> bool + Send + 'static {
     let mut notify = Some(events.downgrade());
@@ -644,7 +589,6 @@ struct OmpInbound {
     tools: Vec<ToolSpec>,
     ctx: CallCtx,
     resume_hold: Option<Arc<AtomicBool>>,
-    #[cfg(unix)]
     launcher_exited: Mutex<Option<oneshot::Sender<()>>>,
 }
 
@@ -688,7 +632,6 @@ impl Inbound for OmpInbound {
     }
 
     async fn on_closed(&self, status: Option<ExitStatus>, stderr: &str) {
-        #[cfg(unix)]
         if let Some(exited) = self.launcher_exited.locked().take() {
             let _ = exited.send(());
         }
@@ -697,7 +640,7 @@ impl Inbound for OmpInbound {
     }
 }
 
-pub(super) fn host_tool_result(id: &Value, output: ToolOutput) -> Value {
+pub(crate) fn host_tool_result(id: &Value, output: ToolOutput) -> Value {
     let content: Vec<Value> = output.blocks.into_iter().map(|block| match block {
         OutputBlock::Text(text) => json!({"type": "text", "text": text}),
         OutputBlock::Image { mime, data } => json!({"type": "image", "data": STANDARD.encode(data), "mimeType": mime}),
@@ -714,8 +657,7 @@ struct Inner {
     ready: Ready,
     audio: broadcast::Sender<AudioEvent>,
     resume_hold: Option<Arc<AtomicBool>>,
-    #[cfg(unix)]
-    launcher: Option<super::jam::Launcher>,
+    launcher: crate::platform::omp::Launcher,
 }
 
 #[derive(Clone)]
@@ -747,27 +689,13 @@ impl RpcClient {
         let (events, rx) = mpsc::channel(EVENT_CAPACITY);
         let (ready_tx, ready_rx) = oneshot::channel();
         let audio = broadcast::Sender::new(AUDIO_CAPACITY);
-        let command = opts.command();
-        #[cfg(unix)]
-        let mut command = command;
-        #[cfg(unix)]
-        let private = opts.jam_extension.as_deref()
-            .and_then(|path| super::jam::inherit(&mut command, path).ok());
-        #[cfg(unix)]
-        let (launcher_exited, private) = match private {
-            Some(socket) => {
-                let (tx, rx) = oneshot::channel();
-                (Some(tx), Some((socket, rx)))
-            }
-            None => (None, None),
-        };
+        let (command, launcher_exited, private) = opts.command();
         let resume_hold = (!opts.host_tools.is_empty() && opts.args.iter().any(|arg| arg == "--resume"))
             .then(|| Arc::new(AtomicBool::new(true)));
         let keep_stderr = resume_stderr(&events);
         let inbound = OmpInbound {
             audio: audio.clone(), events, ready: Mutex::new(Some(ready_tx)), tools: opts.host_tools, ctx: opts.ctx.clone(),
             resume_hold: resume_hold.clone(),
-            #[cfg(unix)]
             launcher_exited: Mutex::new(launcher_exited),
         };
         let owner = if opts.ctx.session_id.is_empty() { Owner::Job("OMP RPC".into()) } else { Owner::Session(opts.ctx.session_id.clone()) };
@@ -793,14 +721,9 @@ impl RpcClient {
             rpc.kill();
             return Err(fail("negotiate", RpcError::Version { offered, min: MIN_PROTOCOL, max: MAX_PROTOCOL }));
         };
-        #[cfg(unix)]
-        let launcher = match private {
-            Some((socket, exited)) => super::jam::Launcher::connect(socket, exited).await,
-            None => None,
-        };
+        let launcher = private.connect().await;
         let client = RpcClient { inner: Arc::new(Inner {
             rpc, ready, audio, resume_hold,
-            #[cfg(unix)]
             launcher,
         }) };
         if chosen >= 2 && opts.negotiate {
@@ -823,8 +746,7 @@ impl RpcClient {
     }
 
     pub(super) fn native_worker_access(&self) -> &'static [AccessLevel] {
-        #[cfg(unix)]
-        if !self.has_exited() && self.launcher().is_ok() {
+        if !self.has_exited() && self.inner.launcher.is_open() {
             return &[AccessLevel::ReadOnly];
         }
         &[]
@@ -832,38 +754,17 @@ impl RpcClient {
 
     pub(super) async fn start_native_worker(&self, config: NativeWorkerConfig, tools: Vec<ToolSpec>) -> omgui_util_api::error::Result<NativeWorkerStatus> {
         if self.native_worker_access().contains(&config.access) {
-            #[cfg(unix)]
-            return self.launcher()?.start(config, tools).await;
+            return self.inner.launcher.start(config, tools).await;
         }
-        let _ = tools;
         Err(unsupported(super::HARNESS, "native jam workers at this access level"))
     }
 
-    pub(super) async fn native_worker_status(&self, _attempt_id: &str) -> omgui_util_api::error::Result<NativeWorkerStatus> {
-        #[cfg(unix)]
-        return self.launcher()?.status(_attempt_id).await;
-        #[cfg(not(unix))]
-        Err(unsupported(super::HARNESS, "native jam workers"))
+    pub(super) async fn native_worker_status(&self, attempt_id: &str) -> omgui_util_api::error::Result<NativeWorkerStatus> {
+        self.inner.launcher.status(attempt_id).await
     }
 
-    pub(super) async fn cancel_native_worker(&self, _attempt_id: &str) -> omgui_util_api::error::Result<NativeWorkerStatus> {
-        #[cfg(unix)]
-        return self.launcher()?.cancel(_attempt_id).await;
-        #[cfg(not(unix))]
-        Err(unsupported(super::HARNESS, "native jam workers"))
-    }
-
-    #[cfg(unix)]
-    fn launcher(&self) -> omgui_util_api::error::Result<&super::jam::Launcher> {
-        self.inner.launcher.as_ref().filter(|launcher| launcher.is_open())
-            .ok_or_else(|| unsupported(super::HARNESS, "native jam workers"))
-    }
-
-    fn stop_launcher(&self) {
-        #[cfg(unix)]
-        if let Some(launcher) = &self.inner.launcher {
-            launcher.close();
-        }
+    pub(super) async fn cancel_native_worker(&self, attempt_id: &str) -> omgui_util_api::error::Result<NativeWorkerStatus> {
+        self.inner.launcher.cancel(attempt_id).await
     }
 
     pub fn has_exited(&self) -> bool {
@@ -936,12 +837,12 @@ impl RpcClient {
     }
 
     pub fn kill(&self) {
-        self.stop_launcher();
+        self.inner.launcher.close();
         self.inner.rpc.kill();
     }
 
     pub async fn shutdown(&self, grace: Duration) -> Option<ExitStatus> {
-        self.stop_launcher();
+        self.inner.launcher.close();
         self.inner.rpc.shutdown(grace).await
     }
 }

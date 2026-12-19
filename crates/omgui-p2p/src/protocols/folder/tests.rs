@@ -1147,3 +1147,15 @@ async fn unsupported_platform_folder_requests_fail_closed_without_mutating_files
     assert!(!h.share_dir.join("blocked.txt").exists());
     assert_eq!(std::fs::read(h.share_dir.join("notes.txt")).unwrap(), b"original");
 }
+
+#[cfg(any(target_os = "linux", windows))]
+impl Hooks {
+    fn with_budget(limits: ResourceLimits, transfer_memory: Arc<PeerQuota>) -> Self {
+        let blocking_jobs = PeerQuota::new(
+            limits.max_blocking_jobs_per_peer,
+            limits.max_blocking_jobs_global,
+            "blocking work",
+        );
+        Self::with_budgets(limits, transfer_memory, blocking_jobs)
+    }
+}

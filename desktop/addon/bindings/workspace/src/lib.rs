@@ -1,3 +1,4 @@
+mod platform;
 pub mod user_tile_store;
 #[cfg(any(test, feature = "testing"))]
 pub mod test_host;
@@ -23,7 +24,7 @@ pub fn validate_session_id(id: &str) -> Result<()> {
     if (1..=128).contains(&id.len())
         && !id.starts_with('.')
         && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-        && !(cfg!(windows) && id.ends_with('.'))
+        && platform::valid_session_suffix(id)
     {
         Ok(())
     } else {

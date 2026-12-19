@@ -17,7 +17,14 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 )
 
-const connectTimeout = 20 * time.Second
+const (
+	connectTimeout       = 20 * time.Second
+	maxSessions          = 16
+	maxSessionsPerHost   = 4
+	maxOperations        = 32
+	maxOperationsPerHost = 8
+	shellIdleTimeout     = 10 * time.Minute
+)
 
 type tailnet interface {
 	Matches(string, bool) bool
@@ -58,20 +65,34 @@ type slot struct {
 	current *session
 }
 
-type session struct {
-	id     uint64
+type operation struct {
+	cancel context.CancelFunc
 	host   string
-	chain  []*ssh.Client
-	sftpMu sync.Mutex
-	sftp   *sftp.Client
+}
+
+type session struct {
+	id        uint64
+	host      string
+	chain     []*ssh.Client
+	sftpMu    sync.Mutex
+	sftp      *sftp.Client
+	closeOnce sync.Once
 }
 
 func (s *session) client() *ssh.Client { return s.chain[len(s.chain)-1] }
 
 func (s *session) close() {
-	for i := len(s.chain) - 1; i >= 0; i-- {
-		_ = s.chain[i].Close()
-	}
+	s.closeOnce.Do(func() {
+		for i := len(s.chain) - 1; i >= 0; i-- {
+			_ = s.chain[i].Close()
+		}
+		s.sftpMu.Lock()
+		if s.sftp != nil {
+			_ = s.sftp.Close()
+			s.sftp = nil
+		}
+		s.sftpMu.Unlock()
+	})
 }
 
 type Service struct {
@@ -81,17 +102,26 @@ type Service struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 
-	mu         sync.Mutex
-	slots      map[poolKey]*slot
-	sessions   map[uint64]*session
-	operations map[string]context.CancelFunc
-	next       uint64
-	knownMu    sync.Mutex
+	mu             sync.Mutex
+	slots          map[poolKey]*slot
+	sessions       map[uint64]*session
+	operations     map[string]*operation
+	next           uint64
+	sessionTotal   int
+	hostSessions   map[string]int
+	operationTotal int
+	hostOperations map[string]int
+	shellIdle      time.Duration
+	knownMu        sync.Mutex
 }
 
 func NewService(peer *ipc.Peer, tokens *ipc.Tokens, tailnet tailnet) *Service {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Service{peer: peer, tokens: tokens, tailnet: tailnet, ctx: ctx, cancel: cancel, slots: make(map[poolKey]*slot), sessions: make(map[uint64]*session), operations: make(map[string]context.CancelFunc)}
+	return &Service{
+		peer: peer, tokens: tokens, tailnet: tailnet, ctx: ctx, cancel: cancel,
+		slots: make(map[poolKey]*slot), sessions: make(map[uint64]*session), operations: make(map[string]*operation),
+		hostSessions: make(map[string]int), hostOperations: make(map[string]int), shellIdle: shellIdleTimeout,
+	}
 }
 
 func (s *Service) Register() {
@@ -125,17 +155,112 @@ func (s *Service) route(name string, handle func(context.Context, request) (any,
 func (s *Service) Close() {
 	s.cancel()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, session := range s.sessions {
+	closing := make([]*session, 0, len(s.sessions))
+	for id, session := range s.sessions {
+		delete(s.sessions, id)
+		s.releaseSessionLocked(session.host)
+		closing = append(closing, session)
+	}
+	for key := range s.slots {
+		delete(s.slots, key)
+	}
+	cancels := make([]context.CancelFunc, 0, len(s.operations))
+	for _, op := range s.operations {
+		cancels = append(cancels, op.cancel)
+	}
+	s.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	for _, session := range closing {
 		session.close()
 	}
+}
+
+func (s *Service) acquireOperation(host string) (func(), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.operationTotal >= maxOperations {
+		return nil, rpc("Busy", "SSH operation limit (%d) reached", maxOperations)
+	}
+	if s.hostOperations[host] >= maxOperationsPerHost {
+		return nil, rpc("Busy", "SSH operation limit for %s (%d) reached", host, maxOperationsPerHost)
+	}
+	if s.hostOperations == nil {
+		s.hostOperations = make(map[string]int)
+	}
+	s.operationTotal++
+	s.hostOperations[host]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.operationTotal > 0 {
+				s.operationTotal--
+			}
+			if n := s.hostOperations[host] - 1; n > 0 {
+				s.hostOperations[host] = n
+			} else {
+				delete(s.hostOperations, host)
+			}
+		})
+	}, nil
+}
+
+func (s *Service) reserveSession(host string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sessionTotal >= maxSessions {
+		return rpc("Busy", "SSH session limit (%d) reached", maxSessions)
+	}
+	if s.hostSessions[host] >= maxSessionsPerHost {
+		return rpc("Busy", "SSH session limit for %s (%d) reached", host, maxSessionsPerHost)
+	}
+	if s.hostSessions == nil {
+		s.hostSessions = make(map[string]int)
+	}
+	s.sessionTotal++
+	s.hostSessions[host]++
+	return nil
+}
+
+func (s *Service) releaseSession(host string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.releaseSessionLocked(host)
+}
+
+func (s *Service) releaseSessionLocked(host string) {
+	if s.sessionTotal > 0 {
+		s.sessionTotal--
+	}
+	if n := s.hostSessions[host] - 1; n > 0 {
+		s.hostSessions[host] = n
+	} else {
+		delete(s.hostSessions, host)
+	}
+}
+
+func (s *Service) removeSessionLocked(id uint64) {
+	if session := s.sessions[id]; session != nil {
+		delete(s.sessions, id)
+		s.releaseSessionLocked(session.host)
+	}
+}
+
+func (s *Service) shellIdleTimeout() time.Duration {
+	if s.shellIdle > 0 {
+		return s.shellIdle
+	}
+	return shellIdleTimeout
 }
 
 func (s *Service) connect(ctx context.Context, req request) (any, error) {
 	if req.Host == "" || req.Operation == "" || len(req.Hops) == 0 || len(req.Hops) > 17 {
 		return nil, rpc("InvalidArgument", "invalid SSH host or ProxyJump chain")
 	}
-	ctx, finish, err := s.trackOperation(ctx, "connect", req.Operation)
+	ctx, finish, err := s.trackOperation(ctx, "connect", req.Operation, req.Host)
 	if err != nil {
 		return nil, err
 	}
@@ -165,6 +290,15 @@ func (s *Service) connect(ctx context.Context, req request) (any, error) {
 	if entry.current != nil {
 		return entry.current.id, nil
 	}
+	if err := s.reserveSession(req.Host); err != nil {
+		return nil, err
+	}
+	reserved := true
+	defer func() {
+		if reserved {
+			s.releaseSession(req.Host)
+		}
+	}()
 	session := &session{host: req.Host}
 	for _, hop := range req.Hops {
 		var via *ssh.Client
@@ -188,6 +322,7 @@ func (s *Service) connect(ctx context.Context, req request) (any, error) {
 	session.id = s.next
 	s.sessions[session.id] = session
 	entry.current = session
+	reserved = false
 	s.mu.Unlock()
 	go s.keepalive(entry, session)
 	return session.id, nil
@@ -198,8 +333,10 @@ func (s *Service) keepalive(entry *slot, session *session) {
 		session.close()
 		entry.mu.Lock()
 		s.mu.Lock()
-		delete(s.sessions, session.id)
-		entry.current = nil
+		if entry.current == session {
+			entry.current = nil
+		}
+		s.removeSessionLocked(session.id)
 		s.mu.Unlock()
 		entry.mu.Unlock()
 	}()
@@ -241,17 +378,31 @@ func (s *Service) keepalive(entry *slot, session *session) {
 
 func (s *Service) disconnect(_ context.Context, r request) (any, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, session := range s.sessions {
+	closing := make([]*session, 0)
+	for id, session := range s.sessions {
 		if session.host == r.Host {
-			session.close()
+			delete(s.sessions, id)
+			s.releaseSessionLocked(session.host)
+			closing = append(closing, session)
 		}
 	}
-
 	for key := range s.slots {
 		if key.host == r.Host {
 			delete(s.slots, key)
 		}
+	}
+	cancels := make([]context.CancelFunc, 0)
+	for _, op := range s.operations {
+		if op.host == r.Host {
+			cancels = append(cancels, op.cancel)
+		}
+	}
+	s.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	for _, session := range closing {
+		session.close()
 	}
 	return nil, nil
 }

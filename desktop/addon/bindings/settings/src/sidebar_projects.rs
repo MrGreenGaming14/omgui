@@ -208,15 +208,7 @@ fn apply_project_settings_edit(current: ProjectSettings, edit: ProjectSettingsEd
     }
 }
 
-pub fn is_local_absolute(folder: &Path) -> bool {
-    #[cfg(windows)]
-    if !matches!(folder.components().next(), Some(std::path::Component::Prefix(prefix))
-        if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
-    {
-        return false;
-    }
-    folder.is_absolute()
-}
+pub use crate::platform::is_local_absolute;
 
 pub fn registered_folder_available(folder: &Path) -> bool {
     is_local_absolute(folder)

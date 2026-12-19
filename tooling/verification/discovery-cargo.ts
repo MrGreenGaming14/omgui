@@ -35,12 +35,7 @@ export interface Workspace {
   owner(file: string): string | undefined;
   reverse: Map<string, Set<string>>;
   closure(names: Iterable<string>, dev: boolean): Set<string>;
-  fixtures(file: string, integration: boolean): Set<string>;
-}
-
-interface RustSource {
-  inputs: Set<string>;
-  modules: Set<string>;
+  fixtures(file: string): Set<string>;
 }
 
 const rustLiteral = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|(\binclude(?:_str|_bytes)?\s*!\s*\(\s*)?\b(?:br|cr|r)(#*)"([\s\S]*?)"\2|(\binclude(?:_str|_bytes)?\s*!\s*\(\s*)?"((?:[^"\\]|\\[\s\S])*)"/g;
@@ -58,7 +53,7 @@ export function cargoWorkspace(root: string, paths: Iterable<string>, cwd = root
   const targetOwners = new Map<string, string>();
   const binaries = new Map<string, Set<string>>();
   const reverse = new Map<string, Set<string>>();
-  const sources = new Map<string, RustSource>();
+  const sources = new Map<string, Set<string>>();
   const files = new Set(paths);
   for (const file of changed) files.add(file);
   const folders = new Set<string>();
@@ -135,7 +130,6 @@ export function cargoWorkspace(root: string, paths: Iterable<string>, cwd = root
     const text = readFileSync(join(root, file), 'utf8');
     const directory = posix.dirname(file);
     const inputs = new Set<string>();
-    const modules = new Set<string>();
     for (const token of text.matchAll(rustLiteral)) {
       const raw = token[3] ?? token[5];
       if (!raw) continue;
@@ -171,13 +165,12 @@ export function cargoWorkspace(root: string, paths: Iterable<string>, cwd = root
     for (const [, module] of text.matchAll(/\bmod\s+([a-zA-Z_]\w*)\s*;/g)) {
       for (const base of [directory, file.slice(0, -3)]) {
         for (const path of [posix.join(base, `${module}.rs`), posix.join(base, module, 'mod.rs')]) {
-          if (files.has(path)) modules.add(path);
+          if (files.has(path)) inputs.add(path);
         }
       }
     }
     for (const path of inputs) pkg.inputs.add(path);
-    for (const path of modules) pkg.inputs.add(path);
-    sources.set(file, {inputs, modules});
+    sources.set(file, inputs);
   }
 
   for (const pkg of packages.values()) {
@@ -198,19 +191,15 @@ export function cargoWorkspace(root: string, paths: Iterable<string>, cwd = root
     return selected;
   }
 
-  function fixtures(file: string, integration: boolean) {
+  function fixtures(file: string) {
     const result = new Set<string>();
     const visited = new Set([file]);
     for (const source of visited) {
       const refs = sources.get(source);
       if (!refs) continue;
-      for (const path of refs.inputs) {
+      for (const path of refs) {
         if (path !== file) result.add(path);
         if (path.endsWith('.rs')) visited.add(path);
-      }
-      for (const path of refs.modules) {
-        if (integration && path !== file) result.add(path);
-        visited.add(path);
       }
     }
     return result;

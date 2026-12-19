@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Application, delegation};
 
+use crate::platform::is_link;
 use super::runner;
 
 #[derive(Deserialize)]
@@ -148,14 +149,6 @@ fn regular_file(path: &Path) -> io::Result<bool> {
     Ok(metadata(path)?.is_some_and(|meta| meta.is_file() && !is_link(&meta)))
 }
 
-fn is_link(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        if meta.file_attributes() & 0x400 != 0 { return true; }
-    }
-    meta.is_symlink()
-}
 
 fn at(path: &Path, error: io::Error) -> String { format!("{}: {error}", path.display()) }
 

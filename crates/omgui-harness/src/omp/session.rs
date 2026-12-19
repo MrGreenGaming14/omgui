@@ -14,7 +14,7 @@ use omgui_contracts_base::delegation::AccessLevel;
 use crate::kit::probe::{ProbeFlights, probe};
 use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, OMP_REWIND_TODOS_ATTR, OmpRewindTodo, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
 use omgui_contracts_harness::{AvailabilityStatus, NativeWorkerConfig, NativeWorkerStatus};
-use omgui_contracts_base::tools::{CallCtx, ToolSpec};
+use omgui_contracts_base::tools::{CallCtx, ToolSpec, interop_tool};
 use omgui_core::{Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::DecisionKind;
@@ -69,7 +69,7 @@ impl OmpAdapterConfig {
         opts.ready_timeout = self.ready_timeout;
         opts.cwd = Some(session.cwd.clone());
         opts.env = session.env.iter().map(|(k, v)| (k.into(), v.into())).collect();
-        opts.host_tools = session.host_tools.clone();
+        opts.host_tools = session.host_tools.iter().filter(|tool| !host_tool_disabled(&session.disabled_tools, &tool.name)).cloned().collect();
         opts.ctx = CallCtx { session_id: session.session_id.clone(), ..Default::default() };
         if session.app_plan {
             opts.args.extend(SANDBOX_FLAGS.map(OsString::from));
@@ -83,7 +83,7 @@ impl OmpAdapterConfig {
         let id: String = session.session_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
         let id = if id.is_empty() { "session" } else { id.as_str() };
         if session.delegated_access.is_none() {
-            let approvals = host_approvals(&session.host_tools, None);
+            let approvals = host_approvals(&session.host_tools, None, &session.disabled_tools);
             if !approvals.is_empty() {
                 arg("--config", write_state_file(&self.state_dir, &format!("tool-approvals-{id}.yml"), &json!({"tools": {"approval": approvals}}).to_string())?.into());
             }
@@ -186,12 +186,12 @@ impl OmpAdapterConfig {
         let path = write_state_file(&self.state_dir, "goal-continuation.yml", GOAL_CONTINUATION)?;
         let Ok(mut files) = std::env::join_paths([std::path::absolute(path)?]) else { return Ok(()) };
         let existing = options.env.iter_mut().find(|(key, _)| {
-            key == KEY || cfg!(windows) && key.to_str().is_some_and(|key| key.eq_ignore_ascii_case(KEY))
+            crate::platform::omp::env_key(key, KEY)
         });
         let inherited = existing.is_none().then(|| std::env::var_os(KEY)).flatten();
         let user_files = existing.as_ref().map(|(_, value)| value.as_os_str()).or(inherited.as_deref());
         if let Some(user_files) = user_files.filter(|files| !files.is_empty()) {
-            files.push(if cfg!(windows) { ";" } else { ":" });
+            files.push(crate::platform::omp::PATH_LIST_SEPARATOR);
             files.push(user_files);
         }
         if let Some((_, value)) = existing {
@@ -215,6 +215,17 @@ const NATIVE_SUBAGENT_ROUTING: &str = "For ordinary subagent work, use OMP's bui
 
 fn tool_disabled(disabled: &[String], tool: &str) -> bool {
     disabled.iter().any(|off| off == tool || tool == "task" && off == "subagent")
+}
+
+fn canonical_tool(name: &str) -> &str {
+    if let Some(rest) = name.strip_prefix("loa/").or_else(|| name.strip_prefix("loa__")) { return rest; }
+    if let Some(rest) = name.strip_prefix("loa_").filter(|rest| !rest.is_empty() && !rest.starts_with('_')) { return rest; }
+    interop_tool(name).unwrap_or(name)
+}
+
+fn host_tool_disabled(disabled: &[String], tool: &str) -> bool {
+    let bare = canonical_tool(tool);
+    disabled.iter().any(|name| name == tool || canonical_tool(name) == bare)
 }
 
 fn enabled_builtins(disabled: &[String]) -> Vec<&'static str> {
@@ -241,10 +252,10 @@ fn drop_unavailable_tools(opts: &mut SpawnOptions, stderr: &str) -> bool {
     true
 }
 
-fn host_approvals(tools: &[ToolSpec], inherited: Option<&serde_json::Map<String, Json>>) -> serde_json::Map<String, Json> {
+fn host_approvals(tools: &[ToolSpec], inherited: Option<&serde_json::Map<String, Json>>, disabled: &[String]) -> serde_json::Map<String, Json> {
     tools.iter().filter_map(|tool| {
         let name = tool.name.as_str();
-        (tool.read_only && !tool.destructive && !DEFAULT_TOOLS.contains(&name)
+        (tool.read_only && !tool.destructive && !DEFAULT_TOOLS.contains(&name) && !host_tool_disabled(disabled, name)
             && !inherited.is_some_and(|policies| policies.contains_key(name)))
             .then(|| (tool.name.clone(), json!("allow")))
     }).collect()
@@ -380,9 +391,11 @@ fn writable_policy(config: &Json, access: AccessLevel, session: &SessionConfig) 
     if patterns.iter().any(|rule| is_allow(&rule["approval"])) {
         return fail(Errc::Unsupported, "OMP can't cap Bash allow patterns without changing ordered restrictions; remove the allow rules to delegate Ask or Edits access");
     }
-    let mut approvals = host_approvals(&session.host_tools, Some(inherited));
+    let mut approvals = host_approvals(&session.host_tools, Some(inherited), &session.disabled_tools);
     approvals.extend(inherited.iter().filter(|(_, value)| is_allow(value)).map(|(name, _)| (name.clone(), Json::Null)));
     approvals.extend(session.disabled_tools.iter().map(|name| (name.clone(), json!("deny"))));
+    approvals.extend(session.host_tools.iter().filter(|tool| host_tool_disabled(&session.disabled_tools, &tool.name))
+        .map(|tool| (tool.name.clone(), json!("deny"))));
     if tool_disabled(&session.disabled_tools, "task") {
         approvals.insert("task".into(), json!("deny"));
     }
@@ -458,9 +471,7 @@ struct PluginDir { root: PathBuf }
 impl PluginDir {
     fn create(state_dir: &Path, servers: &[McpServerSpec]) -> Result<Self> {
         let parent = std::path::absolute(state_dir)?.join("mcp");
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        let mut builder = crate::platform::private_dir();
         builder.recursive(true).create(&parent)?;
         builder.recursive(false);
         let root = loop {
@@ -580,6 +591,9 @@ impl OmpAdapter {
             config.host_tools.clear();
             config.mcp_servers.clear();
         }
+        if !config.disabled_tools.is_empty() {
+            config.host_tools.retain(|tool| !host_tool_disabled(&config.disabled_tools, &tool.name));
+        }
         if config.sandbox_only {
             if config.delegated_access.is_some() {
                 return fail(Errc::PermissionDenied, "a sandbox worker can't also be a delegated session");
@@ -660,11 +674,14 @@ impl OmpAdapter {
                         if !reads.is_empty() { options.args.push(tools_arg(&reads)); }
                     }
                     let inherited = settings.as_ref().and_then(|settings| settings["tools.approval"]["value"].as_object());
-                    let mut approvals = inherited.map(|policies| host_approvals(&config.host_tools, Some(policies))).unwrap_or_default();
+                    let mut approvals = inherited.map(|policies| host_approvals(&config.host_tools, Some(policies), &config.disabled_tools)).unwrap_or_default();
                     for tool in config.host_tools.iter().filter(|tool| !tool.read_only || tool.destructive) {
                         if inherited.and_then(|policies| policies.get(&tool.name)).is_some_and(is_allow) {
                             approvals.insert(tool.name.clone(), json!("prompt"));
                         }
+                    }
+                    for tool in config.host_tools.iter().filter(|tool| host_tool_disabled(&config.disabled_tools, &tool.name)) {
+                        approvals.insert(tool.name.clone(), json!("deny"));
                     }
                     let cached = settings.as_ref().is_some_and(|settings| settings["tools.approvalMode"]["value"] == "always-ask-cached");
                     let mode = if cached { "always-ask-cached" } else { "always-ask" };
@@ -672,7 +689,7 @@ impl OmpAdapter {
                     Some(add_config(&mut options, &self.config.state_dir, &json!({"extensions": [], "mcp": {"enableProjectConfig": false}, "tools": {"approval": approvals}}))?)
                 }
                 AccessLevel::Ask | AccessLevel::Edits => {
-                    let home = config.env.get(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                    let home = config.env.get(crate::platform::HOME_KEY)
                         .map(PathBuf::from).or_else(omgui_util::fs::home);
                     if home.and_then(|home| home.canonicalize().ok()).is_some_and(|home| config.cwd.canonicalize().is_ok_and(|cwd| cwd == home)) {
                         return fail(Errc::Unsupported, "OMP changes its working directory at home startup; choose a project folder to delegate writable access");
@@ -690,13 +707,12 @@ impl OmpAdapter {
             let extension = write_state_file(&self.config.state_dir, "model-refresh.ts", include_str!("model-refresh.ts"))?;
             options.args.extend(["--extension".into(), std::path::absolute(extension)?.into_os_string()]);
         }
-        #[cfg(unix)]
-        if cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))) &&
-            config.delegated_access.is_none() && !config.sandbox_only && !config.app_plan && config.disabled_tools.is_empty() {
+        if config.delegated_access.is_none() && !config.sandbox_only && !config.app_plan && config.disabled_tools.is_empty()
+            && let Some(extension) = options.jam_extension_mut() {
             let probe = crate::kit::proc::session_command(&config, &self.config.executable);
-            if access_probe(probe, "--version", &[]).await.as_deref().is_ok_and(super::jam::compatible) {
-                let launcher = concat!(include_str!("launch-admission.ts"), "\n", include_str!("jam-launcher.ts"));
-                options.jam_extension = write_state_file(&self.config.state_dir, "jam-launcher.ts", launcher)
+            if access_probe(probe, "--version", &[]).await.as_deref().is_ok_and(crate::platform::omp::compatible) {
+                let launcher = concat!(include_str!("platform.ts"), "\n", include_str!("launch-admission.ts"), "\n", include_str!("jam-launcher.ts"));
+                *extension = write_state_file(&self.config.state_dir, "jam-launcher.ts", launcher)
                     .ok().and_then(|path| std::path::absolute(path).ok());
             }
         }
@@ -705,11 +721,8 @@ impl OmpAdapter {
             match RpcClient::start(options.clone()).await {
                 Ok(spawned) => break spawned,
                 Err(StartFailure { error: RpcError::Exited { stderr, cause: ExitCause::Other, .. }, .. }) if drop_unavailable_tools(&mut options, &stderr) => {}
-                #[cfg(unix)]
                 Err(StartFailure { stage: "ready", error: RpcError::Exited { cause: ExitCause::Other, .. } }
-                    | StartFailure { stage: "spawn", error: RpcError::Io(_) }) if options.jam_extension.is_some() => {
-                    options.jam_extension = None;
-                }
+                    | StartFailure { stage: "spawn", error: RpcError::Io(_) }) if options.jam_extension_mut().and_then(Option::take).is_some() => {}
                 Err(StartFailure { stage, error }) => return Err(crate::kit::rpc::startup_error(HARNESS, stage, error)),
             }
         };
@@ -744,29 +757,41 @@ impl OmpAdapter {
                 return Err(error);
             }
         };
-        if config.sandbox_only || config.app_plan {
+        let delegated_read_only = config.delegated_access == Some(AccessLevel::ReadOnly);
+        if config.sandbox_only || config.app_plan || delegated_read_only {
             let Some(dumped) = state.extra.get("dumpTools").and_then(Json::as_array) else {
                 drop(events);
                 client.kill();
                 client.shutdown(self.config.shutdown_grace).await;
                 return fail(Errc::Unsupported, if config.app_plan {
                     "OMP didn't report its active tools, so Plan mode's read-only roster can't be verified"
-                } else {
+                } else if config.sandbox_only {
                     "OMP didn't report its active tools, so a sandbox worker's tool isolation can't be verified"
+                } else {
+                    "OMP didn't report its active tools, so a delegated read-only session's tool roster can't be verified"
                 });
             };
+            let mut permitted = Vec::new();
+            if delegated_read_only {
+                permitted.extend(config.host_tools.iter().map(|tool| tool.name.as_str()));
+                permitted.extend(READ_TOOLS.iter().copied().filter(|name| !config.disabled_tools.iter().any(|off| off.as_str() == *name)));
+            }
             if let Some(name) = if config.app_plan {
                 plan_tools.as_deref().and_then(|tools| unexpected_roster_tool(dumped, tools))
-            } else {
+            } else if config.sandbox_only {
                 unexpected_tool(dumped, &config.host_tools).map(str::to_owned)
+            } else {
+                unexpected_roster_tool(dumped, &permitted)
             } {
                 drop(events);
                 client.kill();
                 client.shutdown(self.config.shutdown_grace).await;
                 return fail(Errc::PermissionDenied, if config.app_plan {
                     format!("OMP offered `{name}` in Plan mode, which allows only read tools")
-                } else {
+                } else if config.sandbox_only {
                     format!("OMP offered `{name}` to a sandbox-only worker")
+                } else {
+                    format!("OMP offered `{name}` to a read-only delegated session; delegate from the lead's project folder with a current OMP so it can be limited to read tools")
                 });
             }
         }

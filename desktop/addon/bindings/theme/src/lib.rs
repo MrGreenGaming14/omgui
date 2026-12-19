@@ -1,3 +1,2 @@
-#[cfg(all(windows, not(test)))]
-mod chrome;
+mod platform;
 mod theme;

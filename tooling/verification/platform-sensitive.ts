@@ -1,13 +1,17 @@
 import {spawnSync} from 'node:child_process';
 
 const platformInputs = [
-  [/\.rs$/, String.raw`\b(target_os|target_family)\b|cfg(_attr)?!?[[:space:]]*\(.*\b(windows|unix)\b|std::os::(windows|unix)`],
   [/\.(?:[cm]?[jt]s|[jt]sx)$/, String.raw`process\.platform|win32|os\.platform[[:space:]]*\(`],
   [/\.go$/, '^[[:space:]]*//go:build'],
-  [/(?:^|\/)Cargo\.toml$/, String.raw`\[target\..*cfg\(`],
+  [/(?:^|\/)Cargo\.toml$/, String.raw`^[[:space:]]*\[[[:space:]]*target[[:space:]]*\.[[:space:]]*['"]cfg\(.*\)['"][[:space:]]*\.[[:space:]]*((build|dev)-)?dependencies\b`],
 ] as const;
 
+export function rustPlatformPath(path: string) {
+  return /(?:^|\/)(?:src\/platform(?:\/.+)?|[^/]+_(?:unix|windows|macos|linux))\.rs$/.test(path);
+}
+
 export function platformSensitive(root: string, paths: string[], base: string, head: string) {
+  if (paths.some(rustPlatformPath)) return true;
   if (paths.some(path => /(?:^|\/)(?:[^/]+\.lock|package-lock\.json|go\.(?:mod|work|(?:work\.)?sum)|rust-toolchain[^/]*)$|_(?:windows|unix)(?:_test)?\.go$/.test(path))) return true;
   for (const [file, pattern] of platformInputs) {
     const inputs = paths.filter(path => file.test(path));

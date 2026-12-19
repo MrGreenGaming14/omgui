@@ -48,28 +48,34 @@ func (s *Service) cancelOperation(kind string) func(context.Context, request) (a
 	return func(_ context.Context, r request) (any, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		cancel := s.operations[kind+":"+r.Operation]
-		if cancel != nil {
-			cancel()
+		op := s.operations[kind+":"+r.Operation]
+		if op != nil {
+			op.cancel()
 		}
-		return cancel != nil, nil
+		return op != nil, nil
 	}
 }
 
-func (s *Service) trackOperation(ctx context.Context, kind, id string) (context.Context, func(), error) {
+func (s *Service) trackOperation(ctx context.Context, kind, id, host string) (context.Context, func(), error) {
 	ctx, cancel := context.WithCancel(ctx)
 	key := kind + ":" + id
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.operations == nil {
+		s.operations = make(map[string]*operation)
+	}
 	if s.operations[key] != nil {
 		cancel()
 		return nil, nil, rpc("AlreadyExists", "SSH operation is already running")
 	}
-	s.operations[key] = cancel
+	op := &operation{cancel: cancel, host: host}
+	s.operations[key] = op
 	return ctx, func() {
 		cancel()
 		s.mu.Lock()
-		delete(s.operations, key)
+		if s.operations[key] == op {
+			delete(s.operations, key)
+		}
 		s.mu.Unlock()
 	}, nil
 }
@@ -82,11 +88,16 @@ func (s *Service) exec(ctx context.Context, r request) (any, error) {
 	if r.Operation == "" || r.TimeoutSecs == 0 || r.TimeoutSecs > 3600 {
 		return nil, rpc("InvalidArgument", "invalid SSH command operation or timeout")
 	}
-	ctx, finish, err := s.trackOperation(ctx, "exec", r.Operation)
+	ctx, finish, err := s.trackOperation(ctx, "exec", r.Operation, pooled.host)
 	if err != nil {
 		return nil, err
 	}
 	defer finish()
+	release, err := s.acquireOperation(pooled.host)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 
 	ctx, stop := context.WithTimeout(ctx, time.Duration(r.TimeoutSecs)*time.Second)
 	defer stop()

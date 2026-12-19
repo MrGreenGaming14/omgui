@@ -4,7 +4,7 @@ use jsonc_parser::common::Ranged;
 use jsonc_parser::tokens::Token;
 use jsonc_parser::{ParseOptions, Scanner, parse_to_ast};
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{ErrorKind, Read, Write};
 use std::ops::Range;
@@ -285,13 +285,7 @@ fn read(path: &Path) -> Result<Option<String>, String> {
         Err(err) => return Err(at(path, err)),
     }
     safe_parent(path)?;
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
+    let options = crate::platform::plugins::metadata_options(false);
     let file = options.open(path).map_err(|err| at(path, err))?;
     if !file.metadata().map_err(|err| at(path, err))?.is_file() { return Err(at(path, MANUAL)) }
     let mut text = String::new();

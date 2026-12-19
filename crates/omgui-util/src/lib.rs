@@ -1,6 +1,7 @@
 pub mod error;
 pub mod exec;
 pub mod fs;
+mod platform;
 pub mod ssh;
 mod str_enum;
 pub mod text;

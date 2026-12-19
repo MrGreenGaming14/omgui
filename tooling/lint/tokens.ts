@@ -30,7 +30,9 @@ function blockEnd(text: string, start: number, nested: boolean, open: string, cl
   throw new LexError(`unterminated block comment on line ${lineOf(text, start)}`);
 }
 
-export function tokens(text: string, kind: 'rust' | 'go' | 'css' | 'toml' | 'lean' | 'tla', emit: Comment) {
+export type CodeToken = (value: string, offset: number) => void;
+
+export function tokens(text: string, kind: 'rust' | 'go' | 'css' | 'toml' | 'lean' | 'tla', emit: Comment | undefined, code?: CodeToken) {
   const rust = kind === 'rust', toml = kind === 'toml', lean = kind === 'lean', tla = kind === 'tla';
   const line = tla ? '\\*' : lean ? '--' : '//';
   const open = tla ? '(*' : lean ? '/-' : '/*', close = tla ? '*)' : lean ? '-/' : '*/';
@@ -43,11 +45,11 @@ export function tokens(text: string, kind: 'rust' | 'go' | 'css' | 'toml' | 'lea
     if (toml ? c === '#' : kind !== 'css' && text.startsWith(line, i)) {
       const newline = text.indexOf('\n', i);
       const end = newline < 0 ? text.length : newline;
-      emit(lineOf(text, i), text.slice(i, end));
+      emit?.(lineOf(text, i), text.slice(i, end));
       i = end;
     } else if (!toml && text.startsWith(open, i)) {
       const end = blockEnd(text, i, rust || lean || tla, open, close);
-      emit(lineOf(text, i), text.slice(i, end), end);
+      emit?.(lineOf(text, i), text.slice(i, end), end);
       i = end;
     } else if (lean && c === '«') {
       const end = text.indexOf('»', i + 1);
@@ -70,7 +72,11 @@ export function tokens(text: string, kind: 'rust' | 'go' | 'css' | 'toml' | 'lea
         const end = text.indexOf(close, raw.lastIndex);
         if (end < 0) throw new LexError(`unterminated raw string on line ${lineOf(text, i)}`);
         i = end + close.length;
-      } else i = word.test(text) ? word.lastIndex : i + 1;
+      } else {
+        const start = i;
+        i = word.test(text) ? word.lastIndex : i + 1;
+        if (code && !/\s/.test(c)) code(text.slice(start, i), start);
+      }
     } else i++;
   }
 }

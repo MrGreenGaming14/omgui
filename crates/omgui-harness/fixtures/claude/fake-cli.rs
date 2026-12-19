@@ -49,15 +49,7 @@ fn write_args(file: File, args: &[OsString], separator: &[u8]) -> io::Result<()>
     file.flush()
 }
 
-#[cfg(unix)]
-fn terminate_by_signal() {
-    unsafe extern "C" {
-        fn raise(signal: std::ffi::c_int) -> std::ffi::c_int;
-    }
-    const SIGTERM: std::ffi::c_int = 15;
-    // The startup test needs a real signal exit status, not a numeric exit code.
-    unsafe { raise(SIGTERM) };
-}
+mod startup_unix;
 
 // The driver writes compact JSON. Keep extracted strings in their wire form so
 // they can be echoed without unescaping and then re-escaping them.
@@ -777,17 +769,7 @@ fn main() -> io::Result<ExitCode> {
         None
     };
     let startup_kind = setting("STARTUP_KIND");
-    let (message, code) = match startup_kind.as_str() {
-        "root" => ("Cannot use --dangerously-skip-permissions as root; private-startup-value", 1),
-        "missing" => ("No conversation found with session ID: private-startup-value", 1),
-        "exit" => ("Configured tool failed: private-startup-value", 23),
-        #[cfg(unix)]
-        "signal" => {
-            terminate_by_signal();
-            ("", 0)
-        }
-        _ => ("", 0),
-    };
+    let (message, code) = startup_unix::failure(&startup_kind);
     if code != 0 {
         eprintln!("{message}");
         return Ok(ExitCode::from(code));

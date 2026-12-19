@@ -20,6 +20,7 @@ interface DesktopJob {
   units: boolean;
   unit_files: string[];
   bundle: boolean;
+  packaged: boolean;
   addon: boolean;
   check_addon: boolean;
   native: 'none' | 'full' | string;
@@ -51,7 +52,8 @@ type Event = {name: string; ref: string};
 const addonDir = 'desktop/addon';
 const desktopManifest = /^desktop\/package[^/]*\.json$/;
 const rootInput = /^(?:Cargo\.(?:toml|lock)$|rust-toolchain[^/]*$|go\.(?:work[^/]*|mod|sum)$|package[^/]*\.json$|\.gitattributes$|\.(?:cargo|config)\/)/;
-const fullInput = /^(?:\.github|tooling)\//;
+export const lintOnly = /^(?:tooling\/lint\/(?!imports\.ts$)|\.github\/ci\/lint-(?:exceptions|fixtures)\.json$)/;
+const fullInput = (path: string) => /^(?:\.github|tooling)\//.test(path) && !lintOnly.test(path);
 const cargoManifest = /(?:^|\/)Cargo\.(?:toml|lock)$/;
 const rustBuildInput = /(?:^|\/)build\.rs$/;
 const goInput = /^(?:netd\/)|(?:\.go|(?:^|\/)go\.(?:mod|sum))$/;
@@ -59,10 +61,11 @@ const themeInput = /^(?:crates\/omgui-theme\/|desktop\/package[^/]*\.json$)/;
 const formalInput = /^(?:formal\/|crates\/omgui-(?:trust\/src\/|p2p\/src\/node\.rs$|bus\/src\/journal\.rs$|app\/src\/session\.rs$))/;
 const tsFile = /\.(?:[cm]?ts|tsx)$/;
 const desktopConfig = /^desktop\/tsconfig[^/]*\.json$/;
+const packagedInput = /^desktop\/build\/(?:packaged-security|production-fuses|windows-version)/;
 const rustInput = (path: string) => path.endsWith('.rs') || path.startsWith('crates/');
 const bundleInput = (path: string) => product(path) || (/^desktop\/build\//.test(path) && !path.endsWith('.test.mjs')) || desktopConfig.test(path);
 
-export function staticJobs(paths: string[], full = paths.some(path => fullInput.test(path) || rootInput.test(path))) {
+export function staticJobs(paths: string[], full = paths.some(path => fullInput(path) || rootInput.test(path))) {
   return {
     lint: full || paths.length > 0,
     theme: full || paths.some(path => themeInput.test(path)),
@@ -157,7 +160,7 @@ export function analyze(root: string, base: string, head: string, event: Event):
   if (event.name === 'workflow_dispatch') reasons.push('Manual dispatch');
   if (event.name === 'schedule') reasons.push('Scheduled run');
   if (event.name === 'release' || event.ref.startsWith('refs/tags/')) reasons.push('Release');
-  const globalChange = paths.find(path => fullInput.test(path) || rootInput.test(path));
+  const globalChange = paths.find(path => fullInput(path) || rootInput.test(path));
   if (globalChange) reasons.push(`Global input: ${globalChange}`);
   const full = reasons.length > 0;
   const windows = full || event.name === 'merge_group' || platformSensitive(root, paths, resolvedBase, commit);
@@ -171,7 +174,8 @@ export function analyze(root: string, base: string, head: string, event: Event):
     const rustJob = selectRust(cargo, paths, full, reasons);
     const desktopFull = full || paths.some(path => desktopManifest.test(path));
     const addon = cargo.directories.get(addonDir);
-    const addonInputs = buildInputs(cargo, cargo.closure(addon ? [addon] : [], false), false);
+    const addonPackages = addon ? [addon, ...['omgui-mcp', 'omgui-project-files'].filter(name => cargo.packages.has(name))] : [];
+    const addonInputs = buildInputs(cargo, cargo.closure(addonPackages, false), false);
     const addonPath = (path: string) => path.startsWith(`${addonDir}/`) && !isNativeTestFile(path);
     const addonChanged = paths.some(path => addonInputs(path) || addonPath(path) || (addon !== undefined && cargoManifest.test(path)));
     const graph = catalog.graph;
@@ -191,8 +195,11 @@ export function analyze(root: string, base: string, head: string, event: Event):
     const allUnitFiles = desktopFull || paths.some(path => desktopConfig.test(path));
     const unitFiles = allUnitFiles ? [] : select(catalog, {tiers: ['unit'], affected: unitRoots}).map(check => check.file).sort();
     const units = allUnitFiles || unitFiles.length > 0;
-    const typecheck = paths.some(path => tsFile.test(path) || desktopConfig.test(path));
-    const bundle = [...reached].some(bundleInput);
+    const typecheck = paths.some(path => !lintOnly.test(path) && (tsFile.test(path) || desktopConfig.test(path)));
+    const inputs = [...reached];
+    const bundle = inputs.some(bundleInput);
+    const stageRelease = desktopFull || inputs.some(path =>
+      packagedInput.test(path) || (path.startsWith('desktop/app/host/') && product(path)));
     const desktop: DesktopJob[] = [];
     const {lint, theme, formal} = staticJobs(paths, full);
     const go = full || paths.some(path => goInput.test(path)) ? selectedPlatforms.map(({os}) => os) : [];
@@ -201,7 +208,7 @@ export function analyze(root: string, base: string, head: string, event: Event):
     function key(job: string, entry: unknown, includes: (path: string) => boolean) {
       const hash = createHash('sha256').update(JSON.stringify([job, entry]));
       for (const [path, {mode, object}] of files) {
-        if (fullInput.test(path) || rootInput.test(path) || desktopManifest.test(path) || includes(path)) {
+        if (fullInput(path) || rootInput.test(path) || desktopManifest.test(path) || includes(path)) {
           hash.update(`\0${mode} ${object}\t${path}`);
         }
       }
@@ -213,7 +220,10 @@ export function analyze(root: string, base: string, head: string, event: Event):
     if (formal) key('formal', formal, path => formalInput.test(path));
     for (const os of go) key(`go:${os}`, os, path => goInput.test(path));
     if (rustJob) {
-      const closure = cargo.closure(rustJob.packages === 'all' ? cargo.packages.keys() : rustJob.packages, true);
+      const compiled = new Set(rustJob.packages === 'all' ? cargo.packages.keys() : rustJob.packages);
+      if (cargo.packages.has('omgui-ci-features')) compiled.add('omgui-ci-features');
+      if (rustJob.stub && cargo.packages.has('omgui-sandbox-stub')) compiled.add('omgui-sandbox-stub');
+      const closure = cargo.closure(compiled, true);
       const inputs = buildInputs(cargo, closure, true);
       const includes = (path: string) => inputs(path) || cargoManifest.test(path) ||
         (rustJob.netd && goInput.test(path)) || (rustJob.packages === 'all' && rustInput(path));
@@ -237,9 +247,10 @@ export function analyze(root: string, base: string, head: string, event: Event):
       const runtimeFiles = select(catalog, {tiers: ['runtime', 'lifecycle'], platform: platformId})
         .filter(check => desktopFull || reached.has(check.file) || (addonChanged && check.addonCanary)).map(check => check.file).sort();
       const smoke = runtimeFiles.length > 0;
+      const packaged = stageRelease && (platform === 'linux' || platform === 'windows');
       const row: DesktopJob = {
         os, platform, typecheck: desktopFull || (platform === 'linux' && typecheck), units, unit_files: unitFiles,
-        bundle: desktopFull || smoke || (platform !== 'macos' && bundle), addon: smoke || native !== 'none',
+        bundle: packaged || desktopFull || smoke || (platform !== 'macos' && bundle), packaged, addon: smoke || native !== 'none',
         check_addon: false, native, smoke, runtime_files: runtimeFiles,
       };
       if (!row.typecheck && !units && !row.bundle && !row.addon) continue;
@@ -256,8 +267,8 @@ export function analyze(root: string, base: string, head: string, event: Event):
         }
       }
       const matches = inputMatcher(inputsOf(graph, roots));
-      key(`desktop:${platform}`, row, path => matches(path) || (row.addon &&
-        (addonInputs(path) || addonPath(path) || cargoManifest.test(path))) ||
+      key(`desktop:${platform}`, row, path => matches(path) || (packaged && (rustInput(path) || goInput.test(path))) ||
+        ((row.addon || packaged) && (addonInputs(path) || addonPath(path) || cargoManifest.test(path))) ||
         ((row.units || row.typecheck) && desktopConfig.test(path)));
     }
     if (!reasons.length) reasons.push(paths.length ? `${paths.length} changed paths` : 'No changed paths');
@@ -279,7 +290,8 @@ export function summary(result: Plan) {
     ...Object.entries(result.rust).map(([os, entry]) => `| Rust (${os}) | ${entry.packages === 'all' ? 'Workspace' : entry.packages.join(', ')} |`),
     ...result.desktop.map(row => `| Desktop (${row.platform}) | ${[
       row.typecheck && 'typecheck', row.units && (row.unit_files.length ? `${row.unit_files.length} unit files` : 'all units'),
-      row.bundle && 'bundle', row.native !== 'none' && `native: ${row.native}`, row.smoke && `${row.runtime_files.length} runtime files`,
+      row.bundle && 'bundle', row.packaged && 'packaged security', row.native !== 'none' && `native: ${row.native}`,
+      row.smoke && `${row.runtime_files.length} runtime files`,
     ].filter(Boolean).join(', ').replaceAll('|', '&#124;')} |`), '',
   ].join('\n');
 }

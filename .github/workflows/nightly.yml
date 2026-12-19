@@ -45,11 +45,13 @@ jobs:
             exit 1
           fi
       - name: Checkout (v4)
+        timeout-minutes: 10
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Download same-attempt archives (v4)
+        timeout-minutes: 10
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         continue-on-error: true
         with:
@@ -75,16 +77,37 @@ jobs:
           subject-path: |
             dist/omgui-linux-x64.tar.gz
             dist/omgui-windows-x64.tar.gz
+      - name: Attest Linux SBOM (v4)
+        id: attest-sbom-linux
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: dist/omgui-linux-x64.tar.gz
+          sbom-path: dist/omgui-linux-x64.tar.gz.sbom.json
+      - name: Attest Windows SBOM (v4)
+        id: attest-sbom-windows
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: dist/omgui-windows-x64.tar.gz
+          sbom-path: dist/omgui-windows-x64.tar.gz.sbom.json
       - name: Attach and verify attestations
         shell: bash
         working-directory: dist
         env:
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          SBOM_LINUX_BUNDLE: ${{ steps.attest-sbom-linux.outputs.bundle-path }}
+          SBOM_WINDOWS_BUNDLE: ${{ steps.attest-sbom-windows.outputs.bundle-path }}
         run: |
           set -euo pipefail
           for asset in omgui-linux-x64.tar.gz omgui-windows-x64.tar.gz; do
             cp "$BUNDLE" "$asset.sigstore.json"
             gh attestation verify "$asset" --bundle "$asset.sigstore.json" --repo "$GH_REPO" \
+              --signer-workflow "$GH_REPO/.github/workflows/nightly.yml" --source-ref refs/heads/main
+          done
+          for entry in "omgui-linux-x64.tar.gz:$SBOM_LINUX_BUNDLE" "omgui-windows-x64.tar.gz:$SBOM_WINDOWS_BUNDLE"; do
+            asset="${entry%%:*}"
+            bundle="${entry#*:}"
+            gh attestation verify "$asset" --bundle "$bundle" --repo "$GH_REPO" \
+              --predicate-type https://cyclonedx.org/bom \
               --signer-workflow "$GH_REPO/.github/workflows/nightly.yml" --source-ref refs/heads/main
           done
       - name: Release notes

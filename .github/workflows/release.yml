@@ -33,6 +33,7 @@ jobs:
       draft: ${{ steps.release.outputs.draft }}
     steps:
       - name: Checkout (v4)
+        timeout-minutes: 10
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
@@ -96,29 +97,53 @@ jobs:
       GOTOOLCHAIN: local
     steps:
       - name: Checkout (v4)
+        timeout-minutes: 10
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
+        timeout-minutes: 10
       - uses: ./.github/actions/rust/cache
+        timeout-minutes: 10
         with:
           cache-key: release
           save-cache: 'true'
           trusted: 'false'
           sccache: 'false'
-      - uses: ./.github/actions/toolchains
-        id: pins
-      - name: Set up Go (v5)
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      - name: Set up Go
+        timeout-minutes: 10
+        uses: ./.github/actions/runtime
         with:
-          go-version-file: ${{ steps.pins.outputs.goMod }}
-          cache-dependency-path: netd/go.sum
-      - name: Set up Node (v4)
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+          tool: go
+      - name: Set up Node
+        timeout-minutes: 10
+        uses: ./.github/actions/runtime
         with:
-          node-version: ${{ steps.pins.outputs.nodeRelease }}
-      - run: npm ci
+          tool: nodeRelease
+      - name: Prepare Linux virtual display
+        timeout-minutes: 10
+        if: matrix.os == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v Xvfb >/dev/null 2>&1 || ! command -v xvfb-run >/dev/null 2>&1 || ! command -v xauth >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends xvfb xauth
+          fi
+          command -v Xvfb
+          command -v xvfb-run
+          command -v xauth
+          xvfb-run -a true
+      - name: Install desktop dependencies without lifecycle scripts
+        timeout-minutes: 10
+        shell: bash
         working-directory: desktop
+        run: npm ci --ignore-scripts
+      - name: Install Electron runtime
+        timeout-minutes: 10
+        shell: bash
+        working-directory: desktop
+        run: npm run postinstall
       - name: Set release workspace version
         shell: bash
         run: |
@@ -132,6 +157,9 @@ jobs:
           mv Cargo.toml.new Cargo.toml
           grep -q "^version = \"$RELEASE_VERSION\"" Cargo.toml
           cargo update --workspace
+      - name: Allow Chromium sandbox user namespaces
+        if: matrix.os == 'linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Stage and validate app release archive
         shell: bash
         env:
@@ -144,6 +172,23 @@ jobs:
         run: >-
           cargo test --locked --release -p omgui-updater --lib
           electron::tests::real_archive_is_accepted_by_the_updater -- --ignored --exact
+      - name: Generate release SBOM
+        shell: bash
+        run: >-
+          python .github/ci/sbom.py generate
+          --platform "${{ matrix.os }}-x64"
+          --archive "target/release/omgui-${{ matrix.os }}-x64.tar.gz"
+          --version "$RELEASE_VERSION"
+      - name: Verify release SBOM
+        shell: bash
+        run: >-
+          python .github/ci/sbom.py verify
+          --platform "${{ matrix.os }}-x64"
+          --archive "target/release/omgui-${{ matrix.os }}-x64.tar.gz"
+          --sbom "target/release/omgui-${{ matrix.os }}-x64.tar.gz.sbom.json"
+          --version "$RELEASE_VERSION"
+          --run-id "$GITHUB_RUN_ID"
+          --run-attempt "$GITHUB_RUN_ATTEMPT"
       - name: Upload staged app release archive (v4)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -151,6 +196,7 @@ jobs:
           path: |
             target/release/omgui-${{ matrix.os }}-x64.tar.gz
             target/release/omgui-${{ matrix.os }}-x64.tar.gz.sha256
+            target/release/omgui-${{ matrix.os }}-x64.tar.gz.sbom.json
           if-no-files-found: error
           retention-days: 14
 

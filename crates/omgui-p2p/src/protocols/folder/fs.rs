@@ -1,21 +1,8 @@
 use crate::wire::WireEntry;
-#[cfg(any(target_os = "linux", windows))]
-use std::collections::hash_map::RandomState;
-#[cfg(any(target_os = "linux", windows))]
-use std::hash::{BuildHasher, Hasher};
 use std::io;
 use std::path::{Component, Path};
-#[cfg(any(target_os = "linux", windows))]
-use std::sync::atomic::{AtomicU64, Ordering};
 
-#[cfg(target_os = "linux")]
-#[path = "fs/linux.rs"]
-mod platform;
-#[cfg(windows)]
-#[path = "fs/windows.rs"]
-mod platform;
-#[cfg(not(any(target_os = "linux", windows)))]
-#[path = "fs/other.rs"]
+#[path = "../../platform/mod.rs"]
 mod platform;
 
 #[derive(Debug)]
@@ -68,7 +55,7 @@ impl RelativePath {
         if path.contains('\0') {
             return Err(FsError::Outside);
         }
-        if file_target && (path.ends_with('/') || (cfg!(windows) && path.ends_with('\\'))) {
+        if file_target && path.ends_with(std::path::is_separator) {
             return Err(FsError::IsDir);
         }
         let mut segments = Vec::new();
@@ -111,31 +98,11 @@ pub(super) fn valid_segment(name: &str) -> bool {
     if name.is_empty() || name == "." || name == ".." || name.contains('\0') {
         return false;
     }
-    #[cfg(windows)]
-    if name.chars().any(|ch| matches!(ch, '/' | '\\' | ':') || ch.is_control()) || name.ends_with([' ', '.']) {
-        return false;
-    }
-    #[cfg(not(windows))]
-    if name.contains('/') {
-        return false;
-    }
-    true
+    platform::valid_filename(name)
 }
 
 pub(super) fn sort_entries(entries: &mut [WireEntry]) {
     entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-}
-
-#[cfg(any(target_os = "linux", windows))]
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-#[cfg(any(target_os = "linux", windows))]
-pub(super) fn next_temp_name() -> String {
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let mut hasher = RandomState::new().build_hasher();
-    hasher.write_u64(seq);
-    hasher.write_u32(std::process::id());
-    format!(".omgui-tmp-{}-{seq:x}-{:x}", std::process::id(), hasher.finish())
 }
 
 pub(super) struct Root {
@@ -182,28 +149,6 @@ impl Root {
         self.inner.open_read(rel.segments())
     }
 
-    #[cfg(all(test, any(target_os = "linux", windows)))]
-    fn list(&self, rel: &RelativePath) -> Result<Vec<WireEntry>, FsError> {
-        let mut entries = Vec::new();
-        self.visit(rel, |entry| {
-            entries.extend(entry);
-            Ok(())
-        })?;
-        sort_entries(&mut entries);
-        Ok(entries)
-    }
-
-    #[cfg(all(test, any(target_os = "linux", windows)))]
-    fn read(&self, rel: &RelativePath, max_bytes: u64) -> Result<Vec<u8>, FsError> {
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        self.open_read(rel)?.take(max_bytes + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > max_bytes {
-            return Err(io::Error::other(super::too_big("opened")).into());
-        }
-        Ok(bytes)
-    }
-
     pub(super) fn write_atomic_checked(
         &self,
         rel: &RelativePath,
@@ -220,6 +165,29 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", windows))]
+    impl Root {
+        fn list(&self, rel: &RelativePath) -> Result<Vec<WireEntry>, FsError> {
+            let mut entries = Vec::new();
+            self.visit(rel, |entry| {
+                entries.extend(entry);
+                Ok(())
+            })?;
+            sort_entries(&mut entries);
+            Ok(entries)
+        }
+
+        fn read(&self, rel: &RelativePath, max_bytes: u64) -> Result<Vec<u8>, FsError> {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            self.open_read(rel)?.take(max_bytes + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > max_bytes {
+                return Err(io::Error::other(super::super::too_big("opened")).into());
+            }
+            Ok(bytes)
+        }
+    }
 
     #[test]
     fn relative_path_rejects_escapes_and_accepts_normal_paths() {

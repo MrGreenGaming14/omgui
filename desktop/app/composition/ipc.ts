@@ -81,7 +81,7 @@ function parseSaveProjectNote([project, revision, text, shared]: readonly unknow
 
 function parseSessionImage([id, destination]: readonly unknown[]): [string, string] {
   if (typeof destination !== 'string') throw new TypeError('Invalid local image reference');
-  const path = localImagePath(destination, process.platform === 'win32');
+  const path = localImagePath(destination);
   if (path === 'unsupported' || path === 'disallowed') throw new TypeError('Invalid local image reference');
   return [parseSessionId(id), destination];
 }

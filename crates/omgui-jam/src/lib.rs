@@ -1,3 +1,4 @@
+mod platform;
 pub mod board;
 pub mod folder;
 pub mod graph;

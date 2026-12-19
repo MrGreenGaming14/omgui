@@ -88,37 +88,7 @@ pub struct Catalog {
 #[derive(Default)]
 struct Watch(HashMap<PathBuf, Option<Stamp>>);
 
-#[derive(PartialEq, Eq)]
-struct Stamp {
-    kind: fs::FileType,
-    len: u64,
-    modified: Option<std::time::SystemTime>,
-    created: Option<std::time::SystemTime>,
-    #[cfg(unix)]
-    identity: (u64, u64, u32, i64, i64),
-}
-
-impl Stamp {
-    fn for_path(path: &Path) -> Option<Self> {
-        fs::symlink_metadata(path).ok().as_ref().map(Self::of)
-    }
-
-    fn of(meta: &Metadata) -> Self {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        Self {
-            kind: meta.file_type(),
-            len: if meta.is_dir() { 0 } else { meta.len() },
-            modified: if meta.is_dir() { None } else { meta.modified().ok() },
-            created: meta.created().ok(),
-            #[cfg(unix)]
-            identity: {
-                let (changed, changed_ns) = if meta.is_dir() { (0, 0) } else { (meta.ctime(), meta.ctime_nsec()) };
-                (meta.dev(), meta.ino(), meta.mode(), changed, changed_ns)
-            },
-        }
-    }
-}
+use crate::platform::Stamp;
 
 impl Watch {
     fn add(&mut self, path: &Path) {
@@ -221,12 +191,7 @@ fn checked_entry(path: &Path, directory: bool) -> io::Result<Option<Metadata>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let linked = meta.file_type().is_symlink();
-    #[cfg(windows)]
-    let linked = linked || {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & 0x400 != 0
-    };
+    let linked = crate::platform::linked(&meta);
     if linked || if directory { !meta.is_dir() } else { !meta.is_file() } {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("Unsafe tile storage path: {}", path.display())));
     }
@@ -551,20 +516,7 @@ fn grant_revision(revision: &str, meta: &Metadata) -> String {
     let mut hash = Sha256::new();
     hash.update(b"omgui user tile grant generation v1\0");
     hash.update(revision.as_bytes());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        hash.update(meta.dev().to_le_bytes());
-        hash.update(meta.ino().to_le_bytes());
-        hash.update(meta.ctime().to_le_bytes());
-        hash.update(meta.ctime_nsec().to_le_bytes());
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        hash.update(meta.creation_time().to_le_bytes());
-        hash.update(meta.last_write_time().to_le_bytes());
-    }
+    crate::platform::hash_grant_metadata(&mut hash, meta);
     hex(hash)
 }
 

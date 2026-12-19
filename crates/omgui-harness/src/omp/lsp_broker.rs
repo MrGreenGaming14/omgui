@@ -4,17 +4,14 @@ use omgui_util::error::{Context, fail};
 use omgui_util_api::error::{Errc, Result};
 use omgui_util::fs::write_atomic;
 use serde_json::json;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
+use crate::platform::omp::{bridge_path, env_key, executable};
 use std::path::Path;
 
 const ENDPOINT: &str = "OMGUI_LSP_ENDPOINT";
 const TOKEN_FILE: &str = "OMGUI_LSP_TOKEN_FILE";
 const DISABLE_MUX: &str = "PI_DISABLE_LSPMUX";
 pub(super) const ROUTE_ENV: [&str; 3] = [ENDPOINT, TOKEN_FILE, "OMGUI_LSP_TOKEN"];
-
-fn env_key(key: &OsStr, name: &str) -> bool {
-    key == name || cfg!(windows) && key.to_str().is_some_and(|key| key.eq_ignore_ascii_case(name))
-}
 
 pub(super) fn clear_route(options: &mut SpawnOptions) {
     options.env.retain(|(key, _)| !ROUTE_ENV.iter().any(|name| env_key(key, name)));
@@ -32,21 +29,14 @@ pub fn configure_lsp_broker(route: &LspBroker, cwd: &Path, dir: &Path, options: 
     if !metadata.is_file() {
         return fail(Errc::InvalidArgument, "OMGUI shared LSP bridge is not a file");
     }
-    #[cfg(unix)]
-    if std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111 == 0 {
+    if !executable(&metadata) {
         return fail(Errc::PermissionDenied, "OMGUI shared LSP bridge is not executable");
     }
     if !cwd.is_absolute() || !dir.is_absolute() || route.token.is_empty() {
         return fail(Errc::InvalidArgument, "OMGUI shared LSP requires absolute session paths and a credential");
     }
 
-    let alias = dir.join(if cfg!(windows) { "rust-analyzer.exe" } else { "rust-analyzer" });
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&route.command, &alias)?;
-    #[cfg(unix)]
-    let bridge = alias.as_path();
-    #[cfg(not(unix))]
-    let bridge = if std::fs::hard_link(&route.command, &alias).is_ok() { alias.as_path() } else { route.command.as_path() };
+    let bridge = bridge_path(&route.command, dir)?;
     let command = bridge.to_str().ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, "OMP requires a UTF-8 bridge path"))?;
 
     let plugin = json!({"servers": {"rust-analyzer": {"command": command, "args": ["lsp-bridge"]}}});
@@ -54,7 +44,7 @@ pub fn configure_lsp_broker(route: &LspBroker, cwd: &Path, dir: &Path, options: 
     let policy = dir.join("lsp-policy.yml");
     write_atomic(&policy, br#"{"lsp":{"lazy":true,"shared":false},"task":{"workerThreads":0}}"#, Some(0o600))?;
     let guard = dir.join("lsp-route.ts");
-    let extension = concat!(include_str!("launch-admission.ts"), "\n", include_str!("lsp-route.ts"));
+    let extension = concat!(include_str!("platform.ts"), "\n", include_str!("launch-admission.ts"), "\n", include_str!("lsp-route.ts"));
     write_atomic(&guard, extension.as_bytes(), Some(0o600))?;
     let token = dir.join("lsp-token");
     write_atomic(&token, route.token.as_bytes(), Some(0o600))?;

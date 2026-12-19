@@ -65,10 +65,12 @@ impl Staged {
         let name = &self.manifest.artifact_name;
         if name.ends_with(".tar.gz") {
             Ok(ArchiveFormat::TarGz)
+        } else if name.ends_with(".tgz") {
+            Ok(ArchiveFormat::NpmTarball)
         } else if name.ends_with(".zip") {
             Ok(ArchiveFormat::Zip)
         } else {
-            fail(Errc::Corrupt, format!("{name} has no recorded archive format"))
+            Ok(ArchiveFormat::Raw)
         }
     }
 }
@@ -143,6 +145,9 @@ pub(crate) async fn stage(
         }
         let payload = staged.payload();
         unpack::unpack(format, &artifact_path, &payload)?;
+        if trust.is_some() || staged.manifest.product == crate::APP {
+            verify_payload(&staged)?;
+        }
         if trust.is_some() {
             crate::electron::executable(&payload, &staged.manifest.version)?;
         }
@@ -161,10 +166,16 @@ pub(crate) async fn stage(
 }
 
 async fn reuse(staged: Staged, electron_trust: Option<(&[VerifyingKey], &[Attester])>) -> Result<Staged> {
-    let Some((keys, attesters)) = electron_trust else { return Ok(staged) };
+    let Some((keys, attesters)) = electron_trust else {
+        return tokio::task::spawn_blocking(move || {
+            verify_payload(&staged)?;
+            Ok(staged)
+        }).await.map_err(omgui_util::error::join_error).context("verifying staged update")?;
+    };
     let (keys, attesters) = (keys.to_vec(), attesters.to_vec());
     tokio::task::spawn_blocking(move || {
         verify_proof(&staged, &keys, &attesters)?;
+        verify_payload(&staged)?;
         crate::electron::executable(&staged.payload(), &staged.manifest.version)?;
         Ok(staged)
     }).await.map_err(omgui_util::error::join_error).context("verifying staged update")?
@@ -233,6 +244,16 @@ fn single_name(name: &str) -> Result<()> {
 pub(crate) enum Proof {
     Attested,
     Signed,
+}
+
+pub(crate) fn verify_archive(staged: &Staged) -> Result<()> {
+    let artifact = staged.artifact();
+    let digest = digest_file(&artifact).map_err(|e| omgui_util::error::err(Errc::Corrupt, format!("{}: {e}", artifact.display())))?;
+    let (actual, expected) = (hex::encode(digest), staged.manifest.sha256.to_ascii_lowercase());
+    if actual != expected {
+        return Err(mismatch("sha256", &expected, &actual));
+    }
+    Ok(())
 }
 
 pub(crate) fn verify_proof(staged: &Staged, trusted: &[VerifyingKey], attesters: &[Attester]) -> Result<Proof> {
@@ -313,7 +334,7 @@ fn tree(root: &Path) -> Result<BTreeMap<PathBuf, Entry>> {
             } else if kind.is_symlink() {
                 Entry::Symlink(fs::read_link(&shown).context(shown.display())?)
             } else if kind.is_file() {
-                Entry::File { len: meta.len(), sha256: digest_into(&shown, &mut buf).context(shown.display())?, executable: is_executable(&meta) }
+                Entry::File { len: meta.len(), sha256: digest_into(&shown, &mut buf).context(shown.display())?, executable: crate::platform::is_executable(&meta) }
             } else {
                 return fail(Errc::Corrupt, format!("{} is not a file, link or directory", shown.display()));
             };
@@ -321,17 +342,6 @@ fn tree(root: &Path) -> Result<BTreeMap<PathBuf, Entry>> {
         }
     }
     Ok(found)
-}
-
-#[cfg(unix)]
-fn is_executable(meta: &fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    meta.permissions().mode() & 0o111 != 0
-}
-
-#[cfg(not(unix))]
-fn is_executable(_: &fs::Metadata) -> bool {
-    false
 }
 
 fn digest_file(path: &Path) -> io::Result<[u8; 32]> {

@@ -1,6 +1,7 @@
 import {posix} from 'node:path';
 import type {Catalog} from './catalog.ts';
 import type {Inventory} from './inventory.ts';
+import {lintOnly} from './plan.ts';
 
 export function reachability(raw: Inventory, paths: string[], catalog: Catalog) {
   const graph = new Map<string, Set<string>>();
@@ -26,8 +27,11 @@ export function reachability(raw: Inventory, paths: string[], catalog: Catalog) 
   for (const [bin, pkg] of rust.helpers) edge(`cargo:${bin}`, `cargo:${pkg}`);
   for (const pkg of rust.daemon) edge('job:go', `cargo:${pkg}`);
   const addon = rust.directories.get('desktop/addon');
-  if (addon) edge(`build:${addon}`, 'job:addon');
-  for (const pkg of rust.directories.values()) edge('job:rust', `cargo:${pkg}`);
+  for (const pkg of rust.directories.values()) {
+    edge('job:rust', `cargo:${pkg}`);
+    edge(`cargo:${pkg}`, 'job:clippy');
+    if (addon && (pkg === addon || pkg === 'omgui-mcp' || pkg === 'omgui-project-files')) edge(`build:${pkg}`, 'job:addon');
+  }
   for (const [file, refs] of rust.references) {
     const pkg = rust.owner(file)!;
     for (const ref of refs) {
@@ -40,6 +44,7 @@ export function reachability(raw: Inventory, paths: string[], catalog: Catalog) 
   }
   for (const path of paths) {
     edge(path, 'job:lint');
+    if (lintOnly.test(path)) continue;
     if (/^(?:\.github\/|tooling\/|\.(?:cargo|config)\/|Cargo\.(?:toml|lock)$|rust-toolchain[^/]*$|go\.(?:work[^/]*|mod|sum)$|package[^/]*\.json$|\.gitattributes$)/.test(path)) edge(path, 'job:global');
     if (/^desktop\/package[^/]*\.json$/.test(path)) {
       edge(path, 'job:desktop');
@@ -76,14 +81,17 @@ export function reachability(raw: Inventory, paths: string[], catalog: Catalog) 
       if (file !== dir && (catalog.graph.reverse.has(dir) || external.has(dir))) edge(file, dir);
     }
     if (/^desktop\/build\//.test(file) && !file.endsWith('.test.mjs')) edge(file, 'job:bundle');
+    if (/^desktop\/build\/(?:packaged-security|production-fuses|windows-version)/.test(file)) edge(file, 'job:packaged-security');
     const product = /^desktop\/(?:app\/|ui\/|assets\/|features\/([^/]+)\/(?!native\/|verify\/))/.exec(file);
     if (!product || /\/(?:__tests__|tests?|__fixtures__|fixtures)\/|(?:^|[/._-])(?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$/i.test(file)) continue;
     edge(file, 'job:bundle');
+    if (file.startsWith('desktop/app/host/')) edge(file, 'job:packaged-security');
     if (product[1]) edge(file, `feature:${product[1]}`);
     else edge(file, 'job:runtime');
   }
   edge('job:desktop', 'job:typecheck');
   edge('job:desktop', 'job:bundle');
+  edge('job:desktop', 'job:packaged-security');
   for (const check of catalog.checks) {
     if (check.tier === 'static') continue;
     edge('job:desktop', check.file);

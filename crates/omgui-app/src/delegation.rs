@@ -166,6 +166,7 @@ pub(crate) struct Interop {
     pub host: Option<Arc<HttpHost>>,
     resources: Option<resources::Resources>,
     callers: HashMap<String, CallCtx>,
+    projects: HashMap<String, Option<String>>,
     send: mpsc::Sender<Request>,
     pub(crate) starting: Option<Starting>,
     pub live: HashMap<String, Child>,
@@ -177,7 +178,7 @@ pub(crate) struct Interop {
 
 impl Interop {
     fn new(send: mpsc::Sender<Request>, data: &Path) -> Self {
-        Self { host: None, resources: resources::Resources::configured(data), callers: Default::default(), send, starting: None, live: HashMap::new(), idle: HashMap::new(), pending: HashMap::new(), launches: HashMap::new(), session_tools: Default::default() }
+        Self { host: None, resources: resources::Resources::configured(data), callers: Default::default(), projects: Default::default(), send, starting: None, live: HashMap::new(), idle: HashMap::new(), pending: HashMap::new(), launches: HashMap::new(), session_tools: Default::default() }
     }
 
     fn child(&self, id: &str) -> Option<&Child> {
@@ -436,6 +437,7 @@ impl Interop {
             mcp,
         };
         self.callers.insert(ctx.session_id.clone(), ctx.clone());
+        self.projects.insert(ctx.session_id.clone(), config.project.clone());
         if mcp && let Some(host) = &self.host {
             host.forget(&ctx.session_id);
             config.mcp_servers.push(host.spec("loa", "loa", &host.token(ctx)));
@@ -447,6 +449,7 @@ impl Interop {
 
     fn forget(&mut self, session: &str) {
         self.callers.remove(session);
+        self.projects.remove(session);
         if let Some(resources) = &mut self.resources { resources.forget(session); }
         if let Some(host) = &self.host { host.forget(session); }
     }
@@ -1161,16 +1164,28 @@ pub fn result(id: &str, status: JobStatus, text: &str, truncated: bool) -> Json 
 }
 
 pub(crate) fn ancestors(app: &Runtime, parent: &str) -> Result<Vec<String>, &'static str> {
+    lineage(app, parent, false)
+}
+
+pub(crate) fn launchers(app: &Runtime, session: &str) -> Result<Vec<String>, &'static str> {
+    lineage(app, session, true)
+}
+
+fn lineage(app: &Runtime, parent: &str, through_detached: bool) -> Result<Vec<String>, &'static str> {
     let mut ancestors = Vec::new();
     let mut current = Some(parent.to_owned());
     while let Some(id) = current {
         if ancestors.contains(&id) { return Err("ancestor_loop"); }
-        let read = |dom: &Dom| dom.root().filter(|root| root.bool_attr(attr::DELEGATION_DETACHED) != Some(true)).and_then(|r| r.int_attr(attr::PARENT_CALL).and_then(|_| r.str_attr(attr::PARENT_SESSION))).map(str::to_owned);
+        let read = |dom: &Dom| dom.root().filter(|root| through_detached || root.bool_attr(attr::DELEGATION_DETACHED) != Some(true)).and_then(|r| r.int_attr(attr::PARENT_CALL).and_then(|_| r.str_attr(attr::PARENT_SESSION))).map(str::to_owned);
         current = match app.sessions().get(&id) {
             Some(session) => session.with_journal(read),
             None => match app.handle.library().live(&id) {
                 Some(live) => live.writer.with_dom(read),
-                None => read(app.handle.library().load(&id).map_err(|_| "parent_not_active")?.as_ref()),
+                None => match app.handle.library().load(&id) {
+                    Ok(dom) => read(dom.as_ref()),
+                    Err(_) if through_detached => None,
+                    Err(_) => return Err("parent_not_active"),
+                },
             },
         };
         ancestors.push(id);

@@ -1,12 +1,6 @@
 name: Resolve toolchains
 description: Read the shared pins before setting up build tools.
 outputs:
-  nodeCI:
-    description: Node for verification
-    value: ${{ steps.read.outputs.nodeCI }}
-  nodeRelease:
-    description: Node for packaging
-    value: ${{ steps.read.outputs.nodeRelease }}
   rust:
     description: Rust toolchain
     value: ${{ steps.read.outputs.rust }}
@@ -19,9 +13,12 @@ outputs:
   mutants:
     description: Cargo Mutants
     value: ${{ steps.read.outputs.mutants }}
-  goMod:
-    description: Go version file
-    value: ${{ steps.read.outputs.goMod }}
+  audit:
+    description: Cargo Audit
+    value: ${{ steps.read.outputs.audit }}
+  govulncheck:
+    description: Go vulnerability scanner
+    value: ${{ steps.read.outputs.govulncheck }}
   golangciLint:
     description: Go linter
     value: ${{ steps.read.outputs.golangciLint }}

@@ -11,6 +11,7 @@ const {values, positionals} = parseArgs({
   options: {comments: {type: 'boolean'}, imports: {type: 'boolean'}, observed: {type: 'boolean'}},
   allowPositionals: true,
 });
+const all = !values.observed && !values.comments && !values.imports;
 const comments = !values.observed && (!values.imports || values.comments);
 const imports = !!values.observed || !values.comments || values.imports;
 
@@ -33,7 +34,7 @@ function read(path: string) {
 }
 
 const {problems, observed} = scan(positionals.length ? positionals : repositoryFiles(), read, {
-  comments: !!comments, input: !values.observed && !values.comments && !values.imports,
+  comments: !!comments, input: all, platform: all, rustPlatform: all,
   policy: imports ? policy : undefined, root,
 });
 if (values.observed && observed) {

@@ -313,7 +313,7 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> omgui_util_api::err
     use omgui_util::error::Context;
     use omgui_util::error::fail;
     use omgui_util_api::error::Errc;
-    use std::{fs::OpenOptions, io::{ErrorKind, Read}};
+    use std::io::{ErrorKind, Read};
 
     const LIMIT: u64 = 8 * 1024 * 1024;
     let meta = match path.metadata() {
@@ -322,13 +322,7 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> omgui_util_api::err
         Err(err) => return Err(err).context(path.display()),
     };
     if !meta.is_file() { return fail(Errc::Parse, format!("{} is not a regular metadata file", path.display())) }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
+    let options = crate::platform::plugins::metadata_options(true);
     let file = options.open(path).context(path.display())?;
     if !file.metadata().context(path.display())?.is_file() {
         return fail(Errc::Parse, format!("{} is not a regular metadata file", path.display()));

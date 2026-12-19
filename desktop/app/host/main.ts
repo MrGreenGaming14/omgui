@@ -7,7 +7,7 @@ import {registerTerminal, registerBrowserTerminals} from '../../features/termina
 import {workspaceBranch, projectRoot, registerProjects, type ProjectsNative} from '../../features/projects/host/wiring';
 import {createDetachedGestureGate} from '../../features/tiling/host/wiring';
 import {applyAppIdentity, handoffArguments, stableLauncher, windowAppDetails} from './appIdentity';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, screen, session, shell, Tray, utilityProcess, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, screen, session, shell, Tray, utilityProcess, type IpcMainInvokeEvent } from "electron";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { constants, existsSync } from "node:fs";
@@ -15,9 +15,9 @@ import { mkdir, open, rename, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import {allowRendererRequest} from './rendererRequests';
+import {allowRendererRequest, createRendererContentRegistry} from './rendererRequests';
 import type {Tile} from '../../features/tiling/shared/api';
-import type {LayoutState} from '../../features/tiling/shared/wiring';
+import {DETACHED_DOCUMENT_URL, isDetachedDocumentResourceType, type LayoutState} from '../../features/tiling/shared/wiring';
 import type {DeliveryOutcome, HarnessChoice, SendOutcome} from '../shared/api';
 import type {MermaidPreview} from '../../features/mermaid/shared/wiring';
 import type {ClientHandle, DesktopHandle} from './api';
@@ -31,7 +31,8 @@ import {parseTranscript} from '../../features/transcript/shared/api';
 import type {AsyncApi} from '../shared/ipc';
 import type {Request} from '../shared/request';
 import { resolveDataDir } from "./data-dir";
-import { buildStartupDiagnostic, writeStartupDiagnostic, type StartupBuild, type StartupStage } from './startup-diagnostic';
+import {buildStartupDiagnostic, writeStartupDiagnostic, type StartupStage} from './startup-diagnostic';
+import {bridgeExecutable, quitOnLastWindowClosed, startupBuild, titleBarOptions, usesFilesHelper, windowIconPath} from './platform';
 import {registerAccounts, type AccountsNative} from '../../features/accounts/host/wiring';
 import {registerSessionControls, type SessionControlsNative} from '../../features/session-controls/host/wiring';
 import {registerSessionActivity, type SessionActivityNative} from '../../features/session-activity/host/wiring';
@@ -107,14 +108,6 @@ interface NativeBinding extends WebNative, AccountsNative, DecisionNoticesNative
   shutdown?(dataDir: string): Promise<void>;
 }
 
-function restrictNavigation(contents: WebContents, reloadURL?: () => string | undefined): void {
-  contents.on("will-frame-navigate", event => {
-    if (!event.isMainFrame || event.url !== reloadURL?.()) event.preventDefault();
-  });
-  contents.on("will-redirect", (event) => event.preventDefault());
-  contents.on("will-attach-webview", (event) => event.preventDefault());
-}
-
 async function loadLayout(path: string): Promise<LayoutState | null> {
   try {
     const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
@@ -177,7 +170,7 @@ function failStartup(): void {
   timer = setTimeout(finish, STARTUP_DIAGNOSTIC_TIMEOUT_MS);
   let version = 'unknown';
   try { version = app.getVersion(); } catch {}
-  const build: StartupBuild = {version, packaged: app.isPackaged === true, platform: process.platform, arch: process.arch};
+  const build = startupBuild(version, app.isPackaged === true);
   try {
     const record = buildStartupDiagnostic(startupStage, build);
     console.error(`Unable to start Oh My GUI Desktop: ${record.build.name} ${record.build.version} (${record.build.packaged ? 'packaged' : 'source'}, ${record.build.platform}/${record.build.arch}) failed at ${record.stage}`);
@@ -205,7 +198,7 @@ async function start(): Promise<void> {
   Menu.setApplicationMenu(null);
   const rendererDir = join(__dirname, "renderer");
   const entryURL = pathToFileURL(join(rendererDir, "index.html"));
-  const windowIcon = process.platform === "win32" ? join(__dirname, "assets", "omp.ico") : undefined;
+  const windowIcon = windowIconPath(__dirname);
   if (entryURL.hostname) throw new Error("The desktop package must be on a local filesystem");
   const devEntry = join(__dirname, '..', 'build', 'dev.mjs');
   const source = !app.isPackaged && process.defaultApp && existsSync(devEntry);
@@ -260,10 +253,10 @@ async function start(): Promise<void> {
   let saved = Promise.resolve();
   startupStage = 'native-bindings';
   const requireNative = createRequire(__filename);
-  const bridgePath = join(__dirname, '..', 'native', process.platform === 'win32' ? 'omgui-bridge.exe' : 'omgui-bridge');
+  const bridgePath = join(__dirname, '..', 'native', bridgeExecutable);
   if (!process.env.OMGUI_LSP_BRIDGE && existsSync(bridgePath)) process.env.OMGUI_LSP_BRIDGE = bridgePath;
   const filesHelperPath = join(__dirname, '..', 'native', 'omgui-files');
-  if (process.platform === 'darwin' && !process.env.OMGUI_FILES_HELPER && existsSync(filesHelperPath)) {
+  if (usesFilesHelper && !process.env.OMGUI_FILES_HELPER && existsSync(filesHelperPath)) {
     process.env.OMGUI_FILES_HELPER = filesHelperPath;
   }
   const native = requireNative(join(__dirname, "..", "native", "omgui_app.node")) as NativeBinding;
@@ -437,12 +430,32 @@ async function start(): Promise<void> {
     })();
   }
 
+  const rendererContents = createRendererContentRegistry();
   const rendererSession = session.fromPartition("omgui-desktop", { cache: false });
+  app.on('web-contents-created', (_event, contents) => {
+    contents.on("will-frame-navigate", event => {
+      const reloadURL = rendererContents.role(contents.id) === 'main' && devHost ? expectedURL : undefined;
+      if (!event.isMainFrame || event.url !== reloadURL) event.preventDefault();
+    });
+    contents.on("will-redirect", event => event.preventDefault());
+    contents.on("will-attach-webview", event => event.preventDefault());
+    contents.setWindowOpenHandler(() => ({ action: "deny" }));
+    const id = contents.id;
+    contents.once("destroyed", () => rendererContents.release(id));
+    setImmediate(() => {
+      if (rendererContents.role(id) || contents.isDestroyed() || contents.session !== rendererSession) return;
+      const owner = BrowserWindow.fromWebContents(contents);
+      if (owner) owner.destroy();
+      else contents.close({waitForBeforeUnload: false});
+    });
+  });
+  rendererSession.setSpellCheckerEnabled(false);
   rendererSession.setPermissionCheckHandler(() => false);
   rendererSession.setDevicePermissionHandler(() => false);
   rendererSession.on("will-download", (event) => event.preventDefault());
+  const detachedDocumentPolicy = {url: DETACHED_DOCUMENT_URL, allowsResource: isDetachedDocumentResourceType};
   rendererSession.webRequest.onBeforeRequest((request, callback) => {
-    callback({cancel: !allowRendererRequest(request, mainWindow?.webContents.id, expectedURL, rendererDir, devHost)});
+    callback({cancel: !allowRendererRequest(request, rendererContents.role(request.webContentsId), expectedURL, rendererDir, detachedDocumentPolicy, devHost)});
   });
 
   function requireMainWindow(event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">): BrowserWindow {
@@ -630,9 +643,9 @@ async function start(): Promise<void> {
   await placement.load();
 
   handle(requests.probeSessionImage, async (_window, id, destination) =>
-    native.probeSessionImage(dataDir, id, localImagePath(destination, process.platform === 'win32')).catch(() => 'disallowed' as const));
+    native.probeSessionImage(dataDir, id, localImagePath(destination)).catch(() => 'disallowed' as const));
   handle(requests.readSessionImage, async (_window, id, destination) =>
-    (await native.readSessionImage(dataDir, id, localImagePath(destination, process.platform === 'win32')).catch(() => null)) ?? null);
+    (await native.readSessionImage(dataDir, id, localImagePath(destination)).catch(() => null)) ?? null);
 
   handle(requests.listNoteProjects, async () => {
     const projects: unknown = JSON.parse(await native.listNoteProjects(dataDir));
@@ -931,7 +944,7 @@ async function start(): Promise<void> {
       minWidth: restoredMain ? restoredMain.minWidth : MAIN_WINDOW_MIN_SIZE.minWidth,
       minHeight: restoredMain ? restoredMain.minHeight : MAIN_WINDOW_MIN_SIZE.minHeight,
       icon: windowIcon,
-      ...(process.platform === "linux" && {titleBarStyle: "hidden", titleBarOverlay: true}),
+      ...titleBarOptions,
       webPreferences: {
         ...rendererWebPreferences,
         preload: join(__dirname, "preload.cjs"),
@@ -940,6 +953,8 @@ async function start(): Promise<void> {
     });
     if (appDetails) window.setAppDetails(appDetails);
     mainWindow = window;
+    const contents = window.webContents;
+    rendererContents.classify(contents.id, 'main');
     const mainPlacement = placement?.attachMainWindow(window, restoredMain);
     profiles.watchWindow(window);
     bindWindowTheme(window, false, {hasSavedPlacement: () => mainPlacement?.hasSavedOrModified() ?? false});
@@ -969,8 +984,6 @@ async function start(): Promise<void> {
       releasePeers(window);
       mainWindow = undefined;
     });
-    const contents = window.webContents;
-    restrictNavigation(contents, () => devHost ? expectedURL : undefined);
     if (source) {
       contents.ipc.on(SOURCE_RENDERER_CHANNEL, event => {
         try {
@@ -1026,7 +1039,7 @@ async function start(): Promise<void> {
     });
     contents.setWindowOpenHandler((details) => {
       const tile = popupPolicy.take(details, performance.now());
-      if (!tile || detached.has(tile) || quitState !== "running" || contents.mainFrame.url !== expectedURL) {
+      if (!tile || detached.has(tile) || quitState !== "running" || rendererContents.role(contents.id) !== 'main' || contents.mainFrame.url !== expectedURL) {
         return { action: "deny" };
       }
       const tileKey = tilePlacementKey(tile);
@@ -1047,13 +1060,13 @@ async function start(): Promise<void> {
         },
         createWindow: (options) => {
           const child = new BrowserWindow(options);
+          const childContents = child.webContents;
+          rendererContents.classify(childContents.id, 'detached');
           if (appDetails) child.setAppDetails(appDetails);
           const childPlacement = tileKey
             ? placement?.attachTileWindow(child, tileKey, ownerProfileSlug, restoredTile)
             : undefined;
           bindWindowTheme(child, true, {hasSavedPlacement: () => childPlacement?.hasSavedOrModified() ?? false});
-          const childContents = child.webContents;
-          restrictNavigation(childContents);
           childContents.setWindowOpenHandler(() => ({ action: "deny" }));
           detached.add(tile);
           detachedGesture.attach(child, tile);
@@ -1111,12 +1124,12 @@ async function start(): Promise<void> {
   await openWindow();
 }
 
-applyAppIdentity(app, process.platform);
+applyAppIdentity(app);
 
 const launcher = stableLauncher(process.execPath, process.argv.slice(1));
-const appDetails = app.isPackaged ? windowAppDetails(process.platform, process.execPath, launcher) : undefined;
+const appDetails = app.isPackaged ? windowAppDetails(process.execPath, launcher) : undefined;
 
 app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") app.quit();
+  if (quitOnLastWindowClosed) app.quit();
 });
 void app.whenReady().then(start).catch(failStartup);

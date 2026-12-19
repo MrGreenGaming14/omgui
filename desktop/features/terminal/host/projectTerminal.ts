@@ -1,4 +1,5 @@
 import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
+import {supportsProjectTerminals} from './platform';
 import {once} from 'node:events';
 import {constants} from 'node:fs';
 import {open, type FileHandle} from 'node:fs/promises';
@@ -95,7 +96,7 @@ export class ProjectTerminalHost {
     resolveRoot: () => string | Promise<string>;
     confirm: Confirm;
   }): Promise<TerminalSnapshot> {
-    if (process.platform !== 'linux') throw new Error('Project terminals are unavailable on this platform.');
+    if (!supportsProjectTerminals) throw new Error('Project terminals are unavailable on this platform.');
     if (this.terminals.has(owner)) throw new Error('Close the other terminal in this window first.');
     const terminal: Terminal = {
       session, handle, abort: new AbortController(), ready: false, writing: false, output: '', truncated: false,
