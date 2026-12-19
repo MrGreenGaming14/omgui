@@ -1,8 +1,7 @@
 mod platform;
 
 pub mod broker;
-pub mod process;
-pub use crate::platform::workload::*;
+pub use crate::platform::{process, workload::*};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Owner {

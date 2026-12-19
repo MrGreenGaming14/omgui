@@ -96,8 +96,6 @@ function projectRadius(root: string, features: Iterable<string>) {
     }
   }
 
-  // A changed declaration invalidates direct references. Further hops require
-  // changed declarations in the consumers, so the full closure is an upper bound.
   return blastRadius(Array.from(features, name => {
     const projects = Array.from(owned.get(name)!, project => ({
       project, direct: reverse.get(project)!.size, revTrans: closure(reverse, project).size - 1,

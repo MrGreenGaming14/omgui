@@ -1,14 +1,7 @@
 use std::{fs, io, path::{Component, Path, PathBuf}};
 
-pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
-    #[cfg(windows)]
-    return dunce::canonicalize(path);
-    #[cfg(not(windows))]
-    path.as_ref().canonicalize()
-}
-
-#[cfg(windows)]
-pub use dunce::simplified as simplify;
+mod platform;
+pub use platform::*;
 
 pub fn confine(root: &Path, rel: &Path) -> io::Result<PathBuf> {
     let escape = || io::Error::new(io::ErrorKind::PermissionDenied, format!("{} is outside {}", rel.display(), root.display()));
