@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use omgui_contracts_harness::Adapter;
 use omgui_session::library::Library;
 use omgui_settings::app::ConfigStore;
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use tokio::sync::broadcast;
 
 #[derive(Clone)]

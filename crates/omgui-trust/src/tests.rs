@@ -148,7 +148,7 @@ fn renewal_refreshes_honours_the_end_and_stops_after_refusal() {
     assert!(fails(issuer.renew(&root, &issued.id, &key(99).public_key(), NOW), Errc::PermissionDenied, "doesn't hold"));
     let renew = |_: PublicKey, id: GrantId| {
         let answer = issuer.renew(&root, &id, &alice.public_key(), NOW + 40_000).map(|g| g.token);
-        async move { answer.map_err(|e| omgui_util::error::err(Errc::Rejected, e.message)) }
+        async move { answer.map_err(|e| omgui_util_api::error::err(Errc::Rejected, e.message)) }
     };
     let round = |now| block_on(holder.renew_due(&alice.public_key(), 30_000, now, renew)).unwrap();
     assert!(round(NOW + 20_000).is_empty());

@@ -8,6 +8,11 @@ publish.workspace = true
 [features]
 default = ["host"]
 host = [
+    "dep:omgui-exec",
+    "dep:omgui-fs",
+    "dep:omgui-id",
+    "dep:omgui-ssh",
+    "dep:omgui-util-api",
     "dep:omgui-core-api",
     "dep:omgui-bus",
     "dep:omgui-contracts-base",
@@ -24,8 +29,11 @@ vm = ["host"]
 ovnfs = ["host"]
 
 [dependencies]
-omgui-util.workspace = true
-omgui-util-api.workspace = true
+omgui-exec = { workspace = true, optional = true }
+omgui-fs = { workspace = true, optional = true }
+omgui-id = { workspace = true, optional = true }
+omgui-ssh = { workspace = true, optional = true }
+omgui-util-api = { workspace = true, optional = true }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 serde.workspace = true
 omgui-core-api = { workspace = true, optional = true }

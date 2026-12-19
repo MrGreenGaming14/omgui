@@ -287,7 +287,7 @@ async fn agent_tools(lease: &Lease, project: Option<&Path>) -> Result<(Vec<Strin
     let launch = omp_launch(lease)?;
     let workspace = match project {
         Some(project) => project.to_owned(),
-        None => omgui_util::fs::home().ok_or_else(|| Error::from_reason("Cannot locate home folder"))?,
+        None => omgui_fs::home().ok_or_else(|| Error::from_reason("Cannot locate home folder"))?,
     };
     let state = tempfile::tempdir().map_err(|err| operation_error("Prepare omp tool discovery", err))?;
     let mut config = OmpBridgeConfig::new(workspace, state.path());
@@ -425,7 +425,7 @@ fn edit_agent(dir: &Path, project: Option<&Path>, change: AgentChange, tools: &[
             }
             let disabled = target.is_some_and(|target| !target.enabled);
             let path = if disabled && target.is_some_and(|target| target.path == disabled_path) {
-                omgui_util::fs::write_atomic(&disabled_path, def.to_text().as_bytes(), None).map_err(|err| operation_error("Write disabled agent", err))?;
+                omgui_fs::write_atomic(&disabled_path, def.to_text().as_bytes(), None).map_err(|err| operation_error("Write disabled agent", err))?;
                 disabled_path
             } else {
                 let written = agents::write(&folder, &def, if target.is_some_and(|target| target.path == enabled_path) { Overwrite::Yes } else { Overwrite::No }).map_err(err)?;
@@ -474,7 +474,7 @@ struct WorkflowInput { role: String, models: Vec<String>, rules: WorkflowRules }
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
 enum WorkflowChange { Save { previous_role: Option<String>, workflow: Box<WorkflowInput> }, Delete { role: String } }
 
-pub(crate) fn file_revision<const N: usize>(files: [&omgui_util::fs::Snapshot; N]) -> String {
+pub(crate) fn file_revision<const N: usize>(files: [&omgui_fs::Snapshot; N]) -> String {
     let mut hash = Sha256::new();
     for file in files {
         let path = file.path().as_os_str().as_encoded_bytes();
@@ -674,7 +674,7 @@ mod tests {
 
             fs::create_dir_all(moved.join(".omp")).unwrap();
             fs::write(moved.join(".omp/config.yml"), "modelRoles:\n  default: test/larger\n").unwrap();
-            let moved = omgui_util::fs::canonicalize(&moved).unwrap();
+            let moved = omgui_fs::canonicalize(&moved).unwrap();
             let settings = ProjectSettings { folder: Some(moved.clone()), ..ProjectSettings::default() };
             fs::write(root.join("projects/checkout.json"), serde_json::to_vec(&settings).unwrap()).unwrap();
             let remapped = models_settings_stamp(dir.into(), Some(project.clone())).await.unwrap();

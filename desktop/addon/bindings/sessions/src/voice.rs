@@ -10,7 +10,7 @@ use omgui_node_runtime::SessionHandle;
 use omgui_contracts_harness::{AudioCommand, AudioEvent, AudioRequest, AudioResponse, Feature, HarnessSession, LivePhase, LiveRole, SessionConfig, SessionState};
 use omgui_core_api::{ElementKind, attr};
 use omgui_harness::registry::{HarnessEnv, find};
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use omgui_util_api::error::Errc;
 use serde::Serialize;
 use tokio::sync::{broadcast, mpsc, watch};

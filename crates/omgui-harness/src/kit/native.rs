@@ -26,7 +26,7 @@ impl NativeSession {
 }
 
 pub fn modified_ms(meta: &std::fs::Metadata) -> i64 {
-    meta.modified().map_or(0, omgui_util::time::ms_of)
+    meta.modified().map_or(0, omgui_util_api::time::ms_of)
 }
 
 pub fn tool_home(var: &str, user_home: &Path, dir: &str) -> PathBuf {

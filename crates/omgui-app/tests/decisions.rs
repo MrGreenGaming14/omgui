@@ -12,8 +12,7 @@ use omgui_harness::testing::ScriptedAdapter;
 use omgui_session::decision::{Decision, TIMEOUT_BY};
 use omgui_session::library::Library;
 use omgui_settings::app::{DecisionDefault, UnattendedSettings};
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result, fail};
 
 fn approval() -> Decision {
     Decision {

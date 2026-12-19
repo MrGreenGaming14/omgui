@@ -1,6 +1,5 @@
 use super::*;
-use omgui_util::error::fail;
-use omgui_util_api::error::Errc;
+use omgui_util_api::error::{Errc, fail};
 
 struct Omp(bool);
 #[async_trait::async_trait]

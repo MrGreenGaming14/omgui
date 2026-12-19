@@ -9,8 +9,7 @@ use omgui_core_api::NodeId;
 use omgui_session::hooks::{self, Advisor, TurnHooks};
 use omgui_session::library::Library;
 use omgui_session::plan::{self, Outcome, Verdict};
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result, fail};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 

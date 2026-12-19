@@ -9,8 +9,7 @@ use omgui_core_api::NodeId;
 use omgui_core_api::answer;
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_session::library::Library;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result, fail};
 use serde_json::{Value as Json, json};
 
 use super::*;

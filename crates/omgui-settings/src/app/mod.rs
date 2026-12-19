@@ -23,13 +23,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use omgui_util::LockExt;
-use omgui_util::error::{Context, fail};
-use omgui_util_api::error::{Errc, Error, Result};
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Context, Errc, Error, Result, fail};
 use toml::{Table, Value};
 
 pub(crate) fn invalid(key: impl Into<String>, reason: impl Into<String>) -> Error {
-    omgui_util::error::err(Errc::InvalidArgument, format!("`{}` {}", key.into(), reason.into()))
+    omgui_util_api::error::err(Errc::InvalidArgument, format!("`{}` {}", key.into(), reason.into()))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,7 +64,7 @@ impl ConfigStore {
         {
             return Ok(config.clone());
         }
-        let Some(text) = omgui_util::fs::read_optional(&self.path).with_context(|| format!("can't read {}", self.path.display()))? else {
+        let Some(text) = omgui_fs::read_optional(&self.path).with_context(|| format!("can't read {}", self.path.display()))? else {
             *self.cache.locked() = None;
             return Ok(Config::default());
         };
@@ -75,15 +74,15 @@ impl ConfigStore {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Config> {
-        let text = std::str::from_utf8(bytes).map_err(|e| omgui_util::error::err(Errc::Parse, format!("the config isn't UTF-8: {e}")))?;
-        let doc: Table = text.parse().map_err(|e| omgui_util::error::err(Errc::Parse, format!("the config isn't valid TOML: {e}")))?;
+        let text = std::str::from_utf8(bytes).map_err(|e| omgui_util_api::error::err(Errc::Parse, format!("the config isn't UTF-8: {e}")))?;
+        let doc: Table = text.parse().map_err(|e| omgui_util_api::error::err(Errc::Parse, format!("the config isn't valid TOML: {e}")))?;
         decode(doc)
     }
 
     pub fn save(&self, config: &Config) -> Result<()> {
         config.validate()?;
         *self.cache.locked() = None;
-        omgui_util::fs::write_atomic(&self.path, encode(config)?.as_bytes(), None).with_context(|| format!("can't write {}", self.path.display()))?;
+        omgui_fs::write_atomic(&self.path, encode(config)?.as_bytes(), None).with_context(|| format!("can't write {}", self.path.display()))?;
         let mut cached = config.clone();
         cached.legacy_theme = None;
         *self.cache.locked() = stamp(&self.path).map(|at| (at, cached));
@@ -104,7 +103,7 @@ impl ConfigStore {
 }
 
 fn decode(mut doc: Table) -> Result<Config> {
-    let value = doc.remove("version").ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, "the config has no top level `version` key"))?;
+    let value = doc.remove("version").ok_or_else(|| omgui_util_api::error::err(Errc::InvalidArgument, "the config has no top level `version` key"))?;
     match value.as_integer().and_then(|v| u32::try_from(v).ok()) {
         None => return Err(invalid("version", format!("must be a non-negative integer, found {value}"))),
         Some(found) if found > CURRENT_VERSION => {
@@ -136,7 +135,7 @@ fn decode(mut doc: Table) -> Result<Config> {
 }
 
 fn encode(config: &Config) -> Result<String> {
-    let serialize = |e: toml::ser::Error| omgui_util::error::err(Errc::Internal, format!("can't serialize the config: {e}"));
+    let serialize = |e: toml::ser::Error| omgui_util_api::error::err(Errc::Internal, format!("can't serialize the config: {e}"));
     let mut doc = Table::try_from(config).map_err(serialize)?;
     doc.insert("version".to_owned(), Value::Integer(CURRENT_VERSION.into()));
     for key in &config.unknown {

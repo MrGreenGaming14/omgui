@@ -7,15 +7,15 @@ pub(crate) fn spawn_child(program: &Path, args: &[String], cwd: &Path, agy: bool
     command.args(args).current_dir(cwd).stdin(Stdio::null())
         .stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     if agy { command.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true"); }
-    let mut command = omgui_util::workload::track_tokio(command, omgui_util::workload::Owner::Job("Plugin action".into()))?;
+    let mut command = omgui_exec::workload::track_tokio(command, omgui_exec::workload::Owner::Job("Plugin action".into()))?;
     #[cfg(unix)]
     command.command_mut().process_group(0);
     #[cfg(windows)]
     {
-        use omgui_util::exec::NoWindow as _;
+        use omgui_exec::exec::NoWindow as _;
         command.command_mut().no_window();
         let mut command = command.wrapped();
-        omgui_util::exec::job_tree(&mut command);
+        omgui_exec::exec::job_tree(&mut command);
         command.spawn()
     }
     #[cfg(not(windows))]

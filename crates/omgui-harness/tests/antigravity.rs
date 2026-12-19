@@ -262,7 +262,7 @@ fn launch_review_walks_every_ancestor_with_its_level() {
     std::fs::write(root.join(".agents").join("hooks.json"), "repo-hooks").unwrap();
     std::fs::write(outer.path().join(".agents").join("mcp_config.json"), "outer-mcp").unwrap();
 
-    let outer = omgui_util::fs::canonicalize(outer.path()).unwrap();
+    let outer = omgui_fs::canonicalize(outer.path()).unwrap();
     let files = antigravity::launch_review(&cwd).unwrap();
     let ours: Vec<_> = files.iter().filter(|file| file.path.starts_with(&outer)).map(|file| (file.level, file.content.as_str())).collect();
     assert_eq!(ours, [(0, "cwd-hooks"), (0, "cwd-mcp"), (1, "src-hooks"), (2, "repo-hooks"), (3, "outer-mcp")]);
@@ -326,7 +326,7 @@ fn launch_review_refuses_an_oversize_startup_file() {
     let agents = dir.path().join(".agents");
     std::fs::create_dir_all(&agents).unwrap();
     std::fs::write(agents.join("hooks.json"), "x".repeat(64 * 1024)).unwrap();
-    let cwd = omgui_util::fs::canonicalize(dir.path()).unwrap();
+    let cwd = omgui_fs::canonicalize(dir.path()).unwrap();
     let files = antigravity::launch_review(&cwd).unwrap();
     assert_eq!(files.iter().filter(|file| file.path.starts_with(&cwd)).map(|file| file.content.len()).collect::<Vec<_>>(), [64 * 1024], "a file at the limit is shown in full");
 
@@ -525,7 +525,7 @@ async fn a_future_cooldown_refuses_and_a_past_one_launches() {
     std::fs::create_dir_all(&state).unwrap();
     let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
     let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
-    let future = omgui_util::time::now_secs() + 600;
+    let future = omgui_util_api::time::now_secs() + 600;
     std::fs::write(state.join("cooldown"), future.to_string()).unwrap();
     let error = adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("a future cooldown refuses the launch");
     assert_eq!(error.code, Errc::Busy);
@@ -533,7 +533,7 @@ async fn a_future_cooldown_refuses_and_a_past_one_launches() {
     assert!(fake.args().is_empty(), "agy must not run");
     assert!(log_lines(&state).is_empty(), "a refused launch is not logged");
 
-    std::fs::write(state.join("cooldown"), (omgui_util::time::now_secs() - 1).to_string()).unwrap();
+    std::fs::write(state.join("cooldown"), (omgui_util_api::time::now_secs() - 1).to_string()).unwrap();
     adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.expect("a past cooldown allows the launch").shutdown().await.unwrap();
     assert_eq!(fake.args(), ["acp"]);
     assert_eq!(log_lines(&state).len(), 1);
@@ -602,7 +602,7 @@ async fn a_later_startup_crash_still_writes_stop_on_the_same_adapter() {
 async fn json_rpc_errors_write_the_shared_state() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("agy-rate");
-    let before = omgui_util::time::now_secs();
+    let before = omgui_util_api::time::now_secs();
     let script = r#"< initialize init
 > {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentInfo":{"version":"1.5.1"},"agentCapabilities":{}}}
 < session/new new
@@ -656,7 +656,7 @@ async fn each_launch_is_logged_and_a_quick_second_launch_waits() {
     let state = dir.path().join("agy-rate");
     let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
     let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(3));
-    let before = omgui_util::time::now_secs() as i64;
+    let before = omgui_util_api::time::now_secs() as i64;
     adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.unwrap().shutdown().await.unwrap();
     let first = log_lines(&state);
     assert_eq!(first.len(), 1, "{first:?}");
@@ -693,7 +693,7 @@ async fn two_launches_are_serialized_by_the_state_lock() {
 
 fn seed_recent_start(state: &Path) {
     std::fs::create_dir_all(state).unwrap();
-    std::fs::write(state.join("runs.log"), format!("{} omgui\n", omgui_util::time::now_secs())).unwrap();
+    std::fs::write(state.join("runs.log"), format!("{} omgui\n", omgui_util_api::time::now_secs())).unwrap();
 }
 
 #[tokio::test]

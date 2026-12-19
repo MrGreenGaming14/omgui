@@ -30,6 +30,6 @@ pub type NodeId = omgui_trust::PublicKey;
 
 use omgui_util_api::error::{Errc, Error};
 
-pub(crate) fn protocol(msg: impl Into<String>) -> Error { omgui_util::error::err(Errc::Protocol, msg) }
+pub(crate) fn protocol(msg: impl Into<String>) -> Error { omgui_util_api::error::err(Errc::Protocol, msg) }
 
-pub(crate) fn refused(msg: impl Into<String>) -> Error { omgui_util::error::err(Errc::Rejected, msg) }
+pub(crate) fn refused(msg: impl Into<String>) -> Error { omgui_util_api::error::err(Errc::Rejected, msg) }

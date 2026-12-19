@@ -14,7 +14,7 @@ struct LocalOnly;
 
 impl Authorize for LocalOnly {
     fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> Result<()> {
-        Err(omgui_util::error::err(Errc::PermissionDenied, "local only"))
+        Err(omgui_util_api::error::err(Errc::PermissionDenied, "local only"))
     }
 }
 
@@ -133,7 +133,7 @@ async fn a_queued_timeout_obeys_the_live_default_and_deadline() {
     for extend_deadline in [false, true] {
         let test = TestSession::new();
         let (running, writer, id) = test.start().await;
-        let now = omgui_util::time::now_ms();
+        let now = omgui_util_api::time::now_ms();
         writer.commit(Draft::set(id, attr::CREATED, now - 1_000)).unwrap();
         writer.commit(Draft::set(id, attr::TIMEOUT_MS, 100_i64)).unwrap();
         writer.commit(Draft::set(id, attr::DEFAULT, Value::List(vec![answer::ALLOW_ONCE.into()]))).unwrap();

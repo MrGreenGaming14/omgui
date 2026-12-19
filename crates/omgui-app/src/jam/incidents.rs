@@ -7,7 +7,7 @@ use omgui_core_api::{DecisionStatus, Draft, ElementKind, Node, PatchSink, Value,
 use omgui_core_api::NodeId;
 use omgui_core_api::DecisionKind;
 use omgui_jam::{USER, run::{Control, FaultKind, Incident, Resolve, Run}};
-use omgui_util::time::now_ms;
+use omgui_util_api::time::now_ms;
 
 use crate::delegation::sessions;
 use super::{Effects, Runtime, runner::{self, Key}};

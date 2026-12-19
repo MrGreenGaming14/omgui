@@ -12,7 +12,7 @@ use omgui_core_api::{DecisionKind, answer};
 use omgui_session::decision::Decision;
 pub use omgui_session::decision::TIMEOUT_BY;
 use omgui_settings::app::{DecisionDefault, UnattendedSettings};
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Result};
 use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
@@ -63,11 +63,11 @@ fn harness_request(node: &omgui_core_api::Node) -> bool {
 }
 
 fn waiting(dom: &Dom, id: NodeId) -> Result<&omgui_core_api::Node> {
-    dom.get(id).filter(|node| node.is_waiting_decision()).ok_or_else(|| omgui_util::error::err(Errc::Conflict, "the decision is no longer waiting"))
+    dom.get(id).filter(|node| node.is_waiting_decision()).ok_or_else(|| omgui_util_api::error::err(Errc::Conflict, "the decision is no longer waiting"))
 }
 
 fn capture(dom: &Dom, node: &omgui_core_api::Node) -> Result<Decision> {
-    Decision::from_node(dom, node).ok_or_else(|| omgui_util::error::err(Errc::Conflict, "the waiting decision is no longer valid"))
+    Decision::from_node(dom, node).ok_or_else(|| omgui_util_api::error::err(Errc::Conflict, "the waiting decision is no longer valid"))
 }
 
 #[derive(Default)]
@@ -168,7 +168,7 @@ impl Entry {
             *denial_pending |= plan_denial;
         }
         if matches!(self.phase, Phase::Claimed { .. } | Phase::Submitted) {
-            return Err(omgui_util::error::err(Errc::Busy, "this decision is already being answered"));
+            return Err(omgui_util_api::error::err(Errc::Busy, "this decision is already being answered"));
         }
         self.stop_timer();
         self.phase = Phase::Claimed { token, denial_pending: false };
@@ -223,19 +223,19 @@ impl DispatchClaim {
         let node = waiting(dom, self.decision)?;
         let decision = capture(dom, node)?;
         if node.created != self.created {
-            return Err(omgui_util::error::err(Errc::Conflict, "the selected decision was replaced"));
+            return Err(omgui_util_api::error::err(Errc::Conflict, "the selected decision was replaced"));
         }
         let mut state = self.app.0.decisions.state.locked();
         let State { sessions, generation, policy, .. } = &mut *state;
         let entry = sessions.get_mut(self.id.as_ref()).filter(|watch| Arc::ptr_eq(&watch.origin, &self.origin))
             .and_then(|watch| watch.entries.get_mut(&self.decision))
             .filter(|entry| entry.created == self.created && matches!(entry.phase, Phase::Claimed { token, .. } if token == self.token))
-            .ok_or_else(|| omgui_util::error::err(Errc::Conflict, "the answer claim is no longer current"))?;
+            .ok_or_else(|| omgui_util_api::error::err(Errc::Conflict, "the answer claim is no longer current"))?;
         let mut answer = match &mut self.source {
-            Source::Plan => denial.take().ok_or_else(|| omgui_util::error::err(Errc::Conflict, "Plan mode no longer blocks this decision"))?,
+            Source::Plan => denial.take().ok_or_else(|| omgui_util_api::error::err(Errc::Conflict, "Plan mode no longer blocks this decision"))?,
             Source::Manual { captured, request, answer } => {
                 if **captured != decision || request.as_deref() != node.str_attr(attr::REQUEST_ID) {
-                    return Err(omgui_util::error::err(Errc::Conflict, "the selected decision changed"));
+                    return Err(omgui_util_api::error::err(Errc::Conflict, "the selected decision changed"));
                 }
                 std::mem::take(answer)
             }
@@ -243,17 +243,17 @@ impl DispatchClaim {
                 let current = policy.as_ref().filter(|_| *generation == due.generation)
                     .and_then(|policy| entry.answer_at(&decision, policy, self.origin.delegated || delegated(dom)));
                 match current {
-                    Some((at, answer)) if at == due.at && at <= omgui_util::time::now_ms() => answer,
+                    Some((at, answer)) if at == due.at && at <= omgui_util_api::time::now_ms() => answer,
                     _ => {
                         self.cleanup = Cleanup::RearmTimer;
-                        return Err(omgui_util::error::err(Errc::Conflict, "the unattended answer is no longer due"));
+                        return Err(omgui_util_api::error::err(Errc::Conflict, "the unattended answer is no longer due"));
                     }
                 }
             }
         };
         let incident = node.str_attr(attr::REQUEST_ID).is_some_and(|request| request.starts_with("jam-incident:"));
         if incident && !matches!(answer.values.as_slice(), [label] if decision.options.contains(label)) {
-            return Err(omgui_util::error::err(Errc::Rejected, "Choose one of the incident options"));
+            return Err(omgui_util_api::error::err(Errc::Rejected, "Choose one of the incident options"));
         }
         if answer.by.is_empty() {
             answer.by.push_str(if incident { omgui_jam::USER } else { self.app.node() });
@@ -317,7 +317,7 @@ impl Application {
             let State { sessions, tokens, generation, policy, .. } = &mut *state;
             let Some(watch) = sessions.get_mut(id).filter(|watch| Arc::ptr_eq(&watch.origin, origin)) else { return };
             let delegated = origin.delegated || delegated(dom);
-            let now = omgui_util::time::now_ms();
+            let now = omgui_util_api::time::now_ms();
             watch.entries.retain(|id, entry| {
                 let live = dom.get(*id).is_some_and(|node| node.created == entry.created && node.is_waiting_decision());
                 if !live { entry.stop_timer(); }
@@ -420,7 +420,7 @@ impl Application {
     }
 
     fn claim_answer(&self, id: &str, binding: Option<&Arc<dyn HarnessSession>>, writer: Option<&Arc<SessionWriter>>, decision: NodeId, answer: Answer) -> Result<DispatchClaim> {
-        let origin = self.decision_origin(id, binding, writer).ok_or_else(|| omgui_util::error::err(Errc::Closed, "the selected binding is no longer running"))?;
+        let origin = self.decision_origin(id, binding, writer).ok_or_else(|| omgui_util_api::error::err(Errc::Closed, "the selected binding is no longer running"))?;
         self.claim_on(id, origin, decision, Some(answer))
     }
 
@@ -434,11 +434,11 @@ impl Application {
     }
 
     fn claim_on(&self, id: &str, origin: Arc<DecisionWatch>, decision: NodeId, manual: Option<Answer>) -> Result<DispatchClaim> {
-        let writer = origin.writer.upgrade().ok_or_else(|| omgui_util::error::err(Errc::Closed, "the selected journal is no longer open"))?;
+        let writer = origin.writer.upgrade().ok_or_else(|| omgui_util_api::error::err(Errc::Closed, "the selected journal is no longer open"))?;
         writer.with_dom(|dom| {
             let node = waiting(dom, decision)?;
             if !origin.includes(node.id) && harness_request(node) {
-                return Err(omgui_util::error::err(Errc::Conflict, "the decision belongs to a retired binding"));
+                return Err(omgui_util_api::error::err(Errc::Conflict, "the decision belongs to a retired binding"));
             }
             let source = match manual {
                 Some(answer) => Source::Manual { captured: Box::new(capture(dom, node)?), request: node.str_attr(attr::REQUEST_ID).map(str::to_owned), answer },
@@ -447,11 +447,11 @@ impl Application {
             let mut state = self.0.decisions.state.locked();
             state.tokens += 1;
             let token = state.tokens;
-            let watch = state.watch(id, &origin).ok_or_else(|| omgui_util::error::err(Errc::Conflict, "the selected binding was replaced"))?;
-            let entry = watch.entries.entry(decision).or_insert_with(|| Entry::new(node.created, omgui_util::time::now_ms()));
+            let watch = state.watch(id, &origin).ok_or_else(|| omgui_util_api::error::err(Errc::Conflict, "the selected binding was replaced"))?;
+            let entry = watch.entries.entry(decision).or_insert_with(|| Entry::new(node.created, omgui_util_api::time::now_ms()));
             if entry.created != node.created {
                 entry.stop_timer();
-                *entry = Entry::new(node.created, omgui_util::time::now_ms());
+                *entry = Entry::new(node.created, omgui_util_api::time::now_ms());
             }
             entry.claim(token, matches!(source, Source::Plan))?;
             Ok(DispatchClaim { app: self.clone(), id: Arc::from(id), origin, decision, created: node.created, token, source, cleanup: Cleanup::Release })

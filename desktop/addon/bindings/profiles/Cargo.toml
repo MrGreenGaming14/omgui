@@ -19,7 +19,8 @@ omgui-session = { path = "../../../../crates/omgui-session" }
 omgui-settings = { path = "../../../../crates/omgui-settings" }
 omgui-tile-runtime = { path = "../../../../crates/omgui-tile-runtime" }
 omgui-trust = { path = "../../../../crates/omgui-trust" }
-omgui-util.workspace = true
+omgui-fs.workspace = true
+omgui-id.workspace = true
 omgui-util-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true

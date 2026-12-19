@@ -13,8 +13,7 @@ use omgui_contracts_harness::{Capabilities, ContextDelivery, DeliveryError, Feat
 use omgui_core::DomWriter;
 use omgui_core_api::{Dom, SCHEMA_VERSION, attr};
 use omgui_core_api::DecisionKind;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result, fail};
 pub(crate) use mapper::AcpMapper;
 pub use mapper::latest_commands;
 use mapper::{X_AGENT, select_option, select_values};
@@ -76,7 +75,7 @@ fn launch(_: &mut Command, config: &SessionConfig, start: &Start<'_>) -> Result<
 }
 
 fn resume_mapper(dom: &Dom, config: &SessionConfig) -> Result<AcpMapper> {
-    let root = dom.root().ok_or_else(|| omgui_util::error::err(Errc::Parse, "the session DOM is empty"))?;
+    let root = dom.root().ok_or_else(|| omgui_util_api::error::err(Errc::Parse, "the session DOM is empty"))?;
     let mut mapper = (DIALECT.new_mapper)(root.id, config)?;
     if mapper.model.is_none() {
         mapper.model = root.str_attr(attr::MODEL).map(str::to_owned);
@@ -170,7 +169,7 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
                 }
                 None => {
                     let created = e.request_raw("session/new", params).await.map_err(|error| failed("session/new", error))?;
-                    let id = created["sessionId"].as_str().ok_or_else(|| omgui_util::error::err(Errc::Protocol, "session/new returned no sessionId"))?.to_owned();
+                    let id = created["sessionId"].as_str().ok_or_else(|| omgui_util_api::error::err(Errc::Protocol, "session/new returned no sessionId"))?.to_owned();
                     e.with(|m, _| {
                         let _: () = m.native = Some(id.clone());
                         Ok(())
@@ -178,7 +177,7 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
                     (created, Some(id))
                 }
             };
-            adopt(&e, config, &offered).await.map_err(|error| omgui_util::error::err(error.code, format!("Could not start {label} (config): {}", error.message)))?;
+            adopt(&e, config, &offered).await.map_err(|error| omgui_util_api::error::err(error.code, format!("Could not start {label} (config): {}", error.message)))?;
             if verified_policy {
                 e.with(|m, _| {
                     if m.mode_id() == Some(ASK_MODE) && m.native.is_some() {
@@ -452,7 +451,7 @@ fn mcp_servers(config: &SessionConfig, agent: &Json, allow_session_tools: bool) 
             McpTransport::Http { url, headers } if server.name == "loa" => {
                 let exe = std::env::current_exe()?;
                 let bridge = exe.with_file_name(crate::platform::acp::BRIDGE);
-                let authorization = headers.get("Authorization").ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, "loa needs a session token"))?;
+                let authorization = headers.get("Authorization").ok_or_else(|| omgui_util_api::error::err(Errc::InvalidArgument, "loa needs a session token"))?;
                 json!({
                     "name": server.name, "command": if bridge.is_file() { bridge } else { exe }, "args": ["mcp-bridge"],
                     "env": [{"name":"OMGUI_LOA_URL","value":url},{"name":"OMGUI_LOA_AUTH","value":authorization}]

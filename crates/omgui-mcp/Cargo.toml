@@ -6,7 +6,11 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-omgui-util = { workspace = true, features = ["tls"] }
+omgui-exec.workspace = true
+omgui-fs.workspace = true
+omgui-id.workspace = true
+omgui-task.workspace = true
+omgui-tls.workspace = true
 omgui-util-api.workspace = true
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
 base64 = "0.22"

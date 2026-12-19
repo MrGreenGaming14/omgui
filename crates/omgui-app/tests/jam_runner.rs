@@ -753,7 +753,7 @@ async fn sessions_in_the_same_project_choose_independent_jam_defaults_and_keep_l
     let boards = test.boards();
     let projects = test.app.data_dir().join("projects");
     fs::create_dir_all(&projects).unwrap();
-    omgui_util::fs::write_json_atomic(&projects.join("ci.json"), &json!({ "jam": {
+    omgui_fs::write_json_atomic(&projects.join("ci.json"), &json!({ "jam": {
         "project_dir": "project-jams", "model": "test/project", "effort": "medium", "max_live": 7,
     } })).unwrap();
     for root in [alpha, beta] {

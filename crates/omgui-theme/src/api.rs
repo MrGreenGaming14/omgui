@@ -5,8 +5,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use omgui_util::error::{Context, fail};
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Context, Errc, Result, fail};
 use omgui_settings::app::{Appearance, ColorScheme, Config, ConfigStore, Profile, ProfileStore, ThemeRef, valid_slug};
 use crate::{THEMES, ThemeCatalog, Variant, local_metadata, read_local, wire};
 use serde::{Deserialize, Serialize};
@@ -110,10 +109,10 @@ impl ProfileSource {
         let mut doc = match &self.bytes {
             Some(bytes) => parse_document(bytes).context("Read profile")?,
             None => toml_edit::ser::to_document(&self.default.expect("a missing profile has a seed"))
-                .map_err(|e| omgui_util::error::err(Errc::Internal, format!("Create default profile: {e}")))?,
+                .map_err(|e| omgui_util_api::error::err(Errc::Internal, format!("Create default profile: {e}")))?,
         };
         let mut change = toml_edit::ser::to_document(&ThemeTable { theme: appearance })
-            .map_err(|e| omgui_util::error::err(Errc::Internal, format!("Serialize profile theme: {e}")))?;
+            .map_err(|e| omgui_util_api::error::err(Errc::Internal, format!("Serialize profile theme: {e}")))?;
         doc["theme"] = change.remove("theme").expect("theme field is serialized");
         let save = || -> io::Result<()> {
             let parent = self.path.parent().expect("profile file in profile directory");
@@ -127,8 +126,8 @@ impl ProfileSource {
 }
 
 fn parse_document(bytes: &[u8]) -> Result<DocumentMut> {
-    std::str::from_utf8(bytes).map_err(|e| omgui_util::error::err(Errc::Parse, e.to_string()))?
-        .parse::<DocumentMut>().map_err(|e| omgui_util::error::err(Errc::Parse, e.to_string()))
+    std::str::from_utf8(bytes).map_err(|e| omgui_util_api::error::err(Errc::Parse, e.to_string()))?
+        .parse::<DocumentMut>().map_err(|e| omgui_util_api::error::err(Errc::Parse, e.to_string()))
 }
 
 fn write_document(path: &Path, original: Option<&[u8]>, doc: DocumentMut) -> io::Result<()> {
@@ -144,7 +143,7 @@ fn write_document(path: &Path, original: Option<&[u8]>, doc: DocumentMut) -> io:
     } else {
         temporary.persist_noclobber(path).map_err(|e| e.error)?;
     }
-    omgui_util::fs::sync_dir(parent)
+    omgui_fs::sync_dir(parent)
 }
 
 fn clear_legacy_color_scheme(data: &Path, original: &[u8]) -> Result<()> {
@@ -254,7 +253,7 @@ fn read(data: &Path, dark: bool, known: Option<&str>) -> Option<ThemeSnapshot> {
     let preferred = preferred(config, dark);
     let mut notices = Vec::new();
     if settings.is_none() { notices.push("Appearance preferences could not be read; using defaults".into()); }
-    let profile = source.as_ref().map_err(|e| omgui_util::error::err(Errc::Io, format!("Read active profile: {e}"))).and_then(ProfileSource::profile);
+    let profile = source.as_ref().map_err(|e| omgui_util_api::error::err(Errc::Io, format!("Read active profile: {e}"))).and_then(ProfileSource::profile);
     let (appearance, profile_name) = match profile {
         Ok((profile, warnings)) => {
             notices.extend(warnings);

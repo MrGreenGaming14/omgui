@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use omgui_util_api::error::Result;
-use omgui_util::fs::Snapshot;
+use omgui_fs::Snapshot;
 
 use super::files::SettingsValidator;
 use super::yaml::{Yaml, YamlDocument, load_doc};
@@ -12,7 +12,7 @@ pub const APIS: [&str; 15] = [
     "google-decisions", "workers-ai-systemone", "liquid-systemone", "nace-systemone",
 ];
 
-omgui_util::str_enum! {
+omgui_util_api::str_enum! {
     #[derive(Default)]
     pub AuthMode { #[default] ApiKey => "apiKey", None => "none", OAuth => "oauth" }
 }

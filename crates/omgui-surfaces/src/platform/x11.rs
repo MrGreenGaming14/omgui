@@ -2,9 +2,9 @@ use crate::feed::{FrameFeed, InputLog};
 use crate::pixels::changed_rows;
 use bytes::Bytes;
 use omgui_contracts_base::surface::{Encoding, Frame, Rect};
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::time::now_us;
+use omgui_util_api::time::now_us;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
@@ -15,7 +15,7 @@ use x11rb::protocol::xproto::{ConnectionExt, ImageFormat, ImageOrder};
 use x11rb::rust_connection::{DefaultStream, RustConnection};
 
 fn x11(msg: impl std::fmt::Display) -> Error {
-    omgui_util::error::err(Errc::Io, format!("x11: {msg}"))
+    omgui_util_api::error::err(Errc::Io, format!("x11: {msg}"))
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -139,7 +139,7 @@ struct Demand {
 
 impl Demand {
     fn feed(&self) -> Result<&FrameFeed> {
-        self.feed.as_ref().ok_or_else(|| omgui_util::error::err(Errc::Closed, "virtual display capture stopped"))
+        self.feed.as_ref().ok_or_else(|| omgui_util_api::error::err(Errc::Closed, "virtual display capture stopped"))
     }
 }
 

@@ -10,10 +10,9 @@ use omgui_contracts_harness::session::is_summary_neutral_progress;
 use omgui_contracts_harness::{Adapter, LaunchRewindFork, SessionConfig, VerifiedRewindCheckpoint};
 use omgui_core_api::{Dom, Draft, ElementKind, Op, Patch, PatchSink, attr};
 use omgui_core_api::NodeId;
-use omgui_util::time::now_ms;
-use omgui_util::LockExt;
-use omgui_util::error::{Context, fail};
-use omgui_util_api::error::{Errc, Error, Result};
+use omgui_util_api::time::now_ms;
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Context, Errc, Error, Result, fail};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -99,7 +98,7 @@ impl Drop for Closing {
 }
 
 fn no_turn() -> Error {
-    omgui_util::error::err(Errc::NotFound, "no such turn in the session")
+    omgui_util_api::error::err(Errc::NotFound, "no such turn in the session")
 }
 
 impl Library {
@@ -256,7 +255,7 @@ impl Library {
         let id = writer.session();
         let mut entries = self.live.locked();
         let entry = entries.get_mut(id.as_str()).filter(|entry| Arc::ptr_eq(&entry.live.writer, writer))
-            .ok_or_else(|| omgui_util::error::err(Errc::Conflict, format!("session {id} no longer owns this writer")))?;
+            .ok_or_else(|| omgui_util_api::error::err(Errc::Conflict, format!("session {id} no longer owns this writer")))?;
         if entry.closing { return fail(Errc::Busy, format!("session {id} is still closing")) }
         entry.closing = true;
         Ok(Closing { library: Arc::clone(self), writer: Arc::clone(writer) })

@@ -10,11 +10,10 @@ use omgui_settings::models::files::{OmpFiles, OmpFilesResolver, SettingsValidato
 use omgui_settings::models::login::OmpProviderAccount;
 use omgui_settings::models::rpc::{LoginProvider, LogoutAccount, ModelInfo, OmpRpc};
 use omgui_settings::models::selector::{Selector, THINKING_LEVELS};
-use omgui_util::LockExt;
-use omgui_util::error::{Context, fail};
-use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::exec::NoWindow;
-use omgui_util::workload::{Owner, track};
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Context, Errc, Error, Result, fail};
+use omgui_exec::exec::NoWindow;
+use omgui_exec::workload::{Owner, track};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
@@ -39,7 +38,7 @@ impl Default for OmpLaunch {
 impl OmpLaunch {
     fn agent_dir(&self) -> Result<PathBuf> {
         let executable = self.executable.path();
-        let mut command = std::process::Command::new(omgui_util::exec::resolve(&executable));
+        let mut command = std::process::Command::new(omgui_exec::exec::resolve(&executable));
         command.no_window();
         command.args(["config", "path"]).envs(self.env.iter().cloned()).stdin(std::process::Stdio::null());
         if let Some(cwd) = &self.cwd {
@@ -63,14 +62,14 @@ impl OmpLaunch {
 impl OmpFilesResolver for OmpLaunch {
     async fn resolve(&self) -> Result<OmpFiles> {
         let launch = self.clone();
-        tokio::task::spawn_blocking(move || launch.files()).await.map_err(omgui_util::error::join_error)?
+        tokio::task::spawn_blocking(move || launch.files()).await.map_err(omgui_task::join_error)?
     }
 }
 
 fn rpc_error(err: RpcError) -> Error {
     match err {
-        RpcError::Command { command, message, .. } => omgui_util::error::err(Errc::Rejected, format!("omp {command} failed: {message}")),
-        other => omgui_util::error::err(Errc::Closed, format!("omp RPC connection failed: {other}")),
+        RpcError::Command { command, message, .. } => omgui_util_api::error::err(Errc::Rejected, format!("omp {command} failed: {message}")),
+        other => omgui_util_api::error::err(Errc::Closed, format!("omp RPC connection failed: {other}")),
     }
 }
 

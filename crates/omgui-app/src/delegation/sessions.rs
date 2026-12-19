@@ -63,7 +63,7 @@ pub fn dom_busy(dom: &Dom) -> bool {
     dom.has_open_turn() || dom.has_running_shell()
 }
 
-pub fn new_session_id() -> String { omgui_util::text::unique("omgui") }
+pub fn new_session_id() -> String { omgui_id::unique("omgui") }
 
 pub(super) fn spawn(app: &mut Runtime, mut spawn: Spawn, prompt: Prompt) -> Effects {
     let id = spawn.config.session_id.clone();
@@ -74,7 +74,7 @@ pub(super) fn spawn(app: &mut Runtime, mut spawn: Spawn, prompt: Prompt) -> Effe
         app.prepare_interop_config(&spawn.harness, &capabilities, &mut spawn.config, Some(spawn.parent.clone()));
         let running = match launch {
             Ok(()) => app.launch_with(&id, async {
-                super::start_child(&app, spawn).await.map_err(|error| omgui_util::error::err(Errc::Internal, error))
+                super::start_child(&app, spawn).await.map_err(|error| omgui_util_api::error::err(Errc::Internal, error))
             }).await,
             Err(error) => Err(error),
         };

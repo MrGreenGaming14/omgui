@@ -20,7 +20,7 @@ omgui-p2p = { path = "../../../../crates/omgui-p2p" }
 omgui-trust = { path = "../../../../crates/omgui-trust", optional = true }
 omgui-remote = { path = "../../../../crates/omgui-remote" }
 omgui-session = { path = "../../../../crates/omgui-session" }
-omgui-util.workspace = true
+omgui-id.workspace = true
 omgui-util-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true

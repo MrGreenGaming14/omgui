@@ -6,8 +6,7 @@ use omgui_core_api::{Draft, PatchSink, attr};
 use omgui_harness::native::{OPENCODE, harness_of};
 use omgui_harness::registry::find;
 use omgui_projects::FileSettingsStore;
-use omgui_util::error::fail;
-use omgui_util_api::error::Errc;
+use omgui_util_api::error::{Errc, fail};
 
 use omgui_node_surfaces::surfaces;
 use omgui_node_tools::Tools;
@@ -203,7 +202,7 @@ async fn import_session(data_dir: String, native_path: String) -> Result<String>
             .ok_or_else(|| Error::from_reason(format!("{} isn't a session file of a known harness", path.display())))?;
         let adapter = app.adapter(harness).filter(|adapter| adapter.capabilities().import)
             .ok_or_else(|| Error::from_reason(format!("This app can't import {} sessions", harness_label(harness))))?;
-        let id = omgui_util::text::unique("omgui");
+        let id = omgui_id::unique("omgui");
         app.library().import(adapter.as_ref(), &path, &id, app.node())
             .map_err(|error| operation_error("Import session", error))?;
         if let Err(error) = app.library().close(&id) {
@@ -233,7 +232,7 @@ mod tests {
             let folder = project_session_folder(dir.into(), project.clone()).await.unwrap();
             assert!(folder.available);
             let path = folder.folder.unwrap();
-            assert_eq!(Path::new(&path), omgui_util::fs::canonicalize(checkout.path()).unwrap());
+            assert_eq!(Path::new(&path), omgui_fs::canonicalize(checkout.path()).unwrap());
 
             let error = move_session(dir.into(), "s".into(), Some("missing".into())).await.unwrap_err();
             assert_eq!(error.reason, "Project not found");
@@ -267,7 +266,7 @@ mod tests {
                 session_project_root(dir.into(), "s".into(), None, Some(other.clone()))
                     .await.unwrap_err().reason.contains("no longer matches"),
             );
-            let nested = omgui_util::fs::canonicalize(nested.path()).unwrap();
+            let nested = omgui_fs::canonicalize(nested.path()).unwrap();
             app.library().commit("s", Draft::set(root, attr::CWD, nested.to_str().unwrap())).unwrap();
             assert_eq!(session_project_root(dir.into(), "s".into(), None, None).await.unwrap(), nested.to_str().unwrap());
             assert_eq!(

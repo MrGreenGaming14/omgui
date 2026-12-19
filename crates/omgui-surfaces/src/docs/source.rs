@@ -93,7 +93,7 @@ fn no_source(format: Format) -> Error {
 }
 
 fn missing(format: Format, part: &str) -> Error {
-    omgui_util::error::err(Errc::NotFound, format!("the {format} file has no part `{part}`"))
+    omgui_util_api::error::err(Errc::NotFound, format!("the {format} file has no part `{part}`"))
 }
 
 fn limit(part: &str, text: String) -> Result<String> {

@@ -14,10 +14,9 @@ use omgui_bus::SessionWriter;
 use omgui_session::library::Library;
 use omgui_settings_api::{DEFAULT_PORT, TailscaleMode, TailscaleSettings};
 use omgui_trust::{Action, GrantId, GrantSpec, GrantStore, KeySource, NodeIdentity, PublicKey, Resource, Scope};
-use omgui_util::LockExt;
-use omgui_util::error::{Context, fail};
-use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::exec::which;
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Context, Errc, Error, Result, fail};
+use omgui_exec::exec::which;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -142,9 +141,9 @@ struct State {
     tasks: Vec<JoinHandle<()>>,
 }
 
-fn timed_out(what: &str) -> Error { omgui_util::error::err(Errc::Timeout, format!("{what} timed out")) }
+fn timed_out(what: &str) -> Error { omgui_util_api::error::err(Errc::Timeout, format!("{what} timed out")) }
 
-fn not_running() -> Error { omgui_util::error::err(Errc::Closed, "the peer endpoint is not running") }
+fn not_running() -> Error { omgui_util_api::error::err(Errc::Closed, "the peer endpoint is not running") }
 
 fn unmapped(ip: IpAddr) -> IpAddr {
     match ip { IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4), ip => ip }
@@ -483,7 +482,7 @@ impl Node {
     pub async fn scan_tailscale(&self) -> Result<usize> {
         let mode = self.0.tailscale.lock().await.mode;
         let executable = match mode {
-            TailscaleMode::System => Some(which("tailscale").ok_or_else(|| omgui_util::error::err(Errc::Unsupported, "tailscale is not installed"))?),
+            TailscaleMode::System => Some(which("tailscale").ok_or_else(|| omgui_util_api::error::err(Errc::Unsupported, "tailscale is not installed"))?),
             TailscaleMode::Builtin => None,
             TailscaleMode::Off => return fail(Errc::Unsupported, "Tailscale discovery is off"),
             _ => return fail(Errc::Unsupported, "Unsupported Tailscale mode"),
@@ -677,7 +676,7 @@ impl Node {
         let peer = Self::parse_key(peer)?;
         let (conn, _, seed) = session::subscribe(self, peer, session).await?;
         conn.close(0, b"closed");
-        let new_id = omgui_util::text::unique(&format!("{session}-fork"));
+        let new_id = omgui_id::unique(&format!("{session}-fork"));
         seed.fork(self.0.sessions.library.store(), &new_id, peer, self.key())?;
         Ok(new_id)
     }
@@ -699,7 +698,7 @@ async fn resolve(address: &str) -> Result<Vec<SocketAddr>> {
     }
     let has_port = address.rsplit_once(':').is_some_and(|(_, port)| port.parse::<u16>().is_ok());
     let target = if has_port { address.to_owned() } else { format!("{address}:{DEFAULT_PORT}") };
-    let invalid = |reason: String| omgui_util::error::err(Errc::InvalidArgument, format!("invalid address {address:?}: {reason}"));
+    let invalid = |reason: String| omgui_util_api::error::err(Errc::InvalidArgument, format!("invalid address {address:?}: {reason}"));
     let found: Vec<SocketAddr> = tokio::net::lookup_host(&target).await.map_err(|e| invalid(e.to_string()))?.collect();
     if found.is_empty() { Err(invalid("no addresses".into())) } else { Ok(found) }
 }

@@ -13,8 +13,8 @@ use omgui_settings::{
         CURRENT_VERSION, ColorScheme, ComposerGlowPalette, ComposerGlowSettings, ComposerGlowSource, Config, ConfigStore, SessionHook, valid_chat_text_size},
     models::{config::OmpConfig, files::OmpFilesResolver, selector::{BUILTIN_ROLES, Selector, validate_role_name}},
 };
-use omgui_util::error::Context;
-use omgui_util::fs::{Snapshot, canonicalize, home, sync_dir};
+use omgui_util_api::error::Context;
+use omgui_fs::{Snapshot, canonicalize, home, sync_dir};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, value};

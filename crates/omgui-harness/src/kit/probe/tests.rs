@@ -21,11 +21,11 @@ fn root(dir: &Path) -> String { dir.display().to_string().replace('\\', "/") }
 async fn probe_reports_missing_ready_and_failing_executables() {
     let dir = tempfile::tempdir().unwrap();
     let (ok, bad) = (dir.path().join("ok"), dir.path().join("bad"));
-    omgui_util::exec::write_executable(&ok, "#!/bin/sh\necho \"fake 4.5.6\"\n").unwrap();
-    omgui_util::exec::write_executable(&bad, "#!/bin/sh\necho 'bad flag' >&2\nexit 3\n").unwrap();
+    omgui_exec::exec::write_executable(&ok, "#!/bin/sh\necho \"fake 4.5.6\"\n").unwrap();
+    omgui_exec::exec::write_executable(&bad, "#!/bin/sh\necho 'bad flag' >&2\nexit 3\n").unwrap();
     assert_eq!(probe(Path::new("omgui-no-such-harness"), &[]).await.status, AvailabilityStatus::NotInstalled);
     let ready = probe(&ok, &["--version"]).await;
-    let resolved = omgui_util::exec::resolve(&ok);
+    let resolved = omgui_exec::exec::resolve(&ok);
     assert_eq!((ready.version.as_deref(), ready.executable.as_deref()), (Some("4.5.6"), Some(resolved.as_path())));
     let failed = probe(&bad, &["--version"]).await;
     assert_eq!(failed.status, AvailabilityStatus::Failed);
@@ -38,7 +38,7 @@ async fn probe_finds_and_runs_a_cmd_shim_on_path() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("fake-npm-cli.cmd"), "@echo off\r\necho fake-npm-cli 7.8.9\r\n").unwrap();
     let path = std::env::join_paths([dir.path()]).unwrap();
-    let found = omgui_util::exec::which_in(Path::new("fake-npm-cli"), Some(&path), None).unwrap();
+    let found = omgui_exec::exec::which_in(Path::new("fake-npm-cli"), Some(&path), None).unwrap();
     assert_eq!(found, dir.path().join("fake-npm-cli.cmd"));
     let ready = probe(&found, &["--version"]).await;
     assert!(ready.is_ready(), "{ready:?}");
@@ -50,7 +50,7 @@ async fn probes_share_concurrent_processes_by_executable_and_args_and_refresh_af
     let dir = tempfile::tempdir().unwrap();
     let exe = dir.path().join("probe");
     let root = root(dir.path());
-    omgui_util::exec::write_executable(&exe, format!(r#"#!/bin/sh
+    omgui_exec::exec::write_executable(&exe, format!(r#"#!/bin/sh
 printf 'x' >> "{root}/count-$1"
 : > "{root}/started-$1"
 while [ ! -f "{root}/release-$1" ]; do sleep 0.02; done

@@ -19,11 +19,11 @@ pub(crate) fn exclude_draft(dom: &Dom, excluded: bool) -> Option<Draft> {
 }
 
 pub(crate) fn not_found(session: &str) -> Error {
-    omgui_util::error::err(Errc::NotFound, format!("session {session} not found"))
+    omgui_util_api::error::err(Errc::NotFound, format!("session {session} not found"))
 }
 
 pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(work).await.map_err(omgui_util::error::join_error)?
+    tokio::task::spawn_blocking(work).await.map_err(omgui_task::join_error)?
 }
 
 #[derive(Clone)]

@@ -18,7 +18,7 @@ pub use stage::parse_public_key;
 
 use crate::model::{GateReport, HeldUpdate, HoldChoice, ProductKind};
 use omgui_util_api::error::Result;
-use omgui_util::fs::{read_json, write_json_atomic};
+use omgui_fs::{read_json, write_json_atomic};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

@@ -13,8 +13,7 @@ use omgui_remote::{AgentSocket, Audit, Endpoint, Host, REMOTE_BASH, RemoteServic
 use omgui_session::library::Library;
 use omgui_settings::app::{DecisionDefault, UnattendedSettings};
 use omgui_settings_api::RemoteHost;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result, fail};
 use serde_json::json;
 
 struct LocalOnly;

@@ -5,7 +5,7 @@ use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
-use omgui_util::workload::{Owner, track_tokio};
+use omgui_exec::workload::{Owner, track_tokio};
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -253,9 +253,9 @@ fn provider_name(id: &str) -> String {
 }
 
 async fn omp(program: &Path, args: &[String], failure: &str) -> Result<String, String> {
-    let command = omgui_util::exec::command(program, args, &[], None);
+    let command = omgui_exec::exec::command(program, args, &[], None);
     let command = track_tokio(command, Owner::Job(format!("OMP {} {}", args[0], args[1]))).map_err(|_| failure.to_owned())?;
-    tokio::time::timeout(Duration::from_secs(30), omgui_util::exec::run_checked(command))
+    tokio::time::timeout(Duration::from_secs(30), omgui_exec::exec::run_checked(command))
         .await.map_err(|_| failure.to_owned())?.map_err(|_| failure.to_owned())
 }
 

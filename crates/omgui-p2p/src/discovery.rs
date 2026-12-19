@@ -28,7 +28,7 @@ pub struct NearbyPeer {
 
 impl NearbyPeer {
     pub fn new(key: NodeId, source: NearbySource, name: Option<String>, addresses: Vec<SocketAddr>) -> Self {
-        Self { key, name, addresses, source, seen_ms: omgui_util::time::now_ms(), app_version: None, protocols: Vec::new() }
+        Self { key, name, addresses, source, seen_ms: omgui_util_api::time::now_ms(), app_version: None, protocols: Vec::new() }
     }
 
     pub fn merge(&mut self, seen: NearbyPeer) {

@@ -4,8 +4,8 @@ use std::path::Path;
 
 use omgui_session::library::Library;
 use omgui_core_api::{Dom, ElementKind, Role, attr};
-use omgui_util::fs::sync_dir;
-use omgui_util::text::clip;
+use omgui_fs::sync_dir;
+use omgui_util_api::text::clip;
 use serde::Serialize;
 
 pub const MAX_FILES: u32 = 16;

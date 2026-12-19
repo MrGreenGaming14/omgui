@@ -43,8 +43,8 @@ impl Recorder {
                 (private.join("gemini").join(super::SETTINGS_FOLDER), private.join("usage-cursor.json"), config.usage_parent.clone())
             }
             None => (
-                omgui_util::fs::home()?.join(".gemini").join("antigravity-cli"),
-                omgui_util::fs::data_dir("omgui")?.join("antigravity-usage-cursor.json"),
+                omgui_fs::home()?.join(".gemini").join("antigravity-cli"),
+                omgui_fs::data_dir("omgui")?.join("antigravity-usage-cursor.json"),
                 None,
             ),
         };
@@ -92,7 +92,7 @@ impl Recorder {
         }
         let parent = self.parent.clone();
         let model = model.unwrap_or("antigravity").to_owned();
-        let job = Job::Turn(Turn { conversation: conversation.to_owned(), db, agent_dir, model, ts: omgui_util::time::now_ms(), parent });
+        let job = Job::Turn(Turn { conversation: conversation.to_owned(), db, agent_dir, model, ts: omgui_util_api::time::now_ms(), parent });
         if self.worker().is_some_and(|worker| worker.tx.send(job).is_err()) {
             self.worker = None;
         }
@@ -228,7 +228,7 @@ impl State {
         }
         self.next.insert(conversation.to_owned(), cursor);
         let Ok(bytes) = serde_json::to_vec(&self.next) else { return };
-        if omgui_util::fs::write_atomic(&self.cursor_path, &bytes, None).is_err() {
+        if omgui_fs::write_atomic(&self.cursor_path, &bytes, None).is_err() {
             self.warn(conversation, "its usage cursor couldn't be saved, so calls may be reported again");
         }
     }
@@ -400,7 +400,7 @@ fn parse_live(json: &str) -> Option<Vec<QuotaLimit>> {
             let Some(window) = map_window(bucket.get("window")?.as_str()?) else { continue };
             let remaining = bucket.get("remaining_fraction")?.as_f64().filter(|v| v.is_finite())?;
             let fraction = (1.0 - remaining).clamp(0.0, 1.0) as f32;
-            let resets_at = bucket.get("reset_time").and_then(serde_json::Value::as_str).and_then(|s| omgui_util::time::parse_iso_ms(s.trim()));
+            let resets_at = bucket.get("reset_time").and_then(serde_json::Value::as_str).and_then(|s| omgui_time::parse_iso_ms(s.trim()));
             let label = match group_name {
                 Some(name) => format!("{name} · {window}"),
                 None => window.to_owned(),
@@ -439,10 +439,10 @@ pub async fn fetch_live(program: &Path) -> Result<Vec<QuotaLimit>, LiveUsageErro
 async fn fetch_live_with_timeout(program: &Path, timeout: Duration) -> Result<Vec<QuotaLimit>, LiveUsageError> {
     let args = ["usage".to_owned(), "--json".to_owned()];
     let env = [("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned())];
-    let command = omgui_util::exec::command(program, &args, &env, None);
-    let mut command = omgui_util::workload::track_tokio(command, omgui_util::workload::Owner::Job("Antigravity usage".into()))
+    let command = omgui_exec::exec::command(program, &args, &env, None);
+    let mut command = omgui_exec::workload::track_tokio(command, omgui_exec::workload::Owner::Job("Antigravity usage".into()))
         .map_err(|err| LiveUsageError::Read(format!("could not track command ({})", err.kind())))?;
-    let output = tokio::time::timeout(timeout, omgui_util::exec::output(&mut command))
+    let output = tokio::time::timeout(timeout, omgui_exec::exec::output(&mut command))
         .await
         .map_err(|_| LiveUsageError::Timeout)?
         .map_err(|err| LiveUsageError::Read(format!("command failed ({})", err.kind())))?;

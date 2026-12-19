@@ -7,9 +7,8 @@ use omgui_core::schema::is_host_only_field;
 use omgui_core_api::{Dom, Draft, ElementKind};
 use omgui_core_api::NodeId as DomNodeId;
 use omgui_trust::{Action, Challenge, GrantId, GrantStore, NodeIdentity, Proof, PublicKey, Request, Resource, Scope, SessionFacts, VerifiedGrant, prove};
-use omgui_util::LockExt;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Errc, Result, fail};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -28,7 +27,7 @@ pub(crate) const MAX_PRESENTED_GRANTS: usize = 128;
 pub(crate) struct Clock(Arc<dyn Fn() -> i64 + Send + Sync>);
 
 impl Clock {
-    pub fn system() -> Self { Self(Arc::new(omgui_util::time::now_ms)) }
+    pub fn system() -> Self { Self(Arc::new(omgui_util_api::time::now_ms)) }
     #[cfg(test)]
     pub fn custom(now: impl Fn() -> i64 + Send + Sync + 'static) -> Self { Self(Arc::new(now)) }
     pub fn now_ms(&self) -> i64 { (self.0)() }

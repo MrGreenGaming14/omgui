@@ -7,16 +7,20 @@ publish.workspace = true
 
 [features]
 default = ["omp", "claude", "codex", "opencode", "acp", "omp2"]
-omp = ["dep:base64"]
-claude = ["dep:base64", "dep:regex", "dep:url", "dep:uuid"]
-codex = []
+omp = ["dep:omgui-id", "dep:omgui-task", "dep:omgui-time", "dep:base64"]
+claude = ["dep:omgui-time", "dep:base64", "dep:regex", "dep:url", "dep:uuid"]
+codex = ["dep:omgui-time"]
 opencode = ["dep:jsonc-parser", "dep:reqwest", "dep:semver", "dep:url"]
-acp = ["dep:rusqlite"]
+acp = ["dep:omgui-time", "dep:rusqlite"]
 omp2 = ["dep:base64"]
 testing = []
 
 [dependencies]
-omgui-util.workspace = true
+omgui-exec.workspace = true
+omgui-fs.workspace = true
+omgui-id = { workspace = true, optional = true }
+omgui-task = { workspace = true, optional = true }
+omgui-time = { workspace = true, optional = true }
 omgui-util-api.workspace = true
 omgui-core.workspace = true
 omgui-core-api.workspace = true

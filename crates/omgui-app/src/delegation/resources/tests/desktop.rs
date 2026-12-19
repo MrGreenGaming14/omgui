@@ -1,7 +1,7 @@
 use super::*;
 use omgui_core_api::PatchSink;
 use omgui_settings::app::ApprovalPreference;
-use omgui_util::exec::write_executable;
+use omgui_exec::exec::write_executable;
 use sha2::{Digest, Sha256};
 use std::{fs, os::unix::fs::{PermissionsExt, symlink}};
 

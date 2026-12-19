@@ -19,7 +19,7 @@ use omgui_settings::app::BrowserCapture;
 use omgui_surfaces::docs::{Format, LinkTarget, Paged, open_pages};
 use omgui_surfaces::pixels::{self, MAX_EDGE};
 use omgui_surfaces::{CaptureMode, HubConfig, HubEvent, Listed, McpEndpoint, Opened, SurfaceHub, normalize_url, visible_to};
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{OnceCell, watch};
@@ -619,8 +619,7 @@ fn full_jpeg(frame: &Frame) -> bool {
 
 impl Picture {
     fn apply(&mut self, frame: &Frame) -> omgui_util_api::error::Result<()> {
-        use omgui_util::error::fail;
-        use omgui_util_api::error::Errc;
+        use omgui_util_api::error::{Errc, fail};
         if !(1..=MAX_EDGE).contains(&frame.width) || !(1..=MAX_EDGE).contains(&frame.height) {
             return fail(Errc::InvalidArgument, format!("a {}x{} frame is too large to show", frame.width, frame.height));
         }
@@ -735,7 +734,7 @@ fn png(width: u32, height: u32, rgba: &[u8]) -> omgui_util_api::error::Result<Ve
     let mut out = Vec::new();
     PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Sub)
         .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
-        .map_err(|error| omgui_util::error::err(omgui_util_api::error::Errc::Parse, format!("PNG: {error}")))?;
+        .map_err(|error| omgui_util_api::error::err(omgui_util_api::error::Errc::Parse, format!("PNG: {error}")))?;
     Ok(out)
 }
 

@@ -54,7 +54,7 @@ pub(super) fn route(app: &Runtime, key: &Key, start: &Start, args: &Delegate, co
 
 pub(super) fn launch(app: &mut Runtime, key: &Key, path: &str, args: Delegate, owner: Arc<dyn HarnessSession>, access: AccessLevel) -> Attempt {
     let member = run(app, key).unwrap().member_id(path);
-    let attempt_id = omgui_util::text::unique("jam-worker");
+    let attempt_id = omgui_id::unique("jam-worker");
     if let Err(reason) = enroll(app, key, path, &member, &args) { return refuse(app, key, path, reason); }
     let active = app.state.jam.runs.active.get_mut(key).unwrap();
     let main = active.run.pending_agent(path).unwrap().0.main.clone();

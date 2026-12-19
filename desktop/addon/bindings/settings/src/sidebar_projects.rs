@@ -32,7 +32,7 @@ fn check_grants(data_dir: &Path, from: &str, to: Option<&str>) -> Result<()> {
     }
     let grants = GrantStore::open_read_only(&path).and_then(|store| store.issued())
         .map_err(|error| operation_error("Read peer grants", error))?;
-    let now = omgui_util::time::now_ms();
+    let now = omgui_util_api::time::now_ms();
     if grants.into_iter().any(|grant| grant.revoked_ms.is_none() && grant.until_ms.is_none_or(|until| now < until)
         && grant.scopes.is_some_and(|scopes| scopes.iter().any(|scope| matches!(&scope.resource,
             Resource::Project { id } if id == from || Some(id.as_str()) == to))))
@@ -212,7 +212,7 @@ pub use crate::platform::is_local_absolute;
 
 pub fn registered_folder_available(folder: &Path) -> bool {
     is_local_absolute(folder)
-        && omgui_util::fs::canonicalize(folder).is_ok_and(|real| real == folder && real.is_dir())
+        && omgui_fs::canonicalize(folder).is_ok_and(|real| real == folder && real.is_dir())
 }
 
 pub fn configured_folder(lease: &Lease, store: &FileSettingsStore, project: &str) -> Result<Option<PathBuf>> {
@@ -228,7 +228,7 @@ fn validate_project_folder(raw: &str) -> Result<PathBuf> {
     if !is_local_absolute(&folder) {
         return Err(Error::new(Status::InvalidArg, "Choose an absolute local project folder"));
     }
-    let folder = omgui_util::fs::canonicalize(&folder)
+    let folder = omgui_fs::canonicalize(&folder)
         .map_err(|error| operation_error("Open project folder", error))?;
     if !is_local_absolute(&folder) || !folder.is_dir() {
         return Err(Error::from_reason(format!("{} isn't a local folder", folder.display())));
@@ -500,7 +500,7 @@ mod tests {
             original.close().unwrap();
             assert!(repair(None).await.unwrap_err().reason.contains("folder changed"));
             let fixed = repair(Some(saved.into())).await.unwrap();
-            assert_eq!(Path::new(&fixed), omgui_util::fs::canonicalize(replacement.path()).unwrap());
+            assert_eq!(Path::new(&fixed), omgui_fs::canonicalize(replacement.path()).unwrap());
             let current = response(project_overview(dir.into(), name).await);
             assert_eq!(current["cwd"], fixed);
             assert_eq!(current["instructions"], "Keep tests green.");
@@ -520,7 +520,7 @@ mod tests {
                 scopes: vec![Scope::new(Resource::Project { id: project.clone() }, [Action::View]).unwrap()],
                 ttl_ms: 60_000, until_ms: None, reshare: false,
             };
-            let now = omgui_util::time::now_ms();
+            let now = omgui_util_api::time::now_ms();
             let grant = grants.issue(&owner, peer.public_key(), spec, now - 120_000).unwrap();
             let rename = || rename_project(dir.into(), project.clone(), "Private".into());
             assert!(rename().await.unwrap_err().reason.contains("Revoke peer grants"));
@@ -634,7 +634,7 @@ mod tests {
         let spaced = dir.path().join(" spaced ");
         std::fs::create_dir(&spaced).unwrap();
         let raw = spaced.to_str().unwrap();
-        assert_eq!(validate_project_folder(raw).unwrap(), omgui_util::fs::canonicalize(&spaced).unwrap());
+        assert_eq!(validate_project_folder(raw).unwrap(), omgui_fs::canonicalize(&spaced).unwrap());
         assert!(validate_project_folder(&format!(" {raw} ")).is_err());
         assert!(validate_project_folder("   ").is_err());
         assert!(validate_project_folder("relative").is_err());

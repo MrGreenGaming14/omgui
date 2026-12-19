@@ -57,7 +57,7 @@ async fn real_provider_docker() {
     machine.config.docker_image = std::env::var("OMGUI_TEST_DOCKER_IMAGE").expect("Set OMGUI_TEST_DOCKER_IMAGE to a locally available compatible image");
     let program = program("docker").expect("Docker CLI is required");
     let endpoint = docker_endpoint(&program).await.unwrap();
-    let name = omgui_util::text::unique("omgui-test-docker");
+    let name = omgui_id::unique("omgui-test-docker");
     exercise(&machine, SandboxKind::Docker, &name).await;
     let mut list = Command::from(docker_cmd(&program, &endpoint));
     list.args(["ps", "-a", "--format", "{{.Names}}"]);
@@ -67,7 +67,7 @@ async fn real_provider_docker() {
 #[cfg(all(feature = "vm", target_arch = "x86_64"))]
 async fn check_vm(machine: Machine, kind: SandboxKind, raw_disk: &Path) {
     let before = std::fs::metadata(raw_disk).unwrap();
-    exercise(&machine, kind, &omgui_util::text::unique("omgui-test-guest")).await;
+    exercise(&machine, kind, &omgui_id::unique("omgui-test-guest")).await;
     let after = std::fs::metadata(raw_disk).unwrap();
     assert_eq!((before.len(), before.modified().unwrap()), (after.len(), after.modified().unwrap()), "guest boot and writes must not modify the input disk");
 }

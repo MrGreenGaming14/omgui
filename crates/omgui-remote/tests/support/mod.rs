@@ -8,7 +8,7 @@ use omgui_remote::{
     RemoteServiceConfig, tools,
 };
 use omgui_settings_api::RemoteHost;
-use omgui_util::exec::NoWindow;
+use omgui_exec::exec::NoWindow;
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};

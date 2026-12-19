@@ -129,8 +129,8 @@ fn element_write(e: Element, prop: &str, v: &Json) -> (String, Option<Value>) {
 }
 
 fn x(prop: &str) -> String { format!("{}{prop}", schema::EXTENSION_PREFIX) }
-fn bad(what: &str) -> Error { omgui_util::error::err(Errc::Protocol, format!("malformed omp2 event: {what}")) }
-fn unknown(h: Handle) -> Error { omgui_util::error::err(Errc::Protocol, format!("omp2 named node {}, which it never inserted", h.0)) }
+fn bad(what: &str) -> Error { omgui_util_api::error::err(Errc::Protocol, format!("malformed omp2 event: {what}")) }
+fn unknown(h: Handle) -> Error { omgui_util_api::error::err(Errc::Protocol, format!("omp2 named node {}, which it never inserted", h.0)) }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 enum Target { Unset, Root, Flat, Assistant, Node(NodeId, Option<Element>) }
@@ -609,7 +609,7 @@ impl Omp2Mapper {
     }
 
     fn stream(&mut self, w: &DomWriter, sid: u32, op: StreamOp, bound: Option<(Handle, String)>, text: Option<String>) -> Result<()> {
-        let missing = || omgui_util::error::err(Errc::Protocol, format!("omp2 used stream {sid}, which isn't open"));
+        let missing = || omgui_util_api::error::err(Errc::Protocol, format!("omp2 used stream {sid}, which isn't open"));
         match op {
             StreamOp::Open => {
                 let (h, prop) = bound.ok_or_else(|| bad("stream open without node and prop"))?;
@@ -708,7 +708,7 @@ impl Omp2Mapper {
     }
 
     pub fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Reply> {
-        let pending = self.decisions.remove(&decision).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("unknown decision {decision}")))?;
+        let pending = self.decisions.remove(&decision).ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, format!("unknown decision {decision}")))?;
         let (reply, recorded) = match pending {
             Pending::Approval { prompt_id, allow_session } => {
                 let (approved, scope, recorded) = match answer.values.first().map(String::as_str) {

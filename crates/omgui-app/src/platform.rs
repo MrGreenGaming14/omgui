@@ -1,5 +1,5 @@
 use omgui_jam::run::ResolvedInvocation;
-use omgui_util::exec::NoWindow as _;
+use omgui_exec::exec::NoWindow as _;
 use std::{fs::{self, File}, io, path::Path};
 
 pub(crate) const RUST_ANALYZER: &str = if cfg!(windows) { "rust-analyzer.exe" } else { "rust-analyzer" };
@@ -41,9 +41,9 @@ pub(crate) fn configure_invocation(command: &mut tokio::process::Command, invoca
 }
 
 #[cfg(windows)]
-pub(crate) use omgui_util::exec::job_tree;
+pub(crate) use omgui_exec::exec::job_tree;
 #[cfg(unix)]
-pub(crate) use omgui_util::exec::tree as job_tree;
+pub(crate) use omgui_exec::exec::tree as job_tree;
 
 pub(crate) struct Job(pub(crate) Box<dyn process_wrap::tokio::ChildWrapper>);
 

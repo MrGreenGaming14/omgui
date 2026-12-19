@@ -173,7 +173,7 @@ impl Adapter for Scripted {
         Ok(Box::new(Session { tools: config.host_tools, id: config.session_id, sink, calls, asks, hang, answered: Notify::new(), called, closed, log, edit }))
     }
     async fn resume(&self, _: SessionConfig, _: &Dom, _: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
-        Err(omgui_util::error::err(Errc::Unsupported, "unexpected resume"))
+        Err(omgui_util_api::error::err(Errc::Unsupported, "unexpected resume"))
     }
 }
 
@@ -330,7 +330,7 @@ async fn an_admitted_run_is_rechecked_before_any_provider_starts() {
         lock_options: true,
         approvals: Approvals::Deny,
         check: Some(Arc::new(|ctx: &omgui_sandbox::CallCtx| {
-            if ctx.session_id == "parent" { Ok(()) } else { Err(omgui_util::error::err(Errc::PermissionDenied, "the caller is not admitted")) }
+            if ctx.session_id == "parent" { Ok(()) } else { Err(omgui_util_api::error::err(Errc::PermissionDenied, "the caller is not admitted")) }
         })),
         cancel: None,
     };

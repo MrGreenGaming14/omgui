@@ -62,7 +62,7 @@ impl Stream {
             Some(message)
         });
         let stream = Self {
-            session: writer.session().as_str().to_owned(), token: omgui_util::text::random_hex(12),
+            session: writer.session().as_str().to_owned(), token: omgui_id::random_hex(12),
             subscription, seq: dom.seq(), offset: 0, tail_turn, message,
         };
         (dom, stream)

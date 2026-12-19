@@ -13,9 +13,8 @@ use omgui_sandbox::isolation::apply_patch_verified;
 use omgui_sandbox::{Admission, Approvals, Availability, CallCtx, Cancel, CancelTrigger, Observer, OpenJournal, ProviderStatus, RunEntry, RunLog, RunState, SandboxEvent, SandboxKind, SandboxService, TOOL};
 use omgui_settings::app::ConfigStore;
 use omgui_settings_api::SandboxSettings;
-use omgui_util::LockExt;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result as AppResult};
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Errc, Result as AppResult, fail};
 use serde::{Deserialize, Serialize};
 
 use omgui_node_runtime::Lease;
@@ -95,7 +94,7 @@ fn apply(edit: Edit) -> std::result::Result<SandboxSettings, &'static str> {
 }
 
 async fn probe(config: SandboxSettings) -> Vec<omgui_sandbox::ProviderStatus> {
-    let journal: OpenJournal = Arc::new(|_: &str| Err(omgui_util::error::err(Errc::Unsupported, "sandbox runs aren't available here")));
+    let journal: OpenJournal = Arc::new(|_: &str| Err(omgui_util_api::error::err(Errc::Unsupported, "sandbox runs aren't available here")));
     SandboxService::new(config, journal).probe().await
 }
 
@@ -175,7 +174,7 @@ impl Board {
 
     fn detail(&self, run: u64) -> AppResult<RunDetail> {
         let runs = self.runs.locked();
-        let entry = runs.get(run).ok_or_else(|| omgui_util::error::err(Errc::NotFound, "That sandbox run is no longer here"))?;
+        let entry = runs.get(run).ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, "That sandbox run is no longer here"))?;
         Ok(RunDetail::of(entry))
     }
 
@@ -265,7 +264,7 @@ impl RunRow {
         };
         Self {
             run: run.run, parent: run.parent.clone(), worker: run.worker.clone(), kind: kind_id(run.kind), label: kind_label(run.kind),
-            task: omgui_util::text::first_line(&run.task, 200), isolated: run.isolated, workspace: run.workspace.display().to_string(),
+            task: omgui_util_api::text::first_line(&run.task, 200), isolated: run.isolated, workspace: run.workspace.display().to_string(),
             state: state_id(&entry.state), error, files, added, removed, pending: entry.pending_patch().is_some(), applied,
         }
     }
@@ -366,7 +365,7 @@ fn blocked_root(root: &Node) -> bool {
         || root.str_attr(attr::MODE).is_some_and(|mode| mode != "normal")
 }
 
-fn deny<T>(message: impl Into<String>) -> AppResult<T> { Err(omgui_util::error::err(Errc::PermissionDenied, message)) }
+fn deny<T>(message: impl Into<String>) -> AppResult<T> { Err(omgui_util_api::error::err(Errc::PermissionDenied, message)) }
 
 struct Guard {
     app: SessionHandle,
@@ -400,7 +399,7 @@ impl Guard {
             }
         }
         let dom = self.app.snapshot(&self.session)?;
-        let root = dom.root().ok_or_else(|| omgui_util::error::err(Errc::NotFound, "the session has no journal"))?;
+        let root = dom.root().ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, "the session has no journal"))?;
         if root.str_attr(attr::ID) != Some(self.session.as_str()) || root.str_attr(attr::NODE) != Some(self.app.node()) {
             return deny("only a session on this device can start a sandbox");
         }
@@ -411,8 +410,8 @@ impl Guard {
             return deny("delegated, child and plan sessions can't start a sandbox worker");
         }
         let recorded = root.str_attr(attr::CWD).map(PathBuf::from)
-            .ok_or_else(|| omgui_util::error::err(Errc::NotFound, "the session has no workspace"))?;
-        if omgui_util::fs::canonicalize(&recorded).ok().as_deref() != Some(self.cwd.as_path()) {
+            .ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, "the session has no workspace"))?;
+        if omgui_fs::canonicalize(&recorded).ok().as_deref() != Some(self.cwd.as_path()) {
             return deny("the session's workspace changed, so the sandbox admission is stale");
         }
         if root.str_attr(attr::PROJECT) != self.project.as_deref() {
@@ -466,7 +465,7 @@ pub async fn contribute(app: &SessionHandle, harness: &str, session: Option<&str
     if resolved.delegated_access.is_some() || resolved.mode == Some(SessionMode::Plan) { return }
     if !full_access(harness, resolved.approval_mode.as_deref()) { return }
     if resolved.model.is_none() && resolved.model_role.is_some() { return }
-    let Ok(cwd) = omgui_util::fs::canonicalize(&resolved.cwd) else { return };
+    let Ok(cwd) = omgui_fs::canonicalize(&resolved.cwd) else { return };
     if !cwd.is_dir() { return }
     let mut resolved = resolved;
     resolved.cwd = cwd.clone();
@@ -500,19 +499,19 @@ fn apply_run(board: &Board, run: u64, parent_cwd: Option<&Path>) -> AppResult<()
     let _claim = board.claim(run)?;
     let (patch, workspace, identity) = {
         let runs = board.runs.locked();
-        let entry = runs.get(run).ok_or_else(|| omgui_util::error::err(Errc::NotFound, "that sandbox run is no longer here"))?;
+        let entry = runs.get(run).ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, "that sandbox run is no longer here"))?;
         let patch = entry.pending_patch()
-            .ok_or_else(|| omgui_util::error::err(Errc::Conflict, "this run has no patch left to apply"))?.to_owned();
+            .ok_or_else(|| omgui_util_api::error::err(Errc::Conflict, "this run has no patch left to apply"))?.to_owned();
         (patch, entry.run.workspace.clone(), entry.run.identity.clone())
     };
-    let current = omgui_util::fs::canonicalize(&workspace)
-        .map_err(|e| omgui_util::error::err(Errc::Io, format!("the sandbox workspace is gone: {e}")))?;
+    let current = omgui_fs::canonicalize(&workspace)
+        .map_err(|e| omgui_util_api::error::err(Errc::Io, format!("the sandbox workspace is gone: {e}")))?;
     if current != workspace { return deny("the sandbox workspace changed since the run") }
     if !current.is_dir() { return deny("the sandbox workspace is not a folder") }
-    if parent_cwd.is_some_and(|cwd| omgui_util::fs::canonicalize(cwd).ok().as_deref() != Some(current.as_path())) {
+    if parent_cwd.is_some_and(|cwd| omgui_fs::canonicalize(cwd).ok().as_deref() != Some(current.as_path())) {
         return deny("the session that produced this patch now uses another workspace");
     }
-    let identity = identity.ok_or_else(|| omgui_util::error::err(Errc::Conflict, "this run recorded no checkout identity, so its patch can't be applied"))?;
+    let identity = identity.ok_or_else(|| omgui_util_api::error::err(Errc::Conflict, "this run recorded no checkout identity, so its patch can't be applied"))?;
     apply_patch_verified(&identity, patch.as_bytes())?;
     board.runs.locked().mark_applied(run);
     Ok(())
@@ -568,7 +567,7 @@ pub(crate) async fn sandbox_save(data_dir: String, edit: String, expected: Strin
     let lease = Lease::acquire(data_dir).await?;
     blocking(move || preferences::with_config_edit(|| {
         let store = preferences::store(lease.data_dir())?;
-        let mut snapshot = omgui_util::fs::Snapshot::load(store.path()).map_err(|e| operation_error("Read app config", e))?;
+        let mut snapshot = omgui_fs::Snapshot::load(store.path()).map_err(|e| operation_error("Read app config", e))?;
         let mut config = match snapshot.contents() {
             Some(bytes) => ConfigStore::decode(bytes).map_err(|e| operation_error("Read app config", e))?,
             None => Default::default(),
@@ -888,7 +887,7 @@ mod tests {
         let (_cancel, trigger) = Cancel::pair();
         Guard {
             app: app.clone(), board: Arc::new(Board::default()), session: "parent".into(), harness: "omp".into(),
-            cwd: omgui_util::fs::canonicalize(cwd).unwrap(), project: project.map(str::to_owned),
+            cwd: omgui_fs::canonicalize(cwd).unwrap(), project: project.map(str::to_owned),
             settings: app.config().load().unwrap().sandbox,
             binding: Mutex::default(), cancel: trigger, registered: Mutex::default(),
         }
@@ -1026,7 +1025,7 @@ mod tests {
         std::fs::write(repo.join("tracked.txt"), "original\n").unwrap();
         git(&repo, &["add", "."]);
         git(&repo, &["-c", "user.name=Test", "-c", "user.email=t@example.org", "commit", "-qm", "baseline"]);
-        omgui_util::fs::canonicalize(&repo).unwrap()
+        omgui_fs::canonicalize(&repo).unwrap()
     }
 
     const PATCH: &str = "diff --git a/tracked.txt b/tracked.txt\n--- a/tracked.txt\n+++ b/tracked.txt\n@@ -1 +1 @@\n-original\n+changed\n";

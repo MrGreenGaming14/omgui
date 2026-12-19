@@ -9,7 +9,7 @@ use omgui_harness::omp::mapper::latest_commands;
 use omgui_projects::Summarizers;
 use omgui_session::hooks::{self, Advisor, SMALL_MODEL, TurnHooks};
 use omgui_settings::app::{InteropSettings, SessionHook};
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 
 use crate::{AppEvent, Application};
 
@@ -28,7 +28,7 @@ impl Application {
 
     fn rules(&self, cwd: &Path) -> Option<String> {
         let home = self.0.session_services.locked().as_ref().map(|(home, _)| home.clone());
-        let home = home.or_else(omgui_util::fs::home).unwrap_or_default();
+        let home = home.or_else(omgui_fs::home).unwrap_or_default();
         hooks::rules_context(&hooks::discover_rules(cwd, &home))
     }
 

@@ -25,8 +25,8 @@ pub(crate) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S,
     let version = parse_version(&banner)?;
     stream.write_all(format!("RFB 003.{version:03}\n").as_bytes()).await?;
 
-    let refused = |reason: String| omgui_util::error::err(Errc::Rejected, format!("the server refused the connection: {reason}"));
-    let unsupported = |types: &[u8]| omgui_util::error::err(Errc::Unsupported, format!("no supported security type among {types:?}"));
+    let refused = |reason: String| omgui_util_api::error::err(Errc::Rejected, format!("the server refused the connection: {reason}"));
+    let unsupported = |types: &[u8]| omgui_util_api::error::err(Errc::Unsupported, format!("no supported security type among {types:?}"));
     let security = if version == 3 {
         match stream.read_u32().await? {
             SEC_INVALID => return Err(refused(read_string(stream).await?)),
@@ -50,7 +50,7 @@ pub(crate) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S,
         SEC_VNC_AUTH => {
             let mut challenge = [0u8; 16];
             stream.read_exact(&mut challenge).await?;
-            let no_password = || omgui_util::error::err(Errc::Auth, format!("no password available for endpoint {endpoint}"));
+            let no_password = || omgui_util_api::error::err(Errc::Auth, format!("no password available for endpoint {endpoint}"));
             let password = password.ok_or_else(no_password)?;
             let response = vnc_response(password.as_bytes(), &challenge);
             drop(password);
@@ -91,8 +91,8 @@ fn parse_version(banner: &[u8; 12]) -> Result<u32> {
 async fn security_result<S: AsyncRead + Unpin>(stream: &mut S, version: u32) -> Result<()> {
     match stream.read_u32().await? {
         0 => Ok(()),
-        _ if version == 8 => Err(omgui_util::error::err(Errc::Auth, format!("authentication failed: {}", read_string(stream).await?))),
-        _ => Err(omgui_util::error::err(Errc::Auth, "authentication failed: the server rejected the credentials")),
+        _ if version == 8 => Err(omgui_util_api::error::err(Errc::Auth, format!("authentication failed: {}", read_string(stream).await?))),
+        _ => Err(omgui_util_api::error::err(Errc::Auth, "authentication failed: the server rejected the credentials")),
     }
 }
 

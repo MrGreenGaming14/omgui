@@ -15,13 +15,13 @@ use omgui_core_api::SurfaceMode;
 use omgui_util_api::error::{Errc, Error};
 
 pub(crate) fn protocol(message: impl Into<String>) -> Error {
-    omgui_util::error::err(Errc::Protocol, message)
+    omgui_util_api::error::err(Errc::Protocol, message)
 }
 
 pub(crate) fn not_found(uri: &SurfaceUri) -> Error {
-    omgui_util::error::err(Errc::NotFound, format!("no surface {uri}"))
+    omgui_util_api::error::err(Errc::NotFound, format!("no surface {uri}"))
 }
 
 pub(crate) fn mode_error(uri: &SurfaceUri, mode: SurfaceMode) -> Error {
-    omgui_util::error::err(Errc::Unsupported, format!("{uri} is a {} surface", <&str>::from(mode)))
+    omgui_util_api::error::err(Errc::Unsupported, format!("{uri} is a {} surface", <&str>::from(mode)))
 }

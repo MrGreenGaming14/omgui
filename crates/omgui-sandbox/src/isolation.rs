@@ -3,16 +3,15 @@ mod platform;
 
 pub(crate) use platform::is_link;
 use platform::{Cleanup, NativeId, native_id, ovnfs_binary};
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::exec::NoWindow;
-use omgui_util::workload::{Owner, track};
+use omgui_util_api::error::{Errc, Error, Result, fail};
+use omgui_exec::exec::NoWindow;
+use omgui_exec::workload::{Owner, track};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 fn error(message: impl Into<String>) -> Error {
-    omgui_util::error::err(Errc::Io, format!("isolation: {}", message.into()))
+    omgui_util_api::error::err(Errc::Io, format!("isolation: {}", message.into()))
 }
 
 fn output(cmd: &mut Command) -> Result<Vec<u8>> {
@@ -44,7 +43,7 @@ fn git(dir: &Path) -> Command {
 
 fn toplevel(dir: &Path) -> Result<PathBuf> {
     let out = output(git(dir).args(["rev-parse", "--show-toplevel"]))?;
-    Ok(omgui_util::fs::canonicalize(String::from_utf8_lossy(&out).trim_end())?)
+    Ok(omgui_fs::canonicalize(String::from_utf8_lossy(&out).trim_end())?)
 }
 
 struct Backend {
@@ -85,7 +84,7 @@ pub struct CheckoutIdentity {
 
 impl CheckoutIdentity {
     pub fn capture(workspace: &Path) -> Result<Self> {
-        let workspace = omgui_util::fs::canonicalize(workspace)?;
+        let workspace = omgui_fs::canonicalize(workspace)?;
         let root = toplevel(&workspace)?;
         Ok(Self { workspace_id: native_id(&workspace)?, root_id: native_id(&root)?, workspace, root })
     }
@@ -113,10 +112,10 @@ pub(crate) struct IsolatedCheckout {
 
 impl IsolatedCheckout {
     pub(crate) fn create(workspace: &Path) -> Result<Self> {
-        let source = omgui_util::fs::canonicalize(workspace)?;
+        let source = omgui_fs::canonicalize(workspace)?;
         let repo = toplevel(&source)?;
         let relative = source.strip_prefix(&repo).map_err(|e| error(e.to_string()))?;
-        let name = omgui_util::text::unique("omgui-sandbox");
+        let name = omgui_id::unique("omgui-sandbox");
         let (cleanup, root) = Cleanup::create(&repo, &name)?;
         let needs_overlay = matches!(cleanup, Cleanup::Git(_));
         let mut checkout = Self { path: root.join(relative), root, repo, name, baseline: String::new(), cleanup: Some(cleanup) };
@@ -184,7 +183,7 @@ pub(crate) fn remove_entry(path: &Path) -> std::io::Result<()> {
 }
 
 fn overlay(source: &Path, checkout: &Path) -> Result<()> {
-    let boundary = omgui_util::fs::canonicalize(source)?;
+    let boundary = omgui_fs::canonicalize(source)?;
     let files = output(git(source).args(["ls-files", "--cached", "--others", "--exclude-standard", "-z"]))?;
     for path in files.split(|b| *b == 0).filter(|path| !path.is_empty()) {
         let path = platform::git_path(path)?;

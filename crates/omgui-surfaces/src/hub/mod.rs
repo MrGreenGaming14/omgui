@@ -20,7 +20,7 @@ use crate::vnc::RfbServer;
 use omgui_contracts_base::surface::{Surface, SurfaceInfo, SurfaceUri};
 use omgui_contracts_base::tools::ToolSpec;
 use omgui_mcp::Manager;
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -75,7 +75,7 @@ impl HubConfig {
             fonts: Fonts::system(),
             screenshot_dir: state_dir.join("screenshots"),
             capture: CaptureMode::Screencast,
-            virtual_display: VirtualDisplaySetup::find(path.as_deref(), omgui_util::fs::home().as_deref()),
+            virtual_display: VirtualDisplaySetup::find(path.as_deref(), omgui_fs::home().as_deref()),
         }
     }
 }
@@ -221,12 +221,12 @@ impl SurfaceHub {
     fn admit(&self, owner: Option<&str>) -> Result<Admit<'_>> {
         let mut admission = self.admission.locked();
         if admission.closed {
-            return Err(omgui_util::error::err(Errc::Closed, "the surface hub is closed"));
+            return Err(omgui_util_api::error::err(Errc::Closed, "the surface hub is closed"));
         }
         if let Some(owner) = owner
             && admission.retired.contains(owner)
         {
-            return Err(omgui_util::error::err(Errc::Rejected, format!("session {owner} has no surfaces to open")));
+            return Err(omgui_util_api::error::err(Errc::Rejected, format!("session {owner} has no surfaces to open")));
         }
         *admission.pending.entry(owner.map(str::to_owned)).or_default() += 1;
         admission.total += 1;
@@ -308,7 +308,7 @@ impl SurfaceHub {
         let _admitted = self.admit(owner.as_deref())?;
         if let Some(existing) = self.opened(&uri) {
             if !visible_to(existing.owner.as_deref(), owner.as_deref()) {
-                return Err(omgui_util::error::err(Errc::Rejected, format!("{uri} belongs to another session")));
+                return Err(omgui_util_api::error::err(Errc::Rejected, format!("{uri} belongs to another session")));
             }
             return Ok(existing);
         }
@@ -355,7 +355,7 @@ impl SurfaceHub {
     pub async fn page_source(&self, uri: &SurfaceUri) -> Result<String> {
         let opened = self.opened(uri).ok_or_else(|| not_found(uri))?;
         if opened.origin != Origin::Browser {
-            return Err(omgui_util::error::err(Errc::Unsupported, format!("{uri} is not a browser surface, it has no page source")));
+            return Err(omgui_util_api::error::err(Errc::Unsupported, format!("{uri} is not a browser surface, it has no page source")));
         }
         self.tab(uri).await?.page_source().await
     }

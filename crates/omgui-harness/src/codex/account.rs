@@ -3,8 +3,7 @@ use crate::account_support::configdoc::{ConfigDoc, TomlDoc, edit_file, load};
 use crate::account_support::{process, validate_effort, validate_model_name};
 use async_trait::async_trait;
 use omgui_contracts_account::{CommandSpec, HarnessAccount, LoginKind, LoginStrategy, ModelSettings, SignInMethod, SignInState};
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result, fail};
 use std::path::PathBuf;
 
 const MODEL_KEY: &str = "model";

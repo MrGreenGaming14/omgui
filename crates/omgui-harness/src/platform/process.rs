@@ -4,8 +4,8 @@ use crate::kit::proc::pipe_stdio;
 #[cfg(not(windows))]
 use crate::kit::proc::spawn;
 use crate::kit::RpcError;
-use omgui_util::exec::StderrTail;
-use omgui_util::exec::retry_busy;
+use omgui_exec::exec::StderrTail;
+use omgui_exec::exec::retry_busy;
 use std::io;
 use std::process::ExitStatus;
 #[cfg(unix)]
@@ -21,7 +21,7 @@ mod oomd;
 
 const STDERR_LINES: usize = 64;
 
-pub(crate) fn spawn_filtered(mut cmd: omgui_util::workload::Tracked, keep_stderr: impl FnMut(&[u8]) -> bool + Send + 'static) -> Result<Piped, RpcError> {
+pub(crate) fn spawn_filtered(mut cmd: omgui_exec::workload::Tracked, keep_stderr: impl FnMut(&[u8]) -> bool + Send + 'static) -> Result<Piped, RpcError> {
     let program = cmd.command_mut().as_std().get_program().to_string_lossy().into_owned();
     let error = |err: io::Error| match err.kind() {
         io::ErrorKind::NotFound => RpcError::NotFound(program.clone()),
@@ -41,7 +41,7 @@ pub(crate) fn spawn_filtered(mut cmd: omgui_util::workload::Tracked, keep_stderr
     let inner: Box<dyn ChildWrapper> = {
         pipe_stdio(cmd.command_mut());
         let mut cmd = cmd.wrapped();
-        omgui_util::exec::job_tree(&mut cmd);
+        omgui_exec::exec::job_tree(&mut cmd);
         retry_busy(|| cmd.spawn()).map_err(error)?
     };
     let mut child = RpcChild {

@@ -194,7 +194,7 @@ impl Preview {
             return format!("Edit {}", self.program.display());
         }
         std::iter::once(self.program.display().to_string()).chain(self.args.iter().cloned())
-            .map(|word| if shell_safe(&word) { word } else { omgui_util::exec::shell_quote(&word) })
+            .map(|word| if shell_safe(&word) { word } else { omgui_exec::exec::shell_quote(&word) })
             .collect::<Vec<_>>()
             .join(" ")
     }
@@ -247,7 +247,7 @@ impl Plugin {
 }
 
 fn proven_dir(path: &Path) -> Option<PathBuf> {
-    let path = omgui_util::fs::canonicalize(path).ok()?;
+    let path = omgui_fs::canonicalize(path).ok()?;
     path.is_dir().then_some(path)
 }
 
@@ -258,7 +258,7 @@ fn resolve_local(root: Option<&Path>, source: &Path) -> Option<PathBuf> {
         || !source.components().all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
         return None;
     }
-    omgui_util::fs::confine(root, source).ok().filter(|path| path.is_dir())
+    omgui_fs::confine(root, source).ok().filter(|path| path.is_dir())
 }
 
 pub async fn installed(id: &str, program: &Path, cwd: &Path) -> Listing {
@@ -299,7 +299,7 @@ pub async fn available(id: &str, program: &Path, cwd: &Path) -> Listing {
 
 #[cfg(any(feature = "claude", feature = "omp"))]
 async fn metadata(cwd: &Path, read: fn(&Path, &Path) -> Inventory, available: bool) -> Listing {
-    let Some(home) = omgui_util::fs::home() else { return Listing::noticed("Cannot locate the harness home directory.".into()) };
+    let Some(home) = omgui_fs::home() else { return Listing::noticed("Cannot locate the harness home directory.".into()) };
     let cwd = cwd.to_owned();
     tokio::task::spawn_blocking(move || {
         let inventory = read(&home, &cwd);
@@ -310,8 +310,7 @@ async fn metadata(cwd: &Path, read: fn(&Path, &Path) -> Inventory, available: bo
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> omgui_util_api::error::Result<Option<T>> {
-    use omgui_util::error::Context;
-    use omgui_util::error::fail;
+    use omgui_util_api::error::{Context, fail};
     use omgui_util_api::error::Errc;
     use std::io::{ErrorKind, Read};
 
@@ -475,7 +474,7 @@ async fn codex_installed(program: &Path, cwd: &Path) -> Listing {
         Ok(listing) => listing,
         Err(message) => return Listing::noticed(message),
     };
-    let Some(home) = omgui_util::fs::home() else { return listing };
+    let Some(home) = omgui_fs::home() else { return listing };
     let codex = crate::codex::home(&home);
     tokio::task::spawn_blocking(move || {
         codex_bundles(&mut listing.rows, &codex);
@@ -493,10 +492,10 @@ fn codex_bundles(rows: &mut [Plugin], codex: &Path) {
         if row.local.is_none() && let (Some(catalog), Some(version)) = (row.catalog.as_deref(), row.version.as_deref())
             && [catalog, row.name.as_str(), version].into_iter().all(part) {
             let relative: PathBuf = ["plugins", "cache", catalog, row.name.as_str(), version].iter().collect();
-            row.local = omgui_util::fs::confine(codex, &relative).ok().filter(|path| path.is_dir());
+            row.local = omgui_fs::confine(codex, &relative).ok().filter(|path| path.is_dir());
         }
         let Some(manifest) = row.local.as_deref()
-            .and_then(|root| omgui_util::fs::confine(root, Path::new(".codex-plugin/plugin.json")).ok())
+            .and_then(|root| omgui_fs::confine(root, Path::new(".codex-plugin/plugin.json")).ok())
             .and_then(|path| read_json::<serde_json::Value>(&path).ok().flatten()) else { continue };
         let text = |value: Option<&serde_json::Value>| value.and_then(serde_json::Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
         let interface = manifest.get("interface");
@@ -530,15 +529,15 @@ async fn codex_available(program: &Path, cwd: &Path) -> Listing {
 
 #[cfg(feature = "codex")]
 async fn codex_output(program: &Path, cwd: &Path, args: &[&str], timeout: std::time::Duration, timed_out: &str, unsupported: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
-    use omgui_util::workload::{Owner, track_tokio};
+    use omgui_exec::workload::{Owner, track_tokio};
     use std::io::ErrorKind;
     use tokio::process::Command;
 
-    let mut cmd = Command::new(omgui_util::exec::resolve(program));
+    let mut cmd = Command::new(omgui_exec::exec::resolve(program));
     cmd.args(args).current_dir(cwd);
     let mut cmd = track_tokio(cmd, Owner::Job("Codex plugin discovery".into()))
         .map_err(|error| format!("Could not run Codex plugin discovery: {error}"))?;
-    match tokio::time::timeout(timeout, omgui_util::exec::output(&mut cmd)).await {
+    match tokio::time::timeout(timeout, omgui_exec::exec::output(&mut cmd)).await {
         Err(_) => Err(timed_out.into()),
         Ok(Err(err)) if err.kind() == ErrorKind::NotFound => Err("Codex executable not found.".into()),
         Ok(Err(err)) => Err(format!("Could not run Codex plugin discovery: {err}")),

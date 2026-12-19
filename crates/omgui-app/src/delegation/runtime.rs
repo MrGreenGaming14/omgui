@@ -14,7 +14,7 @@ use omgui_jam::board::Boards;
 use omgui_jam::run::RunStore;
 use omgui_mcp::{HttpHost, ToolServer};
 use omgui_settings::app::{ConfigStore, ProjectTools};
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use omgui_util_api::error::Errc;
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc, watch};
@@ -188,16 +188,16 @@ fn scope_interop_tool(tool: &mut ToolSpec, app: &Application, session: &str, pro
     tool.run = Arc::new(move |ctx: CallCtx, args: serde_json::Value| {
         let (weak, name, session, project, run) = (weak.clone(), name.clone(), session.clone(), project.clone(), Arc::clone(&run));
         async move {
-            let Some(app) = weak.upgrade() else { return Err(omgui_util::error::err(Errc::Closed, "the application is closed")) };
+            let Some(app) = weak.upgrade() else { return Err(omgui_util_api::error::err(Errc::Closed, "the application is closed")) };
             let app = Application(app);
             if ctx.session_id != session {
-                return Err(omgui_util::error::err(Errc::PermissionDenied, format!("tool `{name}` belongs to a different session")));
+                return Err(omgui_util_api::error::err(Errc::PermissionDenied, format!("tool `{name}` belongs to a different session")));
             }
-            let config = app.config().load().map_err(|_| omgui_util::error::err(Errc::PermissionDenied, "tool settings are unavailable"))?;
+            let config = app.config().load().map_err(|_| omgui_util_api::error::err(Errc::PermissionDenied, "tool settings are unavailable"))?;
             let settings = config.project_tools(project.as_deref().unwrap_or_default());
             let disabled = omgui_mcp::session_disabled_tools(&settings);
             if interop_tool_disabled(&settings, &disabled, &name) {
-                return Err(omgui_util::error::err(Errc::PermissionDenied, format!("tool `{name}` is disabled in this project")));
+                return Err(omgui_util_api::error::err(Errc::PermissionDenied, format!("tool `{name}` is disabled in this project")));
             }
             let output: ToolOutput = run(ctx, args).await?;
             Ok(output)
@@ -259,7 +259,7 @@ impl Application {
         let run_store = RunStore::open(self.data_dir().join("jam-runs")).map_err(|error| error.to_string())?;
         Ok(services.get_or_init(|| Services {
             config: self.config().clone(), boards, run_store,
-            home: omgui_util::fs::home().unwrap_or_else(|| PathBuf::from(".")),
+            home: omgui_fs::home().unwrap_or_else(|| PathBuf::from(".")),
         }))
     }
 
@@ -313,7 +313,7 @@ impl Application {
         };
         let mut inbox_slot = self.0.orchestration.inbox.locked();
         let Some(mut inbox) = inbox_slot.take() else { return; };
-        let _ = omgui_util::workload::pressure_status();
+        let _ = omgui_exec::workload::pressure_status();
         let _ = self.0.orchestration.executor.set(executor.clone());
         let mut journals = self.subscribe();
         let mut board = boards.subscribe();
@@ -394,7 +394,7 @@ impl Application {
         let _start = self.0.orchestration.host_start.lock().await;
         if !self.has_interop_host() {
             let host = HttpHost::start(vec![("loa".into(), self.interop_server())]).await
-                .map_err(|error| omgui_util::error::err(Errc::Internal, error.to_string()))?;
+                .map_err(|error| omgui_util_api::error::err(Errc::Internal, error.to_string()))?;
             self.set_interop_host(Arc::new(host));
         }
         Ok(())

@@ -43,7 +43,7 @@ struct ToolScope {
 impl ToolScope {
     async fn check(self: Arc<Self>, ctx: &CallCtx) -> Result<()> {
         if ctx.session_id != self.session {
-            return Err(omgui_util::error::err(Errc::PermissionDenied, "These tools belong to a different session."));
+            return Err(omgui_util_api::error::err(Errc::PermissionDenied, "These tools belong to a different session."));
         }
         tokio::task::spawn_blocking(move || {
             let current = self.app.config().load()?.project_tools(self.project.as_deref().unwrap_or(""));
@@ -58,11 +58,11 @@ impl ToolScope {
             if !session_matches || current != self.policy || !binding.is_some_and(|binding| {
                 binding.harness() == self.harness && binding.state() != SessionState::Closed
             }) {
-                return Err(omgui_util::error::err(Errc::PermissionDenied,
+                return Err(omgui_util_api::error::err(Errc::PermissionDenied,
                     "Workspace tools no longer match the session or project settings. Reconnect this session to refresh them."));
             }
             Ok(())
-        }).await.map_err(omgui_util::error::join_error)?
+        }).await.map_err(omgui_task::join_error)?
     }
 }
 
@@ -197,7 +197,7 @@ mod tests {
             read_only: false,
             destructive: false,
             run: Arc::new(|_: CallCtx, _: serde_json::Value| Box::pin(async {
-                Err::<ToolOutput, Error>(omgui_util::error::err(Errc::Unsupported, "test tool"))
+                Err::<ToolOutput, Error>(omgui_util_api::error::err(Errc::Unsupported, "test tool"))
             })),
         }
     }
@@ -225,7 +225,7 @@ mod tests {
         struct OnlyLocal;
         impl Authorize for OnlyLocal {
             fn authorize(&self, _: &SessionId, _: &NodeKey, _: &omgui_core_api::Draft, _: &omgui_core_api::Dom) -> Result<()> {
-                Err(omgui_util::error::err(Errc::PermissionDenied, "local only"))
+                Err(omgui_util_api::error::err(Errc::PermissionDenied, "local only"))
             }
         }
 

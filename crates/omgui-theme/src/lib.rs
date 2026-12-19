@@ -25,7 +25,7 @@ pub const DEFAULT_FONT: model::Font = model::Font::with_name("Figtree");
 pub const DEFAULT_LINE_HEIGHT: f32 = astryx::LINE_HEIGHT;
 
 macro_rules! roles {
-    ($($name:ident { $($v:ident = $s:literal),+ $(,)? })+) => {$(omgui_util::str_enum! { pub $name { $($v => $s),+ } })+};
+    ($($name:ident { $($v:ident = $s:literal),+ $(,)? })+) => {$(omgui_util_api::str_enum! { pub $name { $($v => $s),+ } })+};
 }
 
 roles! {
@@ -65,11 +65,11 @@ roles! {
     }
 }
 
-omgui_util::str_enum! {
+omgui_util_api::str_enum! {
     pub Variant { Light => "light", Dark => "dark" }
 }
 
-omgui_util::str_enum! {
+omgui_util_api::str_enum! {
     pub StyleState {
         Base => "base", Hover => "hover", Pressed => "pressed", Selected => "selected",
         Disabled => "disabled", Focused => "focused", SelectedHover => "selected_hover"
@@ -144,7 +144,7 @@ impl ThemeCatalog {
                 Some((_, _, offered)) if !offered.contains(&preferred) => offered[0],
                 Some(_) => preferred,
                 None => {
-                    errors.push(omgui_util::error::err(Errc::NotFound, format!("unknown theme `{id}`")));
+                    errors.push(omgui_util_api::error::err(Errc::NotFound, format!("unknown theme `{id}`")));
                     preferred
                 }
             };

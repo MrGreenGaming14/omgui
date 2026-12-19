@@ -1,0 +1,10 @@
+[package]
+name = "omgui-id"
+description = "Random tokens and process-local unique IDs"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+omgui-util-api.workspace = true
+getrandom = "0.3"

@@ -11,7 +11,7 @@ use omgui_session::library::Library;
 use crate::SessionHandle;
 use omgui_bus::Store;
 use omgui_core_api::Dom;
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use serde::Serialize;
 use tokio::sync::{broadcast, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -134,7 +134,7 @@ struct Feed {
 impl Feed {
     fn new() -> Self {
         Self {
-            epoch: omgui_util::text::random_hex(12),
+            epoch: omgui_id::random_hex(12),
             replay: Mutex::new(Replay { seq: 0, changes: VecDeque::new(), error: None, closed: false }),
             streams: Mutex::new(VecDeque::new()),
             wake: watch::channel(()).0,

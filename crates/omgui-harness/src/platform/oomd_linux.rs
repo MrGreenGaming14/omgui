@@ -1,5 +1,5 @@
 use super::ExitCause;
-use omgui_util::workload::{Enrollment, tracked_child};
+use omgui_exec::workload::{Enrollment, tracked_child};
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::process::Stdio;

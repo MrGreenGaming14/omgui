@@ -1,10 +1,9 @@
-use omgui_util::error::OrCode;
+use omgui_util_api::error::OrCode;
 use crate::key::{NodeIdentity, PublicKey};
 use crate::scope::Scope;
 use crate::token::{Chain, GrantId, attenuate, mint, token_scopes};
-use omgui_util::LockExt;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Errc, Result, fail};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};

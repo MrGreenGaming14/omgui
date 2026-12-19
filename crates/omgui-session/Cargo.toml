@@ -9,7 +9,6 @@ publish.workspace = true
 async-trait.workspace = true
 tokio.workspace = true
 futures.workspace = true
-omgui-util.workspace = true
 omgui-util-api.workspace = true
 omgui-core.workspace = true
 omgui-core-api.workspace = true

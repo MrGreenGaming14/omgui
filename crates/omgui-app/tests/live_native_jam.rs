@@ -10,9 +10,8 @@ use omgui_harness::{
 };
 use omgui_jam::run::{NodeState, RunStatus};
 use omgui_session::library::Library;
-use omgui_util::workload::{self, Protection};
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_exec::workload::{self, Protection};
+use omgui_util_api::error::{Errc, Result, fail};
 use std::{
     collections::HashSet,
     fs,
@@ -47,7 +46,7 @@ async fn siblings_report_under_distinct_members_and_fan_out_once() {
     let d = temp.path();
     let work = d.join("project");
     fs::create_dir(&work).unwrap();
-    let marker = omgui_util::text::unique("audit");
+    let marker = omgui_id::unique("audit");
     fs::write(work.join("audit.txt"), &marker).unwrap();
     let wrapper = d.join("omp");
     std::os::unix::fs::symlink(real, d.join("real")).unwrap();

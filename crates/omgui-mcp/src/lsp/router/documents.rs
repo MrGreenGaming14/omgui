@@ -3,7 +3,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use omgui_util::fs::confine;
+use omgui_fs::confine;
 use serde_json::{Value, json};
 use url::Url;
 

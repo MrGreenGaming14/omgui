@@ -1,8 +1,7 @@
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{LaunchReviewFile, SessionConfig};
 use omgui_core_api::{Dom, attr};
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result, fail};
 use serde_json::{Value, json};
 use std::{fs, io, path::Path};
 

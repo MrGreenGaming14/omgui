@@ -114,7 +114,7 @@ impl AgyQuota {
                 let kind = usize::from(matches!(error, LiveUsageError::Timeout));
                 let logged = self.logged.entry(self.source.0.clone()).or_default();
                 if !std::mem::replace(&mut logged[kind], true) {
-                    let line = format!("{} WARN {error}\n", omgui_util::time::format_iso_ms(now));
+                    let line = format!("{} WARN {error}\n", omgui_time::format_iso_ms(now));
                     if write_usage_log(&self.source.0, &line).await.is_err() {
                         eprint!("{line}");
                     }
@@ -140,7 +140,7 @@ async fn antigravity_quota(data_dir: PathBuf, program: PathBuf) -> Option<AgySna
     cache.select_source(data_dir, program);
     if !cache.checked_at.is_some_and(|at| at.elapsed() < AGY_QUOTA_TTL) {
         let result = antigravity::usage::fetch_live(&cache.source.1).await;
-        cache.record(result, omgui_util::time::now_ms()).await;
+        cache.record(result, omgui_util_api::time::now_ms()).await;
     }
     cache.snapshot.clone()
 }
@@ -199,7 +199,7 @@ const RESET_REPORT_TTL_MS: i64 = 300_000;
 
 fn export(usage: quota::Usage, show_summary: bool) -> Result<String> {
     use quota::AccountSource::*;
-    let now = omgui_util::time::now_ms();
+    let now = omgui_util_api::time::now_ms();
     let report_failed = usage.report_error.is_some();
     let providers = usage.providers.into_iter().map(|provider| Provider {
         id: provider.id,

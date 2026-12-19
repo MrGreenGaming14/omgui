@@ -16,7 +16,7 @@ use rmcp::model::{
 };
 use rmcp::service::RequestContext;
 use serde_json::{Value, json};
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 

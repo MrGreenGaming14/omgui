@@ -1,6 +1,6 @@
 use crate::kit::RpcError;
 use crate::kit::proc::TailBuffer;
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use crate::platform::acp::{exit_signal, reap_terminal, spawn_terminal};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -92,7 +92,7 @@ impl Terminal {
 
 impl Host {
     pub fn new(cwd: &Path) -> io::Result<Self> {
-        Ok(Self { root: omgui_util::fs::canonicalize(cwd)?, terminals: Mutex::default(), next: AtomicU64::new(1) })
+        Ok(Self { root: omgui_fs::canonicalize(cwd)?, terminals: Mutex::default(), next: AtomicU64::new(1) })
     }
 
     pub fn root(&self) -> &Path {
@@ -108,7 +108,7 @@ impl Host {
             }
             Err(_) => path,
         };
-        omgui_util::fs::confine(&self.root, rel)
+        omgui_fs::confine(&self.root, rel)
     }
 
     pub async fn serve(&self, method: &str, request: Json) -> Result<Json, RpcError> {
@@ -159,7 +159,7 @@ impl Host {
             None => self.root.clone(),
         };
         let env = request.env.unwrap_or_default();
-        let mut command = omgui_util::exec::command_with_env(Path::new(&request.command), env.iter().map(|var| (var.name.as_str(), var.value.as_str())));
+        let mut command = omgui_exec::exec::command_with_env(Path::new(&request.command), env.iter().map(|var| (var.name.as_str(), var.value.as_str())));
         command.args(request.args.unwrap_or_default()).current_dir(&cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         let start_failed = |e| fail(INTERNAL, format!("can't run `{}`: {e}", request.command));
         let number = self.next.fetch_add(1, Ordering::Relaxed);

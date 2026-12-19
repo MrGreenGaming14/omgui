@@ -507,7 +507,7 @@ async fn claude_records_only_a_correlated_ack_and_keeps_projection_writes_after_
         let record = move |_: &RewindReceipt| {
             assert_eq!(outcome, "journal-failed", "wrote a receipt for an unconfirmed mutation");
             assert_eq!(root_attr(&record_sink, "x-claude-resume-at"), None);
-            Err(omgui_util::error::err(Errc::Io, "journal unavailable"))
+            Err(omgui_util_api::error::err(Errc::Io, "journal unavailable"))
         };
         let result = session.rewind_in_place(&binding, &dom, 1, &selected.text, &record).await;
         match outcome {
@@ -809,7 +809,7 @@ async fn ordinary_fork_reopens_before_its_first_native_receipt() {
     struct LocalOnly;
     impl Authorize for LocalOnly {
         fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> Result<()> {
-            omgui_util::error::fail(Errc::PermissionDenied, "local only")
+            omgui_util_api::error::fail(Errc::PermissionDenied, "local only")
         }
     }
     let files = Files::new();
@@ -1900,7 +1900,7 @@ async fn unqualified_claude_delegations_never_start_a_process() {
     #[cfg(target_os = "linux")]
     let adapter = {
         let exe = files.dir.path().join("claude");
-        omgui_util::exec::write_executable(&exe, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.2.0 (Claude Code)'; else touch args; fi\n").unwrap();
+        omgui_exec::exec::write_executable(&exe, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.2.0 (Claude Code)'; else touch args; fi\n").unwrap();
         ClaudeAdapter::with_executable(exe)
     };
     #[cfg(not(target_os = "linux"))]
@@ -1922,7 +1922,7 @@ async fn unqualified_claude_delegations_never_start_a_process() {
 #[cfg(target_os = "linux")]
 fn delegated_fixture(files: &Files, level: AccessLevel) -> (ClaudeAdapter, SessionConfig) {
     let exe = files.dir.path().join("claude");
-    omgui_util::exec::write_executable(&exe, include_str!("claude_delegated_cli.sh")).unwrap();
+    omgui_exec::exec::write_executable(&exe, include_str!("claude_delegated_cli.sh")).unwrap();
     let mut config = SessionConfig {
         executable: None, private_dir: Some(files.dir.path().join("private")),
         approval_mode: Some("bypassPermissions".into()), allowed_tools: vec!["Bash".into(), "Write".into()],

@@ -4,10 +4,9 @@ mod platform;
 use platform::{check_collisions, check_guest_name};
 use crate::client::StubClient;
 use crate::proto::ExecRequest;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::exec::NoWindow;
-use omgui_util::workload::{Owner, track_tokio};
+use omgui_util_api::error::{Errc, Error, Result, fail};
+use omgui_exec::exec::NoWindow;
+use omgui_exec::workload::{Owner, track_tokio};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -34,7 +33,7 @@ pub struct Manifest { files: BTreeMap<String, Stamp>, dirs: BTreeSet<String> }
 struct Stamp { len: u64, modified: Option<SystemTime> }
 
 fn invalid(message: impl Into<String>) -> Error {
-    omgui_util::error::err(Errc::InvalidArgument, format!("isolation: {}", message.into()))
+    omgui_util_api::error::err(Errc::InvalidArgument, format!("isolation: {}", message.into()))
 }
 
 fn stamp(path: &Path) -> Option<Stamp> {
@@ -89,13 +88,13 @@ fn check_archive(archive: &[u8]) -> Result<()> {
 }
 
 fn refuse_broad(workspace: &Path) -> Result<()> {
-    let ws = omgui_util::fs::canonicalize(workspace)?;
+    let ws = omgui_fs::canonicalize(workspace)?;
     for (candidate, what) in [
-        (omgui_util::fs::home(), "your home folder or one of its parents"),
+        (omgui_fs::home(), "your home folder or one of its parents"),
         (Some(std::env::temp_dir()), "the temp folder or one of its parents"),
     ] {
         let Some(candidate) = candidate else { continue };
-        let Ok(candidate) = omgui_util::fs::canonicalize(&candidate) else { continue };
+        let Ok(candidate) = omgui_fs::canonicalize(&candidate) else { continue };
         if candidate.starts_with(&ws) {
             return Err(invalid(format!("{} is {what}; run sandbox_task from a project folder", ws.display())));
         }
@@ -333,7 +332,7 @@ fn apply(workspace: &Path, staging: &Path, base: &Manifest) -> Result<()> {
     }
 
     if !problems.is_empty() {
-        return Err(omgui_util::error::err(Errc::Conflict, format!("isolation: no sandbox changes were applied, because these conflict with this machine: {}", problems.join("; "))));
+        return Err(omgui_util_api::error::err(Errc::Conflict, format!("isolation: no sandbox changes were applied, because these conflict with this machine: {}", problems.join("; "))));
     }
 
     for action in actions {
@@ -366,7 +365,7 @@ fn apply(workspace: &Path, staging: &Path, base: &Manifest) -> Result<()> {
         }
     }
     if !problems.is_empty() {
-        return Err(omgui_util::error::err(Errc::Conflict, format!("isolation: the other sandbox changes were applied, but these failed: {}", problems.join("; "))));
+        return Err(omgui_util_api::error::err(Errc::Conflict, format!("isolation: the other sandbox changes were applied, but these failed: {}", problems.join("; "))));
     }
     Ok(())
 }

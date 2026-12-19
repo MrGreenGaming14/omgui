@@ -4,11 +4,10 @@ use tokio::sync::mpsc;
 
 mod identity;
 use futures::future::BoxFuture;
-use omgui_util::error::{Context, fail};
-use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::exec::{NoWindow, retry_busy};
+use omgui_util_api::error::{Context, Errc, Error, Result, fail};
+use omgui_exec::exec::{NoWindow, retry_busy};
 use crate::platform::{Socket, connect, endpoint, tree};
-use omgui_util::workload::{AnalyzerReservation, track_analyzer};
+use omgui_exec::workload::{AnalyzerReservation, track_analyzer};
 use process_wrap::tokio::ChildWrapper;
 use serde_json::{Value, json};
 use std::io::ErrorKind;
@@ -96,7 +95,7 @@ impl OmpLspMux {
             Ok(Box::new(Connection { router, _daemon: daemon }) as Box<dyn LspConnection>)
         };
         timeout(Duration::from_secs(30), connect).await
-            .map_err(|_| omgui_util::error::err(Errc::Timeout, "OMP LSP mux startup timed out"))?
+            .map_err(|_| omgui_util_api::error::err(Errc::Timeout, "OMP LSP mux startup timed out"))?
     }
 
     async fn attach(&self, launch: &Launch, file: Option<std::fs::File>) -> Result<(BufReader<Socket>, Daemon)> {
@@ -105,8 +104,8 @@ impl OmpLspMux {
         }
         let dir = tempfile::Builder::new().prefix("omgui-lsp-").tempdir()?;
         let endpoint = endpoint(dir.path());
-        let token = omgui_util::text::random_hex(32);
-        omgui_util::fs::write_atomic(&dir.path().join("token"), token.as_bytes(), Some(0o600))?;
+        let token = omgui_id::random_hex(32);
+        omgui_fs::write_atomic(&dir.path().join("token"), token.as_bytes(), Some(0o600))?;
         let mut cmd = Command::new(&self.omp);
         cmd.no_window().arg("__omp_worker_daemon").current_dir(dir.path())
             .env("OMP_DAEMON_DIR", dir.path()).env_remove("OMP_DAEMON_TCP").env_remove("OMP_DAEMON_RESUME")
@@ -145,7 +144,7 @@ impl OmpLspMux {
     }
 }
 
-fn protocol() -> Error { omgui_util::error::err(Errc::Protocol, "Invalid OMP LSP mux response") }
+fn protocol() -> Error { omgui_util_api::error::err(Errc::Protocol, "Invalid OMP LSP mux response") }
 
 async fn handshake(socket: Socket, hello: &Value) -> Result<BufReader<Socket>> {
     let mut stream = BufReader::new(socket);

@@ -4,9 +4,7 @@ use crate::kit::{NativeCodec, NativeSession, native, residual};
 use omgui_core::DomWriter;
 use omgui_core_api::{CallStatus, Dom, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, Node, PatchSink, Role, SCHEMA_VERSION, TurnStatus, Value as V, attr};
 use omgui_core_api::NodeId;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
-use omgui_util::time;
+use omgui_util_api::error::{Errc, Result, fail};
 use serde_json::{Map, Value as J, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -108,7 +106,7 @@ impl NativeCodec for ClaudeNative {
     }
 
     fn export(dom: &Dom, out: &Path) -> Result<()> {
-        let root = dom.root().ok_or_else(|| omgui_util::error::err(Errc::Parse, "the session DOM is empty"))?;
+        let root = dom.root().ok_or_else(|| omgui_util_api::error::err(Errc::Parse, "the session DOM is empty"))?;
         let mut lines: BTreeMap<i64, Vec<(i64, usize, &Node)>> = BTreeMap::new();
         let (mut fresh, mut files) = (Vec::new(), Vec::new());
         for (order, node) in dom.iter().enumerate() {
@@ -136,7 +134,7 @@ impl NativeCodec for ClaudeNative {
         if files.is_empty() {
             return Ok(());
         }
-        let dir = side_dir(out).ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, format!("{} has no extension to strip for side files", out.display())))?;
+        let dir = side_dir(out).ok_or_else(|| omgui_util_api::error::err(Errc::InvalidArgument, format!("{} has no extension to strip for side files", out.display())))?;
         for (path, bytes) in files {
             if path.is_empty() || !Path::new(path).components().all(|c| matches!(c, Component::Normal(_))) {
                 return fail(Errc::Parse, format!("side file path `{path}` leaves the side directory"));
@@ -214,7 +212,7 @@ impl<'a> Importer<'a> {
         let objects = || lines.iter().filter_map(|(_, j)| j.as_ref());
         let first_str = |name: &str| objects().find_map(|j| str_field(j, name));
         let session_id = first_str("sessionId");
-        let created = objects().find_map(|j| time::parse_iso_ms(j.get("timestamp")?.as_str()?)).unwrap_or(0);
+        let created = objects().find_map(|j| omgui_time::parse_iso_ms(j.get("timestamp")?.as_str()?)).unwrap_or(0);
         let mut conversation = objects().filter(|j| j["type"] == "user" || j["type"] == "assistant").peekable();
         let subagent_file = conversation.peek().is_some() && conversation.all(|j| j["isSidechain"] == true);
         let mut attrs: Attrs = vec![
@@ -245,7 +243,7 @@ impl<'a> Importer<'a> {
     }
 
     fn line(&mut self, index: i64, text: &str, json: Option<&J>) -> Result<()> {
-        if let Some(ts) = json.and_then(|j| time::parse_iso_ms(j.get("timestamp")?.as_str()?)) {
+        if let Some(ts) = json.and_then(|j| omgui_time::parse_iso_ms(j.get("timestamp")?.as_str()?)) {
             self.ts = ts;
         }
         let Some(J::Object(object)) = json else { return self.line_ext(index, text, None) };
@@ -754,7 +752,7 @@ impl Writer<'_> {
         if let Some(cwd) = root.str_attr(attr::CWD) {
             line.insert("cwd".to_owned(), J::from(cwd));
         }
-        let timestamp = time::format_iso_ms(self.fresh_ts(node));
+        let timestamp = omgui_time::format_iso_ms(self.fresh_ts(node));
         let fields = [("sessionId", J::from(session_id)), ("type", J::from(ty)), ("message", message), ("uuid", J::String(uuid)), ("timestamp", J::String(timestamp))];
         line.extend(fields.into_iter().map(|(key, value)| (key.to_owned(), value)));
         line.extend(extra);

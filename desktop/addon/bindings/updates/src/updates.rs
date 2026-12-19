@@ -407,9 +407,9 @@ pub async fn launch<T, F: Future<Output = omgui_util_api::error::Result<T>>>(
     }
     launch_session(managed, config, |config| async move {
         if require_managed && config.executable.as_ref().is_none_or(|path| {
-            !path.is_absolute() || !omgui_util::exec::is_executable(path) || omgui_util::exec::resolve(path) != *path
+            !path.is_absolute() || !omgui_exec::exec::is_executable(path) || omgui_exec::exec::resolve(path) != *path
         }) {
-            return Err(omgui_util::error::err(
+            return Err(omgui_util_api::error::err(
                 omgui_util_api::error::Errc::Rejected, "The active update does not resolve to its exact managed executable",
             ));
         }

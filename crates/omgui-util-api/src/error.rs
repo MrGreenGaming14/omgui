@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -69,3 +70,40 @@ impl std::fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+pub fn err(code: Errc, message: impl Into<String>) -> Error {
+    Error { code, message: message.into() }
+}
+
+pub fn fail<T>(code: Errc, message: impl Into<String>) -> Result<T> {
+    Err(err(code, message))
+}
+
+pub trait Context<T> {
+    fn context(self, what: impl fmt::Display) -> Result<T>;
+    fn with_context<D: fmt::Display>(self, what: impl FnOnce() -> D) -> Result<T>;
+}
+
+impl<T, E: Into<Error>> Context<T> for std::result::Result<T, E> {
+    fn context(self, what: impl fmt::Display) -> Result<T> {
+        self.map_err(|e| prefix(e.into(), &what))
+    }
+
+    fn with_context<D: fmt::Display>(self, what: impl FnOnce() -> D) -> Result<T> {
+        self.map_err(|e| prefix(e.into(), &what()))
+    }
+}
+
+fn prefix(e: Error, what: &dyn fmt::Display) -> Error {
+    err(e.code, format!("{what}: {}", e.message))
+}
+
+pub trait OrCode<T> {
+    fn or_code(self, code: Errc) -> Result<T>;
+}
+
+impl<T, E: fmt::Display> OrCode<T> for std::result::Result<T, E> {
+    fn or_code(self, code: Errc) -> Result<T> {
+        self.map_err(|e| err(code, e.to_string()))
+    }
+}

@@ -6,10 +6,9 @@ use omgui_contracts_harness::{Adapter, Answer, Availability, AvailabilityStatus,
 use omgui_core::{DomWriter, MemorySink};
 use omgui_core_api::{Dom, ElementKind, PatchSink, SessionMode, attr};
 use omgui_core_api::NodeId;
-use omgui_util::LockExt;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::workload::{Owner, track_tokio};
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Errc, Error, Result, fail};
+use omgui_exec::workload::{Owner, track_tokio};
 use serde_json::Value as Json;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -275,9 +274,9 @@ impl<M: Send + 'static> HarnessSession for Engine<M> {
 
     async fn send_with_delivery(&self, prompt: Prompt) -> Result<(), DeliveryError> {
         match self.state() {
-            SessionState::Closed => return Err(DeliveryError::Rejected(omgui_util::error::err(Errc::Closed, "the session is closed"))),
+            SessionState::Closed => return Err(DeliveryError::Rejected(omgui_util_api::error::err(Errc::Closed, "the session is closed"))),
             SessionState::Idle => {}
-            _ => return Err(DeliveryError::Rejected(omgui_util::error::err(Errc::Busy, "a turn is already running"))),
+            _ => return Err(DeliveryError::Rejected(omgui_util_api::error::err(Errc::Busy, "a turn is already running"))),
         }
         (self.shared.dialect.prompt)(self.clone(), prompt).await
     }
@@ -342,7 +341,7 @@ impl<M: Send + 'static> HarnessSession for Engine<M> {
 
     async fn wait_idle(&self) -> Result<()> {
         let mut state = self.shared.state.subscribe();
-        state.wait_for(|s| matches!(s, SessionState::Idle | SessionState::Closed)).await.map_err(|_| omgui_util::error::err(Errc::Closed, "the session is closed"))?;
+        state.wait_for(|s| matches!(s, SessionState::Idle | SessionState::Closed)).await.map_err(|_| omgui_util_api::error::err(Errc::Closed, "the session is closed"))?;
         Ok(())
     }
 
@@ -443,7 +442,7 @@ impl<M: Send + 'static> Adapter for EngineAdapter<M> {
 
     async fn availability(&self) -> Availability {
         let found = match self.dialect.probe {
-            Probe::Handshake => Availability::ready(omgui_util::exec::which(&self.program), None),
+            Probe::Handshake => Availability::ready(omgui_exec::exec::which(&self.program), None),
             Probe::Version | Probe::Session => super::probe::probe(&self.program, &["--version"]).await,
         };
         if !found.is_ready() || matches!(self.dialect.probe, Probe::Version) {

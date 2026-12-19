@@ -26,7 +26,8 @@ omgui-sandbox = { path = "../../../../crates/omgui-sandbox", features = ["vm", "
 omgui-settings = { path = "../../../../crates/omgui-settings" }
 omgui-settings-api = { path = "../../../../crates/omgui-settings-api" }
 omgui-trust = { path = "../../../../crates/omgui-trust" }
-omgui-util.workspace = true
+omgui-fs.workspace = true
+omgui-task.workspace = true
 omgui-util-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true

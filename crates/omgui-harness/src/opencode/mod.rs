@@ -12,9 +12,8 @@ use omgui_core::DomWriter;
 use omgui_core_api::{Dom, PatchSink, SCHEMA_VERSION, SessionMode, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::DecisionKind;
-use omgui_util::LockExt;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Error, Result};
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Errc, Error, Result, fail};
 use mapper::{Event, Mapper};
 use reqwest::{Method, Response, StatusCode};
 use serde::de::DeserializeOwned;
@@ -29,7 +28,7 @@ pub const DEFAULT_URL: &str = "http://127.0.0.1:4096";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn protocol(what: &str, error: impl std::fmt::Display) -> Error {
-    omgui_util::error::err(Errc::Protocol, format!("{what}: {error}"))
+    omgui_util_api::error::err(Errc::Protocol, format!("{what}: {error}"))
 }
 
 struct Client {
@@ -308,11 +307,11 @@ impl HarnessSession for OpenCodeSession {
     async fn send_with_delivery(&self, prompt: Prompt) -> Result<(), DeliveryError> {
         use DeliveryError::{Rejected, Uncertain};
         let inner = self.open().map_err(Rejected)?;
-        let id = native::ascending("msg", omgui_util::time::now_ms());
+        let id = native::ascending("msg", omgui_util_api::time::now_ms());
         let mut parts = vec![json!({ "type": "text", "text": prompt.model_text() })];
         for attachment in &prompt.attachments {
             let Ok(url) = reqwest::Url::from_file_path(&attachment.path) else {
-                return Err(Rejected(omgui_util::error::err(Errc::InvalidArgument, "an attachment needs an absolute file path")));
+                return Err(Rejected(omgui_util_api::error::err(Errc::InvalidArgument, "an attachment needs an absolute file path")));
             };
             let filename = attachment.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             parts.push(json!({ "type": "file", "url": url.as_str(), "filename": filename, "mime": attachment.mime.as_deref().unwrap_or("application/octet-stream") }));

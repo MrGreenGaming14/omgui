@@ -1084,12 +1084,12 @@ impl Mapper {
     }
 
     fn reply(&self, decision: NodeId, answer: &Answer) -> Result<Reply> {
-        let unknown_decision = || omgui_util::error::err(Errc::NotFound, format!("unknown decision {decision}"));
+        let unknown_decision = || omgui_util_api::error::err(Errc::NotFound, format!("unknown decision {decision}"));
         let request = self.open.requests.get(&decision).ok_or_else(unknown_decision)?;
         let id = request.id().to_owned();
         let cancelled = |id: String| if answer.by == "timeout" { UiResponse::TimedOut { id } } else { UiResponse::Cancelled { id } };
         let first = answer.values.first().map(String::as_str);
-        let unknown = || omgui_util::error::err(Errc::InvalidArgument, format!("`{}` isn't an answer to this decision", first.unwrap_or_default()));
+        let unknown = || omgui_util_api::error::err(Errc::InvalidArgument, format!("`{}` isn't an answer to this decision", first.unwrap_or_default()));
         let value = |id: String, value: &str| UiResponse::Value { id, value: value.to_owned() };
         let (response, approval) = match request {
             UiRequest::Select { options, .. } => match (Approval::of(options), first) {
