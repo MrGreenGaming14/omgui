@@ -42,7 +42,7 @@ jobs:
     runs-on: ${{ inputs.os }}
     steps:
       - name: Inputs ${{ inputs.rust_key }}
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
@@ -67,7 +67,7 @@ jobs:
       source: ${{ steps.plan.outputs.source }}
     steps:
       - name: Inputs ${{ inputs.rust_key }}
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
@@ -198,7 +198,7 @@ jobs:
         if: env.REUSED_SUITE == 'true'
         run: echo 'Reused a successful test stage for these exact inputs.' >> "$GITHUB_STEP_SUMMARY"
       - name: Inputs ${{ inputs.rust_key }}
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: env.REUSED_SUITE != 'true'
         with:
           persist-credentials: false
