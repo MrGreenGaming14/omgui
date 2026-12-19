@@ -1,3 +1,4 @@
+import {supportsAppUserModelId} from './platform';
 export const APP_USER_MODEL_ID = 'MrGreenGaming14.OMGUI';
 
 const APP_NAME = 'OMGUI';
@@ -16,9 +17,9 @@ interface WindowAppDetails {
   relaunchDisplayName?: string;
 }
 
-export function applyAppIdentity(host: AppIdentityHost, platform: NodeJS.Platform): void {
+export function applyAppIdentity(host: AppIdentityHost, platform?: NodeJS.Platform): void {
   host.setName(APP_NAME);
-  if (platform === 'win32') host.setAppUserModelId(APP_USER_MODEL_ID);
+  if (supportsAppUserModelId(platform)) host.setAppUserModelId(APP_USER_MODEL_ID);
 }
 
 function isVersionedPayload(execPath: string): boolean {
@@ -52,8 +53,8 @@ function siblingIconPath(executable: string): string {
   return `${directory}\\resources\\app\\dist\\assets\\omp.ico`;
 }
 
-export function windowAppDetails(platform: NodeJS.Platform, execPath: string, launcher: string | null): WindowAppDetails | undefined {
-  if (platform !== 'win32') return undefined;
+export function windowAppDetails(execPath: string, launcher: string | null, platform?: NodeJS.Platform): WindowAppDetails | undefined {
+  if (!supportsAppUserModelId(platform)) return undefined;
   return {
     appId: APP_USER_MODEL_ID,
     appIconPath: siblingIconPath(launcher ?? execPath),

@@ -31,7 +31,8 @@ import {parseTranscript} from '../../features/transcript/shared/api';
 import type {AsyncApi} from '../shared/ipc';
 import type {Request} from '../shared/request';
 import { resolveDataDir } from "./data-dir";
-import { buildStartupDiagnostic, writeStartupDiagnostic, type StartupBuild, type StartupStage } from './startup-diagnostic';
+import {buildStartupDiagnostic, writeStartupDiagnostic, type StartupStage} from './startup-diagnostic';
+import {bridgeExecutable, quitOnLastWindowClosed, startupBuild, titleBarOptions, usesFilesHelper, windowIconPath} from './platform';
 import {registerAccounts, type AccountsNative} from '../../features/accounts/host/wiring';
 import {registerSessionControls, type SessionControlsNative} from '../../features/session-controls/host/wiring';
 import {registerSessionActivity, type SessionActivityNative} from '../../features/session-activity/host/wiring';
@@ -169,7 +170,7 @@ function failStartup(): void {
   timer = setTimeout(finish, STARTUP_DIAGNOSTIC_TIMEOUT_MS);
   let version = 'unknown';
   try { version = app.getVersion(); } catch {}
-  const build: StartupBuild = {version, packaged: app.isPackaged === true, platform: process.platform, arch: process.arch};
+  const build = startupBuild(version, app.isPackaged === true);
   try {
     const record = buildStartupDiagnostic(startupStage, build);
     console.error(`Unable to start Oh My GUI Desktop: ${record.build.name} ${record.build.version} (${record.build.packaged ? 'packaged' : 'source'}, ${record.build.platform}/${record.build.arch}) failed at ${record.stage}`);
@@ -197,7 +198,7 @@ async function start(): Promise<void> {
   Menu.setApplicationMenu(null);
   const rendererDir = join(__dirname, "renderer");
   const entryURL = pathToFileURL(join(rendererDir, "index.html"));
-  const windowIcon = process.platform === "win32" ? join(__dirname, "assets", "omp.ico") : undefined;
+  const windowIcon = windowIconPath(__dirname);
   if (entryURL.hostname) throw new Error("The desktop package must be on a local filesystem");
   const devEntry = join(__dirname, '..', 'build', 'dev.mjs');
   const source = !app.isPackaged && process.defaultApp && existsSync(devEntry);
@@ -252,10 +253,10 @@ async function start(): Promise<void> {
   let saved = Promise.resolve();
   startupStage = 'native-bindings';
   const requireNative = createRequire(__filename);
-  const bridgePath = join(__dirname, '..', 'native', process.platform === 'win32' ? 'omgui-bridge.exe' : 'omgui-bridge');
+  const bridgePath = join(__dirname, '..', 'native', bridgeExecutable);
   if (!process.env.OMGUI_LSP_BRIDGE && existsSync(bridgePath)) process.env.OMGUI_LSP_BRIDGE = bridgePath;
   const filesHelperPath = join(__dirname, '..', 'native', 'omgui-files');
-  if (process.platform === 'darwin' && !process.env.OMGUI_FILES_HELPER && existsSync(filesHelperPath)) {
+  if (usesFilesHelper && !process.env.OMGUI_FILES_HELPER && existsSync(filesHelperPath)) {
     process.env.OMGUI_FILES_HELPER = filesHelperPath;
   }
   const native = requireNative(join(__dirname, "..", "native", "omgui_app.node")) as NativeBinding;
@@ -642,9 +643,9 @@ async function start(): Promise<void> {
   await placement.load();
 
   handle(requests.probeSessionImage, async (_window, id, destination) =>
-    native.probeSessionImage(dataDir, id, localImagePath(destination, process.platform === 'win32')).catch(() => 'disallowed' as const));
+    native.probeSessionImage(dataDir, id, localImagePath(destination)).catch(() => 'disallowed' as const));
   handle(requests.readSessionImage, async (_window, id, destination) =>
-    (await native.readSessionImage(dataDir, id, localImagePath(destination, process.platform === 'win32')).catch(() => null)) ?? null);
+    (await native.readSessionImage(dataDir, id, localImagePath(destination)).catch(() => null)) ?? null);
 
   handle(requests.listNoteProjects, async () => {
     const projects: unknown = JSON.parse(await native.listNoteProjects(dataDir));
@@ -943,7 +944,7 @@ async function start(): Promise<void> {
       minWidth: restoredMain ? restoredMain.minWidth : MAIN_WINDOW_MIN_SIZE.minWidth,
       minHeight: restoredMain ? restoredMain.minHeight : MAIN_WINDOW_MIN_SIZE.minHeight,
       icon: windowIcon,
-      ...(process.platform === "linux" && {titleBarStyle: "hidden", titleBarOverlay: true}),
+      ...titleBarOptions,
       webPreferences: {
         ...rendererWebPreferences,
         preload: join(__dirname, "preload.cjs"),
@@ -1123,12 +1124,12 @@ async function start(): Promise<void> {
   await openWindow();
 }
 
-applyAppIdentity(app, process.platform);
+applyAppIdentity(app);
 
 const launcher = stableLauncher(process.execPath, process.argv.slice(1));
-const appDetails = app.isPackaged ? windowAppDetails(process.platform, process.execPath, launcher) : undefined;
+const appDetails = app.isPackaged ? windowAppDetails(process.execPath, launcher) : undefined;
 
 app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") app.quit();
+  if (quitOnLastWindowClosed) app.quit();
 });
 void app.whenReady().then(start).catch(failStartup);

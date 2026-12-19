@@ -1,3 +1,4 @@
+import {windowSizeFloor} from './platform';
 import {MAIN_WINDOW_TILE_KEY} from '../shared/window';
 import {randomUUID} from 'node:crypto';
 import {constants} from 'node:fs';
@@ -194,10 +195,9 @@ export function parseWindowPlacementStore(raw: unknown, parseStoredTileKey: Tile
 
 export function platformMinimumSize(
   minimum: WindowMinimumSize,
-  platform: NodeJS.Platform = process.platform,
+  platform?: NodeJS.Platform,
 ): WindowMinimumSize {
-  const floorWidth = platform === 'win32' ? 136 : 120;
-  const floorHeight = platform === 'win32' ? 39 : 48;
+  const {floorWidth, floorHeight} = windowSizeFloor(platform);
   const minWidth = Number.isFinite(minimum.minWidth) && minimum.minWidth > 0
     ? clampInt32(minimum.minWidth, floorWidth, INT32_MAX)
     : floorWidth;
@@ -245,7 +245,7 @@ export function clampWindowPlacement(
   placement: WindowPlacement,
   screen: PlacementScreen,
   minimum: WindowMinimumSize,
-  platform: NodeJS.Platform = process.platform,
+  platform?: NodeJS.Platform,
 ): ClampedPlacement | null {
   if (
     !Number.isFinite(placement.bounds.x) ||
@@ -414,7 +414,7 @@ export function createWindowPlacement(options: WindowPlacementOptions) {
   const filePath = options.filePath ?? join(options.dataDir, WINDOW_PLACEMENT_FILE);
   const debounceMs = options.debounceMs ?? DEFAULT_SAVE_DEBOUNCE_MS;
   const maxBytes = Math.min(options.maxBytes ?? MAX_WINDOW_PLACEMENT_BYTES, MAX_WINDOW_PLACEMENT_BYTES);
-  const platform = options.platform ?? process.platform;
+  const {platform} = options;
   const warn = options.warn ?? ((message: string, error?: unknown) => console.warn(message, error));
 
   let activeSlug = stableProfileSlug(options.initialProfileSlug) ?? 'default';

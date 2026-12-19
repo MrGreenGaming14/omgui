@@ -4,14 +4,15 @@ import {copyFile, mkdir, realpath, rename, rm} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {extname} from 'node:path';
 import {createInterface} from 'node:readline';
+import {bridgeExecutable, buildFilesHelper} from './platform.mjs';
 
 const workspace = new URL('../../', import.meta.url);
 const packageName = 'omgui-app-node';
 const manifest = await realpath(new URL('./Cargo.toml', import.meta.url));
 const nativeDir = new URL('../native/', import.meta.url);
 const output = new URL('omgui_app.node', nativeDir);
-const bridge = new URL(process.platform === 'win32' ? 'omgui-bridge.exe' : 'omgui-bridge', nativeDir);
-const filesHelper = process.platform === 'darwin' ? new URL('omgui-files', nativeDir) : undefined;
+const bridge = new URL(bridgeExecutable, nativeDir);
+const filesHelper = buildFilesHelper ? new URL('omgui-files', nativeDir) : undefined;
 
 async function addonArtifact(stdout) {
   let artifact;

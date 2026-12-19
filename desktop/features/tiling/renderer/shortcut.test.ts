@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {isLayoutLockShortcut, isMacPlatform, type LayoutLockShortcutEvent} from './shortcut';
+import {isLayoutLockShortcut, type LayoutLockShortcutEvent} from './shortcut';
+import {usesCommandModifier} from '../../../ui/platform';
 
 function keyEvent(overrides: Partial<LayoutLockShortcutEvent> = {}): LayoutLockShortcutEvent {
   return {
@@ -17,12 +18,12 @@ function keyEvent(overrides: Partial<LayoutLockShortcutEvent> = {}): LayoutLockS
   };
 }
 
-test('isMacPlatform recognizes macOS platform strings only', () => {
+test('usesCommandModifier recognizes macOS platform strings only', () => {
   for (const platform of ['MacIntel', 'MacPPC', 'Mac68K', 'Macintosh', 'macOS', 'darwin']) {
-    assert.equal(isMacPlatform(platform), true, platform);
+    assert.equal(usesCommandModifier(platform), true, platform);
   }
   for (const platform of ['Win32', 'Linux x86_64', 'Linux armv8l', '']) {
-    assert.equal(isMacPlatform(platform), false, platform);
+    assert.equal(usesCommandModifier(platform), false, platform);
   }
 });
 

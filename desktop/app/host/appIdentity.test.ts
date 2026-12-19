@@ -49,7 +49,7 @@ test('a repeated hand-off forwards the original launcher, not the versioned path
 
 test('a versioned build started on its own has no stable launcher or pin command', () => {
   assert.equal(stableLauncher(versioned, []), null);
-  const details = windowAppDetails('win32', versioned, null);
+  const details = windowAppDetails(versioned, null, 'win32');
   assert.deepEqual(details, {
     appId: APP_USER_MODEL_ID,
     appIconPath: siblingIcon(versioned),
@@ -57,7 +57,7 @@ test('a versioned build started on its own has no stable launcher or pin command
 });
 
 test('a known launcher supplies a quoted relaunch command and its own icon copy', () => {
-  const details = windowAppDetails('win32', versioned, install);
+  const details = windowAppDetails(versioned, install, 'win32');
   assert.deepEqual(details, {
     appId: APP_USER_MODEL_ID,
     appIconPath: siblingIcon(install),
@@ -68,7 +68,7 @@ test('a known launcher supplies a quoted relaunch command and its own icon copy'
 });
 
 test('non-Windows windows get no app details', () => {
-  assert.equal(windowAppDetails('linux', versioned, install), undefined);
+  assert.equal(windowAppDetails(versioned, install, 'linux'), undefined);
 });
 
 function siblingIcon(executable: string): string {
