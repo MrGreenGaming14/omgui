@@ -21,12 +21,6 @@ export function copyProfileName(profiles: readonly ProfileSummary[], slug: strin
   return `${match?.name ?? slug} copy`;
 }
 
-export function buttonSourceKind(button: Pick<ProfileButton, 'steps' | 'script' | 'file'>): 'steps' | 'script' | 'file' {
-  if (button.script !== null) return 'script';
-  if (button.file !== null) return 'file';
-  return 'steps';
-}
-
 export function buttonBarIds(bars: readonly ProfileBar[], buttonId: string): string[] {
   return bars.filter(bar => bar.buttons.includes(buttonId)).map(bar => bar.id);
 }

@@ -9,18 +9,31 @@ fn store() -> (tempfile::TempDir, ProfileStore) {
     (dir, store)
 }
 
-fn button(id: &str, label: &str, steps: &[&str], file: Option<&str>) -> Button {
-    Button {
-        id: id.into(), label: label.into(), icon: None, tooltip: None,
-        keys: None, icon_only: false,
-        steps: steps.iter().map(|s| s.to_string()).collect(),
-        script: None, file: file.map(PathBuf::from),
+fn button(id: &str, label: &str) -> Button {
+    Button { id: id.into(), label: label.into(), ..Default::default() }
+}
+
+#[test]
+fn file_buttons_snapshot_legacy_text_without_following_links() {
+    let (_tmp, store) = store();
+    let scripts = store.dir("old").join("scripts");
+    fs::create_dir_all(scripts.join("sub")).unwrap();
+    fs::write(scripts.join("sub/play.rhai"), "print(1)").unwrap();
+    fs::write(store.path("old"), "version=1\nname='Old'\n[[buttons]]\nid='run'\nlabel='Run'\nfile='sub/play.rhai'").unwrap();
+    let profile = store.load("old").unwrap();
+    assert_eq!(profile.buttons[0].legacy.as_deref(), Some("print(1)"));
+    assert!(profile.buttons[0].actions.is_empty());
+    #[cfg(unix)]
+    {
+        fs::rename(scripts.join("sub"), scripts.join("real")).unwrap();
+        std::os::unix::fs::symlink(scripts.join("real"), scripts.join("sub")).unwrap();
+        assert_eq!(store.load("old").unwrap().buttons[0].legacy.as_deref(), Some("Source unavailable: scripts/sub/play.rhai"));
     }
 }
 
 fn complex_profile() -> Profile {
     Profile {
-        version: 1,
+        version: 2,
         name: "Original".into(),
         origin: Origin::Imported,
         chat_first: false,
@@ -45,10 +58,10 @@ fn complex_profile() -> Profile {
         },
         bars: vec![Bar { id: "main".into(), place: Place::Topbar, buttons: vec!["review".into(), "run".into()] }],
         buttons: vec![
-            Button { id: "review".into(), label: "Review".into(), icon: Some("eye".into()), tooltip: None, keys: Some("ctrl+shift+r".into()), icon_only: false, steps: vec![], script: None, file: None },
-            Button { tooltip: Some("run it".into()), ..button("run", "Run", &["notify: run"], None) },
-            Button { script: Some("notify(\"macro\");".into()), ..button("macro", "Macro", &[], None) },
-            Button { icon: Some("play".into()), icon_only: true, ..button("play", "Play", &[], Some("play.rhai")) },
+            Button { icon: Some("eye".into()), keys: Some("ctrl+shift+r".into()), actions: serde_json::from_str(r#"[{"kind":"open","value":"diff"}]"#).unwrap(), ..button("review", "Review") },
+            Button { tooltip: Some("run it".into()), actions: serde_json::from_str(r#"[{"kind":"notify","value":"run","when":"idle"}]"#).unwrap(), ..button("run", "Run") },
+            Button { legacy: Some("notify(\"macro\");".into()), ..button("macro", "Macro") },
+            Button { icon: Some("play".into()), icon_only: true, legacy: Some("print(1);".into()), ..button("play", "Play") },
         ],
         tiles: vec![TileDef {
             id: "actions".into(), api: 1, title: "GitHub Actions".into(), file: "tiles/actions.rhai".into(),
@@ -144,12 +157,12 @@ fn load_errors_validate_version_slug_and_disk() {
     let (_dir, store) = store();
     fs::create_dir_all(store.dir("v2")).unwrap();
 
-    fs::write(store.path("v2"), "version = 2\nname = \"Future\"\n").unwrap();
+    fs::write(store.path("v2"), "version = 3\nname = \"Future\"\n").unwrap();
     let err = store.load("v2").unwrap_err();
-    assert!(err.code == Errc::Unsupported && err.message.contains("schema version 2") && err.message.contains("update the app"), "{err:?}");
+    assert!(err.code == Errc::Unsupported && err.message.contains("schema version 3") && err.message.contains("update the app"), "{err:?}");
 
     fs::write(store.path("v2"), "name = \"NoVersion\"\n").unwrap();
-    assert_eq!(store.load("v2").unwrap().version, 1);
+    assert_eq!(store.load("v2").unwrap().version, 2);
     fs::write(store.path("v2"), "[broken\n").unwrap();
     assert_eq!(store.load("v2").unwrap_err().code, Errc::Parse);
     assert_eq!(store.load("nope").unwrap_err().code, Errc::NotFound);
@@ -238,7 +251,7 @@ fn create_from_copies_assets_and_keeps_origin() {
     let loaded = store.load(&slug).unwrap();
     assert_eq!(loaded.origin, Origin::Imported, "imported origin is preserved");
     assert_eq!(loaded.name.as_str(), "derived");
-    assert_eq!(loaded.buttons[3].file.as_deref(), Some(Path::new("play.rhai")));
+    assert_eq!(loaded.buttons[3].legacy.as_deref(), Some("print(1);"));
     assert_eq!(fs::read_to_string(store.dir(&slug).join("scripts/play.rhai")).unwrap(), "print(1);");
     assert_eq!(fs::read_to_string(store.dir(&slug).join("scripts/sub/h.rhai")).unwrap(), "h");
     assert_eq!(fs::read(store.dir(&slug).join("fonts/code.otf")).unwrap(), b"font");

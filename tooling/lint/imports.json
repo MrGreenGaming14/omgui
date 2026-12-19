@@ -9,6 +9,7 @@
     "tooling/driver": "verify",
     "desktop/build": "build",
     "desktop/addon": "native",
+    "desktop/features/*/worker": "renderer",
     "desktop/features/*/renderer": "renderer",
     "desktop/features/*/host": "host",
     "desktop/features/*/shared": "shared",

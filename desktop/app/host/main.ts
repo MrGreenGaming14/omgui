@@ -1,6 +1,6 @@
 import {MAIN_WINDOW_TILE_KEY} from '../shared/window';
 import type {BusySendMode} from '../../features/preferences/shared/api';
-import {parseTileNode, parseUserTileReview, parseUserTiles} from '../../features/user-tiles/shared/wiring';
+import {parseUserTileReview, parseUserTiles} from '../../features/user-tiles/shared/wiring';
 import {registerFiles, type ProjectFilesNative} from '../../features/files/host/wiring';
 import {registerDiff, type DiffProjectFs} from '../../features/diff/host/wiring';
 import {registerTerminal, registerBrowserTerminals} from '../../features/terminal/host/wiring';
@@ -94,11 +94,10 @@ interface NativeBinding extends WebNative, AccountsNative, DecisionNoticesNative
   interrupt(dataDir: string, id: string): Promise<void>;
   answer(dataDir: string, id: string, decision: string, values: string[], reason: string): Promise<void>;
   userTiles(dataDir: string, revision: string | null): Promise<string | null | undefined>;
-  userTilePreview(source: string, sessionRead: boolean): Promise<string>;
   saveUserTile(dataDir: string, definitionJson: string): Promise<void>;
-  reviewUserTile(dataDir: string, id: string): Promise<string>;
-  grantUserTile(dataDir: string, id: string, allow: boolean, reviewedJson?: string): Promise<void>;
-  runUserTile(dataDir: string, instance: string, session: string | null, eventJson: string | null, revision: string): Promise<string>;
+  grantUserTile(dataDir: string, id: string, allow: boolean, reviewedJson?: string): Promise<string | undefined>;
+  userTileState(dataDir: string, instance: string, revision: string, session: string | null): Promise<string>;
+  persistUserTile(dataDir: string, instance: string, revision: string, value: string): Promise<void>;
   probeSessionImage(dataDir: string, id: string, path: string): Promise<LocalImageStatus>;
   readSessionImage(dataDir: string, id: string, path: string): Promise<InspectedImage | null | undefined>;
   updatesAppHandoff(dataDir: string): Promise<string | null | undefined>;
@@ -454,6 +453,11 @@ async function start(): Promise<void> {
   rendererSession.setDevicePermissionHandler(() => false);
   rendererSession.on("will-download", (event) => event.preventDefault());
   const detachedDocumentPolicy = {url: DETACHED_DOCUMENT_URL, allowsResource: isDetachedDocumentResourceType};
+  rendererSession.webRequest.onHeadersReceived((details, callback) => {
+    if (details.url !== new URL('tile-host.worker.js', expectedURL).href) return callback({});
+    callback({responseHeaders: {...details.responseHeaders,
+      'Content-Security-Policy': ["default-src 'none'; script-src 'unsafe-eval'"]}});
+  });
   rendererSession.webRequest.onBeforeRequest((request, callback) => {
     callback({cancel: !allowRendererRequest(request, rendererContents.role(request.webContentsId), expectedURL, rendererDir, detachedDocumentPolicy, devHost)});
   });
@@ -798,20 +802,20 @@ async function start(): Promise<void> {
     const catalog = await native.userTiles(dataDir, revision);
     return catalog == null ? null : parseUserTiles(catalog);
   });
-  handle(requests.userTilePreview, async (_window, source, sessionRead) =>
-    parseTileNode(await native.userTilePreview(source, sessionRead)));
   handle(requests.saveUserTile, (_window, definition) => native.saveUserTile(dataDir, JSON.stringify(definition)));
-  handle(requests.runUserTile, async (_window, instance, selectedSession, event, revision) =>
-    parseTileNode(await native.runUserTile(dataDir, instance, selectedSession, event === null ? null : JSON.stringify(event), revision)));
+  handle(requests.userTileState, async (_window, instance, revision, session) =>
+    JSON.parse(await native.userTileState(dataDir, instance, revision, session)));
+  handle(requests.persistUserTile, (_window, instance, revision, value) => native.persistUserTile(dataDir, instance, revision, value));
 
   let reviewingUserTile = false;
   handle(requests.grantUserTile, async (window, id, allow) => {
-    if (!allow) return native.grantUserTile(dataDir, id, false);
+    if (!allow) { await native.grantUserTile(dataDir, id, false); return; }
     if (reviewingUserTile) throw new Error("A user tile permission is already being reviewed");
     reviewingUserTile = true;
     try {
       const frame = window.webContents.mainFrame;
-      const reviewed = await native.reviewUserTile(dataDir, id);
+      const reviewed = await native.grantUserTile(dataDir, id, true);
+      if (!reviewed) throw new Error("Missing user tile review");
       const definition = parseUserTileReview(reviewed);
       if (definition.id !== id || !definition.sessionRead) {
         throw new Error("This user tile does not request session transcript access");

@@ -1,15 +1,12 @@
-use std::path::PathBuf;
-
 use super::*;
-use super::super::Bar;
+use super::super::{Bar, ButtonAction, ProfileStore};
+use serde_json::json;
 
-fn button(id: &str, steps: &[&str], script: Option<&str>, file: Option<&str>) -> Button {
+fn button(id: &str) -> Button {
     Button {
-        id: id.into(), label: id.into(), icon: None, tooltip: None,
-        keys: None, icon_only: false,
-        steps: steps.iter().map(|s| s.to_string()).collect(),
-        script: script.map(str::to_owned),
-        file: file.map(PathBuf::from),
+        id: id.into(), label: id.into(),
+        actions: vec![ButtonAction { kind: ActionKind::Notify, value: "x".into(), key: None, when: None }],
+        ..Default::default()
     }
 }
 
@@ -28,31 +25,66 @@ fn valid_control_id_accepts_lowercase_digits_and_dashes_only() {
 }
 
 #[test]
-fn button_validate_requires_a_valid_id_and_exactly_one_action() {
-    let steps: &[&str] = &["notify: x"];
-    for (id, steps, script, file, reason) in [
-        ("Bad Id", steps, None, None, "invalid id"),
-        ("none", &[], None, None, "exactly one"),
-        ("both", steps, Some("  "), Some("x.rhai"), "only one"),
-        ("steps-script", steps, Some("x"), None, "only one"),
-        ("script-file", &[], Some("x"), Some("x.rhai"), "only one"),
-        ("blank-script", &[], Some("   "), None, "exactly one"),
-    ] {
-        assert!(validate_button(&button(id, steps, script, file)).unwrap_err().contains(reason), "{id}");
-    }
-    assert_eq!(validate_button(&button("ok", steps, None, None)), Ok(()));
+fn actions_are_bounded_and_legacy_sources_are_exclusive() {
+    let mut b = button("ok");
+    b.actions.resize(64, b.actions[0].clone());
+    assert_eq!(validate_button(&b), Ok(()));
+    b.actions.push(b.actions[0].clone());
+    assert!(validate_button(&b).is_err());
+    b.actions.clear();
+    assert!(validate_button(&b).is_err());
+    b.legacy = Some("print(1)".into());
+    assert_eq!(validate_button(&b), Ok(()));
+    b.actions = button("ok").actions;
+    assert!(validate_button(&b).is_err());
 }
 
 #[test]
-fn button_validate_rejects_nonportable_script_paths() {
-    assert_eq!(validate_button(&button("f", &[], None, Some("scripts/x.rhai"))), Ok(()));
-    assert_eq!(validate_button(&button("f", &[], None, Some("deep/nested/x.rhai"))), Ok(()));
-    for file in [
-        "", "/etc/evil.rhai", "x/../evil.rhai", "../evil.rhai", "./evil.rhai",
-        r"C:\evil.rhai", r"C:evil.rhai", r"\\server\share\evil.rhai",
+fn stored_actions_match_the_wire_schema_and_reject_nested_commands() {
+    for raw in [
+        json!({"kind":"command", "value":" button.other"}), json!({"kind":"command", "value":""}),
+        json!({"kind":"set", "value":"x"}), json!({"kind":"set", "key":" ", "value":"x"}),
+        json!({"kind":"notify", "key":"x", "value":"x"}), json!({"kind":"notify", "value":"x", "when":"!busy"}),
+        json!({"kind":"notify", "value":"x", "when":null}), json!({"kind":"run", "value":"x"}),
+        json!({"kind":"notify", "value":"x", "extra":1}),
     ] {
-        let err = validate_button(&button("f", &[], None, Some(file))).unwrap_err();
-        assert!(err.contains("relative path inside scripts/"), "{file:?}: {err}");
+        if let Ok(action) = serde_json::from_value::<ButtonAction>(raw.clone()) {
+            assert!(validate_button(&Button { actions: vec![action], ..button("a") }).is_err(), "{raw}");
+        }
+    }
+    for when in ["session", "no-session", "project", "no-project", "busy", "idle"] {
+        let raw = json!({"kind":"set", "key":"color.accent", "value":"blue", "when":when});
+        let action: ButtonAction = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(serde_json::to_value(action).unwrap(), raw);
+    }
+}
+
+#[test]
+fn migration_preserves_step_semantics_and_wire_shape() {
+    let (profile, warnings) = ProfileStore::decode(br#"version=1
+name="Work"
+[[buttons]]
+id="run"
+label="Run"
+steps=["prompt: hi", "insert: x", "shell: ls", "open: t1", "close: t2", "focus: t3", "theme: dark", "profile: dev", "notify: n", "copy: c", "set: x = y=z", "foo: bar", "session.new", "set: k="]"#).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(serde_json::to_value(&profile.buttons[0].actions).unwrap(), json!([
+        {"kind":"prompt","value":"hi"}, {"kind":"insert","value":"x"}, {"kind":"shell","value":"ls"},
+        {"kind":"open","value":"t1"}, {"kind":"close","value":"t2"}, {"kind":"focus","value":"t3"},
+        {"kind":"theme","value":"dark"}, {"kind":"profile","value":"dev"}, {"kind":"notify","value":"n"},
+        {"kind":"copy","value":"c"}, {"kind":"set","key":"x","value":"y=z"}, {"kind":"command","value":"foo: bar"},
+        {"kind":"command","value":"session.new"}, {"kind":"set","key":"k","value":""}
+    ]));
+}
+
+#[test]
+fn migration_rejects_ambiguous_sources_nested_buttons_and_unsafe_paths() {
+    for source in ["steps=['button.other']", "steps=['set: broken']", "steps=['set: =x']", "steps=['']",
+        "steps=['notify: hi']\nscript='x'", "script='x'\nfile='ok.rhai'", "file='../x'", "file='/etc/passwd'",
+        "file='C:foo'", r"file='C:\evil'", r"file='\\server\share'", "file='./bad'", "file='x/../bad'"] {
+        let doc = format!("version=1\nname='X'\n[[buttons]]\nid='run'\nlabel='Run'\n{source}");
+        let (profile, warnings) = ProfileStore::decode(doc.as_bytes()).unwrap();
+        assert!(profile.buttons.is_empty() && warnings.len() == 1, "{source}");
     }
 }
 
@@ -60,13 +92,11 @@ fn button_validate_rejects_nonportable_script_paths() {
 fn validate_controls_skips_bad_entries_with_reasons_and_keeps_the_rest() {
     let mut profile = Profile {
         buttons: vec![
-            button("bad id", &["notify: x"], None, None),
-            button("dup", &["notify: x"], None, None),
-            button("dup", &["notify: y"], None, None),
-            button("both", &["notify: x"], Some("x"), None),
-            button("evil", &[], None, Some("../../evil.rhai")),
-            button("absent", &[], None, Some("absent.rhai")),
-            button("keep", &["notify: x"], None, None),
+            button("bad id"), button("dup"), button("dup"),
+            Button { legacy: Some("x".into()), ..button("both") },
+            Button { actions: vec![], ..button("empty") },
+            Button { legacy: Some("text".into()), actions: vec![], ..button("absent") },
+            button("keep"),
         ],
         bars: vec![
             bar("ok", &["dup", "keep"]),
@@ -81,8 +111,8 @@ fn validate_controls_skips_bad_entries_with_reasons_and_keeps_the_rest() {
     assert_eq!(reasons.len(), 7, "{reasons:?}");
     assert!(reasons.contains(&"Button `bad id` skipped: invalid id `bad id`: must match [a-z0-9-]+".to_owned()));
     assert!(reasons.contains(&"Button `dup` skipped: duplicate id".to_owned()));
-    assert!(reasons.contains(&"Button `both` skipped: only one of steps, script, or file may be set".to_owned()));
-    assert!(reasons.iter().any(|r| r.contains("Button `evil` skipped") && r.contains("relative path inside scripts/")));
+    assert!(reasons.iter().any(|r| r.contains("Button `both` skipped") && r.contains("legacy")));
+    assert!(reasons.iter().any(|r| r.contains("Button `empty` skipped") && r.contains("actions")));
     assert!(reasons.contains(&"Bar `dangling` skipped: references missing button `missing`".to_owned()));
     assert!(reasons.contains(&"Bar `Bad Bar` skipped: invalid id, must match [a-z0-9-]+".to_owned()));
     assert!(reasons.contains(&"Bar `ok` skipped: duplicate id".to_owned()));

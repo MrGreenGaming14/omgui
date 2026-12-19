@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub const DEFAULT_PORT: u16 = 31415;
 
@@ -79,13 +79,6 @@ pub struct RemoteHost {
     pub read_only: bool,
     pub commands: bool,
     pub auto_approve: bool,
-}
-
-pub trait ButtonSource {
-    fn id(&self) -> &str;
-    fn steps(&self) -> &[String];
-    fn script(&self) -> Option<&str>;
-    fn file(&self) -> Option<&Path>;
 }
 
 pub trait TileDefinition: Serialize + std::fmt::Debug {

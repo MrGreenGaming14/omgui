@@ -1,4 +1,4 @@
-import {parseTileNode, parseUserTileReview, parseUserTiles} from '../../features/user-tiles/shared/wiring';
+import {parseTileEvent, parseUserTileReview, parseUserTiles} from '../../features/user-tiles/shared/wiring';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
@@ -50,10 +50,10 @@ test('rejects unexpected IPC arguments, including a renderer-supplied project or
     [requests.saveLayout, [{}, '/tmp/layout.json']],
     [bridgeRequests.authorizeTileWindow, ['sidebar', 'file:///elsewhere/index.html']],
     [requests.userTiles, [null, '/tmp/tile-store']],
-    [requests.userTilePreview, ['fn view(s, c) { 0 }', true, '/tmp/tile-store']],
     [requests.saveUserTile, [{}, '/tmp/tile-store']],
     [requests.grantUserTile, ['counter', true, 'renderer-supplied-review']],
-    [requests.runUserTile, ['counter', null, null, 'a'.repeat(64), '/tmp/tile-store']],
+    [requests.userTileState, ['counter', 'a'.repeat(64), null, '/tmp/tile-store']],
+    [requests.persistUserTile, ['counter', 'a'.repeat(64), 'null', '/tmp/tile-store']],
   ] as const;
   for (const [request, args] of unexpected) {
     assert.throws(() => request.parse(args), /arguments/);
@@ -221,7 +221,7 @@ test('sent image requests reject invalid keys, session IDs and extra paths', () 
 });
 
 const instance = 'user:counter:00000000-0000-4000-8000-000000000001';
-const definition = { id: 'counter', title: 'Counter', source: '  fn init(p, s) { 0 }\n', sessionRead: false };
+const definition = { id: 'counter', title: 'Counter', source: '  function init() { return 0 }\n', sessionRead: false };
 const tileRevision = 'a'.repeat(64);
 
 test('a user tile instance survives storage and can use the existing one-time popup policy', () => {
@@ -244,12 +244,12 @@ test('rejects filesystem-like, builtin, and ambiguous user tile instance IDs', (
     instance.replace('counter', 'com1'), instance.replace('counter', 'a'.repeat(65)),
     `${instance}\n`, instance.replace('4000', 'ABCD'), 'user:counter:1', instance.replace('counter', 'other:counter'),
   ]) {
-    assert.throws(() => requests.runUserTile.parse([id, null, null, tileRevision]), /Invalid user tile instance/);
+    assert.throws(() => requests.userTileState.parse([id, tileRevision, null]), /Invalid user tile instance/);
     if (id !== 'chat') assert.throws(() => bridgeRequests.authorizeTileWindow.parse([id]), /Invalid desktop tile/);
   }
-  assert.throws(() => requests.runUserTile.parse([instance, '../other', null, tileRevision]), /Invalid session ID/);
-  assert.throws(() => requests.runUserTile.parse([instance, null, null, '42']), /Invalid user tile revision/);
-  assert.deepEqual(requests.runUserTile.parse([instance, null, null, tileRevision]), [instance, null, null, tileRevision]);
+  assert.throws(() => requests.userTileState.parse([instance, tileRevision, '../other']), /Invalid session ID/);
+  assert.throws(() => requests.userTileState.parse([instance, '42', null]), /Invalid user tile revision/);
+  assert.deepEqual(requests.userTileState.parse([instance, tileRevision, null]), [instance, tileRevision, null]);
 });
 
 test('save cannot include grants or paths; grant accepts only a definition ID and explicit boolean', () => {
@@ -273,9 +273,9 @@ test('checks source and title UTF-8 bounds without rewriting source', () => {
   }
 });
 
-test('only accepts bounded v1 control events, never host-generated session or effect events', () => {
+test('only accepts bounded v2 control events, never host-generated session or effect events', () => {
   const valid = { kind: 'sort', id: 'items', value: { column: 'status', desc: true } };
-  assert.deepEqual(requests.runUserTile.parse([instance, sessionId, valid, tileRevision]), [instance, sessionId, valid, tileRevision]);
+  assert.deepEqual(parseTileEvent(valid), valid);
   for (const event of [
     { kind: 'session', id: 'session', value: { session: sessionId } },
     { kind: 'effect_result', id: 'read', value: null },
@@ -286,12 +286,12 @@ test('only accepts bounded v1 control events, never host-generated session or ef
     { kind: 'change', id: 'draft', value: '\t'.repeat(9_000) },
     { kind: 'expand', id: 'tree', value: { id: 'row', open: true, extra: true } },
   ]) {
-    assert.throws(() => requests.runUserTile.parse([instance, sessionId, event, tileRevision]), /Invalid user tile event/);
+    assert.throws(() => parseTileEvent(event), /Invalid user tile event/);
   }
 });
 
 test('does not expose the host review binding or undeclared native definition fields', () => {
-  const publicDefinition = { ...definition, multiple: true, granted: false, revision: tileRevision };
+  const publicDefinition = { ...definition, multiple: true, granted: false, outdated: false, revision: tileRevision };
   const review = { ...publicDefinition, grant_revision: 'b'.repeat(64) };
   assert.deepEqual(parseUserTileReview(JSON.stringify(review)), publicDefinition);
   const catalog = {revision: '1', definitions: [publicDefinition], unavailable: [], notices: []};
@@ -303,8 +303,8 @@ test('does not expose the host review binding or undeclared native definition fi
 });
 
 test('carries a missing script location separately without exposing executable tile fields', () => {
-  const publicDefinition = { ...definition, multiple: true, granted: false, revision: tileRevision };
-  const missing = {id: 'ferry-reader', title: 'Ferry reader', scriptPath: 'scripts/tools/lecteur été.RHAI'};
+  const publicDefinition = { ...definition, multiple: true, granted: false, outdated: false, revision: tileRevision };
+  const missing = {id: 'ferry-reader', title: 'Ferry reader', scriptPath: 'scripts/tools/lecteur été.JS'};
   const catalog = {revision: '2', definitions: [publicDefinition], unavailable: [missing], notices: []};
   assert.deepEqual(parseUserTiles(JSON.stringify(catalog)), catalog);
   assert.throws(() => parseUserTiles(JSON.stringify({...catalog, unavailable: [{...missing, granted: true}]})),
@@ -312,38 +312,19 @@ test('carries a missing script location separately without exposing executable t
   assert.throws(() => parseUserTiles(JSON.stringify({...catalog, unavailable: new Array(64).fill(missing)})),
     /Invalid native user tile catalog/);
   for (const scriptPath of [
-    '/profile/scripts/reader.rhai', 'C:/profile/scripts/reader.rhai', 'scripts\\reader.rhai',
-    'scripts/../reader.rhai', 'scripts/./reader.rhai', 'scripts//reader.rhai', 'scripts/C:/reader.rhai',
+    '/profile/scripts/reader.ts', 'C:/profile/scripts/reader.ts', 'scripts\\reader.ts',
+    'scripts/../reader.ts', 'scripts/./reader.ts', 'scripts//reader.ts', 'scripts/C:/reader.ts',
   ]) {
     assert.throws(() => parseUserTiles(JSON.stringify({...catalog, unavailable: [{...missing, scriptPath}]})),
       /Invalid unavailable user tile/);
   }
 });
 
-test('preview accepts only bounded source and a capability declaration, never session access', () => {
-  assert.deepEqual(requests.userTilePreview.parse([definition.source, true]), [definition.source, true]);
-  for (const args of [
-    [' ', true], ['💬'.repeat(16_385), true], [definition.source, {session: sessionId, granted: true}],
-  ]) {
-    assert.throws(() => requests.userTilePreview.parse(args), /Invalid user tile preview/);
-  }
+test('bounds local state writes and requires a current definition revision', () => {
+  assert.deepEqual(requests.persistUserTile.parse([instance, tileRevision, '42']), [instance, tileRevision, '42']);
+  assert.throws(() => requests.persistUserTile.parse([instance, tileRevision, 'é'.repeat(8193)]), /Invalid user tile state/);
+  assert.throws(() => requests.persistUserTile.parse([instance, 'old', '42']), /Invalid user tile revision/);
   assert.throws(() => requests.userTiles.parse(['/tmp/tile-store']), /Invalid user tile catalog revision/);
-});
-
-test('rejects malformed or unbounded tile views before forwarding them', () => {
-  const node = { type: 'text', props: { text: '1' } };
-  const view = { type: 'column', children: [node] };
-  assert.deepEqual(parseTileNode(JSON.stringify(view)), view);
-  for (const invalid of [
-    { ...node, props: [] },
-    { ...node, id: 4 },
-    { ...node, children: { type: 'text' } },
-    { ...node, hidden: true },
-    { ...node, props: { text: 'x'.repeat(1_048_576) } },
-    { ...view, children: new Array(2_000).fill(node) },
-  ]) {
-    assert.throws(() => parseTileNode(JSON.stringify(invalid)), /Invalid user tile view/);
-  }
 });
 
 test('detached gesture requests carry only an allowlisted tile action', () => {

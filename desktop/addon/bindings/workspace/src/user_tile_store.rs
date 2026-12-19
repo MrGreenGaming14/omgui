@@ -3,7 +3,7 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use omgui_settings::app::{CURRENT_VERSION, ConfigStore, Instances, Profile, TileDef, valid_control_id, valid_slug};
+use omgui_settings::app::{PROFILE_VERSION, ConfigStore, Instances, Profile, TileDef, valid_control_id, valid_slug};
 use serde::{Deserialize, Serialize, de::IntoDeserializer};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -30,6 +30,7 @@ pub struct UserTileDef {
     pub title: String,
     pub source: String,
     pub session_read: bool,
+    pub outdated: bool,
     pub multiple: bool,
     pub granted: bool,
     pub revision: String,
@@ -298,7 +299,7 @@ impl ActiveProfile {
             return Err(malformed("The active profile needs a name"));
         }
         if let Some(version) = doc.get("version")
-            && version.as_integer().and_then(|version| u32::try_from(version).ok()).is_none_or(|version| version > CURRENT_VERSION)
+            && version.as_integer().and_then(|version| u32::try_from(version).ok()).is_none_or(|version| version > PROFILE_VERSION)
         {
             return Err(malformed("Unsupported tile profile schema version"));
         }
@@ -368,14 +369,17 @@ impl ActiveProfile {
         Ok(Some(path))
     }
 
-    fn new_script(&self, id: &str, source: &str) -> io::Result<(String, NamedTempFile)> {
+    fn new_script(&self, id: &str, source: &str, fresh: bool) -> io::Result<(String, NamedTempFile)> {
         let scripts = self.dir.join("scripts");
         checked_dir(&scripts, true)?;
         let scripts = scripts.join(AUTHORED_DIR);
         checked_dir(&scripts, true)?;
-        let mut staged = Builder::new().prefix(&format!("{id}-")).suffix(".rhai").tempfile_in(scripts)?;
+        let mut staged = Builder::new().prefix(&format!("{id}-")).suffix(".ts").tempfile_in(scripts)?;
         staged.write_all(source.as_bytes())?;
         staged.as_file().sync_all()?;
+        if fresh {
+            return Ok((format!("{AUTHORED_DIR}/{id}.ts"), staged));
+        }
         let file = staged.path().file_name().and_then(|name| name.to_str()).expect("generated script name is UTF-8");
         Ok((format!("{AUTHORED_DIR}/{file}"), staged))
     }
@@ -383,9 +387,9 @@ impl ActiveProfile {
 
 fn validate_script_path(relative: &Path) -> io::Result<()> {
     if relative.as_os_str().len() > 1024
-        || !relative.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("rhai"))
+        || !relative.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ["ts", "js", "rhai"].iter().any(|kind| ext.eq_ignore_ascii_case(kind)))
     {
-        return Err(invalid("Tile script must be a relative .rhai file inside scripts/"));
+        return Err(invalid("Tile script must be a relative .ts or .js file inside scripts/"));
     }
     for part in relative.components() {
         let Component::Normal(name) = part else { return Err(invalid("Invalid tile script path")) };
@@ -469,7 +473,9 @@ impl<'a> Entry<'a> {
         omgui_settings::app::validate_tile(&def).map_err(malformed)?;
         validate_id(&def.id)?;
         validate_script_path(&def.file)?;
-        if def.api != 1 || !def.params.is_empty()
+        let legacy = def.file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("rhai"));
+        let expected = if legacy { 1 } else { 2 };
+        if def.api != expected || !def.params.is_empty()
             || !(def.capabilities.is_empty() || def.capabilities.len() == 1 && def.capabilities[0] == SESSION_READ)
         {
             return Err(io::Error::new(io::ErrorKind::Unsupported, format!("Tile `{}` uses unsupported API, parameters or capabilities", def.id)));
@@ -485,7 +491,7 @@ fn validate_title(title: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub fn validate_source(source: &str) -> io::Result<()> {
+fn validate_source(source: &str) -> io::Result<()> {
     if source.len() > MAX_SOURCE || source.trim().is_empty() {
         return Err(invalid(format!("Tile source must be nonempty and at most {MAX_SOURCE} bytes")));
     }
@@ -537,7 +543,8 @@ fn read_definition(profile: &ActiveProfile, imported: bool, entry: Entry<'_>, mu
     let source = String::from_utf8(bytes).map_err(malformed)?;
     validate_source(&source)?;
     let revision = fingerprint(profile, imported, &def, &source)?;
-    let session_read = !def.capabilities.is_empty();
+    let outdated = def.api == 1;
+    let session_read = !outdated && !def.capabilities.is_empty();
     let (grant_revision, granted) = if session_read {
         let grant_revision = grant_revision(&revision, &meta);
         let granted = profile.grant_record(&def.id, &mut watch)?.as_deref() == Some(grant_revision.as_bytes());
@@ -546,7 +553,7 @@ fn read_definition(profile: &ActiveProfile, imported: bool, entry: Entry<'_>, mu
         (String::new(), false)
     };
     let definition = UserTileDef {
-        id: def.id, title: def.title, source, session_read,
+        id: def.id, title: def.title, source, session_read, outdated,
         multiple: def.instances == Instances::Multi, granted, revision,
     };
     Ok(Definition::Ready(definition, grant_revision))
@@ -609,6 +616,7 @@ pub fn load(data_dir: &Path, id: &str) -> io::Result<LoadedTile> {
     let manifest = profile.manifest()?.ok_or_else(|| missing("No active tile profile"))?;
     let (_, entry) = Entries::get(&manifest.doc, "tiles")?.find(id)?.ok_or_else(|| missing(format!("No user tile `{id}` in the active profile")))?;
     match read_definition(&profile, manifest.imported, entry, |_| {})? {
+        Definition::Ready(definition, _) if definition.outdated => Err(invalid("Outdated tile: open in editor")),
         Definition::Ready(definition, grant_revision) => Ok(LoadedTile { profile, grant_revision, definition }),
         Definition::MissingScript(_) => Err(missing(format!("Missing script for tile `{id}`"))),
     }
@@ -622,14 +630,15 @@ fn same_script(file: &Path, other: &str) -> bool {
         && file.components().count() == Path::new(&other).components().count()
 }
 
-fn shared_script(doc: &DocumentMut, tiles: Entries<'_>, index: usize, path: &Path) -> io::Result<bool> {
-    Ok(tiles.iter().filter(|(i, _)| *i != index).map(|(_, entry)| entry)
+fn shared_script(doc: &DocumentMut, tiles: Entries<'_>, index: Option<usize>, path: &Path) -> io::Result<bool> {
+    Ok(tiles.iter().filter(|(i, _)| Some(*i) != index).map(|(_, entry)| entry)
         .chain(Entries::get(doc, "buttons")?.iter().map(|(_, entry)| entry))
         .filter_map(|entry| entry.string("file")).any(|file| same_script(path, file)))
 }
 
 fn edit_definition(doc: &mut DocumentMut, input: &SaveInput, index: Option<usize>, file: Option<&str>) {
     fn set(table: &mut dyn TableLike, input: &SaveInput, file: Option<&str>) {
+        table.insert("api", value(2_i64));
         table.insert("title", value(&input.title));
         if let Some(file) = file { table.insert("file", value(file)); }
         if input.session_read {
@@ -650,7 +659,6 @@ fn edit_definition(doc: &mut DocumentMut, input: &SaveInput, index: Option<usize
     } else {
         let mut table = Table::new();
         table.insert("id", value(&input.id));
-        table.insert("api", value(1_i64));
         table.insert("instances", value("multi"));
         set(&mut table, input, file);
         match entries {
@@ -660,7 +668,7 @@ fn edit_definition(doc: &mut DocumentMut, input: &SaveInput, index: Option<usize
     }
 }
 
-pub fn save(data_dir: &Path, input_json: &str, validate: impl FnOnce(&str, bool) -> io::Result<()>) -> io::Result<()> {
+pub fn save(data_dir: &Path, input_json: &str) -> io::Result<()> {
     if input_json.len() > MAX_INPUT {
         return Err(invalid("Tile editor input is too large"));
     }
@@ -669,7 +677,6 @@ pub fn save(data_dir: &Path, input_json: &str, validate: impl FnOnce(&str, bool)
     input.title = input.title.trim().to_owned();
     validate_title(&input.title)?;
     validate_source(&input.source)?;
-    validate(&input.source, input.session_read)?;
 
     let profile = active_profile(data_dir, true)?.ok_or_else(|| missing("No active tile profile"))?;
     let mut manifest = profile.manifest()?.ok_or_else(|| missing("No active tile profile"))?;
@@ -679,14 +686,14 @@ pub fn save(data_dir: &Path, input_json: &str, validate: impl FnOnce(&str, bool)
     if let Some((existing, entry)) = entries.find(&input.id)? {
         let definition = entry.decode()?;
         index = Some(existing);
-        if let Some(path) = profile.script_path_observed(&definition.file, |_| {})? {
+        if definition.api == 2 && let Some(path) = profile.script_path_observed(&definition.file, |_| {})? {
             let old = read_bytes(&path, MAX_SOURCE)?;
             let metadata_unchanged = input.title == definition.title && input.session_read == !definition.capabilities.is_empty();
             keep_source = old.as_deref() == Some(input.source.as_bytes());
             if metadata_unchanged && keep_source {
                 return Ok(());
             }
-            if metadata_unchanged && old.is_some() && !shared_script(&manifest.doc, entries, existing, &definition.file)? {
+            if metadata_unchanged && old.is_some() && !shared_script(&manifest.doc, entries, index, &definition.file)? {
                 profile.revoke(&input.id)?;
                 return write_atomic(&path, input.source.as_bytes());
             }
@@ -695,7 +702,11 @@ pub fn save(data_dir: &Path, input_json: &str, validate: impl FnOnce(&str, bool)
         return Err(invalid(format!("The active profile already has {MAX_DEFS} tile definitions")));
     }
 
-    let staged = if keep_source { None } else { Some(profile.new_script(&input.id, &input.source)?) };
+    let fresh = index.is_none();
+    let staged = if keep_source { None } else { Some(profile.new_script(&input.id, &input.source, fresh)?) };
+    if fresh && let Some((file, _)) = &staged && shared_script(&manifest.doc, entries, index, Path::new(file))? {
+        return Err(invalid("Another control already references this tile file"));
+    }
     edit_definition(&mut manifest.doc, &input, index, staged.as_ref().map(|(file, _)| file.as_str()));
     let encoded = manifest.doc.to_string();
     if encoded.len() > MAX_MANIFEST {
@@ -703,8 +714,14 @@ pub fn save(data_dir: &Path, input_json: &str, validate: impl FnOnce(&str, bool)
     }
     profile.revoke(&input.id)?;
     let path = profile.dir.join(PROFILE_FILE);
-    if let Some((_, staged)) = staged {
-        let (_, source) = staged.keep().map_err(|error| error.error)?;
+    if let Some((file, staged)) = staged {
+        let source = if fresh {
+            let path = profile.dir.join("scripts").join(file);
+            staged.persist_noclobber(&path).map_err(|error| error.error)?;
+            path
+        } else {
+            staged.keep().map_err(|error| error.error)?.1
+        };
         if let Err(error) = write_atomic(&path, encoded.as_bytes()) {
             let _ = fs::remove_file(source);
             return Err(error);
@@ -795,15 +812,15 @@ mod tests {
 
     const FIRST: &str = "user:counter:00112233-4455-4677-8899-aabbccddeeff";
     const SECOND: &str = "user:counter:00112233-4455-4677-8899-aabbccddee00";
-    const SOURCE: &str = "fn view(state, ctx) { ui.text(`Counter`) }";
-    const EDITED: &str = "fn view(state, ctx) { ui.text(`Updated`) }";
+    const SOURCE: &str = "function view(state, ctx) { return ui.text(`Counter`) }";
+    const EDITED: &str = "function view(state, ctx) { return ui.text(`Updated`) }";
 
     fn input(id: &str, title: &str, source: &str, session_read: bool) -> String {
         json!({"id": id, "title": title, "source": source, "sessionRead": session_read}).to_string()
     }
 
     fn save_tile(data: &Path, id: &str, title: &str, source: &str, session_read: bool) -> io::Result<()> {
-        save(data, &input(id, title, source, session_read), |_, _| Ok(()))
+        save(data, &input(id, title, source, session_read))
     }
 
     fn select(data: &Path, slug: &str) {
@@ -830,23 +847,23 @@ mod tests {
 name = "Live tile"
 [[tiles]]
 id = "counter"
-api = 1
+api = 2
 title = "Counter"
-file = 'nested\deep/counter.rhai'
+file = 'nested\deep/counter.ts'
 capabilities = ["session.read"]
 "#);
         let mut catalog = Catalog::default();
         let missing: Value = serde_json::from_str(&catalog.read(data, None).unwrap().unwrap()).unwrap();
         assert_eq!(missing["definitions"], json!([]));
         assert_eq!(missing["unavailable"], json!([{
-            "id": "counter", "title": "Counter", "scriptPath": "scripts/nested/deep/counter.rhai",
+            "id": "counter", "title": "Counter", "scriptPath": "scripts/nested/deep/counter.ts",
         }]));
         assert_eq!(missing["notices"], json!([]));
         assert!(catalog.read(data, missing["revision"].as_str()).unwrap().is_none());
 
         let nested = profile.join("scripts/nested/deep");
         fs::create_dir_all(&nested).unwrap();
-        fs::write(nested.join("counter.rhai"), SOURCE).unwrap();
+        fs::write(nested.join("counter.ts"), SOURCE).unwrap();
         let ready: Value = serde_json::from_str(&catalog.read(data, missing["revision"].as_str()).unwrap().unwrap()).unwrap();
         assert_eq!(ready["definitions"][0]["source"], SOURCE);
         assert_eq!(ready["definitions"][0]["sessionRead"], true);
@@ -863,18 +880,18 @@ capabilities = ["session.read"]
         let profile = create_manifest(data, "default", r#"
 name = "Invalid definitions"
 tiles = [
-  { id = "duplicate", api = 1, title = "First", file = "first.rhai" },
-  { id = "duplicate", api = 1, file = "second.rhai" },
-  { id = "malformed", api = 1, title = " ", file = "malformed.rhai" },
-  { id = "unsupported", api = 2, title = "Unsupported", file = "unsupported.rhai" },
-  { id = "traversal", api = 1, title = "Traversal", file = "../outside.rhai" },
-  { id = "absolute", api = 1, title = "Absolute", file = "/outside.rhai" },
-  { id = "wrong-type", api = 1, title = "Directory", file = "directory.rhai" },
-  { id = "empty", api = 1, title = "Empty source", file = "empty.rhai" },
+  { id = "duplicate", api = 2, title = "First", file = "first.ts" },
+  { id = "duplicate", api = 2, file = "second.ts" },
+  { id = "malformed", api = 2, title = " ", file = "malformed.ts" },
+  { id = "unsupported", api = 3, title = "Unsupported", file = "unsupported.ts" },
+  { id = "traversal", api = 2, title = "Traversal", file = "../outside.ts" },
+  { id = "absolute", api = 2, title = "Absolute", file = "/outside.ts" },
+  { id = "wrong-type", api = 2, title = "Directory", file = "directory.ts" },
+  { id = "empty", api = 2, title = "Empty source", file = "empty.ts" },
 ]
 "#);
-        fs::create_dir(profile.join("scripts/directory.rhai")).unwrap();
-        fs::write(profile.join("scripts/empty.rhai"), "").unwrap();
+        fs::create_dir(profile.join("scripts/directory.ts")).unwrap();
+        fs::write(profile.join("scripts/empty.ts"), "").unwrap();
 
         let snapshot: Value = serde_json::from_str(&Catalog::default().read(data, None).unwrap().unwrap()).unwrap();
         assert_eq!(snapshot["unavailable"], json!([]));
@@ -885,21 +902,49 @@ tiles = [
     }
 
     #[test]
+    fn legacy_source_is_reference_only_until_recreated() {
+        let scratch = tempdir().unwrap();
+        let data = scratch.path();
+        let dir = create_manifest(data, "default", r#"
+version = 1
+name = "Legacy"
+[[tiles]]
+id = "counter"
+api = 1
+title = "Counter"
+file = "old.rhai"
+capabilities = ["session.read"]
+"#);
+        fs::write(dir.join("scripts/old.rhai"), "fn init() {}").unwrap();
+        let old = list(data).unwrap().pop().unwrap();
+        assert!(old.outdated && !old.granted && !old.session_read);
+        assert_eq!(old.source, "fn init() {}");
+        assert!(grant_review(data, "counter").is_err());
+        save_tile(data, "counter", "Counter", SOURCE, false).unwrap();
+        let new = load(data, "counter").unwrap();
+        assert_eq!(new.definition.source, SOURCE);
+        assert_eq!(fs::read_to_string(dir.join("scripts/old.rhai")).unwrap(), old.source);
+    }
+
+    #[test]
     fn first_save_creates_a_real_default_profile_but_discovery_does_not() {
         let scratch = tempdir().unwrap();
         let data = scratch.path().join("new-data");
         assert!(list(&data).unwrap().is_empty());
         assert!(!data.exists());
-        let bad = input("counter", "Counter", SOURCE, false);
-        assert!(save(&data, &bad, |_, _| Err(invalid("compile refused"))).is_err());
+        let bad = input("counter", "Counter", "", false);
+        assert!(save(&data, &bad).is_err());
         assert!(!data.exists());
 
         save_tile(&data, "counter", "Counter", SOURCE, false).unwrap();
         let profiles = ProfileStore::new(data.join("profiles"));
         let profile = profiles.load("default").unwrap();
+        assert_eq!(profile.version, 2);
+        assert_eq!(list(&data).unwrap().len(), 1);
         let def = &profile.tiles[0];
         assert_eq!(def.id, "counter");
-        assert_eq!(def.api, 1);
+        assert_eq!(def.api, 2);
+        assert_eq!(def.file, Path::new("user-tiles/counter.ts"));
         assert_eq!(def.instances, Instances::Multi);
         assert_eq!(fs::read_to_string(profiles.dir("default").join("scripts").join(&def.file)).unwrap(), SOURCE);
 
@@ -924,22 +969,22 @@ other_future_field = "preserve"
 [[buttons]]
 id = "shared-button"
 label = "Shared button"
-file = "shared.rhai"
+file = "shared.ts"
 
 [[tiles]]
 id = "counter"
-api = 1
+api = 2
 title = "Counter"
 icon = "spark"
-file = "shared.rhai"
+file = "shared.ts"
 instances = "single"
 "#;
         let unsupported = r#"
 [[tiles]] # From another host
 id = "other"
-api = 1
+api = 2
 title = "Other"
-file = "other.rhai"
+file = "other.ts"
 capabilities = ["command.spawn"]
 
 [tiles.params.count]
@@ -948,8 +993,8 @@ default = 2
 "#;
         let dir = create_manifest(data, "work", &format!("{supported}{unsupported}"));
         select(data, "work");
-        fs::write(dir.join("scripts/shared.rhai"), SOURCE).unwrap();
-        fs::write(dir.join("scripts/other.rhai"), SOURCE).unwrap();
+        fs::write(dir.join("scripts/shared.ts"), SOURCE).unwrap();
+        fs::write(dir.join("scripts/other.ts"), SOURCE).unwrap();
 
         let before = fs::read_to_string(dir.join(PROFILE_FILE)).unwrap();
         assert!(save_tile(data, "other", "Other", EDITED, false).is_err());
@@ -958,7 +1003,7 @@ default = 2
         save_tile(data, "counter", "Changed", EDITED, true).unwrap();
         let after: DocumentMut = fs::read_to_string(dir.join(PROFILE_FILE)).unwrap().parse().unwrap();
         assert_eq!(after.get("other_future_field").and_then(Item::as_str), Some("preserve"));
-        assert_eq!(fs::read_to_string(dir.join("scripts/shared.rhai")).unwrap(), SOURCE);
+        assert_eq!(fs::read_to_string(dir.join("scripts/shared.ts")).unwrap(), SOURCE);
         let profile = ProfileStore::new(data.join("profiles")).load("work").unwrap();
         assert_eq!(profile.origin, Origin::Imported);
         assert_eq!(profile.tiles[0].icon.as_deref(), Some("spark"));
@@ -982,11 +1027,11 @@ default = 2
 name = "Inline profile"
 granted = true
 tiles = [
-  { id = "counter", api = 1, title = "Counter", file = "counter.rhai", capabilities = ["session.read"] },
-  { id = "pretender", api = 1, title = "Pretender", file = "counter.rhai", granted = true },
+  { id = "counter", api = 2, title = "Counter", file = "counter.ts", capabilities = ["session.read"] },
+  { id = "pretender", api = 2, title = "Pretender", file = "counter.ts", granted = true },
 ]
 "#);
-        fs::write(dir.join("scripts/counter.rhai"), SOURCE).unwrap();
+        fs::write(dir.join("scripts/counter.ts"), SOURCE).unwrap();
         assert!(!load(data, "counter").unwrap().definition.granted);
         assert!(load(data, "pretender").is_err());
         save_tile(data, "counter", "Updated", SOURCE, true).unwrap();
@@ -1091,11 +1136,11 @@ tiles = [
 name = "Traversal"
 [[tiles]]
 id = "counter"
-api = 1
+api = 2
 title = "Counter"
-file = "../outside.rhai"
+file = "../outside.ts"
 "#);
-        let outside = dir.join("outside.rhai");
+        let outside = dir.join("outside.ts");
         fs::write(&outside, SOURCE).unwrap();
         assert!(load(data, "counter").is_err());
         assert!(save_tile(data, "counter", "Counter", EDITED, false).is_err());
@@ -1113,28 +1158,28 @@ file = "../outside.rhai"
 name = "Symlink test"
 [[tiles]]
 id = "counter"
-api = 1
+api = 2
 title = "Counter"
-file = "counter.rhai"
+file = "counter.ts"
 
 [[tiles]]
 id = "unsafe"
-api = 1
+api = 2
 title = "Unsafe"
-file = "linked/script.rhai"
+file = "linked/script.ts"
 
 [[tiles]]
 id = "dangling"
-api = 1
+api = 2
 title = "Dangling"
-file = "dangling.rhai"
+file = "dangling.ts"
 "#);
-        fs::write(dir.join("scripts/counter.rhai"), SOURCE).unwrap();
+        fs::write(dir.join("scripts/counter.ts"), SOURCE).unwrap();
         let outside = data.join("elsewhere");
         fs::create_dir(&outside).unwrap();
-        fs::write(outside.join("script.rhai"), EDITED).unwrap();
+        fs::write(outside.join("script.ts"), EDITED).unwrap();
         symlink(&outside, dir.join("scripts/linked")).unwrap();
-        symlink(outside.join("absent.rhai"), dir.join("scripts/dangling.rhai")).unwrap();
+        symlink(outside.join("absent.ts"), dir.join("scripts/dangling.ts")).unwrap();
         let snapshot: Value = serde_json::from_str(&Catalog::default().read(data, None).unwrap().unwrap()).unwrap();
         assert_eq!(snapshot["unavailable"], json!([]));
         assert_eq!(snapshot["definitions"][0]["id"], "counter");
@@ -1142,7 +1187,7 @@ file = "dangling.rhai"
         assert_eq!(load(data, "counter").unwrap().definition.source, SOURCE);
         assert!(load(data, "unsafe").is_err());
         assert!(save_tile(data, "unsafe", "Unsafe", SOURCE, false).is_err());
-        assert_eq!(fs::read_to_string(outside.join("script.rhai")).unwrap(), EDITED);
+        assert_eq!(fs::read_to_string(outside.join("script.ts")).unwrap(), EDITED);
 
         let instance = parse_instance(FIRST).unwrap();
         let loaded = load(data, "counter").unwrap();
