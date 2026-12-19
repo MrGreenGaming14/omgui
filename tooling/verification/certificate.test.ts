@@ -50,6 +50,16 @@ test('skipped and todo registrations cannot claim coverage alongside passing cas
   assert.deepEqual(cert.excuses, [{path: `${unit}::optional`, reason: 'Manual: External CLI required'}]);
 });
 
+test('a desktop bundle alone cannot certify a change to packaged security', t => {
+  const {root, base, commit} = repository(t, desktop);
+  const head = commit({'desktop/build/packaged-security/driver.mjs': ''});
+  const analysis = analyze(root, base, head, pr);
+  const raw = inventory(root);
+  check(root, certificate(raw, analysis, schedule(analysis.plan)));
+  analysis.plan.desktop[0].packaged = false;
+  check(root, certificate(raw, analysis, schedule(analysis.plan)), /Not selected: linux packaged-security/);
+});
+
 test('models and journal sources require formal verification independently of the schedule', t => {
   const {root, base, commit} = repository(t, desktop);
   let previous = base;

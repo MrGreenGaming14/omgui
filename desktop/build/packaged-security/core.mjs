@@ -1,7 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -491,24 +490,6 @@ export async function ensureDisplay(options = {}) {
 
 export async function createTemporaryRoot(prefix = 'omgui-packaged-security-') {
   return mkdtemp(join(tmpdir(), prefix));
-}
-
-export function resolveDriverElectron(desktopDir) {
-  const packageJson = join(desktopDir, 'package.json');
-  const require = createRequire(packageJson);
-  let electronPackage;
-  try {
-    electronPackage = dirname(require.resolve('electron'));
-  } catch {
-    throw new Error('Electron is not installed; run npm ci in desktop');
-  }
-  const pathFile = join(electronPackage, 'path.txt');
-  if (!existsSync(pathFile)) throw new Error('Electron runtime metadata is missing; run npm ci in desktop');
-  const executable = readFileSync(pathFile, 'utf8').trim();
-  const dist = process.env.ELECTRON_OVERRIDE_DIST_PATH || join(electronPackage, 'dist');
-  const electron = join(dist, executable);
-  if (!existsSync(electron)) throw new Error('Electron runtime is missing; run npm ci in desktop');
-  return electron;
 }
 
 export function parseDriverResult(file) {

@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { constants, existsSync, readFileSync, statSync } from 'node:fs';
+import { copyFile, cp, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -17,7 +18,6 @@ import {
   readLinuxProcessSandbox,
   redactText,
   removeIsolation,
-  resolveDriverElectron,
   runProcess,
   spawnManaged,
   tailText,
@@ -27,7 +27,6 @@ import {
 } from './packaged-security/core.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
-const desktopDir = resolve(scriptDir, '..');
 const supportDir = join(scriptDir, 'packaged-security');
 
 let total = 0;
@@ -204,21 +203,24 @@ try {
   report('harness.isolation', 'passed');
 
   currentCheck = 'driver.run';
-  const electron = resolveDriverElectron(desktopDir);
-  const driverScript = join(supportDir, 'driver.mjs');
+  const driverRoot = join(driverIsolation.root, 'package');
+  await cp(app.root, driverRoot, { recursive: true, mode: constants.COPYFILE_FICLONE });
+  const driverApp = join(driverRoot, 'resources', 'app');
+  await copyFile(join(supportDir, 'driver.mjs'), join(driverApp, 'driver.mjs'));
+  await writeFile(join(driverApp, 'package.json'), JSON.stringify({ ...app.manifest, main: 'driver.mjs' }));
   const resultFile = join(driverIsolation.root, 'result.json');
   const driverEnv = {
     ...driverIsolation.env,
     OMGUI_SECURITY_ROOT: driverIsolation.root,
-    OMGUI_SECURITY_APP_MAIN: app.main,
-    OMGUI_SECURITY_EXPECTED_URL: expectedRendererUrl(app.appDir),
+    OMGUI_SECURITY_APP_MAIN: join(driverApp, app.manifest.main),
+    OMGUI_SECURITY_EXPECTED_URL: expectedRendererUrl(driverApp),
     OMGUI_SECURITY_RESULT: resultFile,
     OMGUI_SECURITY_PROBE_PRELOAD: join(supportDir, 'probe-preload.cjs'),
   };
   const driverRun = await runProcess(
-    electron,
-    ['--disable-background-networking', '--disable-breakpad', driverScript],
-    { cwd: desktopDir, env: driverEnv, timeoutMs: DEFAULT_DRIVER_TIMEOUT_MS, name: 'Electron security driver' },
+    join(driverRoot, basename(app.executable)),
+    ['--disable-background-networking', '--disable-breakpad'],
+    { cwd: driverRoot, env: driverEnv, timeoutMs: DEFAULT_DRIVER_TIMEOUT_MS, name: 'Electron security driver' },
   );
   const result = parseDriverResult(resultFile);
   let emittedFailure = false;

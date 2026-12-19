@@ -81,14 +81,17 @@ export function reachability(raw: Inventory, paths: string[], catalog: Catalog) 
       if (file !== dir && (catalog.graph.reverse.has(dir) || external.has(dir))) edge(file, dir);
     }
     if (/^desktop\/build\//.test(file) && !file.endsWith('.test.mjs')) edge(file, 'job:bundle');
+    if (/^desktop\/build\/(?:packaged-security|production-fuses|windows-version)/.test(file)) edge(file, 'job:packaged-security');
     const product = /^desktop\/(?:app\/|ui\/|assets\/|features\/([^/]+)\/(?!native\/|verify\/))/.exec(file);
     if (!product || /\/(?:__tests__|tests?|__fixtures__|fixtures)\/|(?:^|[/._-])(?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$/i.test(file)) continue;
     edge(file, 'job:bundle');
+    if (file.startsWith('desktop/app/host/')) edge(file, 'job:packaged-security');
     if (product[1]) edge(file, `feature:${product[1]}`);
     else edge(file, 'job:runtime');
   }
   edge('job:desktop', 'job:typecheck');
   edge('job:desktop', 'job:bundle');
+  edge('job:desktop', 'job:packaged-security');
   for (const check of catalog.checks) {
     if (check.tier === 'static') continue;
     edge('job:desktop', check.file);

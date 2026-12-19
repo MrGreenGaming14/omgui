@@ -108,7 +108,11 @@ export function certificate(raw: Inventory, {plan, paths, catalog, windows}: Ana
       ? (macos?.os === os ? macos.desktop : null)
       : outputs.desktop.find(r => r.platform === platform && r.os === os);
     function desktop(id: string, node: string, includes: (row: Desktop) => boolean) {
-      return obligation(id, node, platform, `desktop:${platform}`, !!row && includes(row), matrix && includes(matrix) ? matrix.key : '');
+      const expected = id === 'bundle' && row?.packaged ? ['packaged-security'] : [id];
+      return obligation(id, node, platform, `desktop:${platform}`, !!row && includes(row), matrix && includes(matrix) ? matrix.key : '', expected);
+    }
+    if (platform === 'linux' || platform === 'windows') {
+      desktop('packaged-security', 'job:packaged-security', r => r.packaged);
     }
     for (const field of ['typecheck', 'bundle'] as const) {
       desktop(field, platform === 'linux' ? `job:${field}` : 'job:desktop', r => r[field]);
