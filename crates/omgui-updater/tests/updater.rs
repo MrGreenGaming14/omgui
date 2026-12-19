@@ -571,10 +571,10 @@ async fn check_stage_gate_swap_rollback() {
 fn catalog_maps_installations_to_harness_ids() {
     let products = omgui_updater::default_products(v("1.0.0"));
     let id = |product| products.iter().find(|p| p.id == product).unwrap().harness_id();
-    assert_eq!(id("claude"), Some(omgui_harness::claude::HARNESS));
-    assert_eq!(id("omp"), Some(omgui_harness::omp::HARNESS));
+    assert_eq!(id("claude"), Some("claude-code"));
+    assert_eq!(id("omp"), Some("omp"));
     assert_eq!(id("app"), None);
-    assert_eq!(id("agy"), Some(omgui_harness::antigravity::HARNESS));
+    assert_eq!(id("agy"), Some("antigravity"));
     let attesters = |product| &products.iter().find(|p| p.id == product).unwrap().attesters;
     let nightly = omgui_updater::attest::Attester::github_repository(omgui_updater::attest::OMGUI_REPOSITORY_ID, "nightly.yml", "refs/heads/main");
     assert_eq!(attesters("app").as_slice(), [nightly]);
@@ -663,10 +663,9 @@ async fn launches_wait_only_for_their_own_product_and_resolve_the_activated_exec
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn claude_activation_waits_for_startup_recovery_and_process_cleanup() {
-    use omgui_contracts_harness::{Adapter, SessionConfig, SessionState};
+    use omgui_contracts_harness::{SessionConfig, SessionState};
     use omgui_contracts_account::{McpServerSpec, McpTransport};
     use omgui_core::MemorySink;
-    use omgui_harness::claude::ClaudeAdapter;
     use tokio::time::{Duration, sleep, timeout};
 
     let dir = tempfile::tempdir().unwrap();
@@ -721,7 +720,8 @@ done
                 }],
                 ..Default::default()
             };
-            ClaudeAdapter::with_executable(installed).start(config, Arc::new(MemorySink::new())).await
+            let claude = omgui_app::HARNESSES.find("claude-code").unwrap();
+            (claude.build)(&Default::default(), Some(installed)).start(config, Arc::new(MemorySink::new())).await
         }
     });
     let worker_file = dir.path().join("worker");

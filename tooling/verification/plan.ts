@@ -174,7 +174,7 @@ export function analyze(root: string, base: string, head: string, event: Event):
     const rustJob = selectRust(cargo, paths, full, reasons);
     const desktopFull = full || paths.some(path => desktopManifest.test(path));
     const addon = cargo.directories.get(addonDir);
-    const addonPackages = addon ? [addon, ...['omgui-mcp', 'omgui-project-files'].filter(name => cargo.packages.has(name))] : [];
+    const addonPackages = addon ? [addon, ...['omgui-app', 'omgui-project-files'].filter(name => cargo.packages.has(name))] : [];
     const addonInputs = buildInputs(cargo, cargo.closure(addonPackages, false), false);
     const addonPath = (path: string) => path.startsWith(`${addonDir}/`) && !isNativeTestFile(path);
     const addonChanged = paths.some(path => addonInputs(path) || addonPath(path) || (addon !== undefined && cargoManifest.test(path)));

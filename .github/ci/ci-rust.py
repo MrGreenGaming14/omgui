@@ -46,7 +46,7 @@ def artifact_key(package, profile, *extra_inputs):
     packages = {Path(pkg["manifest_path"]).parent: pkg for pkg in metadata["packages"]}
     targets = {package}
     if package == "omgui-app-node":
-        targets.add("omgui-mcp")
+        targets.add("omgui-app")
         if os.environ["RUNNER_OS"] == "macOS":
             targets.add("omgui-project-files")
     dependencies = {path for path, pkg in packages.items() if pkg["name"] in targets}

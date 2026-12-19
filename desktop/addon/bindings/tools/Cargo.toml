@@ -14,7 +14,7 @@ omgui-contracts-account.workspace = true
 omgui-contracts-base.workspace = true
 omgui-contracts-harness.workspace = true
 omgui-core-api.workspace = true
-omgui-harness = { workspace = true, features = ["omp", "acp", "claude", "codex", "opencode", "omp2"] }
+omgui-plugins.workspace = true
 omgui-mcp = { path = "../../../../crates/omgui-mcp" }
 omgui-node-runtime = { path = "../runtime" }
 omgui-node-settings = { path = "../settings" }

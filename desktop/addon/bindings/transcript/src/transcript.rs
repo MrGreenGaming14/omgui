@@ -6,8 +6,8 @@ use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
 use omgui_core_api::schema::native_attr;
 use omgui_contracts_harness::DraftAttachments;
-use omgui_harness::{acp, antigravity};
-use omgui_harness::omp::{HARNESS, mapper::{COMMANDS_SINCE, latest_commands as latest_omp_commands}};
+use omgui_contracts_harness::commands::{COMMANDS_SINCE, latest_omp_commands, latest_acp_commands};
+const HARNESS: &str = "omp";
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Map, Value};
 
@@ -134,8 +134,8 @@ pub(crate) fn project_commands(dom: &Dom, binding_harness: Option<&str>) -> Opti
         if binding_harness != HARNESS { return None; }
         let since = root.int_attr(COMMANDS_SINCE).and_then(|id| u64::try_from(id).ok()).unwrap_or_default();
         latest_omp_commands(dom, NodeId(since))?
-    } else if protocol == acp::HARNESS || protocol == antigravity::HARNESS {
-        acp::latest_commands(dom)?
+    } else if matches!(protocol, "acp" | "antigravity") {
+        latest_acp_commands(dom)?
     } else {
         return None;
     };
@@ -742,7 +742,7 @@ mod tests {
     use super::*;
     use omgui_core::{DomWriter, MemorySink};
     use omgui_core_api::{Draft, Value as Attr};
-    use omgui_harness::omp::{mapper::{Input, Mapper}, rpc::Incoming};
+    use omgui_harness::testing::Transcript;
     use serde_json::json;
 
     #[test]
@@ -930,16 +930,16 @@ mod tests {
         assert_eq!(sink.with_dom(project)["messages"][0]["activity"]["label"], "Ran Build modules");
     }
 
-    fn omp_preview_fixture() -> (MemorySink, Mapper) {
+    fn omp_preview_fixture() -> (MemorySink, impl Transcript) {
         let sink = MemorySink::new();
         let root = DomWriter::new(&sink).at(1).insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();
-        (sink, Mapper::new(root))
+        (sink, omgui_app_node::omp_transcript(root))
     }
 
-    fn omp_frame(sink: &MemorySink, mapper: &mut Mapper, at: i64, frame: Value) -> Value {
-        mapper.apply(Input::Frame(Incoming::from_json(frame)), &DomWriter::new(sink).at(at)).unwrap();
+    fn omp_frame(sink: &MemorySink, mapper: &mut impl Transcript, at: i64, frame: Value) -> Value {
+        mapper.frame(frame, &DomWriter::new(sink).at(at));
         sink.with_dom(project)
     }
 
@@ -979,10 +979,10 @@ mod tests {
         let (root, since) = sink.with_dom(|dom| (dom.root().unwrap().id, dom.next_id()));
         writer.set(root, COMMANDS_SINCE, since).unwrap();
         assert_eq!(commands(), None, "a rebound session must advertise again");
-        omp_frame(&sink, &mut Mapper::new(root), 3, frame);
+        omp_frame(&sink, &mut impl Transcript::new(root), 3, frame);
         assert_eq!(commands(), Some(json!([{"name":"old"}])));
 
-        use omgui_harness::omp::mapper::COMMANDS;
+        use omgui_contracts_harness::commands::COMMANDS;
         writer.ext(root, "acp", COMMANDS, json!({"commands":[{"name":"foreign"}]})).unwrap();
         assert_eq!(commands(), None, "a foreign update cannot revive the prior list");
         writer.ext(root, HARNESS, COMMANDS, "{not json").unwrap();
@@ -1075,7 +1075,7 @@ mod tests {
         assert_eq!(finished["messages"][0]["activity"]["preview"]["output"], "two\n");
     }
 
-    fn omp_bash_approval(sink: &MemorySink, mapper: &mut Mapper) -> Value {
+    fn omp_bash_approval(sink: &MemorySink, mapper: &mut impl Transcript) -> Value {
         omp_frame(sink, mapper, 100, json!({
             "type":"tool_execution_start","toolCallId":"cmd","toolName":"bash","args":{"command":"pwd"}
         }));
@@ -1086,10 +1086,10 @@ mod tests {
         }))
     }
 
-    fn answer_omp_approval(sink: &MemorySink, mapper: &mut Mapper, waiting: &Value, choice: &str, by: &str) -> Value {
+    fn answer_omp_approval(sink: &MemorySink, mapper: &mut impl Transcript, waiting: &Value, choice: &str, by: &str) -> Value {
         let id = NodeId(waiting["decisions"][0]["id"].as_str().unwrap().parse().unwrap());
         let reply = omgui_contracts_harness::Answer { values: vec![choice.into()], by: by.into(), reason: None };
-        mapper.answer(id, &reply, &DomWriter::new(sink).at(200)).unwrap();
+        mapper.answer(id, &reply, &DomWriter::new(sink).at(200));
         sink.with_dom(project)
     }
 

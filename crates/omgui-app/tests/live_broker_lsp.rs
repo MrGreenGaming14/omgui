@@ -7,11 +7,10 @@ use omgui_bus_api::NodeKey;
 use omgui_contracts_base::{delegation::AccessLevel, tools::ToolRun};
 use omgui_contracts_harness::{Adapter, Capabilities, SessionConfig};
 use omgui_core_api::{Dom, Draft};
-use omgui_harness::{
-    omp::{configure_lsp_broker, rpc::SpawnOptions},
-    testing::ScriptedAdapter,
-};
-use omgui_mcp::bridge::{OmpBridgeConfig, OmpExecutor};
+use omgui_harness_omp::{configure_lsp_broker, rpc::SpawnOptions};
+use omgui_harness::testing::ScriptedAdapter;
+use omgui_mcp::bridge::OmpBridgeConfig;
+use omgui_app::bridge::OmpExecutor;
 use omgui_session::library::Library;
 use omgui_settings::app::ApprovalPreference;
 use sha2::{Digest, Sha256};

@@ -5,7 +5,6 @@ mod feeds;
 pub mod gates;
 mod handoff;
 pub mod model;
-pub mod omp;
 pub mod peers;
 mod service;
 mod stage;

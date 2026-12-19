@@ -4,10 +4,7 @@ use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
 use omgui_bus_api::NodeKey;
 use omgui_contracts_harness::SessionConfig;
 use omgui_core_api::{Dom, Draft};
-use omgui_harness::{
-    omp::{OmpAdapter, OmpAdapterConfig},
-    registry::OMP_APPROVAL_MODES,
-};
+use omgui_harness_omp::{OmpAdapter, OmpAdapterConfig, OMP_APPROVAL_MODES};
 use omgui_jam::run::{NodeState, RunStatus};
 use omgui_session::library::Library;
 use omgui_util::workload::{self, Protection};

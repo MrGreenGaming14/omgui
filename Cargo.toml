@@ -15,7 +15,16 @@ omgui-core = { path = "crates/omgui-core" }
 omgui-contracts-base = { path = "crates/omgui-contracts-base" }
 omgui-contracts-account = { path = "crates/omgui-contracts-account" }
 omgui-contracts-harness = { path = "crates/omgui-contracts-harness" }
-omgui-harness = { path = "crates/omgui-harness", default-features = false }
+omgui-harness = { path = "crates/omgui-harness" }
+omgui-harness-omp = { path = "crates/omgui-harness-omp" }
+omgui-acp = { path = "crates/omgui-acp" }
+omgui-harness-acp = { path = "crates/omgui-harness-acp" }
+omgui-harness-claude = { path = "crates/omgui-harness-claude" }
+omgui-harness-codex = { path = "crates/omgui-harness-codex" }
+omgui-harness-opencode = { path = "crates/omgui-harness-opencode" }
+omgui-harness-omp2 = { path = "crates/omgui-harness-omp2" }
+omgui-harness-antigravity = { path = "crates/omgui-harness-antigravity" }
+omgui-plugins = { path = "crates/omgui-plugins" }
 omgui-net = { path = "crates/omgui-net" }
 async-trait = "0.1"
 bytes = "1"

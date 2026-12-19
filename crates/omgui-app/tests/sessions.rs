@@ -9,7 +9,8 @@ use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, Deliv
 use omgui_core_api::{DecisionStatus, Dom, ElementKind, PatchSink, SessionMode, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
-use omgui_harness::{codex::CodexAdapter, testing::{FakeProcess, ScriptedAdapter}};
+use omgui_harness_codex::CodexAdapter;
+use omgui_harness::testing::{FakeProcess, ScriptedAdapter};
 use omgui_util_api::error::{Errc, Result};
 use tempfile::TempDir;
 

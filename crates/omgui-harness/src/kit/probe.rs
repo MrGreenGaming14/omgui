@@ -6,7 +6,7 @@ use std::sync::{LazyLock, Mutex};
 use omgui_util::{LockExt, exec};
 use tokio::sync::watch;
 
-pub(crate) async fn probe(program: &Path, version_args: &[&str]) -> Availability {
+pub async fn probe(program: &Path, version_args: &[&str]) -> Availability {
     let Some(exe) = exec::which(program) else {
         return Availability::unavailable(AvailabilityStatus::NotInstalled, format!("`{}` not found", program.display()));
     };
@@ -29,7 +29,7 @@ struct ProbeKey {
 
 static PROBES: LazyLock<ProbeFlights<ProbeKey, Availability>> = LazyLock::new(ProbeFlights::default);
 
-pub(crate) struct ProbeFlights<K, V> {
+pub struct ProbeFlights<K, V> {
     entries: Mutex<HashMap<K, watch::Receiver<Option<V>>>>,
 }
 
@@ -50,7 +50,7 @@ impl<K: Eq + Hash, V> Drop for LeaderGuard<'_, K, V> {
 }
 
 impl<K: Clone + Eq + Hash, V: Clone + Send + Sync> ProbeFlights<K, V> {
-    pub(crate) async fn run(&self, key: K, probe: impl Future<Output = V>) -> V {
+    pub async fn run(&self, key: K, probe: impl Future<Output = V>) -> V {
         loop {
             let (mut rx, leader) = {
                 let mut entries = self.entries.locked();

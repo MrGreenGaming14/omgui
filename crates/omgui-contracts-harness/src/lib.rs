@@ -1,3 +1,6 @@
+pub mod commands;
+pub mod quota;
+pub mod registry;
 pub mod activity_timeline;
 pub mod agent_run;
 pub mod session;

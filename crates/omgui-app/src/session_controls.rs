@@ -4,7 +4,7 @@ use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::session::role_note;
 use omgui_contracts_harness::{Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, SessionConfig, SessionState};
 use omgui_core_api::{Dom, Draft, Node, PatchSink, SessionMode, Value, attr};
-use omgui_harness::{omp::{HARNESS as OMP, account::{OmpLaunch, OmpService}}, registry};
+use omgui_harness_omp::{HARNESS as OMP, account::{OmpLaunch, OmpService}};
 use omgui_settings::{app::ApprovalPreference, models::{config::{OmpConfig, RoleAssignment}, files::{OmpFiles, OmpFilesResolver as _}, rpc::OmpRpc as _}};
 use omgui_util::LockExt as _;
 use omgui_util::error::fail;
@@ -78,7 +78,7 @@ fn parse_mode(mode: &str) -> Result<SessionMode> {
 
 fn check_role(reg: &RegisteredAdapter, role: &str) -> Result<()> {
     check_choice("role", role, 128)?;
-    if !registry::find(reg.adapter.harness()).is_some_and(|entry| entry.traits.has_roles) {
+    if !crate::HARNESSES.find(reg.adapter.harness()).is_some_and(|entry| entry.traits.has_roles) {
         return fail(Errc::Unsupported, "This harness does not offer model roles");
     }
     Ok(())

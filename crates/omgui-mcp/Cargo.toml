@@ -16,7 +16,6 @@ http = "1"
 omgui-contracts-base.workspace = true
 omgui-contracts-account.workspace = true
 omgui-settings = { path = "../omgui-settings" }
-omgui-harness = { workspace = true, features = ["omp"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -46,14 +45,9 @@ xxhash-rust = { version = "0.8", features = ["xxh64"] }
 
 [dev-dependencies]
 libtest-mimic = "0.8"
-omgui-harness = { workspace = true, features = ["omp", "testing"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
-
-[[bin]]
-name = "omgui-bridge"
-path = "src/bin/bridge.rs"
 
 [[test]]
 name = "mcp"

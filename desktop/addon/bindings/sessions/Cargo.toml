@@ -11,7 +11,6 @@ napi-derive.workspace = true
 omgui-contracts-harness.workspace = true
 omgui-core.workspace = true
 omgui-core-api.workspace = true
-omgui-harness = { workspace = true, features = ["omp", "acp", "claude", "codex", "opencode", "omp2"] }
 omgui-node-accounts = { path = "../accounts" }
 omgui-node-runtime = { path = "../runtime" }
 omgui-node-settings = { path = "../settings" }

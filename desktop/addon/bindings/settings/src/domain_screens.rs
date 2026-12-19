@@ -22,7 +22,7 @@ use crate::sidebar_projects::resolve_project_session_folder;
 use omgui_node_accounts::accounts::models_backend;
 use omgui_node_runtime::Lease;
 use omgui_node_workspace::{blocking, operation_error};
-use crate::preferences::omp_launch;
+use crate::preferences::omp_executable;
 
 static SETTINGS_EDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static AGENT_EDIT: Mutex<()> = Mutex::new(());
@@ -284,15 +284,15 @@ fn agents_json(dir: &Path, project: Option<&Path>, selected: Option<&Path>) -> R
 }
 
 async fn agent_tools(lease: &Lease, project: Option<&Path>) -> Result<(Vec<String>, Option<String>)> {
-    let launch = omp_launch(lease)?;
+    let executable = omp_executable(lease)?;
     let workspace = match project {
         Some(project) => project.to_owned(),
         None => omgui_util::fs::home().ok_or_else(|| Error::from_reason("Cannot locate home folder"))?,
     };
     let state = tempfile::tempdir().map_err(|err| operation_error("Prepare omp tool discovery", err))?;
     let mut config = OmpBridgeConfig::new(workspace, state.path());
-    config.program = launch.executable.path().to_path_buf();
-    let error = match bridge::list_omp_tools(&config).await {
+    config.program = executable;
+    let error = match (omgui_node_runtime::factory().list_omp_tools)(&config).await {
         Ok(list) if !list.is_empty() => return Ok((list.into_iter().map(|(name, _)| name).collect(), None)),
         Ok(_) => "omp reported no tools".to_owned(),
         Err(err) => err.message,

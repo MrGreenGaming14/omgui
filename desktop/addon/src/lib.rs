@@ -1,4 +1,3 @@
-use omgui_node_accounts as _;
 use omgui_node_files as _;
 use omgui_node_mermaid as _;
 use omgui_node_peers as _;
@@ -23,7 +22,17 @@ fn services(app: Application) -> Services {
 ctor::declarative::ctor! {
     #[ctor(unsafe)]
     fn install_services() {
+        omgui_node_accounts::install(omgui_node_accounts::Factory {
+            parts: omgui_app::accounts::parts,
+            files: omgui_app::accounts::files,
+            validator: omgui_app::accounts::validator,
+            quota: |path| Box::pin(omgui_app::accounts::quota(path)),
+        });
         omgui_node_runtime::install(Factory {
+            harnesses: &omgui_app::HARNESSES,
+            native_harness: omgui_app::native::harness_of,
+            list_omp_tools: |config| Box::pin(omgui_app::bridge::list_omp_tools(config)),
+            update_gates: omgui_app::update_gates::adapters,
             load: |path| Application::load(path).map(services),
             local: |path, key, node| Application::open_local(path, key, node).map(services),
             sessions: |library, path, node| Arc::new(Application::new(library, path, node)),
@@ -31,4 +40,9 @@ ctor::declarative::ctor! {
             empty_jam: || serde_json::to_string(&omgui_app::jam::JamSnapshot::default()),
         });
     }
+}
+
+#[cfg(feature = "testing")]
+pub fn omp_transcript(root: omgui_core_api::NodeId) -> impl omgui_harness::testing::Transcript {
+    omgui_app::omp_transcript(root)
 }

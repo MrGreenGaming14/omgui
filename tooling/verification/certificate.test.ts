@@ -163,7 +163,7 @@ test('dropping the Rust plan does not erase independent package ownership', t =>
 
 test('addon helper package changes independently require native checks', t => {
   const native = 'desktop/features/demo/native/binding.test.mjs';
-  const helpers = ['omgui-mcp', 'omgui-project-files'];
+  const helpers = ['omgui-app', 'omgui-project-files'];
   const {root, base, commit} = repository(t, {
     'Cargo.toml': '[workspace]\nmembers = ["crates/*", "desktop/addon"]\nresolver = "2"\n',
     'desktop/addon/Cargo.toml': '[package]\nname = "addon"\nversion = "0.1.0"\n',

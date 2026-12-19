@@ -686,7 +686,7 @@ fn delegate_prompt(app: &Runtime, parent: &str, args: &Delegate, role: &str) -> 
 
 fn append_target_tool_rules(text: &mut String, harness: &str, access: AccessLevel, commands: Option<&[String]>) {
     if harness == "antigravity" {
-        omgui_harness::antigravity::append_delegated_tool_rules(text, access, commands);
+        omgui_harness_antigravity::policy::append_delegated_tool_rules(text, access, commands);
     }
 }
 
@@ -1195,7 +1195,7 @@ fn lineage(app: &Runtime, parent: &str, through_detached: bool) -> Result<Vec<St
 
 fn child_launch_review(adapter: &dyn omgui_contracts_harness::Adapter, cwd: &Path, access: AccessLevel) -> Result<Vec<LaunchReviewFile>, &'static str> {
     if access == AccessLevel::ReadOnly && adapter.harness() == "antigravity" {
-        omgui_harness::antigravity::check_read_only_startup(cwd).map_err(|_| "read_only_startup_files")?;
+        omgui_harness_antigravity::check_read_only_startup(cwd).map_err(|_| "read_only_startup_files")?;
         return Ok(Vec::new());
     }
     adapter.launch_review(cwd).map_err(|_| "launch_review_failed")

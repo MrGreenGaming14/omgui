@@ -79,7 +79,8 @@ fn peer_forks_keep_todo_series_through_seed_live_updates_and_rewind() {
 #[test]
 fn projected_opencode_fork_exports_the_shared_conversation() {
     use omgui_core::MemorySink;
-    use omgui_harness::{kit::NativeCodec, opencode::OpenCodeNative};
+    use omgui_harness::kit::NativeCodec;
+    use omgui_harness_opencode::OpenCodeNative;
     use serde_json::Value as Json;
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../omgui-harness/fixtures/opencode/native.json");
     let sink = MemorySink::new();

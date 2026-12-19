@@ -413,7 +413,7 @@ impl Application {
 
     pub(crate) fn stage_lsp(&self, harness: &str, config: &mut SessionConfig) -> Option<Arc<super::Route>> {
         config.lsp_broker = None;
-        if harness != omgui_harness::omp::HARNESS { return None; }
+        if harness != omgui_harness_omp::HARNESS { return None; }
         let mut state = self.0.orchestration.state.locked();
         let interop = &mut state.interop;
         let resources = interop.resources.as_mut()?;

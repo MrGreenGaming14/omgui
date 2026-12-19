@@ -9,7 +9,7 @@ use napi_derive::napi;
 use omgui_node_runtime::SessionHandle;
 use omgui_contracts_harness::{AudioCommand, AudioEvent, AudioRequest, AudioResponse, Feature, HarnessSession, LivePhase, LiveRole, SessionConfig, SessionState};
 use omgui_core_api::{ElementKind, attr};
-use omgui_harness::registry::{HarnessEnv, find};
+use omgui_contracts_harness::registry::HarnessEnv;
 use omgui_util::LockExt;
 use omgui_util_api::error::Errc;
 use serde::Serialize;
@@ -144,7 +144,7 @@ fn available(app: Option<&SessionHandle>, id: &str) -> Result<bool> {
     let Some(harness) = dom.root().filter(|root| root.kind == ElementKind::Session)
         .and_then(|root| root.str_attr(attr::HARNESS)) else { return Ok(false) };
     let adapter = app.adapter(harness).or_else(|| {
-        find(harness).map(|registration| (registration.build)(&HarnessEnv::default(), None))
+        omgui_node_runtime::factory().harnesses.find(harness).map(|registration| (registration.build)(&HarnessEnv::default(), None))
     });
     Ok(adapter.is_some_and(|adapter| adapter.capabilities().has(Feature::LiveVoice)))
 }

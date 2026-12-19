@@ -138,9 +138,9 @@ def run_omp_smoke(bundle, run, env):
     exe.chmod(0o755)
     start = monotonic()
     proc = subprocess.run((*run, '--run-ignored', 'only', '--no-tests', 'fail', '-E',
-                          'package(=omgui-mcp) & test(=bridge::tests::real_omp_rpc_smoke)'),
+                          'package(=omgui-app) & test(=bridge::tests::real_omp_rpc_smoke)'),
                           env={**env, 'OMGUI_TEST_OMP': str(exe)})
-    report('cargo:omgui-mcp:real_omp_rpc_smoke', 'passed' if not proc.returncode else 'failed', (monotonic() - start) * 1000)
+    report('cargo:omgui-app:real_omp_rpc_smoke', 'passed' if not proc.returncode else 'failed', (monotonic() - start) * 1000)
     proc.check_returncode()
 
 

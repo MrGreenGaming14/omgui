@@ -25,7 +25,7 @@ pub struct OmpLspMux {
 }
 
 impl LspMuxStrategy for OmpLspMux {
-    fn harness(&self) -> &'static str { omgui_harness::omp::HARNESS }
+    fn harness(&self) -> &'static str { crate::bridge::SERVER_NAME }
     fn launch_variable(&self, name: &str) -> bool { identity::ENV.contains(&name) }
 
     fn launch(&self, root: &Path, env: &BTreeMap<String, String>, init: Value) -> Result<Launch> {

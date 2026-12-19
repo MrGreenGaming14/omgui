@@ -8,7 +8,6 @@ publish.workspace = true
 napi.workspace = true
 napi-derive.workspace = true
 omgui-contracts-harness.workspace = true
-omgui-harness = { workspace = true, features = ["omp", "acp", "claude", "codex", "opencode", "omp2"] }
 omgui-mcp = { path = "../../../../crates/omgui-mcp" }
 omgui-models = { path = "../../../../crates/omgui-models" }
 omgui-node-accounts = { path = "../accounts" }

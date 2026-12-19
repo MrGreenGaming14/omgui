@@ -114,11 +114,41 @@ impl FakeProcess {
     }
 }
 
-#[cfg(feature = "omp")]
 pub fn handshake_v2() -> String {
     r#"> {"type":"ready","protocolVersion":1,"supportedProtocolVersions":[1,2],"maxFrameBytes":1048576,"maxReassembledFrameBytes":67108864,"supportsBashExcludeFromContext":true}
 < negotiate_protocol neg
 > {"type":"response","id":"{{neg}}","command":"negotiate_protocol","success":true,"data":{"protocolVersion":2}}
 "#
     .to_owned()
+}
+
+pub const FAKE_CLAUDE: &str = env!("OMGUI_FAKE_CLAUDE");
+
+pub fn arbitrary_json() -> impl proptest::strategy::Strategy<Value = serde_json::Value> {
+    use proptest::prelude::*;
+    use serde_json::Value;
+
+    prop_oneof![
+        Just(Value::Null),
+        any::<bool>().prop_map(Value::Bool),
+        any::<i64>().prop_map(Value::from),
+        any::<u64>().prop_map(Value::from),
+        any::<f64>().prop_map(Value::from),
+        any::<String>().prop_map(Value::String),
+    ].prop_recursive(4, 64, 4, |inner| {
+        let key = prop_oneof![
+            any::<String>(),
+            prop::sample::select(vec!["type", "id", "item", "turn", "message", "request", "text", "delta", "itemId", "turnId"])
+                .prop_map(str::to_owned),
+        ];
+        prop_oneof![
+            prop::collection::vec(inner.clone(), 0..5).prop_map(Value::Array),
+            prop::collection::vec((key, inner), 0..5).prop_map(|pairs| Value::Object(pairs.into_iter().collect())),
+        ]
+    })
+}
+
+pub trait Transcript {
+    fn frame(&mut self, frame: serde_json::Value, writer: &omgui_core::DomWriter);
+    fn answer(&mut self, id: NodeId, reply: &omgui_contracts_harness::Answer, writer: &omgui_core::DomWriter);
 }

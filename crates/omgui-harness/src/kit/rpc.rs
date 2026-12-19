@@ -453,14 +453,14 @@ impl<F: Framing> StdioRpc<F> {
         Self::spawn_with_classifier(cmd, framing, inbound, |framing, msg, _| framing.classify(msg), |_| true)
     }
 
-    pub(crate) fn spawn_bound<I: Inbound>(cmd: impl Into<omgui_util::workload::Tracked>, framing: F, bind: impl FnOnce(Writer<F>) -> Arc<I>) -> Result<(Self, Arc<I>)> {
+    pub fn spawn_bound<I: Inbound>(cmd: impl Into<omgui_util::workload::Tracked>, framing: F, bind: impl FnOnce(Writer<F>) -> Arc<I>) -> Result<(Self, Arc<I>)> {
         Self::start(cmd, framing, |rpc| {
             let inbound = bind(rpc.writer());
             (inbound.clone(), inbound)
         }, |framing, msg, _| framing.classify(msg), |_| true)
     }
 
-    pub(crate) fn spawn_with_classifier(
+    pub fn spawn_with_classifier(
         cmd: impl Into<omgui_util::workload::Tracked>, framing: F, inbound: Arc<dyn Inbound>, classify: Classifier<F>,
         keep_stderr: impl FnMut(&[u8]) -> bool + Send + 'static,
     ) -> Result<Self> {
@@ -558,7 +558,7 @@ impl<F: Framing> StdioRpc<F> {
         self.next.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub(crate) async fn request(&self, method: &str, params: Json) -> Result<Json> {
+    pub async fn request(&self, method: &str, params: Json) -> Result<Json> {
         self.request_as(self.next_id().into(), method, params).await
     }
 

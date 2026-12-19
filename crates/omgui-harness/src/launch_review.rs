@@ -3,7 +3,7 @@ use std::{fs, io::{self, Read}, path::{Path, PathBuf}};
 use omgui_contracts_harness::LaunchReviewFile;
 use omgui_util_api::error::{Errc, Result};
 
-pub(crate) fn review(cwd: &Path, project_files: &[&str]) -> Result<Vec<LaunchReviewFile>> {
+pub fn review(cwd: &Path, project_files: &[&str]) -> Result<Vec<LaunchReviewFile>> {
     let mut files = Vec::new();
     visit(cwd, project_files, |level, path, meta| {
         files.push(LaunchReviewFile { level, content: content(&path, &meta)?, path });
@@ -12,7 +12,7 @@ pub(crate) fn review(cwd: &Path, project_files: &[&str]) -> Result<Vec<LaunchRev
     Ok(files)
 }
 
-pub(crate) fn visit(cwd: &Path, project_files: &[&str], mut found: impl FnMut(usize, PathBuf, fs::Metadata) -> Result<()>) -> Result<()> {
+pub fn visit(cwd: &Path, project_files: &[&str], mut found: impl FnMut(usize, PathBuf, fs::Metadata) -> Result<()>) -> Result<()> {
     let cwd = omgui_util::fs::canonicalize(cwd)?;
     for (level, ancestor) in cwd.ancestors().enumerate() {
         let mut checked_dir = None;

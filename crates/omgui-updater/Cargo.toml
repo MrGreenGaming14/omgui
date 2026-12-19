@@ -11,7 +11,6 @@ omgui-contracts-account.workspace = true
 omgui-contracts-harness.workspace = true
 omgui-util = { workspace = true, features = ["tls"] }
 omgui-util-api.workspace = true
-omgui-harness = { workspace = true, features = ["omp"] }
 semver = { version = "1", features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -34,4 +33,4 @@ zip = { version = "9.7", default-features = false, features = ["deflate"] }
 [dev-dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 omgui-core.workspace = true
-omgui-harness = { workspace = true, features = ["claude", "acp"] }
+omgui-app = { path = "../omgui-app" }

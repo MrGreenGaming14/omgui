@@ -1,6 +1,5 @@
 use crate::platform::{PATH_OPENER, opener_command};
 pub mod cli;
-#[cfg(any(test, feature = "claude", feature = "codex"))]
 pub mod configdoc;
 pub mod process;
 
@@ -9,8 +8,7 @@ use omgui_util::error::{Context, fail};
 use omgui_util_api::error::{Errc, Result};
 use std::path::Path;
 
-#[cfg(any(test, feature = "claude", feature = "codex"))]
-pub(crate) fn validate_model_name(field: &str, name: &str) -> Result<()> {
+pub fn validate_model_name(field: &str, name: &str) -> Result<()> {
     if name.is_empty() {
         return fail(Errc::InvalidArgument, format!("{field}: model name is empty"));
     }
@@ -20,8 +18,7 @@ pub(crate) fn validate_model_name(field: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(feature = "claude", feature = "codex"))]
-pub(crate) fn validate_effort(field: &str, effort: Option<&str>, allowed: &[&str]) -> Result<()> {
+pub fn validate_effort(field: &str, effort: Option<&str>, allowed: &[&str]) -> Result<()> {
     match effort.filter(|e| !allowed.contains(e)) {
         Some(effort) => fail(Errc::InvalidArgument, format!("{field}: {effort:?} is not one of {}", allowed.join(", "))),
         None => Ok(()),
@@ -61,8 +58,8 @@ fn spawn_opener(program: &str, args: &[impl AsRef<std::ffi::OsStr>]) -> Result<(
     Ok(())
 }
 
-#[cfg(test)]
-pub(crate) fn fake_program(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
+#[cfg(any(test, feature = "testing"))]
+pub fn fake_program(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
     let path = dir.join(name);
     omgui_util::exec::write_executable(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
     omgui_util::exec::resolve(&path)

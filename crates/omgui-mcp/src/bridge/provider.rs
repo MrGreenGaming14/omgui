@@ -22,18 +22,18 @@ struct CallMarker {
     arguments: Map<String, Value>,
 }
 
-pub(crate) fn call_prompt(id: &str, tool: &str, arguments: Map<String, Value>) -> String {
+pub fn call_prompt(id: &str, tool: &str, arguments: Map<String, Value>) -> String {
     let marker = CallMarker { id: id.into(), tool: tool.into(), arguments };
     format!("{CALL_PREFIX}{}", serde_json::to_string(&marker).unwrap_or_default())
 }
 
-pub(crate) struct ScriptedProvider {
+pub struct ScriptedProvider {
     addr: SocketAddr,
     task: JoinHandle<()>,
 }
 
 impl ScriptedProvider {
-    pub(crate) async fn start(token: &str) -> std::io::Result<Self> {
+    pub async fn start(token: &str) -> std::io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let addr = listener.local_addr()?;
         let expected: Arc<str> = format!("Bearer {token}").into();
@@ -51,7 +51,7 @@ impl ScriptedProvider {
         Ok(Self { addr, task })
     }
 
-    pub(crate) fn base_url(&self) -> String {
+    pub fn base_url(&self) -> String {
         format!("http://{}/v1", self.addr)
     }
 }

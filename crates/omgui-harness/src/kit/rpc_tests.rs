@@ -302,11 +302,10 @@ async fn numeric_and_string_host_call_ids_can_reply_independently() {
     }).await.expect("both wire calls should settle");
 }
 
-#[cfg(feature = "omp")]
 #[tokio::test]
 async fn host_call_cancellation_matches_the_wire_id_type() {
     let (out, mut peer) = mpsc::unbounded_channel();
-    let framing = crate::omp::rpc::OmpFrames::default();
+    let framing = omgui_harness_omp::rpc::OmpFrames::default();
     let core = Arc::new(Core { framing, out: Mutex::new(Some(out)), state: Mutex::default() });
     let inbound: Arc<dyn Inbound> = Arc::new(TestInbound);
     let cancel_string = br#"{"type":"host_tool_cancel","targetId":"1"}"#;

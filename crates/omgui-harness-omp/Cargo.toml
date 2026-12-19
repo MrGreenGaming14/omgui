@@ -1,0 +1,36 @@
+[package]
+name = "omgui-harness-omp"
+description = "omp harness backend"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+omgui-harness.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64 = { version = "0.23" }
+tokio.workspace = true
+tracing.workspace = true
+tempfile.workspace = true
+quick-xml = { version = "0.42", features = ["escape-html"] }
+omgui-util.workspace = true
+omgui-util-api.workspace = true
+omgui-settings = { path = "../omgui-settings" }
+omgui-contracts-account.workspace = true
+omgui-contracts-base.workspace = true
+omgui-contracts-harness.workspace = true
+omgui-core.workspace = true
+omgui-core-api.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+omgui-harness = { workspace = true, features = ["testing"] }
+omgui-bus = { path = "../omgui-bus" }
+omgui-bus-api = { path = "../omgui-bus-api" }
+omgui-session = { path = "../omgui-session" }
+omgui-harness-omp2.workspace = true
+futures.workspace = true

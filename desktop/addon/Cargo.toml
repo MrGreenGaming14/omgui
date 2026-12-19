@@ -8,7 +8,12 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+testing = ["omgui-app/testing", "dep:omgui-core-api", "dep:omgui-harness"]
+
 [dependencies]
+omgui-harness = { workspace = true, optional = true, features = ["testing"] }
+omgui-core-api = { workspace = true, optional = true }
 ctor = { version = "1", default-features = false }
 omgui-app = { path = "../../crates/omgui-app" }
 serde_json.workspace = true

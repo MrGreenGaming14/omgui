@@ -24,7 +24,7 @@ use omgui_node_runtime::SessionHandle;
 use omgui_contracts_harness::workspace::{PromptDelivery, PromptMode, QueuedDelivery};
 use omgui_contracts_harness::{DeliveryError, Prompt, SessionConfig};
 use omgui_core_api::SessionMode;
-use omgui_harness::registry::{HARNESSES, HarnessEnv, find};
+use omgui_contracts_harness::registry::HarnessEnv;
 use omgui_projects::FileSettingsStore;
 use omgui_settings::app::ConfigStore;
 use omgui_node_runtime::Lease;
@@ -168,7 +168,7 @@ async fn harnesses(data_dir: String, target: Option<String>) -> Result<String> {
     let (default, adapters) = blocking(move || {
         let (default, mut adapters): (_, Vec<_>) = if let Some(app) = lease.app() {
             let default = app.refresh_harnesses().map_err(|error| operation_error("Load harness settings", error))?;
-            (default, HARNESSES.iter()
+            (default, omgui_node_runtime::factory().harnesses.entries.iter()
                 .filter(|entry| !only_omp2 || entry.id == "omp2")
                 .filter_map(|entry| app.adapter(entry.id))
                 .collect())
@@ -176,7 +176,7 @@ async fn harnesses(data_dir: String, target: Option<String>) -> Result<String> {
             let settings = ConfigStore::in_dir(lease.data_dir()).load()
                 .map_err(|error| operation_error("Load harness settings", error))?.harness;
             let env = HarnessEnv::default();
-            (settings.default, HARNESSES.iter()
+            (settings.default, omgui_node_runtime::factory().harnesses.entries.iter()
                 .filter(|entry| !only_omp2 || entry.id == "omp2")
                 .map(|entry| {
                     (entry.build)(&env, settings.executables.get(entry.id).cloned())
@@ -224,7 +224,7 @@ fn infer_workspace_project(projects: &FileSettingsStore, cwd: &Path) -> omgui_ut
 
 #[napi]
 async fn start_session(data_dir: String, harness: String, cwd: String, choices: Option<String>, project: Option<String>) -> Result<String> {
-    if find(&harness).is_none() {
+    if omgui_node_runtime::factory().harnesses.find(&harness).is_none() {
         return Err(Error::new(Status::InvalidArg, format!("Unknown harness {harness:?}")));
     }
     if project.as_deref().is_some_and(|name| !notes::valid_project(name)) {

@@ -1,11 +1,9 @@
 use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-#[cfg(feature = "claude")]
-pub(crate) const SIGNATURE_BYTES: usize = 12;
+pub const SIGNATURE_BYTES: usize = 12;
 
-#[cfg(feature = "claude")]
-pub(crate) fn sniff_mime(header: &[u8]) -> Option<&'static str> {
+pub fn sniff_mime(header: &[u8]) -> Option<&'static str> {
     if header.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if header.starts_with(b"\xff\xd8\xff") {
@@ -21,7 +19,7 @@ pub(crate) fn sniff_mime(header: &[u8]) -> Option<&'static str> {
     }
 }
 
-pub(crate) async fn read_bounded(
+pub async fn read_bounded(
     reader: impl AsyncRead + Unpin,
     mut prefix: Vec<u8>,
     limit: usize,
@@ -34,8 +32,7 @@ pub(crate) async fn read_bounded(
     Ok((prefix.len() <= limit).then_some(prefix))
 }
 
-#[cfg(any(feature = "omp", feature = "omp2"))]
-pub(crate) async fn image_base64<'a>(
+pub async fn image_base64<'a>(
     attachment: &'a omgui_contracts_harness::Attachment,
     remaining: &mut usize,
 ) -> omgui_util_api::error::Result<Option<(&'a str, String)>> {
