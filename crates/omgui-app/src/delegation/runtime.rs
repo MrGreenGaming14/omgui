@@ -373,7 +373,7 @@ impl Application {
             let (Some(ctx), Some(app)) = (ctx, app.upgrade()) else { return false };
             let project = {
                 let state = app.orchestration.state.locked();
-                if !state.interop.callers.contains_key(&ctx.session_id) { return false; }
+                if !state.interop.callers.contains_key(&ctx.session_id) || !state.interop.extensions.tool_enabled(name) { return false; }
                 match name {
                     "subagent" if !ctx.harness.as_deref().is_some_and(supports_session_subagent) => return false,
                     "task_question" if !(state.interop.live.contains_key(&ctx.session_id)
@@ -658,7 +658,7 @@ impl Application {
 
     pub fn prepare_orchestrated_prompt(&self, id: &str, prompt: &mut Prompt) {
         self.start_orchestration();
-        self.with_orchestration(|runtime| jam::prepare_send(runtime, &SessionId::from(id), prompt));
+        self.with_orchestration(|runtime| crate::extensions::prepare_send(runtime, &SessionId::from(id), prompt));
     }
 
     pub fn delegation_status(&self, parent: &str, child: &str) -> Result<serde_json::Value, &'static str> {
@@ -671,6 +671,7 @@ impl Application {
 }
 
 fn changed(runtime: &mut Runtime<'_>, id: &SessionId, change: Change) {
+    crate::extensions::changed(runtime, id, change);
     let decisions = if matches!(change, Change::Loaded) { child_decisions::changed(runtime, id.as_str()) } else { Effects::none() };
     runtime.state.interop.session_tools.notify();
     let effects = match change {
@@ -685,6 +686,7 @@ fn changed(runtime: &mut Runtime<'_>, id: &SessionId, change: Change) {
 }
 
 fn release(runtime: &mut Runtime<'_>, id: &SessionId) {
+    crate::extensions::ready(runtime, id);
     let incident = jam::incidents::release(runtime, id);
     let result = super::release_ready(runtime);
     let notice = jam::release(runtime, id);
@@ -706,6 +708,7 @@ impl Application {
         self.with_orchestration(|runtime| {
             runtime.state.admission.stopped = true;
             if let Some(resources) = &mut runtime.state.interop.resources { resources.shutdown(); }
+            crate::extensions::shutdown(runtime);
             jam::shutdown(runtime);
             runtime.state.admission.retain(|entry| matches!(entry, admission::Entry::Delegate { .. } | admission::Entry::Review(_)));
         });

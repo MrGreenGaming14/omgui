@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use omgui_bus::SessionId;
 use omgui_harness_api::{Answer, Prompt};
-use omgui_tools_api::{ToolOutput, ToolSpec};
+use omgui_ext_api::{Manifest, Tool, ToolCall};
 use omgui_core_api::{Dom, ElementKind, Node, TurnStatus, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::answer;
@@ -28,9 +28,10 @@ use omgui_jam::run::Resolve;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use tokio::sync::mpsc;
+use std::sync::LazyLock;
 
-use crate::delegation::{self as interop, Effects, Runtime, Operation, Reply, Request, sessions::Change};
+use crate::delegation::{self as interop, Effects, Runtime, sessions::Change};
+use crate::extensions::{Endpoint, Registry};
 pub use board::label_slug;
 use board::{ChannelArgs, EditArgs, GraphArgs, GraphWriteArgs, PostArgs, ReadArgs, ReplyArgs, StatusArgs, TitlesArgs};
 
@@ -70,51 +71,52 @@ fn incident_action(action: &str, outcome: Option<String>) -> Result<Resolve, Str
     }
 }
 
-pub fn specs(send: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
-    board_specs(&BoardCaller::Session(send.clone()))
+pub(crate) fn register(registry: &mut Registry, data: &std::path::Path) {
+    let mut manifest: Manifest = serde_json::from_str(include_str!("../../../desktop/features/jam/shared/extension.json"))
+        .expect("invalid bundled extension manifest");
+    manifest.contributes.tools = board_specs().iter().map(|spec| spec.tool.clone()).collect();
+    let endpoint = Endpoint::Local { tool: dispatch, prompt: prepare_send };
+    registry.bundled(data, manifest, endpoint).expect("invalid bundled contributions");
 }
 
-#[derive(Clone)]
-enum BoardCaller {
-    Session(mpsc::Sender<Request>),
-    Native { app: std::sync::Weak<crate::Inner>, member: std::sync::Arc<str> },
+fn dispatch(app: &mut Runtime, call: ToolCall) -> (Result<String, String>, Effects) {
+    let Some(spec) = board_specs().iter().find(|spec| spec.tool.name == call.name) else {
+        return (Err("unknown board tool".into()), Effects::none());
+    };
+    match (spec.parse)(call.args) {
+        Ok(op) => handle(app, &call.ctx.session, op),
+        Err(error) => (Err(error.to_string()), Effects::none()),
+    }
 }
 
-fn board_specs(send: &BoardCaller) -> Vec<ToolSpec> {
-    vec![
-        spec(send, "board_titles", "Skim visible posts by title, author, reply count, unread and mention flags, plus all member status lines. Optionally filter posts by channel or since (Unix milliseconds). No post or reply content is returned.", Op::Titles),
-        spec(send, "board_read", "Open visible threads by post or reply ID, including full post content and every reply. Marks the returned items read.", Op::Read),
-        spec(send, "board_post", "Publish a one-line title and Markdown content to the jam board. Omit channel to post to your main channel. Mention another member by @label to ping them.", Op::Post),
-        spec(send, "board_edit", "Edit the title or Markdown content of a post you authored, or the content of a reply you authored. Pass only the fields you want to change.", Op::Edit),
-        spec(send, "board_reply", "Add a Markdown reply to a thread by post ID. Pings the post author and any @labels you mention.", Op::Reply),
-        spec(send, "board_status", "Set your one-line status so other members can skim what you are doing. Use empty text to clear it.", Op::Status),
-        spec(send, "board_channel", "Create a private channel or add members to one you can see. Use a #channel name and supply members as @labels from board_titles.", Op::Channel),
-        spec(send, "jam_done", "Report your graph node's outcome and summary before ending your turn. Choose one of the outcomes in your opening prompt. Supply items if the graph needs a list for fan-out.", Op::Done),
-        spec(send, "jam_graph", "Read a jam run's top-level graph as TOML, plus node states, outcomes, visits, open incidents, and any programs waiting for user approval. Omit run to read the latest run.", Op::Graph),
-        spec(send, "jam_graph_write", "Lead only: apply a complete graph in TOML. Agent nodes may specify access: read-only (default), ask, edits, or full. The board and lead both limit access. Pass a run ID to revise a run, or omit it to start a new one when none is live. The paused flag only affects new runs. Use jam_graph to read back the graph and node states.", Op::GraphWrite),
-        spec(send, "jam_incident", "Lead only: resolve a held execution incident. Use jam_graph to find its run and incident IDs. Use action retry, skip (with a declared outcome other than failed), or fail.", Op::Incident),
-    ]
+struct Definition {
+    tool: Tool,
+    parse: Box<dyn Fn(serde_json::Value) -> serde_json::Result<Op> + Send + Sync>,
 }
 
-fn spec<A: DeserializeOwned + JsonSchema + Send + 'static>(send: &BoardCaller, name: &'static str, description: &'static str, op: fn(A) -> Op) -> ToolSpec {
-    let send = send.clone();
-    omgui_tools::typed(name, description, move |ctx, args| {
-        let send = send.clone();
-        async move {
-            let op = op(args);
-            let result = match send {
-                BoardCaller::Session(send) => match interop::submit(send, ctx.session_id, Operation::Jam(op)).await {
-                    Some(Reply::Jam(result)) => result,
-                    _ => return Ok(interop::problem("interop_busy")),
-                },
-                BoardCaller::Native { app, member } => native_board::dispatch(app, &member, op),
-            };
-            Ok(match result {
-                Ok(result) => ToolOutput::text(result),
-                Err(error) => ToolOutput::error(error),
-            })
-        }
-    }).read_only()
+fn board_specs() -> &'static [Definition] {
+    static TOOLS: LazyLock<Vec<Definition>> = LazyLock::new(|| vec![
+        spec("board_titles", "Skim visible posts by title, author, reply count, unread and mention flags, plus all member status lines. Optionally filter posts by channel or since (Unix milliseconds). No post or reply content is returned.", Op::Titles),
+        spec("board_read", "Open visible threads by post or reply ID, including full post content and every reply. Marks the returned items read.", Op::Read),
+        spec("board_post", "Publish a one-line title and Markdown content to the jam board. Omit channel to post to your main channel. Mention another member by @label to ping them.", Op::Post),
+        spec("board_edit", "Edit the title or Markdown content of a post you authored, or the content of a reply you authored. Pass only the fields you want to change.", Op::Edit),
+        spec("board_reply", "Add a Markdown reply to a thread by post ID. Pings the post author and any @labels you mention.", Op::Reply),
+        spec("board_status", "Set your one-line status so other members can skim what you are doing. Use empty text to clear it.", Op::Status),
+        spec("board_channel", "Create a private channel or add members to one you can see. Use a #channel name and supply members as @labels from board_titles.", Op::Channel),
+        spec("jam_done", "Report your graph node's outcome and summary before ending your turn. Choose one of the outcomes in your opening prompt. Supply items if the graph needs a list for fan-out.", Op::Done),
+        spec("jam_graph", "Read a jam run's top-level graph as TOML, plus node states, outcomes, visits, open incidents, and any programs waiting for user approval. Omit run to read the latest run.", Op::Graph),
+        spec("jam_graph_write", "Lead only: apply a complete graph in TOML. Agent nodes may specify access: read-only (default), ask, edits, or full. The board and lead both limit access. Pass a run ID to revise a run, or omit it to start a new one when none is live. The paused flag only affects new runs. Use jam_graph to read back the graph and node states.", Op::GraphWrite),
+        spec("jam_incident", "Lead only: resolve a held execution incident. Use jam_graph to find its run and incident IDs. Use action retry, skip (with a declared outcome other than failed), or fail.", Op::Incident),
+    ]);
+    &TOOLS
+}
+
+fn spec<A: DeserializeOwned + JsonSchema + 'static>(name: &str, description: &str, op: fn(A) -> Op) -> Definition {
+    Definition {
+        tool: Tool { name: name.into(), description: description.into(), input_schema: schemars::schema_for!(A).to_value(),
+            read_only: true, destructive: false },
+        parse: Box::new(move |args| serde_json::from_value(args).map(op)),
+    }
 }
 
 pub(crate) fn handle(app: &mut Runtime, caller: &str, op: Op) -> (Result<String, String>, Effects) {
@@ -215,12 +217,9 @@ fn write_introduction(text: &mut String, board: &Board, viewer: &str, max_titles
     }
 }
 
-fn keyword(text: &str) -> bool {
-    text.split(|ch: char| !ch.is_alphanumeric() && ch != '_').any(|word| word.eq_ignore_ascii_case("jammin"))
-}
-
 fn invocation(text: &str) -> Option<(String, BTreeMap<String, String>)> {
     let text = text.trim_start();
+    let text = text.strip_prefix('/').unwrap_or(text);
     let prefix = text.get(.."jammin".len())?;
     if prefix == "jammin" { return omgui_jam::graph::parse_invocation(text); }
     if !prefix.eq_ignore_ascii_case("jammin") || !text[prefix.len()..].starts_with(char::is_whitespace) { return None; }
@@ -240,11 +239,11 @@ pub(crate) fn open(app: &mut Runtime, session: &str) -> Result<String, String> {
     Ok(root)
 }
 
-pub(crate) fn prepare_send(app: &mut Runtime, session: &SessionId, prompt: &mut Prompt) {
+fn prepare_send(app: &mut Runtime, session: &SessionId, prompt: &mut Prompt, matched: bool) {
     if prompt.by == "jam" { return; }
     let mut design_graph = false;
     let id = session.as_str();
-    let (root, first) = if (prompt.by.is_empty() || prompt.by == "user") && keyword(&prompt.text) {
+    let (root, first) = if matched {
         let (root, created) = match create(app, id) {
             Ok(opened) => opened,
             Err(error) => { app.notify(format!("Can't attach the jam board: {error}")); return; }

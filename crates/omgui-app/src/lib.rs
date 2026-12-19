@@ -19,6 +19,7 @@ mod capabilities;
 mod configuration;
 pub mod decision;
 pub mod delegation;
+pub mod extensions;
 mod host_prompts;
 pub mod jam;
 mod platform;

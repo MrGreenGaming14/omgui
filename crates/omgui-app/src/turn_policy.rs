@@ -131,7 +131,7 @@ impl Application {
     }
 }
 
-fn native_command(dom: &Dom, text: &str) -> bool {
+pub(crate) fn native_command(dom: &Dom, text: &str) -> bool {
     let Some(name) = text.trim_start().strip_prefix('/').and_then(|text| text.split_whitespace().next()) else { return false; };
     let Some(protocol) = dom.root().and_then(|root| root.str_attr(attr::HARNESS)) else { return false; };
     if protocol == crate::acp::BACKEND.id || protocol == omgui_harness_antigravity::HARNESS {

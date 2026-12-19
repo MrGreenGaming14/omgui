@@ -82,6 +82,10 @@ pub(super) fn spawn(app: &mut Runtime, mut spawn: Spawn, prompt: Prompt) -> Effe
         let cancelled = app.try_orchestration(|runtime| {
             let cancelled = runtime.state.interop.starting.take().expect("admitted launch").cancelled;
             if cancelled || running.is_err() { runtime.state.interop.forget(&id); }
+            if let Some((owner, board_join)) = runtime.state.interop.live.get(&id).and_then(|child| child.extension.clone()) {
+                let kind = omgui_ext_api::EventKind::LaunchSettled { started: running.is_ok() && !cancelled, by: owner.clone(), board_join };
+                crate::extensions::owner_event(runtime, &owner, &id, kind);
+            }
             if !cancelled && let Err(error) = &running {
                 let effects = finish(runtime, &id, JobStatus::Error, error.to_string());
                 runtime.launch(effects);
@@ -191,7 +195,7 @@ pub fn send_notice(app: &mut Runtime, id: SessionId, mut prompt: Prompt, sender:
     if app.sessions().get(id.as_str()).is_some_and(|session| session.is_delegated()) {
         jam::pings::attach_context(app, id.as_str(), &mut prompt);
     } else {
-        jam::prepare_send(app, &id, &mut prompt);
+        crate::extensions::prepare_send(app, &id, &mut prompt);
     }
     let delegated = super::begin_send(app, id.as_str());
     Effects::job(move |app| async move { dispatch(&app, id.to_string(), prompt, Dispatch::Notice(sender), delegated).await })

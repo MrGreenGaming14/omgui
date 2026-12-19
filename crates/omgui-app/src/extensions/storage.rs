@@ -1,0 +1,125 @@
+use std::{fs, io, path::{Path, PathBuf}};
+use omgui_ext_api::HostCall;
+use serde_json::{Value, json};
+use tokio::sync::broadcast;
+
+pub(super) struct Storage {
+    data: PathBuf,
+    relative: PathBuf,
+    watched: Vec<PathBuf>,
+    changes: broadcast::Sender<String>,
+    pending: Option<String>,
+}
+
+impl Storage {
+    pub(super) fn new(data: &Path, id: &str) -> Self {
+        Self {
+            data: data.to_owned(), relative: Path::new("extensions").join(id),
+            watched: Vec::new(), changes: broadcast::channel(64).0, pending: None,
+        }
+    }
+
+    pub(super) fn subscribe(&self) -> broadcast::Receiver<String> { self.changes.subscribe() }
+    pub(super) fn clear(&mut self) { self.watched.clear(); self.pending = None; }
+    pub(super) fn take_change(&mut self) -> Option<String> { self.pending.take() }
+
+    fn path(&self, relative: &Path) -> io::Result<PathBuf> {
+        // Check before joining: pushing an absolute path discards its prefix.
+        if relative.has_root() || relative.components().any(|part| !matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        omgui_fs::confined(&self.data, &self.relative.join(relative))
+    }
+
+    fn write(&mut self, relative: &Path, bytes: &[u8]) -> io::Result<()> {
+        if relative.file_name().is_none() { return Err(io::ErrorKind::InvalidInput.into()); }
+        let target = self.path(relative)?;
+        omgui_fs::write_atomic_checked(&target, bytes, Some(0o600), || self.path(relative).map(drop))?;
+        self.changed(relative);
+        Ok(())
+    }
+
+    fn changed(&mut self, relative: &Path) {
+        if self.watched.iter().any(|path| relative.starts_with(path)) {
+            let path = relative.to_string_lossy().into_owned();
+            if self.changes.receiver_count() != 0 { let _ = self.changes.send(path.clone()); }
+            self.pending = Some(path);
+        }
+    }
+
+    pub(super) fn call(&mut self, call: HostCall) -> io::Result<Value> {
+        use HostCall::*;
+        match call {
+            Get { key } => {
+                let bytes = omgui_fs::read_optional(&self.path(&key_path(&key)?)?)?;
+                return bytes.map_or(Ok(Value::Null), |bytes| Ok(serde_json::from_slice(&bytes)?));
+            }
+            Set { key, value } => self.write(&key_path(&key)?, &serde_json::to_vec(&value)?)?,
+            Delete { key } => {
+                let path = key_path(&key)?;
+                match fs::remove_file(self.path(&path)?) {
+                    Ok(()) => self.changed(&path),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            FileRead { path } => return Ok(Value::String(fs::read_to_string(self.path(Path::new(&path))?)?)),
+            FileWrite { path, content } => self.write(Path::new(&path), content.as_bytes())?,
+            FileList { path } => {
+                let mut names = Vec::new();
+                match fs::read_dir(self.path(Path::new(&path))?) {
+                    Ok(entries) => for entry in entries {
+                        let entry = entry?;
+                        if !omgui_fs::is_link(&fs::symlink_metadata(entry.path())?) {
+                            names.push(entry.file_name().to_string_lossy().into_owned());
+                        }
+                    },
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+                names.sort_unstable();
+                return Ok(json!(names));
+            }
+            Watch { path } => {
+                let path = if path == "." { PathBuf::new() } else { PathBuf::from(path) };
+                self.path(&path)?;
+                if !self.watched.contains(&path) { self.watched.push(path); }
+            }
+            _ => unreachable!("not a storage call"),
+        }
+        Ok(Value::Null)
+    }
+}
+
+fn key_path(key: &str) -> io::Result<PathBuf> {
+    if key.is_empty() || key.len() > 120 { return Err(io::ErrorKind::InvalidInput.into()); }
+    // Hex keys are injective even on a case-insensitive filesystem.
+    let mut path = String::from(".kv/");
+    for byte in key.bytes() {
+        use std::fmt::Write as _;
+        write!(path, "{byte:02x}").unwrap();
+    }
+    Ok(path.into())
+}
+
+#[test]
+fn confines_files_and_routes_watches_only_to_matching_owners() {
+    use HostCall::*;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut one = Storage::new(tmp.path(), "one");
+    let mut two = Storage::new(tmp.path(), "two");
+    let mut events = one.subscribe();
+    one.call(Watch { path: "runs".into() }).unwrap();
+    assert!(one.call(FileWrite { path: "../two/key".into(), content: "bad".into() }).is_err());
+    for store in [&mut two, &mut one] {
+        store.call(FileWrite { path: "other".into(), content: "ignored".into() }).unwrap();
+        store.call(FileWrite { path: "runs/task".into(), content: "ok".into() }).unwrap();
+    }
+    assert_eq!(events.try_recv().unwrap(), "runs/task");
+    assert!(events.try_recv().is_err());
+    one.call(Set { key: "../key".into(), value: json!([42]) }).unwrap();
+    assert_eq!(two.call(Get { key: "../key".into() }).unwrap(), Value::Null);
+    assert_eq!(one.call(Get { key: "../key".into() }).unwrap(), json!([42]));
+    one.call(Delete { key: "../key".into() }).unwrap();
+    assert_eq!(one.call(Get { key: "../key".into() }).unwrap(), Value::Null);
+}
