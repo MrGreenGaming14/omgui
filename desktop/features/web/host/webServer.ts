@@ -231,6 +231,7 @@ export class WebServer {
       const file = path === '/' ? '/index.html' : path;
       const mime = contentTypes.get(extname(file));
       if (!mime || !/^\/(?:[\w.-]+\/)*[\w.-]+$/.test(file) || file.includes('..')) return res.writeHead(404).end();
+      if (file === '/tile-host.worker.js') res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'unsafe-eval'; frame-ancestors 'none'");
       const bytes = await readFile(join(this.assets, file)).catch(() => null);
       if (!bytes) return res.writeHead(404).end();
       return res.writeHead(200, {'Content-Type': mime}).end(bytes);

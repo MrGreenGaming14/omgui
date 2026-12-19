@@ -1,0 +1,36 @@
+type Item = { id: string; text: string; done: boolean }
+function init(params: { title?: string }, saved: Item[] | null) {
+  return { title: params.title ?? 'Checklist', items: saved ?? [], draft: '', all: false }
+}
+function view(state: ReturnType<typeof init>) {
+  const items = state.items.map(({id, text, done}) => ({id, text, tone: done ? 'muted' : 'normal'}))
+  return ui.column({spacing: 's'}, [
+    ui.text(state.title, {role: 'heading'}),
+    ui.row([
+      ui.input('new', 'New item', {value: state.draft, placeholder: 'Add an item'}),
+      ui.button('add', 'Add', {tone: 'primary', disabled: !state.draft}),
+    ]),
+    ui.list('items', 'Items', {items}),
+    ui.checkbox('all', 'All done', {checked: state.all}),
+  ])
+}
+function update(state: ReturnType<typeof init>, event) {
+  if (event.id === 'new' && event.kind === 'change') state.draft = event.value
+  else if ((event.id === 'add' && event.kind === 'press') || (event.id === 'new' && event.kind === 'submit')) {
+    if (!state.draft) return state
+    state.items.push({id: 'i' + state.items.length, text: state.draft, done: false})
+    state.draft = ''
+    return saved(state)
+  } else if (event.id === 'items' && event.kind === 'select') {
+    for (const item of state.items) if (item.id === event.value) item.done = !item.done
+    return saved(state)
+  } else if (event.id === 'all' && event.kind === 'toggle') {
+    for (const item of state.items) item.done = event.value
+    state.all = event.value
+    return saved(state)
+  }
+  return state
+}
+function saved(state: ReturnType<typeof init>) {
+  return {state, effects: [fx.persist(state.items)]}
+}

@@ -1,24 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 mod slash_path {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    use std::path::{Path, PathBuf};
-
-    pub fn serialize<S>(file: &Option<PathBuf>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        file.as_deref().map(slash).serialize(serializer)
-    }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<PathBuf>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        Option::<String>::deserialize(deserializer).map(|s| s.map(|s| PathBuf::from(s.replace('\\', "/"))))
-    }
+    use std::path::Path;
 
     fn slash(path: &Path) -> String {
         path.components()
@@ -42,6 +27,7 @@ mod slash_path {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Button {
     pub id: String,
     pub label: String,
@@ -54,11 +40,34 @@ pub struct Button {
     #[serde(default)]
     pub icon_only: bool,
     #[serde(default)]
-    pub steps: Vec<String>,
+    pub actions: Vec<ButtonAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub script: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "slash_path")]
-    pub file: Option<PathBuf>,
+    pub legacy: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActionKind {
+    Command, Prompt, Insert, Shell, Open, Close, Focus, Theme, Profile, Notify, Copy, Set,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ButtonCondition { Session, NoSession, Project, NoProject, Busy, Idle }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ButtonAction {
+    pub kind: ActionKind,
+    pub value: String,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub when: Option<ButtonCondition>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,13 +111,6 @@ pub struct TileDef {
     pub params: BTreeMap<String, ParamSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
-}
-
-impl omgui_settings_api::ButtonSource for Button {
-    fn id(&self) -> &str { &self.id }
-    fn steps(&self) -> &[String] { &self.steps }
-    fn script(&self) -> Option<&str> { self.script.as_deref() }
-    fn file(&self) -> Option<&Path> { self.file.as_deref() }
 }
 
 impl omgui_settings_api::TileDefinition for TileDef {

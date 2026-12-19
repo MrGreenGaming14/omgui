@@ -9,7 +9,6 @@ async-trait.workspace = true
 napi.workspace = true
 napi-derive.workspace = true
 omgui-app = { path = "../../../../crates/omgui-app" }
-omgui-button-script = { path = "../../../../crates/omgui-button-script" }
 omgui-contracts-harness.workspace = true
 omgui-core.workspace = true
 omgui-core-api.workspace = true
@@ -18,11 +17,12 @@ omgui-node-settings = { path = "../settings" }
 omgui-node-workspace = { path = "../workspace" }
 omgui-projects = { path = "../../../../crates/omgui-projects" }
 omgui-settings = { path = "../../../../crates/omgui-settings" }
-omgui-tile-runtime = { path = "../../../../crates/omgui-tile-runtime" }
 omgui-trust = { path = "../../../../crates/omgui-trust" }
 omgui-util.workspace = true
 omgui-util-api.workspace = true
+process-wrap = { version = "10", default-features = false, features = ["tokio1", "kill-on-drop"] }
 serde.workspace = true
+sha2 = "0.11"
 serde_json.workspace = true
 tokio.workspace = true
 

@@ -7,6 +7,7 @@
         "app/host/preload.ts",
         "app/renderer/bootstrap.tsx",
         "app/web/main.tsx",
+        "features/user-tiles/worker/tile-host.worker.ts",
         "features/composer/renderer/composerGlow.worker.ts",
         "features/full-output/verify/full-output-provider.ts",
         "**/*.test.{ts,tsx,mjs}",

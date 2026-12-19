@@ -52,6 +52,7 @@ function isDevAsset(rawURL: string, devHost: string, protocol: 'http:' | 'ws:'):
 
 function isOwnerlessWorker(rawURL: string, resourceType: string, expectedURL: string, devHost?: string): boolean {
   if (resourceType !== 'script' && resourceType !== 'other') return false;
+  if (rawURL === new URL('tile-host.worker.js', expectedURL).href) return true;
   if (!devHost) return rawURL === new URL('composerGlow.worker.js', expectedURL).href;
   const composer = `http://${devHost}/features/composer/renderer`;
   return rawURL === `${composer}/composerGlow.worker.ts` || rawURL === `${composer}/glowPainter.ts`;

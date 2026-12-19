@@ -168,7 +168,8 @@ export function ProfileButtonBar({buttons, label, run}: {buttons: readonly Profi
       {buttons.map(button => {
         const icon = buttonIcon(button);
         return (
-          <Button key={button.id} label={button.label} tooltip={button.tooltip || button.label} size="sm" variant="ghost"
+          <Button key={button.id} label={button.label} size="sm" variant="ghost" isDisabled={button.legacy !== null}
+            tooltip={button.legacy !== null ? 'Recreate this legacy button in Buttons.' : button.tooltip || button.label}
             isIconOnly={button.iconOnly && icon !== undefined} icon={icon && <Icon icon={icon} size="sm" />}
             onClick={() => run(button)} />
         );

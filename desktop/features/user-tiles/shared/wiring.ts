@@ -1,1 +1,1 @@
-export {userTilesRequests, parseUserTiles, parseUserTileReview, parseTileNode, type UserTilesApi} from './userTiles';
+export {userTilesRequests, parseUserTiles, parseUserTileReview, parseTileEvent, type UserTilesApi} from './userTiles';
