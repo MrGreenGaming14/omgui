@@ -4,8 +4,8 @@ import {once} from 'node:events';
 import {createServer, type IncomingMessage, type Server, type ServerResponse} from 'node:http';
 import {extname, join} from 'node:path';
 import type {SessionChangesMessage} from '../../../app/shared/ipc';
-import type {WebServerState} from '../shared/webAccess';
-import {decodeWire, encodeWire} from '../shared/webWire';
+import type {WebServerState} from '../shared/api';
+import {decodeWire, encodeWire} from '../shared/wiring';
 
 export interface WebNative {
   webStart(dataDir: string, port: number, token: string): Promise<string>;

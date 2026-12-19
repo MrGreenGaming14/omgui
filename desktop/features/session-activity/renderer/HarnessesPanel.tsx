@@ -1,10 +1,11 @@
+import {client} from './client';
 import {useCallback, useEffect, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import type {HarnessesOverview} from '../shared/sessionActivity';
+import type {HarnessesOverview} from '../shared/api';
 import {errorMessage} from '../../../app/shared/errorMessage';
 import {harnessStatusPresentation, toneClassName} from './sessionActivityModel';
 import './sessionActivity.css';
@@ -19,7 +20,7 @@ export function HarnessesPanel({shown}: {shown: boolean}) {
     setLoading(true);
     setError(undefined);
     try {
-      const next = await window.omgui.harnessesOverview();
+      const next = await client().harnessesOverview();
       setOverview(next);
     } catch (cause) {
       setError(errorMessage(cause));
@@ -37,7 +38,7 @@ export function HarnessesPanel({shown}: {shown: boolean}) {
     setBusyId(id);
     setError(undefined);
     try {
-      const next = await window.omgui.harnessesSetDefault(id);
+      const next = await client().harnessesSetDefault(id);
       setOverview(next);
     } catch (cause) {
       setError(errorMessage(cause));
@@ -51,8 +52,8 @@ export function HarnessesPanel({shown}: {shown: boolean}) {
     setError(undefined);
     try {
       const next = change === 'choose'
-        ? await window.omgui.harnessesChooseExecutable(id)
-        : await window.omgui.harnessesResetExecutable(id);
+        ? await client().harnessesChooseExecutable(id)
+        : await client().harnessesResetExecutable(id);
       setOverview(next);
     } catch (cause) {
       setError(errorMessage(cause));

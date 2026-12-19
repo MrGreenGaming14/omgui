@@ -1,10 +1,4 @@
-import type {
-  PinnedProjectFile,
-  ProjectOverview,
-  ProjectSessionItem,
-  ProjectSettingsEdit,
-  ProjectSummary,
-} from '../shared/projects';
+import type {PinnedProjectFile, ProjectOverview, ProjectSessionItem, ProjectSettingsEdit, ProjectSummary} from '../shared/api';
 import {formatRelativeTime, historyFilter} from '../../../ui/history';
 
 export function sessionCountLabel(count: number): string {

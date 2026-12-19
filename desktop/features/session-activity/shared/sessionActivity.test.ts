@@ -1,18 +1,11 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
-  SESSION_ACTIVITY_MAX_QUESTION_LENGTH,
-  parseAgentTranscriptPayload,
-  parseAgentTranscriptPreview,
-  parseBtwRecord,
-  parseBtwSnapshot,
-  parseHarnessesOverview,
-  parseNodeId,
-  parseRewindResult,
-  parseSessionActivitySnapshot,
+  SESSION_ACTIVITY_MAX_QUESTION_LENGTH, parseAgentTranscriptPayload, parseAgentTranscriptPreview, parseBtwRecord,
+  parseBtwSnapshot, parseHarnessesOverview, parseNodeId, parseRewindResult, parseSessionActivitySnapshot,
   parseSessionTreeSnapshot,
-  sessionActivityRequests,
 } from './sessionActivity';
+import {sessionActivityRequests} from './wiring';
 
 const sessionId = '0123456789abcdef0123456789abcdef';
 

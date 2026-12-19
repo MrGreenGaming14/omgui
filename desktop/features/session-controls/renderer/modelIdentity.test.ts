@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {SessionControlState} from '../shared/sessionControls';
+import type {SessionControlState} from '../shared/api';
 import {buildModelControlPlan, humanizeProvider, parseModelId, resolveModelBrand, resolveModelIdentity} from './modelIdentity';
 
 const baseState: SessionControlState = {

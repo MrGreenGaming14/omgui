@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, MAX_RULE_BYTES, preferencesRequests as requests} from './preferences';
+import {CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, MAX_RULE_BYTES} from './preferences';
+import {preferencesRequests as requests} from './wiring';
 
 const project = '4af7b6ba-ae04-42a9-8a0d-066a3d190e93';
 const rule = {kind: 'rules', scope: 'project', name: 'review.md'};

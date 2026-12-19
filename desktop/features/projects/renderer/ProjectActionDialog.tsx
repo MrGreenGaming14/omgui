@@ -1,17 +1,11 @@
+import {client} from './client';
+import type {ProjectActionDialogProps} from './api';
 import {useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
-
-export type ProjectAction = {kind: 'rename' | 'delete'; project: string};
-
-export interface ProjectActionDialogProps {
-  action: ProjectAction;
-  onClose: () => void;
-  onChanged: (project: string, renamedTo?: string) => void;
-}
 
 export function ProjectActionDialog({action: {kind, project}, onClose, onChanged}: ProjectActionDialogProps) {
   const [name, setName] = useState(project);
@@ -27,8 +21,8 @@ export function ProjectActionDialog({action: {kind, project}, onClose, onChanged
     setPending(true);
     setError(undefined);
     try {
-      if (renaming) await window.omgui.renameProject(project, next);
-      else await window.omgui.deleteProject(project);
+      if (renaming) await client().renameProject(project, next);
+      else await client().deleteProject(project);
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error));
       setPending(false);

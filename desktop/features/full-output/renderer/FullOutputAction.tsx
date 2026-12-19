@@ -1,3 +1,4 @@
+import {client} from './client';
 import {useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {HStack} from '@astryxdesign/core/Layout';
@@ -13,7 +14,7 @@ function CopyFullOutput({sessionId, callId}: {sessionId: string; callId: string}
   const copy = async () => {
     setStatus('copying');
     try {
-      const result = await window.omgui.copyFullOutput(sessionId, callId);
+      const result = await client().copyFullOutput(sessionId, callId);
       setStatus(result.status);
     } catch {
       setStatus('failed');

@@ -1,4 +1,4 @@
-import type {ThemeApi, ThemeEdit, ThemeSnapshot} from '../shared/theme';
+import type {ThemeApi, ThemeEdit, ThemeSnapshot} from '../shared/api';
 
 type State = {snapshot: ThemeSnapshot | null; error: string | null};
 

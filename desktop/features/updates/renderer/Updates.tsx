@@ -1,3 +1,4 @@
+import {client} from './client';
 import {useEffect, useSyncExternalStore} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
@@ -6,12 +7,13 @@ import {Icon} from '@astryxdesign/core/Icon';
 import {HStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {RadioList, RadioListItem} from '@astryxdesign/core/RadioList';
-import {isManagedUpdateProduct, updateCount, type UpdateProduct} from '../shared/updates';
+import {isManagedUpdateProduct, updateCount} from '../shared/updates';
+import type {UpdateProduct} from '../shared/api';
 import {createUpdatesStore} from './updatesState';
 import type {UpdatesButtonProps} from './api';
 import './updates.css';
 
-const store = createUpdatesStore(() => window.omgui);
+const store = createUpdatesStore(client);
 
 export function UpdatesButton({onOpen}: UpdatesButtonProps) {
   const {overview} = useSyncExternalStore(store.subscribe, store.getSnapshot);

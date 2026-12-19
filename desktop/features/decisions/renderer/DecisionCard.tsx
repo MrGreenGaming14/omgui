@@ -1,6 +1,6 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
-import {useSlots} from '../../../app/shared/slots';
+import {useSlots} from '../../../ui/slots';
 
 import {useId, useMemo, useRef, useState, type KeyboardEvent} from 'react';
 import {Button} from '@astryxdesign/core/Button';

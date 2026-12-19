@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createThemeStore} from './themeStore';
 import {watchThemeUpdates} from './liveTheme';
-import type {ThemeSnapshot} from '../shared/theme';
+import type {ThemeSnapshot} from '../shared/api';
 
 test('browser themes refresh from workspace events while desktop themes poll local files', t => {
   t.mock.timers.enable({apis: ['setInterval']});

@@ -2,7 +2,7 @@ import {memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, u
   type Dispatch, type FocusEvent, type KeyboardEvent, type MouseEvent, type PointerEvent, type SetStateAction} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Text} from '@astryxdesign/core/Text';
-import type {DetailedJamRun, JamAction, JamNode} from '../shared/jam';
+import type {DetailedJamRun, JamAction, JamNode} from '../shared/api';
 import {NodeDefinition, NodeIncidents, NodePreview} from './JamNodeInfo';
 import {COLUMN_PITCH, layoutJamGraph, NODE_HEIGHT, NODE_WIDTH, positionJamGraph, ROW_PITCH, type GraphLayout} from './jamGraphLayout';
 import './jamGraph.css';

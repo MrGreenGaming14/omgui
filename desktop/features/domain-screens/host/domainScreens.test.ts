@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {BrowserWindow} from 'electron';
-import type {AgentDraft, Workflow} from '../shared/domainScreens';
+import type {AgentDraft, Workflow} from '../shared/api';
 import {createOmguiBridge} from '../../../app/composition/bridge';
 import {registerDomainScreens, type DomainScreensNative} from './domainScreens';
 import type {DesktopHandle} from '../../../app/host/api';

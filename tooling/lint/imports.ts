@@ -61,7 +61,7 @@ export function references(file: ts.SourceFile, check: (line: number, name: stri
 }
 
 const featureBoundary = /^desktop\/features\/[^/]+\/(?:renderer|host|shared|native|verify)\/(?:api|wiring)\.ts$/;
-const entry = /^desktop\/app\/(?:host\/(?:main|preload)\.ts|renderer\/(?:index|bootstrap)\.tsx|web\/main\.tsx)$/;
+const entry = /^desktop\/app\/(?:host\/(?:main|preload|webActions)\.ts|renderer\/(?:index|bootstrap)\.tsx|web\/main\.tsx)$/;
 
 const composition = 'desktop/app/composition';
 

@@ -3,7 +3,7 @@ import {Button} from '@astryxdesign/core/Button';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import type {ActivityRow} from '../shared/sessionTimeline';
+import type {ActivityRow} from '../shared/api';
 import {SessionActivityComparison} from './SessionActivityComparison';
 import {formatTimelineDuration as duration} from './sessionActivityModel';
 import {

@@ -1,5 +1,6 @@
 import type {DesktopHandle} from '../../../app/host/api';
-import {sessionControlsRequests, type SessionControlState} from '../shared/sessionControls';
+import {sessionControlsRequests} from '../shared/wiring';
+import type {SessionControlState} from '../shared/api';
 
 export interface SessionControlsNative {
   sessionControls(dataDir: string, session: string | null, harness: string | null, catalog: boolean, project: string | null): Promise<string>;

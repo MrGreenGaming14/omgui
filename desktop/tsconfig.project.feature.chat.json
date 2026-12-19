@@ -1,0 +1,53 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/chat/renderer/Conversation.tsx",
+    "features/chat/renderer/ConversationFind.tsx",
+    "features/chat/renderer/transcriptFind.ts",
+    "features/chat/renderer/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.composer.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.composer.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.preferences.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.projects.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.session-activity.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.surfaces.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.theme.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.tiling.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.transcript.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.transcript.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.voice.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.slots.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {ProjectOverview, ProjectSessionItem, ProjectSummary} from '../shared/projects';
+import type {ProjectOverview, ProjectSessionItem, ProjectSummary} from '../shared/api';
 import {
   addPinnedFile,
   canCreateProject,

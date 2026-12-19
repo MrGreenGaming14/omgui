@@ -1,23 +1,7 @@
+import type {SessionExportFormat, SessionImportResult} from './api';
 import {parseSessionId} from '../../../app/shared/sessionId';
-import {requestsFor} from '../../../app/shared/request';
 
-export type SessionExportFormat = 'native' | 'xml';
 type SessionExportExtension = 'jsonl' | 'json' | 'xml';
-
-export interface SessionImportResult {
-  id: string;
-}
-
-export interface SessionExportResult {
-  path: string;
-}
-
-export interface SessionsApi {
-  importSession(): Promise<SessionImportResult | null>;
-  exportSession(id: string, format: SessionExportFormat): Promise<SessionExportResult | null>;
-}
-
-const request = requestsFor<SessionsApi>();
 
 export function parseSessionExportFormat(value: unknown): SessionExportFormat {
   if (value !== 'native' && value !== 'xml') {
@@ -40,11 +24,3 @@ export function parseSessionImportResult(value: unknown): SessionImportResult {
   const {id} = value as Record<string, unknown>;
   return {id: parseSessionId(id)};
 }
-
-export const sessionsRequests = {
-  importSession: request('importSession', 0, (): [] => []),
-  exportSession: request('exportSession', 2, ([id, format]): [string, SessionExportFormat] => [
-    parseSessionId(id),
-    parseSessionExportFormat(format),
-  ]),
-};

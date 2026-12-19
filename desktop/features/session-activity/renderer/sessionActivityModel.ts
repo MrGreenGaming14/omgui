@@ -1,17 +1,11 @@
+import {client} from './client';
+import type {DelegatedChild} from './api';
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {errorMessage} from '../../../app/shared/errorMessage';
 import type {
-  ActivityTone,
-  AgentItem,
-  AgentPresence,
-  BackgroundJobItem,
-  BtwRecord,
-  BtwSnapshot,
-  HarnessAvailabilityStatus,
-  HarnessDiagnostic,
-  SessionActivitySnapshot,
-  SessionTreeRow,
-} from '../shared/sessionActivity';
+  ActivityTone, AgentItem, AgentPresence, BackgroundJobItem, BtwRecord, BtwSnapshot, HarnessAvailabilityStatus,
+  SessionActivitySnapshot, SessionTreeRow,
+} from '../shared/api';
 import {sessionStateChanged, useSessionChanges} from '../../sessions/renderer/api';
 
 export const AGENT_TAIL_LINES = 200;
@@ -147,7 +141,7 @@ export function createActivityRead(load: (id: string) => Promise<SessionActivity
   return read;
 }
 
-const readActivity = createActivityRead(id => window.omgui.sessionActivity(id));
+const readActivity = createActivityRead(id => client().sessionActivity(id));
 
 export function localActivitySession(session: string | null) {
   return session?.startsWith('peer:') ? null : session;
@@ -166,9 +160,6 @@ export function useSessionActivity(sessionId: string | null, shown: boolean, vie
   return {current, refresh};
 }
 
-export type DelegatedChild = Pick<AgentItem, 'nodeId' | 'title' | 'harness' | 'summary' | 'waitingForInput' |
-  'statusLabel' | 'canStop' | 'running' | 'output'> & {childSessionId: string; delegatedAccess: string};
-
 export function delegatedChildren(agents: readonly AgentItem[]): DelegatedChild[] {
   return agents.filter((agent): agent is AgentItem & DelegatedChild => Boolean(agent.childSessionId && agent.delegatedAccess))
     .sort((a, b) => a.nodeId - b.nodeId);
@@ -179,7 +170,7 @@ export function useDelegatedChildren({session, visible}: {session: string | null
   const {snapshot} = current;
   const children = useMemo(() => snapshot && delegatedChildren(snapshot.agents), [snapshot]);
   async function stop(nodeId: number) {
-    await window.omgui.sessionJobStop(snapshot!.sessionId, nodeId);
+    await client().sessionJobStop(snapshot!.sessionId, nodeId);
     refresh();
   }
   return {children, stop, error: current.error};

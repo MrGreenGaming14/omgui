@@ -1,0 +1,24 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/notes/host/notesClose.ts",
+    "features/notes/host/wiring.ts",
+    "features/notes/renderer/NotesPanel.tsx",
+    "features/notes/renderer/client.ts",
+    "features/notes/renderer/notesUnload.ts",
+    "features/notes/renderer/wiring.ts",
+    "features/notes/shared/api.ts",
+    "features/notes/shared/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.notes.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

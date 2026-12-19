@@ -1,4 +1,4 @@
-import {useSlots, type RendererSlots} from '../../../app/shared/slots';
+import {useSlots, type RendererSlots} from '../../../ui/slots';
 import {memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ComponentProps} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {ChatComposer} from '@astryxdesign/core/Chat';
@@ -10,8 +10,9 @@ import {Token} from '@astryxdesign/core/Token';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import type {Transcript} from '../../../app/shared/api';
 import type {BusySendMode} from '../../preferences/shared/api';
-import {describePromptFileType, formatFileSize} from '../shared/promptFiles';
-import type {ComposerControlAccess} from '../../session-controls/renderer/api';
+import {describePromptFileType} from '../shared/promptFiles';
+import {formatFileSize} from '../shared/api';
+import type {ComposerControlAccess} from '../../session-controls/shared/api';
 import {ComposerIcon} from '../../../ui/ComposerIcons';
 import {useComposer, useConversationStatus} from './composerContext';
 import {AttachFiles} from './AttachImages';

@@ -1,13 +1,7 @@
-import {parseProjectName} from '../../../app/shared/projectName';
-import {parseSessionId} from '../../../app/shared/sessionId';
+import {isProjectFilePath, type FilesApi, isProjectFileSearchQuery} from './api';
 import {requestsFor} from '../../../app/shared/request';
-import {isProjectFilePath, isProjectFileSearchQuery, type ProjectDirectoryResult, type ProjectFileResult, type ProjectFileSearchResult} from './projectFiles';
-
-export interface FilesApi {
-  listProjectFiles(session: string, segments: string[], project: string): Promise<ProjectDirectoryResult>;
-  readProjectFile(session: string, segments: string[], project: string | undefined): Promise<ProjectFileResult>;
-  searchProjectFiles(session: string, query: string, project: string): Promise<ProjectFileSearchResult>;
-}
+import {parseSessionId} from '../../../app/shared/sessionId';
+import {parseProjectName} from '../../../app/shared/projectName';
 
 function filePath(segments: unknown) {
   if (!isProjectFilePath(segments)) throw new TypeError('Invalid project file path');

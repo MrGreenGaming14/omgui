@@ -1,203 +1,14 @@
-import {requestsFor} from '../../../app/shared/request';
-import {exactRecord as hasExactKeys, fitsUtf8, record, utf8Text} from '../../../app/shared/validation';
-
-export type ProfilePlace = 'topbar' | 'composer' | 'tile';
-export type ProfileOrigin = 'local' | 'imported';
-
-export interface ProfileButton {
-  id: string;
-  label: string;
-  icon: string | null;
-  tooltip: string | null;
-  keys: string | null;
-  iconOnly: boolean;
-  steps: string[];
-  script: string | null;
-  file: string | null;
-}
-
-export interface ProfileBar {
-  id: string;
-  place: ProfilePlace;
-  buttons: string[];
-}
-
-export type ProfileLayoutTile =
-  | {split: 'row' | 'column'; ratio: number; a: ProfileLayoutTile; b: ProfileLayoutTile}
-  | {tabs: string[]; active: number};
-
-export interface ProfileHiddenStack {
-  tabs: string[];
-  active: number;
-  beside: string;
-  besideEnd: string | null;
-  axis: 'row' | 'column';
-  after: boolean;
-  ratio: number;
-}
-
-export interface ProfileWindowTab {
-  tab: string;
-  width: number;
-  height: number;
-}
-
-export interface ProfileLayout {
-  main: ProfileLayoutTile;
-  hidden: ProfileHiddenStack[];
-  windows: ProfileWindowTab[];
-}
-
-export interface ProfileSummary {
-  slug: string;
-  name: string;
-  isActive: boolean;
-}
-
-export interface ActiveProfile {
-  slug: string;
-  name: string;
-  origin: ProfileOrigin;
-  layout: ProfileLayout;
-  bars: ProfileBar[];
-  buttons: ProfileButton[];
-}
-
-export interface ProfilesSnapshot {
-  activeSlug: string;
-  profiles: ProfileSummary[];
-  active: ActiveProfile | null;
-  activeError: string | null;
-  notices: string[];
-}
-
-export interface CreateProfileInput {
-  name: string;
-  sourceSlug: string;
-  chatFirstPreview: boolean;
-  layout?: ProfileLayout;
-}
-
-export interface ProfileCreateResult {
-  createdSlug: string;
-  snapshot: ProfilesSnapshot;
-}
-
-export interface SaveButtonInput {
-  previousId: string | null;
-  button: ProfileButton;
-  bars: string[];
-}
-
-export type BarEditInput =
-  | {kind: 'add' | 'move'; id: string; place: ProfilePlace}
-  | {kind: 'remove'; id: string};
-
-export interface ProfileExportResult {
-  path: string;
-  warnings: string[];
-}
-
-export interface ProfileImportResult {
-  slug: string;
-  warnings: string[];
-  snapshot: ProfilesSnapshot;
-}
-
-export type ButtonAction =
-  | {kind: 'command' | 'prompt' | 'insert' | 'shell' | 'open' | 'close' | 'focus' | 'theme' | 'profile' | 'notify' | 'copy'; value: string}
-  | {kind: 'set'; key: string; value: string};
-
-const UNARY_STEP_KINDS = [
-  'prompt', 'insert', 'shell', 'open', 'close', 'focus', 'theme', 'profile', 'notify', 'copy',
-] as const satisfies readonly Exclude<ButtonAction['kind'], 'command' | 'set'>[];
-
-function parseButtonStep(rawStep: string): ButtonAction | string {
-  const trimmed = rawStep.trim();
-  if (!trimmed) return 'Step is empty.';
-  const colon = trimmed.indexOf(':');
-  if (colon >= 0) {
-    const prefix = trimmed.slice(0, colon).trim();
-    const rest = trimmed.slice(colon + 1).trim();
-    const kind = UNARY_STEP_KINDS.find(name => name === prefix);
-    if (kind) return {kind, value: rest};
-    if (prefix === 'set') {
-      const eq = rest.indexOf('=');
-      const key = eq >= 0 ? rest.slice(0, eq).trim() : '';
-      if (eq >= 0 && key) return {kind: 'set', key, value: rest.slice(eq + 1).trim()};
-      return 'Malformed `set:` step (expected `set: key=value`).';
-    }
-  }
-  if (trimmed.startsWith('button.')) return 'Nested `button.*` references are not allowed.';
-  return {kind: 'command', value: trimmed};
-}
-
-export function previewButtonStep(step: string, origin: ProfileOrigin): ButtonAction | string {
-  const action = parseButtonStep(step);
-  if (typeof action === 'string' || origin === 'local') return action;
-  return importedPolicyViolation(action) ?? action;
-}
-
-export function importedPolicyViolation(action: ButtonAction): string | null {
-  let command: string;
-  switch (action.kind) {
-    case 'command': command = action.value; break;
-    case 'open': command = `tab.${action.value}`; break;
-    case 'theme': command = `theme.${action.value}`; break;
-    case 'profile': command = `profile.${action.value}`; break;
-    default: return null;
-  }
-  return command === 'tab.diff' ? null : `Command \`${command}\` is not allowed for imported profiles.`;
-}
+import {
+  type ButtonAction, isValidProfileSlug, isValidControlId, type ProfilePlace, type ProfileLayoutTile,
+  type ProfileLayout, type ProfileHiddenStack, type ProfileWindowTab, type ProfileButton, MAX_CONTROL_ID,
+  type ProfilesSnapshot, type ProfileSummary, type ActiveProfile, type ProfileCreateResult,
+  type ProfileExportResult, type ProfileImportResult, type ProfileButtonContext, type PreparedButton,
+} from './api';
+import {fitsUtf8, record, exactRecord as hasExactKeys, utf8Text} from '../../../app/shared/validation';
 
 export function isShellStep(action: ButtonAction): boolean {
   return action.kind === 'shell' && !!action.value.trim();
 }
-
-export interface ProfileButtonContext {
-  session: string | null;
-  busy: boolean;
-  project: string | null;
-  cwd: string;
-  profile: string;
-  theme: string;
-  tiles: readonly string[];
-  draft: string;
-}
-
-export interface PreparedButton {
-  id: string;
-  origin: ProfileOrigin;
-  actions: ButtonAction[];
-  shellCwd: string | null;
-}
-
-export interface ProfilesApi {
-  profilesSnapshot(): Promise<ProfilesSnapshot>;
-  profilesSwitch(slug: string): Promise<ProfilesSnapshot>;
-  profilesCreate(input: CreateProfileInput): Promise<ProfileCreateResult>;
-  profilesRename(slug: string, name: string): Promise<ProfilesSnapshot>;
-  profilesDelete(slug: string): Promise<ProfilesSnapshot>;
-  profilesSaveLayout(layout: ProfileLayout): Promise<ProfilesSnapshot>;
-  profilesExport(slug: string): Promise<ProfileExportResult | null>;
-  profilesImport(): Promise<ProfileImportResult | null>;
-  profilesOpenFolder(): Promise<void>;
-  profilesSaveButton(input: SaveButtonInput): Promise<ProfilesSnapshot>;
-  profilesDeleteButton(id: string): Promise<ProfilesSnapshot>;
-  profilesSaveBar(input: BarEditInput): Promise<ProfilesSnapshot>;
-  profilesPrepareButton(slug: string, id: string, context: ProfileButtonContext): Promise<PreparedButton>;
-  profilesConfirmButton(planId: string): Promise<PreparedButton>;
-  profilesRunButtonShell(planId: string, index: number): Promise<string | null>;
-  profilesFinishButton(planId: string): Promise<void>;
-}
-
-const RESERVED_SLUGS = new Set([
-  'con', 'prn', 'aux', 'nul',
-  'com1', 'com2', 'com3', 'com4', 'com5', 'com6', 'com7', 'com8', 'com9',
-  'lpt1', 'lpt2', 'lpt3', 'lpt4', 'lpt5', 'lpt6', 'lpt7', 'lpt8', 'lpt9',
-]);
-
-const MAX_CONTROL_ID = 128;
 const MAX_NAME_BYTES = 256;
 const MAX_TOOLTIP_BYTES = 512;
 const MAX_STEPS = 64;
@@ -205,7 +16,7 @@ const MAX_STEP_BYTES = 4096;
 const MAX_SCRIPT_BYTES = 64 * 1024;
 const MAX_LAYOUT_DEPTH = 64;
 const MAX_LAYOUT_TILES = 64;
-const MAX_ACTIONS = 64;
+export const MAX_ACTIONS = 64;
 const MAX_ACTION_BYTES = 64 * 1024;
 const MAX_PLAN_PATH_BYTES = 4096;
 const MAX_CONTEXT_TEXT_BYTES = 512;
@@ -217,28 +28,18 @@ const BUTTON_ACTION_KINDS: Readonly<Record<string, true>> = {
   command: true, prompt: true, insert: true, shell: true, open: true, close: true,
   focus: true, theme: true, profile: true, notify: true, copy: true,
 };
-const request = requestsFor<ProfilesApi>();
 
-export function isValidControlId(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= MAX_CONTROL_ID &&
-    !/[^a-z0-9-]/.test(value);
-}
-
-export function isValidProfileSlug(value: unknown): value is string {
-  return isValidControlId(value) && !RESERVED_SLUGS.has(value);
-}
-
-function parseProfileSlug(value: unknown): string {
+export function parseProfileSlug(value: unknown): string {
   if (!isValidProfileSlug(value)) throw new TypeError('Invalid profile slug');
   return value;
 }
 
-function parsePlanId(value: unknown): string {
+export function parsePlanId(value: unknown): string {
   if (typeof value !== 'string' || !PLAN_ID_RE.test(value)) throw new TypeError('Invalid button run ID');
   return value;
 }
 
-function parseControlId(value: unknown, kind: string): string {
+export function parseControlId(value: unknown, kind: string): string {
   if (!isValidControlId(value)) throw new TypeError(`Invalid ${kind} ID`);
   return value;
 }
@@ -250,7 +51,7 @@ function parseSingleLineText(value: unknown, maxBytes: number, label: string): s
   return value;
 }
 
-function parseProfileName(value: unknown): string {
+export function parseProfileName(value: unknown): string {
   const text = parseSingleLineText(value, MAX_NAME_BYTES, 'profile name').trim();
   if (!text) throw new TypeError('Profile name must not be empty');
   return text;
@@ -271,7 +72,7 @@ function parseOptionalSingleLine(value: unknown, maxBytes: number, label: string
   return trimmed || null;
 }
 
-function parsePlace(value: unknown): ProfilePlace {
+export function parsePlace(value: unknown): ProfilePlace {
   if (value === 'topbar' || value === 'composer' || value === 'tile') return value;
   throw new TypeError('Invalid bar placement');
 }
@@ -363,7 +164,7 @@ export function parseProfileLayout(value: unknown): ProfileLayout {
   return {main: parsedMain, hidden: parsedHidden, windows: parsedWindows};
 }
 
-function parseButton(value: unknown, stored: boolean): ProfileButton {
+export function parseButton(value: unknown, stored: boolean): ProfileButton {
   const raw = hasExactKeys(
     value,
     ['id', 'label', 'icon', 'tooltip', 'keys', 'iconOnly', 'steps', 'script', 'file'],
@@ -396,41 +197,6 @@ function parseButton(value: unknown, stored: boolean): ProfileButton {
     throw new TypeError('Button must set exactly one of steps, script, or file');
   }
   return {id, label, icon, tooltip, keys, iconOnly: raw.iconOnly, steps, script, file};
-}
-
-function parseCreateProfileInput(value: unknown): CreateProfileInput {
-  const obj = hasExactKeys(value, ['name', 'sourceSlug', 'chatFirstPreview'], 'Invalid create profile input', 'layout');
-  if (typeof obj.chatFirstPreview !== 'boolean') throw new TypeError('Invalid chat-first preview flag');
-  const result: CreateProfileInput = {
-    name: parseProfileName(obj.name),
-    sourceSlug: parseProfileSlug(obj.sourceSlug),
-    chatFirstPreview: obj.chatFirstPreview,
-  };
-  if (obj.layout !== undefined) result.layout = parseProfileLayout(obj.layout);
-  return result;
-}
-
-function parseSaveButtonInput(value: unknown): SaveButtonInput {
-  const {previousId, button, bars} = hasExactKeys(value, ['previousId', 'button', 'bars'], 'Invalid button edit');
-  if (!Array.isArray(bars) || bars.length > 64) throw new TypeError('Invalid bar membership');
-  return {
-    previousId: previousId === null ? null : parseControlId(previousId, 'button'),
-    button: parseButton(button, false),
-    bars: bars.map(bar => parseControlId(bar, 'bar')),
-  };
-}
-
-function parseBarEditInput(value: unknown): BarEditInput {
-  const obj = record(value, 'bar edit');
-  if (obj.kind === 'remove') {
-    const {id} = hasExactKeys(obj, ['kind', 'id'], 'Invalid bar removal');
-    return {kind: 'remove', id: parseControlId(id, 'bar')};
-  }
-  if (obj.kind === 'add' || obj.kind === 'move') {
-    const {kind, id, place} = hasExactKeys(obj, ['kind', 'id', 'place'], 'Invalid bar edit');
-    return {kind: kind as 'add' | 'move', id: parseControlId(id, 'bar'), place: parsePlace(place)};
-  }
-  throw new TypeError('Invalid bar edit');
 }
 
 export function parseProfilesSnapshot(raw: unknown): ProfilesSnapshot {
@@ -578,33 +344,3 @@ export function parsePreparedButton(raw: unknown): PreparedButton {
     shellCwd,
   };
 }
-
-function parseActionIndex(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value >= MAX_ACTIONS) {
-    throw new TypeError('Invalid button action index');
-  }
-  return value;
-}
-
-export const profilesRequests = {
-  profilesSnapshot: request('profilesSnapshot', 0, (): [] => []),
-  profilesSwitch: request('profilesSwitch', 1, ([slug]): [string] => [parseProfileSlug(slug)]),
-  profilesCreate: request('profilesCreate', 1, ([input]): [CreateProfileInput] => [parseCreateProfileInput(input)]),
-  profilesRename: request('profilesRename', 2, ([slug, name]): [string, string] => [parseProfileSlug(slug), parseProfileName(name)]),
-  profilesDelete: request('profilesDelete', 1, ([slug]): [string] => [parseProfileSlug(slug)]),
-  profilesSaveLayout: request('profilesSaveLayout', 1, ([layout]): [ProfileLayout] => [parseProfileLayout(layout)]),
-  profilesExport: request('profilesExport', 1, ([slug]): [string] => [parseProfileSlug(slug)]),
-  profilesImport: request('profilesImport', 0, (): [] => []),
-  profilesOpenFolder: request('profilesOpenFolder', 0, (): [] => []),
-  profilesSaveButton: request('profilesSaveButton', 1, ([input]): [SaveButtonInput] => [parseSaveButtonInput(input)]),
-  profilesDeleteButton: request('profilesDeleteButton', 1, ([id]): [string] => [parseControlId(id, 'button')]),
-  profilesSaveBar: request('profilesSaveBar', 1, ([input]): [BarEditInput] => [parseBarEditInput(input)]),
-  profilesPrepareButton: request('profilesPrepareButton', 3, ([slug, id, context]): [string, string, ProfileButtonContext] => [
-    parseProfileSlug(slug), parseControlId(id, 'button'), parseProfileButtonContext(context),
-  ]),
-  profilesConfirmButton: request('profilesConfirmButton', 1, ([planId]): [string] => [parsePlanId(planId)]),
-  profilesRunButtonShell: request('profilesRunButtonShell', 2, ([planId, index]): [string, number] => [
-    parsePlanId(planId), parseActionIndex(index),
-  ]),
-  profilesFinishButton: request('profilesFinishButton', 1, ([planId]): [string] => [parsePlanId(planId)]),
-};

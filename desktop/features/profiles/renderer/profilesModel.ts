@@ -1,4 +1,4 @@
-import type {ProfileBar, ProfileButton, ProfilePlace, ProfileSummary} from '../shared/profiles';
+import type {ProfileBar, ProfileButton, ProfilePlace, ProfileSummary} from '../shared/api';
 
 export const PINNED_COMPOSER_BAR = 'pinned';
 

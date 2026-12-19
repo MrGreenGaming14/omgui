@@ -1,7 +1,5 @@
-import {
-  adjacentPane, defaultLayout, findNode, MAX_LAYOUT_TILES, MAX_RATIO, MIN_RATIO,
-  type HiddenPane, type LayoutState, type Pane, type Split, type Tile, type Tree,
-} from '../shared/layout';
+import {adjacentPane, defaultLayout, findNode, MAX_LAYOUT_TILES, MAX_RATIO, MIN_RATIO} from '../shared/layout';
+import type {HiddenPane, LayoutState, Pane, Split, Tile, Tree} from '../shared/api';
 
 export type LayoutAction =
   | {type: 'focus' | 'maximize' | 'hide' | 'restore'; pane: string}

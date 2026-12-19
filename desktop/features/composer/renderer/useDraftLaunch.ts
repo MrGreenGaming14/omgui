@@ -1,3 +1,5 @@
+import {client} from './client';
+import type {SessionLaunchChoices} from '../../sessions/shared/api';
 import {useCallback, useEffect, useMemo, useRef, useState, type RefObject} from 'react';
 import type {HarnessChoice, SessionRow} from '../../../app/shared/api';
 import {
@@ -9,7 +11,7 @@ import {outgoingMessage} from './outgoing';
 import {hasDraftContent} from './promptDraft';
 import {explain, type createSessionOperations} from './sessionOperations';
 
-type Choices = Parameters<typeof window.omgui.startSession>[1];
+type Choices = SessionLaunchChoices | undefined;
 
 export function useDraftLaunch({newProject, projectsRevision, historyLoading, drafts, operations, navigation,
   didSelectInitial, select, setCreated, focusEditor, invalidateHistory, projectRepaired, sessionLaunchChoices, clearSessionLaunchChoices}: {
@@ -70,7 +72,7 @@ export function useDraftLaunch({newProject, projectsRevision, historyLoading, dr
       setHarness('');
       requestHarnesses(value => value + 1);
     };
-    return window.omgui.onHarnessesChanged(reload);
+    return client().onHarnessesChanged(reload);
   }, []);
 
   useEffect(() => {
@@ -81,11 +83,11 @@ export function useDraftLaunch({newProject, projectsRevision, historyLoading, dr
     setHarnessCheck(probe ? {id: probe, status: 'checking'} : undefined);
     setHarnesses(null);
     setLoadFailed(false);
-    const probeRequest = probe ? window.omgui.harnesses(probe).then(
+    const probeRequest = probe ? client().harnesses(probe).then(
       rows => ({rows}),
       error => ({error: error instanceof Error ? error.message : String(error)}),
     ) : Promise.resolve(undefined);
-    Promise.all([window.omgui.harnesses(), probeRequest]).then(([available, probed]) => {
+    Promise.all([client().harnesses(), probeRequest]).then(([available, probed]) => {
       if (harnessLoadRequest.current !== harnessRequest) return;
       if (!probe || !probed) {
         setHarnesses(available);
@@ -111,7 +113,7 @@ export function useDraftLaunch({newProject, projectsRevision, historyLoading, dr
   const probeHarness = useCallback((choice: string) => {
     const request = ++harnessCheckRequest.current;
     setHarnessCheck({id: choice, status: 'checking'});
-    window.omgui.harnesses(choice === 'omp2' ? 'omp2' : undefined).then(rows => {
+    client().harnesses(choice === 'omp2' ? 'omp2' : undefined).then(rows => {
       if (request !== harnessCheckRequest.current) return;
       const update = applyHarnessProbe(harnessesRef.current, choice, rows);
       harnessesRef.current = update.harnesses;
@@ -170,7 +172,7 @@ export function useDraftLaunch({newProject, projectsRevision, historyLoading, dr
         if (submitted) drafts.restore(null, submitted);
         return;
       }
-      const result = await window.omgui.startSession(harness, choices, newProject);
+      const result = await client().startSession(harness, choices, newProject);
       const stillHere = navigation.current === request && draftScopeRef.current === scope;
       if (result.status !== 'started') {
         if (submitted) drafts.restore(null, submitted);

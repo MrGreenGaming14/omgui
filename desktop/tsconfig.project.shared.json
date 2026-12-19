@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "app/host/api.ts",
+    "app/shared/api.ts",
+    "app/shared/attachments.ts",
+    "app/shared/errorMessage.ts",
+    "app/shared/features.ts",
+    "app/shared/ipc.ts",
+    "app/shared/projectName.ts",
+    "app/shared/request.ts",
+    "app/shared/sessionId.ts",
+    "app/shared/validation.ts",
+    "app/shared/window.ts"
+  ],
+  "references": []
+}

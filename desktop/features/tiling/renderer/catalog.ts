@@ -1,5 +1,5 @@
 import type {IconName} from '@astryxdesign/core/Icon';
-import type {BuiltinTile} from '../shared/layout';
+import type {BuiltinTile} from '../shared/api';
 
 export type TileIcon = IconName | 'chat' | 'notes' | 'folder' | 'script';
 

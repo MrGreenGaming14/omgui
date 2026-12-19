@@ -1,5 +1,6 @@
 import type {BrowserWindow, MessageBoxOptions, MessageBoxReturnValue} from 'electron';
-import {domainScreensRequests as requests, type AgentTarget} from '../shared/domainScreens';
+import {domainScreensRequests as requests} from '../shared/wiring';
+import type {AgentTarget} from '../shared/api';
 import type {DesktopHandle} from '../../../app/host/api';
 import type {SessionRootNative} from '../../projects/host/api';
 

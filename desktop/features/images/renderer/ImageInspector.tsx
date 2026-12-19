@@ -1,15 +1,14 @@
+import {client} from './client';
+import type {ChatImageProps, ImageInspectorProps, LoadImage, ImageRequest} from './api';
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
-import type {InspectedImage} from '../shared/localImage';
+import type {InspectedImage} from '../shared/api';
 import {pngSize} from '../shared/png';
 import {MAX_PROMPT_IMAGE_BYTES} from '../../../app/shared/attachments';
-
-type ImageRequest = Promise<InspectedImage | null>;
-type LoadImage = () => ImageRequest;
 const mediaTypes = {PNG: 'image/png', JPEG: 'image/jpeg', WebP: 'image/webp'} as const;
 
 function imageBlob({bytes, format}: InspectedImage) {
@@ -19,14 +18,9 @@ function imageBlob({bytes, format}: InspectedImage) {
   return new Blob([new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)], {type: mediaTypes[format]});
 }
 
-export type ChatImageProps = {name: string} & (
-  | {file: File; session?: never; imageKey?: never}
-  | {file?: never; session: string; imageKey: string}
-);
-
 export function ChatImage({name, file, session, imageKey}: ChatImageProps) {
   const load = useCallback<LoadImage>(async () => {
-    const bytes = file ? new Uint8Array(await file.arrayBuffer()) : await window.omgui.sentImage(session, imageKey);
+    const bytes = file ? new Uint8Array(await file.arrayBuffer()) : await client().sentImage(session, imageKey);
     const size = bytes && pngSize(bytes);
     return bytes && size ? {bytes, ...size, format: 'PNG'} : null;
   }, [file, session, imageKey]);
@@ -126,10 +120,6 @@ function Pixels({alt, request, retry, setUnavailable}: {
       onClick={() => { setStatus('Loading image…'); retry(); }} />}
   </VStack>;
 }
-
-export type ImageInspectorProps = {
-  label: string; alt: string; load: LoadImage; preview?: boolean;
-};
 
 export function ImageInspector({label, alt, load, preview = false}: ImageInspectorProps) {
   const [request, setRequest] = useState<ImageRequest | null>(null);

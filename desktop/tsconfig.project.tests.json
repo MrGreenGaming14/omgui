@@ -1,0 +1,244 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "app/composition/bridge.test.ts",
+    "app/composition/ipc.test.ts",
+    "app/host/appIdentity.test.ts",
+    "app/host/data-dir.test.ts",
+    "app/host/notifications.test.ts",
+    "app/host/rendererRequests.test.ts",
+    "app/host/startup-diagnostic.test.ts",
+    "app/host/window-placement.test.ts",
+    "app/web/connection.test.ts",
+    "features/accounts/host/accounts.test.ts",
+    "features/accounts/renderer/accountsModel.test.ts",
+    "features/accounts/shared/accounts.test.ts",
+    "features/buttons/renderer/actionSession.test.ts",
+    "features/buttons/renderer/buttonActions.test.ts",
+    "features/buttons/renderer/buttonContext.test.ts",
+    "features/chat/renderer/transcriptFind.test.ts",
+    "features/composer/renderer/ComposerSuggestions.test.ts",
+    "features/composer/renderer/PendingMessage.test.tsx",
+    "features/composer/renderer/composerCompletion.test.ts",
+    "features/composer/renderer/composerMentions.test.ts",
+    "features/composer/renderer/draftLaunch.test.ts",
+    "features/composer/renderer/draftStore.test.ts",
+    "features/composer/renderer/glowPainter.test.ts",
+    "features/composer/renderer/harnessRecovery.test.ts",
+    "features/composer/renderer/outgoing.test.ts",
+    "features/composer/renderer/promptDraft.test.ts",
+    "features/composer/renderer/sessionOperations.test.ts",
+    "features/composer/shared/send.test.ts",
+    "features/domain-screens/host/domainScreens.test.ts",
+    "features/domain-screens/shared/domainScreens.test.ts",
+    "features/files/host/projectFiles.test.ts",
+    "features/files/shared/projectFiles.test.ts",
+    "features/files/shared/transcriptFileLink.test.ts",
+    "features/images/host/local-image.test.ts",
+    "features/images/shared/png.test.ts",
+    "features/jam/renderer/jamGraphLayout.test.ts",
+    "features/jam/renderer/jamSession.test.ts",
+    "features/mermaid/host/mermaid.test.ts",
+    "features/notes/host/notesClose.test.ts",
+    "features/notes/renderer/notesUnload.test.ts",
+    "features/peers/host/peers.test.ts",
+    "features/peers/renderer/peersModel.test.ts",
+    "features/peers/shared/peers.test.ts",
+    "features/preferences/host/projectGrants.test.ts",
+    "features/preferences/shared/preferences.test.ts",
+    "features/process-manager/host/processManager.test.ts",
+    "features/process-manager/renderer/processManagerModel.test.ts",
+    "features/process-manager/shared/processManager.test.ts",
+    "features/profiles/host/profiles.test.ts",
+    "features/profiles/renderer/profilesModel.test.ts",
+    "features/profiles/renderer/profilesStore.test.ts",
+    "features/profiles/shared/profiles.test.ts",
+    "features/projects/host/projects.test.ts",
+    "features/projects/renderer/projectsScreenModel.test.ts",
+    "features/projects/shared/projects.test.ts",
+    "features/remote-shell/host/remoteShell.test.ts",
+    "features/remote-shell/shared/remoteShell.test.ts",
+    "features/session-activity/renderer/sessionActivityModel.test.ts",
+    "features/session-activity/renderer/sessionActivityTree.test.ts",
+    "features/session-activity/renderer/sessionTimelineMetrics.test.ts",
+    "features/session-activity/renderer/useSessionTimeline.test.ts",
+    "features/session-activity/shared/sessionActivity.test.ts",
+    "features/session-controls/renderer/ModelMarks.test.tsx",
+    "features/session-controls/renderer/draftModel.test.ts",
+    "features/session-controls/renderer/modelIdentity.test.ts",
+    "features/session-controls/renderer/sessionCatalog.test.ts",
+    "features/session-controls/shared/sessionControls.test.ts",
+    "features/sessions/host/sessionChanges.test.ts",
+    "features/sessions/host/sessionStart.test.ts",
+    "features/sessions/renderer/history.test.ts",
+    "features/sessions/renderer/sessionChanges.test.ts",
+    "features/sessions/renderer/sessionNavigation.test.ts",
+    "features/sessions/renderer/sessionsScreenModel.test.ts",
+    "features/sessions/shared/sessionProtocol.test.ts",
+    "features/sessions/shared/sessions.test.ts",
+    "features/surfaces/host/surfaces.test.ts",
+    "features/surfaces/renderer/surfaceReferenceModel.test.ts",
+    "features/surfaces/renderer/surfacesModel.test.ts",
+    "features/surfaces/shared/surfaces.test.ts",
+    "features/terminal/host/projectTerminal.test.ts",
+    "features/terminal/host/terminalActions.test.ts",
+    "features/terminal/renderer/terminalPalette.test.ts",
+    "features/theme/host/theme.test.ts",
+    "features/theme/host/themeChrome.test.ts",
+    "features/theme/renderer/themeAppearanceModel.test.ts",
+    "features/theme/renderer/themeStore.test.ts",
+    "features/theme/renderer/thoughtStream.test.ts",
+    "features/tiling/renderer/model.test.ts",
+    "features/tiling/renderer/shortcut.test.ts",
+    "features/tiling/shared/detachedGesture.test.ts",
+    "features/tiling/shared/detachedView.test.ts",
+    "features/tools/host/toolsPlans.test.ts",
+    "features/tools/renderer/toolPreviewModel.test.ts",
+    "features/tools/renderer/toolsModel.test.ts",
+    "features/tools/shared/tools.test.ts",
+    "features/transcript/renderer/ConversationContent.test.tsx",
+    "features/transcript/renderer/previewGalleryModel.test.ts",
+    "features/transcript/renderer/transcriptFootnoteModel.test.ts",
+    "features/transcript/renderer/transcriptModel.test.ts",
+    "features/transcript/shared/transcript.test.ts",
+    "features/updates/renderer/updatesState.test.ts",
+    "features/updates/shared/updates.test.ts",
+    "features/usage/host/usage.test.ts",
+    "features/usage/renderer/usageModel.test.ts",
+    "features/usage/shared/usage.test.ts",
+    "features/voice/host/voice.test.ts",
+    "features/voice/renderer/liveVoiceTranscript.test.ts",
+    "features/web/host/webServer.test.ts",
+    "features/web/host/webServing.test.ts",
+    "features/web/renderer/webQr.test.ts",
+    "ui/keymap.test.ts",
+    "ui/responsive.test.ts",
+    "ui/sharedResizeObserver.test.ts",
+    "ui/slots.test.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.app.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.accounts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.buttons.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.chat.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.composer.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.domain-screens.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.files.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.images.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.images.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.jam.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.notes.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.peers.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.preferences.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.process-manager.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.profiles.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.projects.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.remote-shell.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.session-activity.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.session-controls.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.session-controls.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.sessions.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.sessions.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.surfaces.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.surfaces.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.terminal.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.terminal.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.theme.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.tiling.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.tools.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.tools.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.transcript.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.transcript.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.updates.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.usage.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.usage.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.user-tiles.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.voice.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.web.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.slots.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

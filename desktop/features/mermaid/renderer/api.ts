@@ -1,1 +1,1 @@
-export type {MermaidPreviewProps} from './MermaidPreview';
+export type MermaidPreviewProps = {source: string};

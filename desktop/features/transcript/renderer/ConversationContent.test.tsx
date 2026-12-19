@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {SlotContext, type RendererSlots} from '../../../app/shared/slots';
+import {SlotContext, type RendererSlots} from '../../../ui/slots';
 import {MessageContent} from './ConversationContent';
 
 test('streaming keeps adjacent previews together in a separate section after settled prose', () => {

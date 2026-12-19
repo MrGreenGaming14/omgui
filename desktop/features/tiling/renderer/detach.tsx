@@ -1,9 +1,10 @@
+import {client} from './client';
 import {Button} from '@astryxdesign/core/Button';
 import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {attachTheme} from '../../theme/renderer/api';
 import {detachedDocumentCSP} from '../shared/detachedView';
-import type {Tile} from '../shared/layout';
+import type {Tile} from '../shared/api';
 import {appendMount} from '../../../ui/resizeOwners';
 
 interface DetachedWindow {
@@ -107,7 +108,7 @@ export function useDetachedTiles(onRestore: (tile: Tile) => void) {
     }
     if (existing) redock(tile);
 
-    const name = window.omgui.authorizeTileWindow(tile);
+    const name = client().authorizeTileWindow(tile);
     if (!name) return false;
     const popup = window.open('about:blank', name);
     if (!popup) return false;

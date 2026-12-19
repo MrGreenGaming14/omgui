@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {ProfileBar, ProfileButton, ProfileSummary} from '../shared/profiles';
+import type {ProfileBar, ProfileButton, ProfileSummary} from '../shared/api';
 import {
   BAR_PLACE_LABELS, buttonBarIds, buttonSourceKind, copyProfileName, deriveControlId, PINNED_COMPOSER_BAR,
   placedButtons, unassignedButtons,

@@ -1,5 +1,5 @@
 import type {ComposerGlowSettings} from '../../preferences/shared/api';
-import type {Spectrum, VoiceSignal} from '../../composer/renderer/api';
+import type {Spectrum, VoiceSignal} from '../../composer/shared/api';
 
 interface TrackSpectrum {
   level(): number;

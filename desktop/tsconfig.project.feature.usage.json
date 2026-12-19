@@ -1,0 +1,24 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/usage/host/usage.ts",
+    "features/usage/host/wiring.ts",
+    "features/usage/renderer/Usage.tsx",
+    "features/usage/renderer/client.ts",
+    "features/usage/renderer/usageModel.ts",
+    "features/usage/renderer/wiring.ts",
+    "features/usage/shared/usage.ts",
+    "features/usage/shared/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.usage.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

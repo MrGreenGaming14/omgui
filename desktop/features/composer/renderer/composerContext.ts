@@ -1,7 +1,7 @@
 import {createContext, useContext, useEffect, useMemo, type ReactNode} from 'react';
 import type {Transcript} from '../../../app/shared/api';
 import type {BusySendMode} from '../../preferences/shared/api';
-import type {ComposerControlAccess} from '../../session-controls/renderer/api';
+import type {ComposerControlAccess} from '../../session-controls/shared/api';
 import type {DraftStore} from './draftStore';
 import type {Draft} from './promptDraft';
 import type {createSessionOperations} from './sessionOperations';

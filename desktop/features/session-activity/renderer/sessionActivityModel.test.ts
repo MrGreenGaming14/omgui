@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {setImmediate} from 'node:timers/promises';
-import type {AgentItem, BackgroundJobItem, BtwRecord, SessionTreeRow} from '../shared/sessionActivity';
+import type {AgentItem, BackgroundJobItem, BtwRecord, SessionTreeRow} from '../shared/api';
 import {
   activityRefresh,
   agentCountsByPresence,

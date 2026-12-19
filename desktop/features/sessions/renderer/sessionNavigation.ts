@@ -1,10 +1,4 @@
-import type {SessionSections} from './history';
-import type {WorkspaceShortcutId} from '../../../ui/keymap';
-
-type Shortcut<Id extends WorkspaceShortcutId> = Id;
-export type NavigationCommand = Shortcut<
-  'session.new' | 'session.next' | 'session.previous' | 'session.first' | 'project.next' | 'project.previous'
->;
+import type {NavigationCommand, SessionSections} from './api';
 
 function* visibleSessions({pinned, projects, recent}: SessionSections) {
   yield* pinned;

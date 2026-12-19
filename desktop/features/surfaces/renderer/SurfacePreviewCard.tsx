@@ -11,7 +11,7 @@ import {
 import {Button} from '@astryxdesign/core/Button';
 import {Icon} from '@astryxdesign/core/Icon';
 import {Text} from '@astryxdesign/core/Text';
-import type {SurfacePreview} from '../shared/surfaces';
+import type {SurfacePreview} from '../shared/api';
 
 type SurfaceKind = 'image' | 'document' | 'browser' | 'desktop' | 'surface';
 

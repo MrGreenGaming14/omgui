@@ -1,5 +1,5 @@
 import {useSyncExternalStore} from 'react';
-import type {ComposerGlowSettings} from '../shared/preferences';
+import type {ComposerGlowSettings} from '../shared/api';
 
 const listeners = new Set<() => void>();
 let current: {glow: ComposerGlowSettings; reduceMotion: boolean | null} | undefined;

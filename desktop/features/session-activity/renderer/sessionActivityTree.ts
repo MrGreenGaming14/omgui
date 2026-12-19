@@ -1,4 +1,4 @@
-import type {ActivityRow} from '../shared/sessionTimeline';
+import type {ActivityRow} from '../shared/api';
 
 export interface TimelineEntry {
   row: ActivityRow;

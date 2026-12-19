@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {requests} from '../../../app/composition/ipc';
-import {decodeWire, encodeWire} from '../shared/webWire';
+import {decodeWire, encodeWire} from '../shared/wiring';
 import {WebServer} from './webServer';
 
 const origin = 'https://studio.example.ts.net:8443';

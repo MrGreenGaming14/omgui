@@ -1,8 +1,9 @@
+import {client} from './client';
 import {useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import type {ModelCatalog} from '../shared/domainScreens';
+import type {ModelCatalog} from '../shared/api';
 import {applyModelChoice} from '../../session-controls/renderer/api';
 
 export type SessionTarget = {session: string | null; harness: string | null; project?: string | null};
@@ -10,7 +11,7 @@ let queuedCatalog: Promise<ModelCatalog> | undefined;
 export function loadCatalog() {
   return queuedCatalog ??= Promise.resolve().then(() => {
     queuedCatalog = undefined;
-    return window.omgui.modelsCatalog();
+    return client().modelsCatalog();
   });
 }
 

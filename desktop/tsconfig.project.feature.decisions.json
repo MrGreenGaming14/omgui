@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/decisions/renderer/DecisionCard.tsx",
+    "features/decisions/renderer/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.slots.json"
+    }
+  ]
+}

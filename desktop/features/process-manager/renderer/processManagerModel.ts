@@ -1,10 +1,4 @@
-import type {
-  WorkloadGroup,
-  WorkloadOwner,
-  WorkloadPressure,
-  WorkloadSnapshot,
-  WorkloadUsage,
-} from '../shared/processManager';
+import type {WorkloadGroup, WorkloadOwner, WorkloadPressure, WorkloadSnapshot, WorkloadUsage} from '../shared/api';
 
 export type ProcessSortKey = 'cpu' | 'memory' | 'tasks' | 'group' | 'label';
 export type SortDirection = 'asc' | 'desc';

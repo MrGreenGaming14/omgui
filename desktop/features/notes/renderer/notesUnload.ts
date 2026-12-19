@@ -1,4 +1,4 @@
-import type {NotesCloseAnswer} from '../shared/notes';
+import type {NotesCloseAnswer} from '../shared/api';
 
 export function createNotesUnloadGuard(reload: () => void) {
   let listener: ((id: number) => void) | undefined;

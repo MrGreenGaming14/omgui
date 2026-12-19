@@ -1,11 +1,5 @@
-import type {VoiceTurn} from '../shared/voice';
-
-export interface VoiceBlock {
-  token: string;
-  after: string | undefined;
-  turns: readonly VoiceTurn[];
-  ended: boolean;
-}
+import type {VoiceBlock} from './api';
+import type {VoiceTurn} from '../shared/api';
 
 function compareTurns(a: VoiceTurn, b: VoiceTurn): number {
   if (a.turn !== b.turn) return a.turn.length - b.turn.length || (a.turn < b.turn ? -1 : 1);

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {USAGE_REFRESH_MS, type UsageAccount, type UsageLimit, type UsageProvider} from '../shared/usage';
+import {USAGE_REFRESH_MS} from '../shared/usage';
+import type {UsageAccount, UsageLimit, UsageProvider} from '../shared/api';
 import {percent, reportedAge, resetCaption, selectedAccount, usagePeaks} from './usageModel';
 
 const now = 1_801_000_000_000;

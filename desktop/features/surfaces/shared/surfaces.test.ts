@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
-  parseSurfaceDocument, parseSurfaceEntry, parseSurfaceFrame, parseSurfaceInput, parseSurfacePreview, parseSurfacePreviewTarget,
-  parseSurfaceUrl, parseSurfacesSnapshot, surfacesRequests,
+  parseSurfaceDocument, parseSurfaceEntry, parseSurfaceFrame, parseSurfaceInput, parseSurfacePreview,
+  parseSurfacePreviewTarget, parseSurfaceUrl, parseSurfacesSnapshot,
 } from './surfaces';
+import {surfacesRequests} from './wiring';
 
 const entry = {
   uri: 'surface://docs/1', name: 'report.pdf', server: 'docs', mode: 'document', width: 612, height: 792,

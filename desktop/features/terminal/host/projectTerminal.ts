@@ -4,7 +4,7 @@ import {once} from 'node:events';
 import {constants} from 'node:fs';
 import {open, type FileHandle} from 'node:fs/promises';
 import {isAbsolute, resolve} from 'node:path';
-import {assertTerminalCommand, terminalOutputLimit, type TerminalSnapshot} from '../shared/projectTerminal';
+import {assertTerminalCommand, terminalOutputLimit, type TerminalSnapshot} from '../shared/api';
 
 const unavailable = () => new Error('The local project directory is unavailable.');
 const notOpen = () => new Error('Terminal is not open.');

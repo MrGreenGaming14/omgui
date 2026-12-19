@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { createSessionHistoryLoader, groupSessions, sessionSections, sessionTitle, showSession, type HistoryState } from './history';
+import {createSessionHistoryLoader, groupSessions, sessionSections, sessionTitle, showSession} from './history';
+import type {HistoryState} from './api';
 import { sessionDestination } from './sessionNavigation';
 import type { SessionRow } from '../../../app/shared/api';
 

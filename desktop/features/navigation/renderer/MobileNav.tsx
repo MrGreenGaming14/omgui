@@ -1,4 +1,4 @@
-import {useSlots, type MobileActions} from '../../../app/shared/slots';
+import {useSlots, type MobileActions} from '../../../ui/slots';
 import {createContext, useContext, useState, type ReactNode, type RefObject} from 'react';
 import {BottomSheet} from '@astryxdesign/core/BottomSheet';
 import {Button} from '@astryxdesign/core/Button';

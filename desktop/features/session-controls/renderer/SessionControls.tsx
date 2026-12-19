@@ -1,3 +1,4 @@
+import {client} from './client';
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import {Button} from '@astryxdesign/core/Button';
@@ -9,7 +10,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps} from 'react';
 import {createPortal} from 'react-dom';
-import type {SessionControlSelection, SessionControlState} from '../shared/sessionControls';
+import type {ComposerControlAccess, ControlKind, SessionControlsProps, SessionControlSelection, SessionControlState} from '../shared/api';
 import type {SessionChatMode, SessionLaunchChoices} from '../../sessions/shared/api';
 import {ComposerIcon} from '../../../ui/ComposerIcons';
 import {isOmpModelId, ompDraftReadiness} from './draftModel';
@@ -171,34 +172,7 @@ function permissionOption(id: string, harness: string, isDraft: boolean) {
 }
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : String(error); }
-
-type ControlKind = Exclude<SessionControlSelection['kind'], 'resetModel'>;
 const noEfforts: readonly string[] = [];
-
-export interface ComposerControlAccess {
-  session: string | null;
-  project: string | null;
-  state: SessionControlState;
-  model: string | null;
-  role: string | null;
-  effort: string | null;
-  efforts: readonly string[];
-  disabled: boolean;
-  select: (kind: ControlKind, value: string, modelEffort?: string) => Promise<boolean>;
-}
-
-export interface SessionControlsProps {
-  session: string | null;
-  harness: string | null;
-  project?: string | null;
-  workspaceRevision?: number;
-  onControlAccess?: (access: ComposerControlAccess | undefined) => void;
-  onModelReady: (ready: boolean) => void;
-  resume?: () => Promise<boolean>;
-  resuming: boolean;
-  sending: boolean;
-  settingsHost: HTMLElement;
-}
 
 export function SessionControls(props: SessionControlsProps) {
   const {session, harness, project} = props;
@@ -265,7 +239,7 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
       const started = epoch.current;
       if (catalog) setLoading(true);
       try {
-        let next = await window.omgui.sessionControls(session, harness, catalog, session ? null : project);
+        let next = await client().sessionControls(session, harness, catalog, session ? null : project);
         if (disposed || started !== epoch.current || pending) return;
         const previous = lastRead.current;
         if (catalog) catalogBound = next.bound;
@@ -315,7 +289,7 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
     };
     refreshControls.current = read;
     const catalogWatch = isOmp
-      ? (catalogWatches ??= createCatalogWatches(async folder => window.omgui.modelsSettingsStamp(folder)))(session, project)
+      ? (catalogWatches ??= createCatalogWatches(async folder => client().modelsSettingsStamp(folder)))(session, project)
       : undefined;
     const unwatchCatalog = catalogWatch?.(settingsHost.ownerDocument, error => {
       setWatchError(error);

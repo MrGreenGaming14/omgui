@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {SessionRow} from '../../../app/shared/api';
-import {parseHarnesses, parseSessionChanges, parseSessionRows} from './sessionProtocol';
+import {parseHarnesses, parseSessionRows} from './wiring';
+import {parseSessionChanges} from './sessionProtocol';
 
 const row: SessionRow = {
   id: 'session-id',

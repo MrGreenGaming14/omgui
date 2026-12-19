@@ -1,3 +1,5 @@
+import {client} from './client';
+import type {MermaidPreviewProps} from './api';
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import {useId, useRef, useState} from 'react';
@@ -5,7 +7,8 @@ import {Button} from '@astryxdesign/core/Button';
 import {CodeBlock} from '@astryxdesign/core/CodeBlock';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
-import {isMermaidPreviewSource, type MermaidPreview as MermaidPreviewResult} from '../shared/mermaid';
+import {isMermaidPreviewSource} from '../shared/wiring';
+import type {MermaidPreview as MermaidPreviewResult} from '../shared/api';
 
 type PreviewState = Exclude<MermaidPreviewResult, {status: 'ready'}>
   | {status: 'loading'} | {status: 'ready'; src: string};
@@ -17,8 +20,6 @@ const statusText = {
   invalid: 'This Mermaid diagram is invalid or uses unsupported syntax.',
   failed: 'Could not render this Mermaid diagram.',
 } satisfies Record<PreviewState['status'], string>;
-
-export type MermaidPreviewProps = {source: string};
 
 export function MermaidPreview({source}: MermaidPreviewProps) {
   const id = useId();
@@ -39,7 +40,7 @@ export function MermaidPreview({source}: MermaidPreviewProps) {
     }
     setPreview({status: 'loading'});
     try {
-      const result = await window.omgui.renderMermaidPreview(source);
+      const result = await client().renderMermaidPreview(source);
       if (attempt !== revision.current) return;
       setPreview(result.status === 'ready'
         ? {status: 'ready', src: `data:image/svg+xml,${encodeURIComponent(result.svg)}`}

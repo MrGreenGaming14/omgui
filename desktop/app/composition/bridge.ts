@@ -1,8 +1,7 @@
 import type { IpcRenderer, IpcRendererEvent } from 'electron';
-import type { OmguiApi } from '../shared/api';
+import type {OmguiApi, AsyncApi} from './api';
 import {DETACHED_GESTURE_ACTIONS} from '../../features/tiling/shared/wiring';
 import type {SessionChangesMessage} from '../shared/ipc';
-import type {AsyncApi} from './api';
 import {
   bridgeRequests, isNotesCloseId, NOTES_CLOSE_CHANNEL, RENDERER_URL_ARG, requests, SESSION_CHANGES_CHANNEL,
 } from './ipc';

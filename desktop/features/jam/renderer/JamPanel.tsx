@@ -7,7 +7,7 @@ import {ProgressBar} from '@astryxdesign/core/ProgressBar';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {Selector} from '@astryxdesign/core/Selector';
 import {Text} from '@astryxdesign/core/Text';
-import type {JamAction, JamIncident, JamRun} from '../shared/jam';
+import type {JamAction, JamIncident, JamRun} from '../shared/api';
 import {JamBoard} from './JamBoard';
 import {JamGraph} from './JamGraph';
 import {JamLibrary} from './JamLibrary';

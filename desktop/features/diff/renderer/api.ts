@@ -1,1 +1,5 @@
-export type {DiffPanelProps} from './DiffPanel';
+export interface DiffPanelProps {
+  session: string;
+  project: string;
+  mobile?: boolean;
+}

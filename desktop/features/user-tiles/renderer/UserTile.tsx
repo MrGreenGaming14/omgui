@@ -1,12 +1,12 @@
-import {useSlots} from '../../../app/shared/slots';
+import {client} from './client';
+import {useSlots} from '../../../ui/slots';
 import {Button} from '@astryxdesign/core/Button';
 import {Stack, VStack} from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode} from 'react';
-import {MAX_USER_TILE_SOURCE_BYTES, type TileEvent, type TileNode, type UserTileDef} from '../shared/api';
-import type {UserTileInstance} from '../../tiling/shared/api';
+import {MAX_USER_TILE_SOURCE_BYTES, type TileEvent, type TileNode, type UserTileDef, type UserTileInstance} from '../shared/api';
 import {fitsTileEventBudget} from '../shared/tileEvent';
 import './userTile.css';
 
@@ -45,7 +45,7 @@ function startRunner(instance: UserTileInstance, session: string | null, revisio
     const request = (inFlight.get(instance) ?? ready).then(async () => {
       if (disposed) return false;
       try {
-        const node = await window.omgui.runUserTile(instance, session, event, revision);
+        const node = await client().runUserTile(instance, session, event, revision);
         if (!disposed) publish({node, acknowledged});
         return true;
       } catch (error) {
@@ -340,7 +340,7 @@ export function UserTilePreview({source, sessionRead}: {source: string; sessionR
         if (disposed) return;
         let view: View;
         try {
-          view = {node: await window.omgui.userTilePreview(draft.source, draft.sessionRead)};
+          view = {node: await client().userTilePreview(draft.source, draft.sessionRead)};
         } catch (error) {
           view = {error: error instanceof Error ? error.message : String(error)};
         }

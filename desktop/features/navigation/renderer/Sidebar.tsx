@@ -1,4 +1,5 @@
-import {useSlots} from '../../../app/shared/slots';
+import {hostClient} from '../../../ui/client';
+import {useSlots, type SidebarPage} from '../../../ui/slots';
 import {formatRelativeTime} from '../../../ui/history';
 import {createContext, memo, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode, type SVGProps} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
@@ -30,8 +31,6 @@ function SettingsIcon(props: SVGProps<SVGSVGElement>) {
     <circle cx="7" cy="7" r="3" />
   </svg>;
 }
-
-import type {SidebarPage} from '../../../app/shared/slots';
 
 interface SidebarProps {
   history: HistoryState;
@@ -288,8 +287,8 @@ export const Sidebar = memo(function Sidebar({
           {mobile ? <img src="./icon-192.png" alt="" className="mobile-logo" /> : <i className="local-dot" aria-hidden />}
           <StackItem size="fill">
             {mobile ? <Text weight="semibold" type="large">Oh My GUI</Text> : <VStack gap={0}>
-              <Text weight="semibold">{window.omgui.host === 'desktop' ? 'This computer' : location.hostname.split('.')[0]}</Text>
-              <Text type="supporting" color="secondary">{window.omgui.host === 'desktop' ? 'Local workspace' : 'Remote workspace'}</Text>
+              <Text weight="semibold">{hostClient().host === 'desktop' ? 'This computer' : location.hostname.split('.')[0]}</Text>
+              <Text type="supporting" color="secondary">{hostClient().host === 'desktop' ? 'Local workspace' : 'Remote workspace'}</Text>
             </VStack>}
           </StackItem>
           {onClose && <Button label="Close sessions" isIconOnly icon={<Icon icon="close" size="sm" />} variant="ghost" onClick={onClose} />}

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {mock, test} from 'node:test';
 import type {BrowserWindow} from 'electron';
 import type {Request} from '../../../app/shared/request';
-import {peersRequests} from '../shared/peers';
+import {peersRequests} from '../shared/wiring';
 import {registerPeers, tailscaleLoginUrl, type PeersNative} from './peers';
 
 type Handler = (window: BrowserWindow, ...args: unknown[]) => Promise<unknown>;

@@ -1,6 +1,6 @@
 import {Fragment, memo} from 'react';
 import {Text} from '@astryxdesign/core/Text';
-import type {JamIncident, JamNode} from '../shared/jam';
+import type {JamIncident, JamNode} from '../shared/api';
 
 function command(argv: string[] | null, shell: string | null) {
   return shell ?? argv?.map(arg => /^[\w./:@%+=,-]+$/u.test(arg) ? arg : JSON.stringify(arg)).join(' ') ?? '';

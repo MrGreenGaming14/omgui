@@ -1,0 +1,25 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/terminal/host/platform.ts",
+    "features/terminal/host/projectTerminal.ts",
+    "features/terminal/host/terminalActions.ts",
+    "features/terminal/host/wiring.ts",
+    "features/terminal/renderer/TerminalPanel.tsx",
+    "features/terminal/renderer/client.ts",
+    "features/terminal/renderer/wiring.ts",
+    "features/terminal/shared/api.ts",
+    "features/terminal/shared/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.terminal.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

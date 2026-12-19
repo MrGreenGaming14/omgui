@@ -1,8 +1,7 @@
 import type {BrowserWindow, MessageBoxOptions, MessageBoxReturnValue} from 'electron';
-import {
-  parseUpdatesOverview, updateProductNames, updatesRequests,
-  type ManagedUpdateProduct, type UpdateChannel,
-} from '../shared/updates';
+import {parseUpdatesOverview} from '../shared/updates';
+import {updateProductNames, type ManagedUpdateProduct, type UpdateChannel} from '../shared/api';
+import {updatesRequests} from '../shared/wiring';
 import type {DesktopHandle} from '../../../app/host/api';
 
 export interface UpdatesNative {

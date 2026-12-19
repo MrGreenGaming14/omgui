@@ -7,14 +7,13 @@ import {fitsUtf8} from '../shared/validation';
 import {parseFullOutputId, parseSentImageKey} from '../../features/transcript/shared/api';
 import {parseSessionId} from '../shared/sessionId';
 import {parseSend} from '../../features/composer/shared/wiring';
-import type {Tile} from '../../features/tiling/shared/api';
-import type {LayoutState} from '../../features/tiling/shared/wiring';
-import {isTile, parseLayout, DETACHED_GESTURE_ACTIONS} from '../../features/tiling/shared/wiring';
+import {type Tile, type LayoutState, isTile} from '../../features/tiling/shared/api';
+import {parseLayout, DETACHED_GESTURE_ACTIONS} from '../../features/tiling/shared/wiring';
 import type {SessionLaunchChoices} from '../../features/sessions/shared/api';
 import {parseSessionLaunchChoices} from '../../features/session-controls/shared/wiring';
 import {parseProjectName} from '../shared/projectName';
 import {isNoteRevision} from '../../features/notes/shared/wiring';
-import {localImagePath} from '../../features/images/shared/wiring';
+import {nativeImagePath} from '../../features/images/shared/wiring';
 import {isMermaidPreviewSource} from '../../features/mermaid/shared/wiring';
 
 const MAX_ANSWER_VALUES = 256;
@@ -81,7 +80,7 @@ function parseSaveProjectNote([project, revision, text, shared]: readonly unknow
 
 function parseSessionImage([id, destination]: readonly unknown[]): [string, string] {
   if (typeof destination !== 'string') throw new TypeError('Invalid local image reference');
-  const path = localImagePath(destination);
+  const path = nativeImagePath(destination);
   if (path === 'unsupported' || path === 'disallowed') throw new TypeError('Invalid local image reference');
   return [parseSessionId(id), destination];
 }

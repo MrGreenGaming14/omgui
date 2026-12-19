@@ -1,4 +1,4 @@
-import type {ThemeSnapshot} from '../shared/theme';
+import type {ThemeSnapshot} from '../shared/api';
 
 type Material = 'none' | 'mica' | 'acrylic' | 'tabbed';
 export interface WindowTheme {

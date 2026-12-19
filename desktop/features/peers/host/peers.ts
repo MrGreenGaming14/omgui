@@ -1,8 +1,8 @@
 import {randomUUID} from 'node:crypto';
 import type {BrowserWindow} from 'electron';
-import {
-  CHOSEN_FOLDER, parseFolderFileText, parsePeersFork, parsePeersScan, parsePeersSnapshot, parseRemoteTranscript, peersRequests as requests,
-} from '../shared/peers';
+import {CHOSEN_FOLDER, parseFolderFileText, parsePeersFork, parsePeersScan, parsePeersSnapshot} from '../shared/peers';
+import {parseTranscript} from '../../transcript/shared/api';
+import {peersRequests as requests} from '../shared/wiring';
 import type {ClientHandle, DesktopHandle} from '../../../app/host/api';
 
 export interface PeersNative {
@@ -151,7 +151,7 @@ export function registerPeers(handle: DesktopHandle, client: ClientHandle, nativ
   client(requests.peersSaveFolderFile, (owner, screen, path, content) => snapshot(owner, native.peersSaveFolderFile(dataDir, owned(owner, screen), path, content)));
   client(requests.peersCloseFolderFile, (owner, screen) => snapshot(owner, native.peersCloseFolderFile(dataDir, owned(owner, screen))));
   client(requests.peersCloseScreen, (owner, screen) => snapshot(owner, native.peersCloseScreen(dataDir, owned(owner, screen))));
-  client(requests.peersRemoteTranscript, async (owner, screen) => parseRemoteTranscript(await native.peersRemoteTranscript(dataDir, owned(owner, screen))));
+  client(requests.peersRemoteTranscript, async (owner, screen) => parseTranscript(await native.peersRemoteTranscript(dataDir, owned(owner, screen))));
   client(requests.peersSendRemotePrompt, (owner, screen, text) => native.peersSendRemotePrompt(dataDir, owned(owner, screen), text));
   client(requests.peersAnswerRemoteDecision, (owner, screen, decision, values, reason) =>
     native.peersAnswerRemoteDecision(dataDir, owned(owner, screen), decision, values, reason));

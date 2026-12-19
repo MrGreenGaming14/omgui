@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {PeerRow, PluginDetails, PluginRow, ProviderStatus, RemoteHostRow, ServerRow, ToolRow} from '../shared/tools';
+import type {PeerRow, PluginDetails, PluginRow, ProviderStatus, RemoteHostRow, ServerRow, ToolRow} from '../shared/api';
 import {
   addAllowedPath, actionFor, availabilityLabel, choosesScope, groupCatalogs, hasComponent, hostSummary, installedLabel,
   detailKey, parseSshHosts, peerMatrix, shownPlugins, sandboxEmptyText, serverStatus, serverToolState, shownServers, NO_FILTERS,

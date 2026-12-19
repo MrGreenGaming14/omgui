@@ -1,3 +1,4 @@
+import {client} from './client';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog} from '@astryxdesign/core/Dialog';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
@@ -103,14 +104,14 @@ export function UserTileAuthor({definitions, unavailable, catalogNotices, initia
       setError(problem);
       return;
     }
-    void refreshCatalog({run: () => window.omgui.saveUserTile(input), failure: 'Could not save tile', success: 'Tile saved.'});
+    void refreshCatalog({run: () => client().saveUserTile(input), failure: 'Could not save tile', success: 'Tile saved.'});
   }
 
   function grant() {
     if (!saved?.sessionRead || (unsaved && !saved.granted)) return;
     const allow = !saved.granted;
     void refreshCatalog({
-      run: () => window.omgui.grantUserTile(saved.id, allow),
+      run: () => client().grantUserTile(saved.id, allow),
       failure: allow ? 'Could not grant session access' : 'Could not revoke session access',
     });
   }

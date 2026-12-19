@@ -1,5 +1,12 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
+import type {HostApi, WorkspaceApi, SessionRow} from '../shared/api';
+import type {ComposerApi} from '../../features/composer/shared/api';
+import type {TranscriptApi} from '../../features/transcript/shared/api';
+import type {ProjectsApi, ProjectWorkspace} from '../../features/projects/shared/api';
+import type {UserTilesApi, UserTileCatalog} from '../../features/user-tiles/shared/api';
+import type {NotesApi} from '../../features/notes/shared/api';
+import {rendererClient} from '../../ui/client';
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import '@astryxdesign/core/reset.css';
 import '@astryxdesign/core/astryx.css';
@@ -17,12 +24,10 @@ import {TerminalView, TerminalPanel} from '../../features/terminal/renderer/wiri
 import {DiffPanel} from '../../features/diff/renderer/wiring';
 import {JamProgramReviews, JamPanel} from '../../features/jam/renderer/wiring';
 import {BackgroundJobsPanel, LiveAgentsPanel, SideQuestionsPanel, HarnessesPanel, SessionTreePanel, SessionActivityPanel} from '../../features/session-activity/renderer/wiring';
-import type {SessionRow} from '../shared/api';
 import {
   ConversationTile, ConversationTilesProvider, type ActivityChatJump,
 } from '../../features/chat/renderer/wiring';
 import {ComposerIcon} from '../../ui/ComposerIcons';
-import type {ProjectWorkspace} from '../../features/projects/shared/api';
 import type {SessionActionResult} from '../../features/composer/renderer/api';
 import {
   Composer, ComposerContext, Elapsed, NewSessionControls, PendingMessage, changeDraftText, type Draft,
@@ -41,7 +46,7 @@ import {
   type SettingsLeaveGuard,
 } from '../../features/preferences/renderer/wiring';
 import {ToolPreview, SandboxPanel, ToolsPanel} from '../../features/tools/renderer/wiring';
-import type {ComposerControlAccess} from '../../features/session-controls/renderer/api';
+import type {ComposerControlAccess} from '../../features/session-controls/shared/api';
 import {SessionControls, sessionLaunchChoices, clearSessionLaunchChoices, effortLabel} from '../../features/session-controls/renderer/wiring';
 import type {UsageSelection} from '../../features/usage/renderer/api';
 import {UsageSummary, UsagePanel} from '../../features/usage/renderer/wiring';
@@ -75,54 +80,11 @@ import {ImageInspector, ChatImage} from '../../features/images/renderer/wiring';
 import {MermaidPreview} from '../../features/mermaid/renderer/wiring';
 import {LiveVoice, VoiceHistory} from '../../features/voice/renderer/wiring';
 import {WebAppPanel} from '../../features/web/renderer/wiring';
-import type {UserTileCatalog} from '../../features/user-tiles/shared/api';
-import type {RendererSlots, SidebarPage} from '../shared/slots';
-import {registerSlots} from '../composition/slots';
+import {registerSlots, type RendererSlots, type SidebarPage} from '../../ui/slots';
 
-import type {AccountsPanelProps} from '../../features/accounts/renderer/api';
-import type {AgentDefinitionsScreenProps} from '../../features/domain-screens/renderer/api';
-import type {ChatImageProps, ImageInspectorProps} from '../../features/images/renderer/api';
-import type {MermaidPreviewProps} from '../../features/mermaid/renderer/api';
-import type {SurfaceGalleryProps, SurfaceReferenceProps} from '../../features/surfaces/renderer/api';
-import type {ToolPreviewProps, ToolsPanelProps} from '../../features/tools/renderer/api';
-import type {SessionActionDialogProps} from '../../features/sessions/renderer/api';
-import type {ProjectActionDialogProps} from '../../features/projects/renderer/api';
-import type {NotesPanelProps} from '../../features/notes/renderer/api';
-import type {DiffPanelProps} from '../../features/diff/renderer/api';
-import type {TerminalViewProps} from '../../features/terminal/renderer/api';
-import type {ProjectFileLinkProps} from '../../features/files/renderer/api';
-import type {SessionControlsProps} from '../../features/session-controls/renderer/api';
-import type {UsageSummaryProps} from '../../features/usage/renderer/api';
-import type {UpdatesButtonProps} from '../../features/updates/renderer/api';
-import type {ModelRolesProps} from '../../features/preferences/renderer/api';
-import type {TranscriptRead} from '../../features/transcript/renderer/api';
-import type {VoiceSignal} from '../../features/composer/renderer/api';
-
-declare module '../shared/slots' {
-  interface SlotTypes {
-    AccountsPanel: AccountsPanelProps;
-    AgentDefinitionsScreen: AgentDefinitionsScreenProps;
-    ChatImage: ChatImageProps;
-    DiffPanel: DiffPanelProps;
-    ImageInspector: ImageInspectorProps;
-    MermaidPreview: MermaidPreviewProps;
-    ModelRoles: ModelRolesProps;
-    NotesPanel: NotesPanelProps;
-    ProjectActionDialog: ProjectActionDialogProps;
-    ProjectFileLink: ProjectFileLinkProps;
-    SessionActionDialog: SessionActionDialogProps;
-    SessionControls: SessionControlsProps;
-    SurfaceGallery: SurfaceGalleryProps;
-    SurfaceReference: SurfaceReferenceProps;
-    TerminalView: TerminalViewProps;
-    ToolPreview: ToolPreviewProps;
-    ToolsPanel: ToolsPanelProps;
-    UpdatesButton: UpdatesButtonProps;
-    UsageSummary: UsageSummaryProps;
-    TranscriptRead: TranscriptRead;
-    VoiceSignal: VoiceSignal;
-  }
-}
+const client = rendererClient<HostApi & WorkspaceApi & ComposerApi & TranscriptApi &
+  Pick<ProjectsApi, 'projectWorkspace'> & Pick<UserTilesApi, 'userTiles'> &
+  Pick<NotesApi, 'onNotesCloseRequested' | 'answerNotesClose' | 'listNoteProjects'>>;
 
 const slots = {
   AccountsPanel, AgentDefinitionsScreen, ChatImage, Composer, DecisionCards, DiffPanel, Elapsed, NewSessionControls, PendingMessage,
@@ -166,14 +128,14 @@ export function Workspace() {
 
 function WorkspaceContent() {
   const compact = useCompact();
-  const mobileWeb = compact && window.omgui.host === 'web';
+  const mobileWeb = compact && client().host === 'web';
   const tabletSidebar = useTabletSidebar();
   const phone = mobileWeb && !tabletSidebar;
   const busyMessageMode = useDesktopPreferences();
   const notesCloseRequest = useRef<((id: number) => void) | null>(null);
-  useLayoutEffect(() => window.omgui.onNotesCloseRequested(id => {
+  useLayoutEffect(() => client().onNotesCloseRequested(id => {
     if (notesCloseRequest.current) notesCloseRequest.current(id);
-    else void window.omgui.answerNotesClose(id, 'allow');
+    else void client().answerNotesClose(id, 'allow');
   }), []);
   const [picker, setPicker] = useState(false);
   const [page, setPage] = useState<WorkspacePage | null>(null);
@@ -198,9 +160,9 @@ function WorkspaceContent() {
   }, [changePage]);
   const [history, setHistory] = useState<HistoryState>({status: 'loading'});
   const [{refresh, invalidate: invalidateHistory, cancel, markSeen, remove}] = useState(() =>
-    createSessionHistoryLoader(() => window.omgui.listSessions(), setHistory));
+    createSessionHistoryLoader(() => client().listSessions(), setHistory));
   const [sessionChanges] = useState(createSessionChangeFeed);
-  const [transcripts] = useState(() => createTranscriptStore(session => window.omgui.transcript(session)));
+  const [transcripts] = useState(() => createTranscriptStore(session => client().transcript(session)));
   const [pins, setPins] = useState<Set<string> | null>(null);
   const [projectPins, setProjectPins] = useState<Set<string> | null>(null);
   const [pinError, setPinError] = useState<string | null>(null);
@@ -210,7 +172,7 @@ function WorkspaceContent() {
   const loadProjects = useCallback(async () => {
     const request = ++projectListRequest.current;
     try {
-      const names = await window.omgui.listNoteProjects();
+      const names = await client().listNoteProjects();
       if (request !== projectListRequest.current) return;
       setProjectNames(names);
       setProjectListError(false);
@@ -220,7 +182,7 @@ function WorkspaceContent() {
   }, []);
   const loadPins = useCallback(async () => {
     try {
-      const [sessions, projects] = await Promise.all([window.omgui.listSessionPins(), window.omgui.listProjectPins()]);
+      const [sessions, projects] = await Promise.all([client().listSessionPins(), client().listProjectPins()]);
       setPins(new Set(sessions));
       setProjectPins(new Set(projects));
       setPinError(null);
@@ -231,8 +193,8 @@ function WorkspaceContent() {
   useEffect(() => { void loadPins(); }, [loadPins]);
   const changePin = useCallback(async (kind: 'session' | 'project', name: string, pinned: boolean): Promise<SessionActionResult> => {
     try {
-      if (kind === 'session') await window.omgui.setSessionPinned(name, pinned);
-      else await window.omgui.setProjectPinned(name, pinned);
+      if (kind === 'session') await client().setSessionPinned(name, pinned);
+      else await client().setProjectPinned(name, pinned);
       const update = kind === 'session' ? setPins : setProjectPins;
       update(current => {
         const next = new Set(current);
@@ -286,7 +248,7 @@ function WorkspaceContent() {
     const load = async () => {
       const revision = ++request;
       try {
-        const folder = await window.omgui.projectWorkspace(newProject);
+        const folder = await client().projectWorkspace(newProject);
         if (revision === request) setDraftWorkspace({project: newProject, folder});
       } catch {
         if (revision === request) setDraftWorkspace({project: newProject});
@@ -303,7 +265,7 @@ function WorkspaceContent() {
   const reloadTiles = useCallback(async () => {
     const request = ++tileRequest.current;
     try {
-      const catalog = await window.omgui.userTiles(tileRevision.current);
+      const catalog = await client().userTiles(tileRevision.current);
       if (catalog && request === tileRequest.current) {
         tileRevision.current = catalog.revision;
         const {definitions, unavailable, notices} = catalog;
@@ -324,7 +286,7 @@ function WorkspaceContent() {
   }, [tileCatalog.status, retryTiles]);
 
   useEffect(() => {
-    if (window.omgui.host === 'web') {
+    if (client().host === 'web') {
       const refresh = () => { if (document.visibilityState === 'visible') void reloadTiles().catch(() => {}); };
       refresh();
       window.addEventListener('omgui-workspace-changed', refresh);
@@ -359,7 +321,7 @@ function WorkspaceContent() {
     setFocusRequest(request => request + 1);
   }, []);
   const [operations] = useState(() => createSessionOperations({
-    api: window.omgui, drafts, transcripts, navigation, focusEditor, invalidateHistory,
+    api: client(), drafts, transcripts, navigation, focusEditor, invalidateHistory,
   }));
   const {send, invalidate, control} = operations;
   const operation = useSyncExternalStore(operations.subscribe, () => operations.get(id));
@@ -386,7 +348,7 @@ function WorkspaceContent() {
 
   useEffect(() => {
     const unsubscribe = sessionChanges.subscribe(invalidateHistory);
-    const disconnect = sessionChanges.connect(listener => window.omgui.watchSessionChanges(listener));
+    const disconnect = sessionChanges.connect(listener => client().watchSessionChanges(listener));
     void loadProjects();
     const refreshSidebar = () => { sessionChanges.resync(); void loadProjects(); };
     const workspaceChanged = () => { refreshSidebar(); void loadPins(); };
@@ -409,7 +371,6 @@ function WorkspaceContent() {
     if (initial) activateSession(initial.id);
     else setId(null);
   }, [history, activateSession]);
-
 
   useEffect(() => {
     if (!compact || tabletSidebar) setPicker(false);
@@ -665,7 +626,7 @@ function WorkspaceContent() {
   }, [changePage, id, active?.harness, harness, selectedProject]);
   const answer = useCallback(async (decision: string, values: string[], reason: string) => {
     if (!id) return;
-    await window.omgui.answer(id, decision, values, reason);
+    await client().answer(id, decision, values, reason);
     invalidate(id);
     invalidateHistory();
   }, [id, invalidate, invalidateHistory]);
@@ -691,7 +652,7 @@ function WorkspaceContent() {
       toggleSessionPin: async () => {
         const session = target.resolve();
         if (!session) return 'No active session to pin.';
-        const pinned = (await window.omgui.listSessionPins()).includes(session);
+        const pinned = (await client().listSessionPins()).includes(session);
         return changePin('session', session, !pinned);
       },
       showKeymap: () => runWorkspaceCommand('keymap.show'),

@@ -1,9 +1,10 @@
+import {client} from './client';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Switch} from '@astryxdesign/core/Switch';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import type {WebState, WebStatus} from '../shared/webAccess';
+import type {WebState, WebStatus} from '../shared/api';
 import {qrPath} from './webQr';
 
 const statusText: Partial<Record<WebStatus, string>> = {
@@ -27,7 +28,7 @@ function Qr({url}: {url: string}) {
 }
 
 export function WebAppPanel() {
-  const api = window.omgui.webAccess;
+  const api = client().webAccess;
   const [state, setState] = useState<WebState | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

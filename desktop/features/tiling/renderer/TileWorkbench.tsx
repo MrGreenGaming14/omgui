@@ -1,3 +1,5 @@
+import {client} from './client';
+import {type UserTileDef, type UnavailableUserTile, parseUserTileInstance, type UserTileInstance} from '../../user-tiles/shared/api';
 import {Activity, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import type {CSSProperties, DragEvent as ReactDragEvent, KeyboardEvent, PointerEvent, ReactNode, RefObject} from 'react';
 import {createPortal} from 'react-dom';
@@ -6,16 +8,13 @@ import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {Icon, type IconName} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
-import type {OmguiApi} from '../../../app/shared/api';
 import {DetachedTile, useDetachedTiles} from './detach';
 import {appendMount} from '../../../ui/resizeOwners';
 import {isMobileWeb} from '../../../ui/responsive';
 import {formatShortcut, KEYMAP, matchShortcut, zoomDirection, type LayoutShortcutId, type WorkspaceShortcutId} from '../../../ui/keymap';
 import {CommandPicker, type PickerAction} from './CommandPicker';
-import {
-  BUILTIN_TILES, isBuiltinTile, MAX_LAYOUT_TILES, MAX_RATIO, MIN_RATIO, parseUserTileInstance,
-  type BuiltinTile, type LayoutState, type Pane, type Split, type Tile, type Tree, type UserTileInstance,
-} from '../shared/layout';
+import {BUILTIN_TILES, isBuiltinTile, type BuiltinTile, type LayoutState, type Pane, type Split, type Tile, type Tree} from '../shared/api';
+import {MAX_LAYOUT_TILES, MAX_RATIO, MIN_RATIO} from '../shared/layout';
 import {TILE_CATALOG, type TileIcon} from './catalog';
 import {adjacentPaneInDirection, reducer, revealTileAction, visibleTiles, type LayoutAction, type LayoutSnapshot, type PaneDirection} from './model';
 import {useLayout} from './useLayout';
@@ -40,8 +39,6 @@ type AuthorControls = {
   open: (initial?: TileAuthorStart) => void;
   retry: () => void;
 };
-type TileCatalog = NonNullable<Awaited<ReturnType<OmguiApi['userTiles']>>>;
-type UserTileDef = TileCatalog['definitions'][number];
 type TileChoice = {key: string; label: string; icon: GlyphName; value: Tile | UserTileDef};
 
 function makeTile(choice: TileChoice): Tile {
@@ -480,7 +477,7 @@ type WorkbenchProps = {
   tiles: TileRenderers;
   renderUserTile: (instance: UserTileInstance, definition: UserTileDef) => ReactNode;
   definitions: readonly UserTileDef[];
-  unavailable: Readonly<TileCatalog['unavailable']>;
+  unavailable: readonly UnavailableUserTile[];
   author: AuthorControls;
   compact: boolean;
   initialSessionReady: boolean;
@@ -610,7 +607,7 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
     if (editor && !initialSessionReady) return;
 
     startupFocus.current = 'settled';
-    if (isMobileWeb(compact, window.omgui.host)) return;
+    if (isMobileWeb(compact, client().host)) return;
     if (editor) editor.focus({preventScroll: true});
     else if (!compact) document.getElementById(tabId(tile))?.focus();
   }, [allPanes, compact, dialogOpen, initialSessionReady, layout, maximized]);

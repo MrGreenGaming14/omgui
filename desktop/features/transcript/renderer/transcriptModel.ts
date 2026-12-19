@@ -1,3 +1,4 @@
+import type {TranscriptRead} from '../shared/api';
 import type {SessionChanges, Transcript, TranscriptDelta} from '../../../app/shared/api';
 import {utf8Length} from '../../../app/shared/validation';
 
@@ -121,15 +122,6 @@ export interface TranscriptStore {
   refresh(): void;
   select(id: string | null): void;
   invalidate(changes: SessionInvalidation): void;
-}
-
-export interface TranscriptRead {
-  id: string | null;
-  data?: Transcript;
-  error?: string;
-  startedAt?: number;
-  revalidating?: true;
-  streamingId?: string;
 }
 
 type Turn = {key: string | undefined; at: number};

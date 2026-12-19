@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {
-  parseSessionExportExtension,
-  parseSessionExportFormat,
-  parseSessionImportResult,
-  sessionsRequests,
-} from './sessions';
+import {parseSessionExportExtension, parseSessionExportFormat, parseSessionImportResult} from './sessions';
+import {sessionsRequests} from './wiring';
 
 test('session transfer request parsers validate format, session ID and arity', () => {
   assert.deepEqual(sessionsRequests.importSession.parse([]), []);

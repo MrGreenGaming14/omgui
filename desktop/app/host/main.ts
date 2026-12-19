@@ -16,10 +16,10 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {allowRendererRequest, createRendererContentRegistry} from './rendererRequests';
-import type {Tile} from '../../features/tiling/shared/api';
-import {DETACHED_DOCUMENT_URL, isDetachedDocumentResourceType, type LayoutState} from '../../features/tiling/shared/wiring';
+import type {Tile, LayoutState} from '../../features/tiling/shared/api';
+import {DETACHED_DOCUMENT_URL, isDetachedDocumentResourceType} from '../../features/tiling/shared/wiring';
 import type {DeliveryOutcome, HarnessChoice, SendOutcome} from '../shared/api';
-import type {MermaidPreview} from '../../features/mermaid/shared/wiring';
+import type {MermaidPreview} from '../../features/mermaid/shared/api';
 import type {ClientHandle, DesktopHandle} from './api';
 import {
   assertRendererSender, MAX_LAYOUT_BYTES, parseStoredLayout,
@@ -49,17 +49,18 @@ import {registerProcessManager, type ProcessManagerNative} from '../../features/
 import {parseProjectName} from '../shared/projectName';
 import {parseProjectNote} from '../../features/notes/shared/wiring';
 import {createNotesCloseGate} from '../../features/notes/host/wiring';
-import type {LocalImageStatus} from '../../features/images/shared/api';
-import {localImagePath, type InspectedImage} from '../../features/images/shared/wiring';
+import type {LocalImageStatus, InspectedImage} from '../../features/images/shared/api';
+import {nativeImagePath} from '../../features/images/shared/wiring';
 import {registerJam, type JamNative} from '../../features/jam/host/wiring';
 import {registerSurfaces, type SurfacesNative} from '../../features/surfaces/host/wiring';
-import {SURFACE_DOCUMENT_EXTENSIONS, SURFACE_HTML_EXTENSIONS} from '../../features/surfaces/shared/wiring';
+import {SURFACE_DOCUMENT_EXTENSIONS, SURFACE_HTML_EXTENSIONS} from '../../features/surfaces/shared/api';
 import {registerTheme, type ThemeNative} from '../../features/theme/host/wiring';
 import {PEERS_NATIVE_EXPORTS, registerPeers, type PeersNative} from '../../features/peers/host/wiring';
 import {REMOTE_SHELL_NATIVE_EXPORTS, registerRemoteShell, type RemoteShellNative} from '../../features/remote-shell/host/wiring';
 import {registerDomainScreens, type DomainScreensNative} from '../../features/domain-screens/host/wiring';
 import {registerTools, TOOLS_NATIVE_EXPORTS, type ToolsNative} from '../../features/tools/host/wiring';
-import {webActions, WebServer, type WebNative, WebServing} from '../../features/web/host/wiring';
+import {webActions} from './webActions';
+import {WebServer, type WebNative, WebServing} from '../../features/web/host/wiring';
 import {
   createWindowPlacement, DETACHED_WINDOW_MIN_SIZE, MAIN_WINDOW_MIN_SIZE,
   stableProfileSlug, type WindowPlacementController,
@@ -642,9 +643,9 @@ async function start(): Promise<void> {
   await placement.load();
 
   handle(requests.probeSessionImage, async (_window, id, destination) =>
-    native.probeSessionImage(dataDir, id, localImagePath(destination)).catch(() => 'disallowed' as const));
+    native.probeSessionImage(dataDir, id, nativeImagePath(destination)).catch(() => 'disallowed' as const));
   handle(requests.readSessionImage, async (_window, id, destination) =>
-    (await native.readSessionImage(dataDir, id, localImagePath(destination)).catch(() => null)) ?? null);
+    (await native.readSessionImage(dataDir, id, nativeImagePath(destination)).catch(() => null)) ?? null);
 
   handle(requests.listNoteProjects, async () => {
     const projects: unknown = JSON.parse(await native.listNoteProjects(dataDir));

@@ -1,0 +1,36 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/voice/host/api.ts",
+    "features/voice/host/voice.ts",
+    "features/voice/host/wiring.ts",
+    "features/voice/renderer/LiveVoice.tsx",
+    "features/voice/renderer/api.ts",
+    "features/voice/renderer/client.ts",
+    "features/voice/renderer/liveVoiceTranscript.ts",
+    "features/voice/renderer/voicePeer.ts",
+    "features/voice/renderer/wiring.ts",
+    "features/voice/shared/api.ts",
+    "features/voice/shared/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.composer.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.preferences.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.preferences.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.slots.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}
