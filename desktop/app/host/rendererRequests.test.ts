@@ -35,8 +35,11 @@ test('classifies main and detached contents and releases them on close', () => {
   assert.equal(registry.role(2), 'detached');
 });
 
-test('worker requests have access only to the glow entry, never other renderer scripts or frames', () => {
+test('worker requests have access only to the bundled worker entries, never other renderer scripts or frames', () => {
   const worker = asset('composerGlow.worker.js');
+  assert.ok(allow(asset('tile-host.worker.js'), 'script', undefined));
+  assert.ok(!allow(asset('tile-host.worker.js'), 'script', 'detached', 2));
+  assert.ok(!allow(asset('tile-host.worker.js?other'), 'script', undefined));
   const bundle = asset('index.js');
   assert.ok(allow(worker, 'script', undefined, undefined));
   assert.ok(!allow(worker, 'script', undefined, 2));

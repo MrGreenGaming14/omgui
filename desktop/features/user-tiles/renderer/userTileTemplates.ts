@@ -1,60 +1,58 @@
-const counter = `// Each copy of this tile keeps its own count.
-fn init(params, saved) {
-    saved ?? #{ count: 0 }
+const counter = `type State = {count: number};
+
+function init(params, saved: State | null) {
+    return saved ?? {count: 0};
 }
 
-fn view(state, ctx) {
-    ui.column(#{ spacing: "m" }, [
-        ui.text(\`Count: \${state.count}\`, #{ role: "heading" }),
-        ui.row(#{ spacing: "s", wrap: true }, [
-            ui.button("increment", "Increment", #{ tone: "primary" }),
+function view(state: State) {
+    return ui.column({spacing: "m"}, [
+        ui.text(\`Count: \${state.count}\`, {role: "heading"}),
+        ui.row({spacing: "s", wrap: true}, [
+            ui.button("increment", "Increment", {tone: "primary"}),
             ui.button("decrement", "Decrement"),
-            ui.button("reset", "Reset", #{ tone: "ghost" }),
+            ui.button("reset", "Reset", {tone: "ghost"}),
         ]),
-    ])
+    ]);
 }
 
-fn update(state, event, ctx) {
-    if event.kind == "press" {
-        if event.id == "increment" { state.count += 1; }
-        if event.id == "decrement" { state.count -= 1; }
-        if event.id == "reset" { state.count = 0; }
-        return #{ state: state, effects: [fx.persist(state)] };
-    }
-    state
+function update(state: State, event) {
+    if (event.kind !== "press") return state;
+    if (event.id === "increment") state.count += 1;
+    if (event.id === "decrement") state.count -= 1;
+    if (event.id === "reset") state.count = 0;
+    return {state, effects: [fx.persist(state)]};
 }
 `;
 
-const transcript = `// Session data is read-only and available only while permission is granted.
-fn init(params, saved) {
-    #{ snapshot: () }
+const transcript = `type Message = {role: string; text: string};
+type Snapshot = {session: string; messages: Message[]};
+
+function init() {
+    return {snapshot: null};
 }
 
-fn subscriptions(state, ctx) {
-    [sub.session_events("transcript")]
+function subscriptions() {
+    return [sub.session_events("transcript")];
 }
 
-fn update(state, event, ctx) {
-    if event.kind == "session" && event.id == "transcript" {
+function update(state, event) {
+    if (event.kind === "session" && event.id === "transcript") {
         state.snapshot = event.value;
     }
-    state
+    return state;
 }
 
-fn view(state, ctx) {
-    let snapshot = state.snapshot;
-    if ctx.session == () || snapshot == () || snapshot.session != ctx.session {
+function view(state: {snapshot: Snapshot | null}, ctx) {
+    const snapshot = state.snapshot;
+    if (!snapshot || snapshot.session !== ctx.session) {
         return ui.empty("No session transcript available.");
     }
-
-    let messages = snapshot.messages.map(|message| ui.card(#{ spacing: "xs" }, [
-        ui.text(message.role, #{ role: "label", tone: "muted" }),
+    const messages = snapshot.messages.map(message => ui.card({spacing: "xs"}, [
+        ui.text(message.role, {role: "label", tone: "muted"}),
         ui.text(message.text),
     ]));
-    if messages.len() == 0 {
-        messages.push(ui.empty("No messages yet."));
-    }
-    ui.scroll(#{ height: "fill" }, ui.column(#{ spacing: "s" }, messages))
+    if (!messages.length) messages.push(ui.empty("No messages yet."));
+    return ui.scroll({height: "fill"}, ui.column({spacing: "s"}, messages));
 }
 `;
 

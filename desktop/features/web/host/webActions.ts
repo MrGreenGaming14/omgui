@@ -11,7 +11,7 @@ export function webActions(native: VoiceNative, dataDir: string, window: () => B
     requests.listProjectPins, requests.setProjectPinned, requests.renameProject, requests.deleteProject,
     requests.renameSession, requests.moveSession, requests.deleteSession, requests.transcript, requests.renderMermaidPreview,
     requests.sentImage, requests.harnesses, requests.reconnectSession, requests.interrupt,
-    requests.answer, requests.userTiles, requests.userTilePreview, requests.runUserTile,
+    requests.answer, requests.userTiles, requests.userTileState, requests.persistUserTile,
     requests.probeSessionImage, requests.readSessionImage, requests.listNoteProjects,
     requests.loadProjectNote, requests.saveProjectNote,
     requests.listProjects, requests.projectWorkspace, requests.projectOverview,

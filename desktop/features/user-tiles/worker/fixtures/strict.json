@@ -1,0 +1,31 @@
+{
+  "capabilities": ["timer"],
+  "steps": [
+    { "init": { "params": {} }, "expect": { "mode": "ok" } },
+    { "view": {}, "expect": { "type": "text", "props": { "text": "ok" } } },
+    { "subscriptions": {}, "expect": [{ "sub": "timer", "id": "t", "ms": 250 }] },
+    { "state": { "mode": "unknown_node" }, "view": {}, "error": "Invalid user tile view" },
+    { "state": { "mode": "unknown_prop" }, "view": {}, "error": "unknown prop colour" },
+    { "state": { "mode": "missing_label" }, "view": {}, "error": "invalid or missing label" },
+    { "state": { "mode": "missing_id" }, "view": {}, "error": "missing id" },
+    { "state": { "mode": "duplicate_id" }, "view": {}, "error": "duplicate or invalid id" },
+    { "state": { "mode": "card_label" }, "view": {}, "error": "unlabeled card" },
+    { "state": { "mode": "wrong_type" }, "view": {}, "error": "invalid or missing text" },
+    { "state": { "mode": "bad_enum" }, "view": {}, "error": "invalid or missing tone" },
+    { "state": { "mode": "scroll_children" }, "view": {}, "error": "Invalid user tile view" },
+    { "state": { "mode": "too_many_nodes" }, "view": {}, "error": "Invalid user tile view" },
+    { "state": { "mode": "fast" }, "subscriptions": {}, "error": "Invalid timer ms" },
+    { "state": { "mode": "dup" }, "subscriptions": {}, "error": "Duplicate subscription id" },
+    { "state": { "mode": "watch" }, "subscriptions": {}, "error": "Missing capability fs.read" },
+    { "state": { "mode": "ok" }, "event": { "kind": "press", "id": "effects" }, "error": "effect array limit 64" },
+    { "event": { "kind": "press", "id": "capability" }, "error": "Missing capability shell" },
+    { "event": { "kind": "press", "id": "unknown_effect" }, "error": "Unknown effect" },
+    { "event": { "kind": "press", "id": "extra_field" }, "error": "Invalid fields for notify" },
+    { "event": { "kind": "press", "id": "spin" }, "error": "Tile budget exhausted" },
+    { "event": { "kind": "press", "id": "nap" }, "error": "sleep" },
+    { "event": { "kind": "press", "id": "big" }, "error": "Tile state exceeds 256 KiB" },
+    { "event": { "kind": "press", "id": "function" }, "error": "Unsupported tile result" },
+    { "event": { "kind": "press", "id": "both" }, "expect": { "state": { "state": { "mode": "ok" }, "effects": [], "extra": 1 }, "effects": [] } },
+    { "state": { "mode": "ok" }, "event": { "kind": "press", "id": "other" }, "expect": { "state": { "mode": "ok" }, "effects": [] } }
+  ]
+}

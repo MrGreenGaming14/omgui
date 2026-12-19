@@ -3,7 +3,9 @@ import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 
 const desktop = new URL('../', import.meta.url);
-const glowWorker = 'features/composer/renderer/composerGlow.worker.ts';
+const workers = {
+  'composerGlow.worker': 'features/composer/renderer/composerGlow.worker.ts',
+};
 const common = {
   absWorkingDir: fileURLToPath(desktop),
   bundle: true,
@@ -43,14 +45,17 @@ await Promise.all([
     format: 'cjs',
     external: ['electron', '*.node'],
   }),
-  build({...browser, plugins: [resizeObserver], entryPoints: {index: 'app/renderer/bootstrap.tsx', 'composerGlow.worker': glowWorker}, outdir: 'dist/renderer'}),
+  build({...browser, banner: {js: '"use strict";'}, entryPoints: ['features/user-tiles/worker/tile-host.worker.ts'],
+    outfile: 'dist/renderer/tile-host.worker.js'}),
+  build({...browser, plugins: [resizeObserver], entryPoints: {index: 'app/renderer/bootstrap.tsx', ...workers}, outdir: 'dist/renderer'}),
   build({
     ...browser,
     define: {...common.define, 'process.platform': '"win32"'},
-    entryPoints: {index: 'app/web/main.tsx', 'composerGlow.worker': glowWorker},
+    entryPoints: {index: 'app/web/main.tsx', ...workers},
     outdir: 'dist/web',
   }),
 ]);
+await copyFile(new URL('dist/renderer/tile-host.worker.js', desktop), new URL('dist/web/tile-host.worker.js', desktop));
 
 const licenses = [
   [import.meta.resolve('@fontsource/jetbrains-mono/LICENSE'), 'JetBrains-Mono-LICENSE.txt'],

@@ -9,6 +9,7 @@ export interface UserTileInput {
 }
 
 export interface UserTileDef extends UserTileInput {
+  outdated: boolean;
   multiple: boolean;
   granted: boolean;
   revision: string;

@@ -17,22 +17,16 @@ async fn save_user_tile(data_dir: String, input: String) -> Result<()> {
 }
 
 #[napi]
-async fn user_tile_preview(source: String, session_read: bool) -> Result<String> {
-    user_tiles::preview(source, session_read).await
-}
-
-#[napi]
-async fn review_user_tile(data_dir: String, id: String) -> Result<String> {
-    user_tiles::review(data_dir, id).await
-}
-
-#[napi]
-async fn grant_user_tile(data_dir: String, id: String, allow: bool, reviewed: Option<String>) -> Result<()> {
+async fn grant_user_tile(data_dir: String, id: String, allow: bool, reviewed: Option<String>) -> Result<Option<String>> {
     user_tiles::grant(data_dir, id, allow, reviewed).await
 }
 
 #[napi]
-async fn run_user_tile(data_dir: String, instance: String, session: Option<String>, event: Option<String>,
-    expected: Option<String>) -> Result<String> {
-    user_tiles::run(data_dir, instance, session, event, expected).await
+async fn user_tile_state(data_dir: String, instance: String, revision: String, session: Option<String>) -> Result<String> {
+    user_tiles::state(data_dir, instance, revision, session).await
+}
+
+#[napi]
+async fn persist_user_tile(data_dir: String, instance: String, revision: String, value: String) -> Result<()> {
+    user_tiles::persist(data_dir, instance, revision, value).await
 }
