@@ -157,6 +157,9 @@ jobs:
           mv Cargo.toml.new Cargo.toml
           grep -q "^version = \"$RELEASE_VERSION\"" Cargo.toml
           cargo update --workspace
+      - name: Allow Chromium sandbox user namespaces
+        if: matrix.os == 'linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Stage and validate app release archive
         shell: bash
         env:

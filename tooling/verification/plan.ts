@@ -20,6 +20,7 @@ interface DesktopJob {
   units: boolean;
   unit_files: string[];
   bundle: boolean;
+  packaged: boolean;
   addon: boolean;
   check_addon: boolean;
   native: 'none' | 'full' | string;
@@ -60,6 +61,7 @@ const themeInput = /^(?:crates\/omgui-theme\/|desktop\/package[^/]*\.json$)/;
 const formalInput = /^(?:formal\/|crates\/omgui-(?:trust\/src\/|p2p\/src\/node\.rs$|bus\/src\/journal\.rs$|app\/src\/session\.rs$))/;
 const tsFile = /\.(?:[cm]?ts|tsx)$/;
 const desktopConfig = /^desktop\/tsconfig[^/]*\.json$/;
+const packagedInput = /^desktop\/build\/(?:packaged-security|production-fuses|windows-version)/;
 const rustInput = (path: string) => path.endsWith('.rs') || path.startsWith('crates/');
 const bundleInput = (path: string) => product(path) || (/^desktop\/build\//.test(path) && !path.endsWith('.test.mjs')) || desktopConfig.test(path);
 
@@ -194,7 +196,10 @@ export function analyze(root: string, base: string, head: string, event: Event):
     const unitFiles = allUnitFiles ? [] : select(catalog, {tiers: ['unit'], affected: unitRoots}).map(check => check.file).sort();
     const units = allUnitFiles || unitFiles.length > 0;
     const typecheck = paths.some(path => !lintOnly.test(path) && (tsFile.test(path) || desktopConfig.test(path)));
-    const bundle = [...reached].some(bundleInput);
+    const inputs = [...reached];
+    const bundle = inputs.some(bundleInput);
+    const stageRelease = desktopFull || inputs.some(path =>
+      packagedInput.test(path) || (path.startsWith('desktop/app/host/') && product(path)));
     const desktop: DesktopJob[] = [];
     const {lint, theme, formal} = staticJobs(paths, full);
     const go = full || paths.some(path => goInput.test(path)) ? selectedPlatforms.map(({os}) => os) : [];
@@ -242,9 +247,10 @@ export function analyze(root: string, base: string, head: string, event: Event):
       const runtimeFiles = select(catalog, {tiers: ['runtime', 'lifecycle'], platform: platformId})
         .filter(check => desktopFull || reached.has(check.file) || (addonChanged && check.addonCanary)).map(check => check.file).sort();
       const smoke = runtimeFiles.length > 0;
+      const packaged = stageRelease && (platform === 'linux' || platform === 'windows');
       const row: DesktopJob = {
         os, platform, typecheck: desktopFull || (platform === 'linux' && typecheck), units, unit_files: unitFiles,
-        bundle: desktopFull || smoke || (platform !== 'macos' && bundle), addon: smoke || native !== 'none',
+        bundle: packaged || desktopFull || smoke || (platform !== 'macos' && bundle), packaged, addon: smoke || native !== 'none',
         check_addon: false, native, smoke, runtime_files: runtimeFiles,
       };
       if (!row.typecheck && !units && !row.bundle && !row.addon) continue;
@@ -261,8 +267,8 @@ export function analyze(root: string, base: string, head: string, event: Event):
         }
       }
       const matches = inputMatcher(inputsOf(graph, roots));
-      key(`desktop:${platform}`, row, path => matches(path) || (row.addon &&
-        (addonInputs(path) || addonPath(path) || cargoManifest.test(path))) ||
+      key(`desktop:${platform}`, row, path => matches(path) || (packaged && (rustInput(path) || goInput.test(path))) ||
+        ((row.addon || packaged) && (addonInputs(path) || addonPath(path) || cargoManifest.test(path))) ||
         ((row.units || row.typecheck) && desktopConfig.test(path)));
     }
     if (!reasons.length) reasons.push(paths.length ? `${paths.length} changed paths` : 'No changed paths');
@@ -284,7 +290,8 @@ export function summary(result: Plan) {
     ...Object.entries(result.rust).map(([os, entry]) => `| Rust (${os}) | ${entry.packages === 'all' ? 'Workspace' : entry.packages.join(', ')} |`),
     ...result.desktop.map(row => `| Desktop (${row.platform}) | ${[
       row.typecheck && 'typecheck', row.units && (row.unit_files.length ? `${row.unit_files.length} unit files` : 'all units'),
-      row.bundle && 'bundle', row.native !== 'none' && `native: ${row.native}`, row.smoke && `${row.runtime_files.length} runtime files`,
+      row.bundle && 'bundle', row.packaged && 'packaged security', row.native !== 'none' && `native: ${row.native}`,
+      row.smoke && `${row.runtime_files.length} runtime files`,
     ].filter(Boolean).join(', ').replaceAll('|', '&#124;')} |`), '',
   ].join('\n');
 }

@@ -43,6 +43,31 @@ function desktop() {
   };
 }
 
+test('release staging follows the security probes and host, and reuse includes packaged helpers', t => {
+  const {root, base, commit} = repository(t, desktop());
+  let previous = base;
+  for (const path of [
+    'desktop/build/packaged-security.mjs', 'desktop/build/packaged-security/probe-preload.cjs',
+    'desktop/app/host/main.ts', '.github/ci/stage-release.sh', '.github/workflows/release.yml',
+  ]) {
+    const head = commit({[path]: ''});
+    const result = plan(root, previous, head, pr);
+    assert.deepEqual(result.desktop.filter(row => row.packaged).map(row => row.platform),
+      result.full ? ['linux', 'windows'] : ['linux']);
+    previous = head;
+  }
+  const host = commit({'desktop/app/host/main.ts': "import '../composition/ipc.js';"});
+  const ipc = commit({'desktop/app/composition/ipc.ts': 'export const channel = 1;'});
+  assert.equal(plan(root, host, ipc, pr).desktop[0].packaged, true);
+  previous = ipc;
+  const driver = commit({'desktop/build/packaged-security/driver.mjs': 'process.platform;'});
+  const staged = plan(root, previous, driver, pr);
+  assert.deepEqual(staged.desktop.filter(row => row.packaged).map(row => row.platform), ['linux', 'windows']);
+  const helper = commit({'netd/main.go': 'package main'});
+  assert.notEqual(plan(root, previous, helper, pr).jobs['desktop:linux'].key, staged.jobs['desktop:linux'].key);
+  assert.ok(plan(root, helper, commit({[product]: 'export const screen = 2;'}), pr).desktop.every(row => !row.packaged));
+});
+
 test('formal receipts depend on models and their grant and journal implementations', t => {
   const {root, base, commit} = repository(t, {
     'Cargo.toml': workspace(), ...pkg('omgui-trust'), ...pkg('omgui-p2p'), ...pkg('omgui-bus'), ...pkg('omgui-app'),

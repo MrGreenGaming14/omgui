@@ -269,8 +269,9 @@ async function main() {
     const probeResults = [];
     const onProbe = (_event, result) => { probeResults.push(result); };
     ipcMain.on('packaged-security:probe', onProbe);
-    const unclassified = new BrowserWindow({show: false});
-    await waitFor(() => unclassified.isDestroyed(), 2_000, 'Unclassified window was retained');
+    const unclassified = new BrowserWindow({show: false, webPreferences: {session: contents.session}});
+    await waitFor(() => unclassified.isDestroyed(), 2_000,
+      `Unclassified window was retained (ipc-bridge probe, url=${JSON.stringify(unclassified.webContents.getURL())}, title=${JSON.stringify(unclassified.getTitle())})`);
     try {
       await writeFile(join(root, 'probe.html'), '<!doctype html><iframe src="./probe-frame.html"></iframe>');
       await writeFile(join(root, 'probe-frame.html'), '<!doctype html><title>probe</title>');
