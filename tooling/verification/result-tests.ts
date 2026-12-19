@@ -3,6 +3,7 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {run} from 'node:test';
 import type {TestEvent} from 'node:test/reporters';
+import {fileURLToPath} from 'node:url';
 import {inspect} from 'node:util';
 import {measurements} from '../driver/metric.mjs';
 
@@ -16,7 +17,7 @@ interface FileResult {
 }
 
 const [tier, verbosity, ...paths] = process.argv.slice(2);
-if (tier === 'unit') process.env.TSX_TSCONFIG_PATH = resolve('tsconfig.base.json');
+if (tier === 'unit') process.env.TSX_TSCONFIG_PATH = fileURLToPath(new URL('../../desktop/tsconfig.base.json', import.meta.url));
 if (tier === 'native') process.env.OMGUI_NODE_KEY_STORE = 'file';
 if (tier === 'tooling') {
   process.env.TSX_TSCONFIG_PATH = resolve('../tooling/tsconfig.json');
