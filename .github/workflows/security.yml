@@ -24,7 +24,7 @@ jobs:
       - uses: ./.github/actions/toolchains
         id: pins
       - uses: ./.github/actions/rust
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: ${{ steps.pins.outputs.nodeCI }}
           cache: npm
@@ -69,7 +69,7 @@ jobs:
         with:
           go-version-file: ${{ steps.pins.outputs.goMod }}
           cache-dependency-path: netd/go.sum
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: ${{ steps.pins.outputs.nodeCI }}
           cache: npm
@@ -109,7 +109,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/toolchains
         id: pins
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: ${{ steps.pins.outputs.nodeCI }}
           cache: npm
@@ -136,7 +136,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/toolchains
         id: pins
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: ${{ steps.pins.outputs.nodeCI }}
           cache: npm
@@ -170,7 +170,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/toolchains
         id: pins
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: ${{ steps.pins.outputs.nodeCI }}
           cache: npm
