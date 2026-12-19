@@ -21,7 +21,6 @@ omgui-app -> omgui-harness-omp2
 omgui-app -> omgui-harness-opencode
 omgui-app -> omgui-harness-runtime
 omgui-app -> omgui-id
-omgui-app -> omgui-jam
 omgui-app -> omgui-journal
 omgui-app -> omgui-mcp
 omgui-app -> omgui-model-config
@@ -46,6 +45,7 @@ omgui-app-node -> omgui-fs
 omgui-app-node -> omgui-harness
 omgui-app-node -> omgui-harness-runtime
 omgui-app-node -> omgui-id
+omgui-app-node -> omgui-jam
 omgui-app-node -> omgui-journal
 omgui-app-node -> omgui-mcp
 omgui-app-node -> omgui-model-config

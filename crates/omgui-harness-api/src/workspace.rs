@@ -92,30 +92,12 @@ pub struct ModelChoice { pub id: String, pub name: String, pub efforts: Vec<Stri
 #[derive(Serialize)]
 pub struct RoleModel { pub model: String, pub effort: Option<String> }
 
-#[derive(Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum JamAction {
-    Post { channel: String, title: String, body: String },
-    Reply { post: String, body: String },
-    Read { ids: Vec<String> },
-    Channel { name: String, members: Vec<String> },
-    Place { run: String, node: String, position: [f32; 2] },
-    #[serde(rename = "resetLayout")]
-    ResetLayout { run: String },
-    Pause { run: String },
-    Resume { run: String },
-    Cancel { run: String },
-    Rerun { run: String },
-    Review { run: String, path: String, token: String, allow: bool },
-    Resolve { run: String, incident: u32, action: String, outcome: Option<String> },
-}
-
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct LaunchQueueCounts {
     pub delegates: usize,
     pub launch_reviews: usize,
-    pub jam_agents: usize,
-    pub jam_programs: usize,
+    pub extension_agents: usize,
+    pub extension_programs: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]

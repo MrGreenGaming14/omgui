@@ -62,9 +62,6 @@ impl Activity for Application {
 }
 
 impl Application {
-    pub fn jam_json(&self, session: &str, known: Option<&str>, detail: Option<&str>) -> Result<Option<String>, String> {
-        self.session_jam_snapshot_since(session, known, detail)?.map(|snapshot| serde_json::to_string(&snapshot).map_err(|error| error.to_string())).transpose()
-    }
 
     pub fn tool_settings(&self, project: &str) -> Result<(ProjectTools, SandboxSettings)> {
         let mut config = self.config().load()?;

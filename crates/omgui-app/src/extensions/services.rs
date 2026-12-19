@@ -9,29 +9,61 @@ use omgui_harness_api::DeliveryError;
 pub trait Services: Send + Sync {
     fn push_state(&self, owner: &str, tile: &str, state: Value) -> RpcResult;
     fn review(&self, owner: &str, session: &str, action: &Value) -> Result<String, String>;
-    fn answer(&self, owner: &str, session: &str, decision: u64, answer: Value) -> RpcResult;
-    fn execute_reviewed(&self, owner: &str, session: &str, invocation: Value, token: &str) -> RpcResult;
-    fn cancel(&self, owner: &str, request: &str) -> RpcResult;
-    fn native_worker(&self, owner: &str, spawn: omgui_ext_api::Spawn) -> RpcResult;
 }
 
 pub(super) struct Broker<'a, 'b> {
     pub runtime: &'a mut Runtime<'b>,
     pub entry: &'a Installed,
-    pub gesture: bool,
+    pub gesture: Option<Value>,
     pub activating: bool,
+    pub nested: bool,
 }
 
 impl Host for Broker<'_, '_> {
     fn call(&mut self, call: HostCall) -> RpcResult {
         use HostCall::*;
         let owner = &self.entry.manifest.id;
+        let bundled = self.entry.manifest.trust == Trust::Bundled;
         if !self.activating && !self.entry.enabled() { return Err("inactive extension".into()); }
         let permission = call.capability();
         if !self.entry.grants.contains(&permission) { return Err(format!("undeclared or ungranted capability: {permission:?}")); }
         let app = &mut *self.runtime;
         let services = || app.state.interop.extensions.services.as_deref().ok_or("host service unavailable");
         match call {
+            Unique {} => return Ok(json!(omgui_id::unique("omgui"))),
+            Notify { message } if bundled => app.notify(message),
+            Context { session } if bundled => return context::read(app, owner, &session),
+            Agents { session, source } if bundled => return context::agents(app, &session, source),
+            Mount {} if bundled && self.activating => {
+                let settings = self.entry.manifest.contributes.settings.as_ref().ok_or("missing native storage declaration")?;
+                return self.entry.storage.locked().mount(&settings.schema).map_err(|e| e.to_string());
+            }
+            Changed { path } if bundled => self.entry.storage.locked().publish(path),
+            SaveSettings { settings } if bundled => {
+                self.entry.validate(&settings)?;
+                app.services.config.edit(|config| config.extensions.entry(owner.clone()).or_default().settings = settings.as_object().unwrap().clone())
+                    .map_err(|e| e.to_string())?;
+            }
+            Card { session, request, card } if bundled => return context::card(app, owner, &session, &request, card),
+            Native { session, operation, args } if bundled => return native::call(app, self.entry, &session, &operation, args),
+            Policy { session, access, paused } if bundled => {
+                let access = omgui_base_api::delegation::AccessLevel::parse(&access).map_err(|e| e.to_string())?;
+                self.entry.policy.locked().insert(session, (access, paused));
+            }
+            Awaiting { session, waiting } if bundled => {
+                if waiting { self.entry.awaiting.locked().insert(session); } else { self.entry.awaiting.locked().remove(&session); }
+            }
+            Admit { session, request, program } if bundled => {
+                app.state.admission.push(delegation::admission::Entry::Extension { owner: owner.clone(), session, request, program });
+                // The callback runs after the current transport request has returned.
+                app.launch(Effects::job(|app| async move {
+                    app.with_orchestration(|runtime| {
+                        let effects = delegation::admission::drive(runtime);
+                        runtime.launch(effects);
+                    });
+                }));
+            }
+            Withdraw { request } if bundled => app.state.admission.withdraw(owner, Some(&request)),
             Log { message } => tracing::info!(extension = owner, %message),
             Subscribe { session } => { self.entry.subscriptions.locked().insert(session); }
             List {} => return app.handle.library().ids().map(|ids| json!(ids)).map_err(|error| error.to_string()),
@@ -61,7 +93,7 @@ impl Host for Broker<'_, '_> {
             }
             Spawn(spawn) if spawn.native => {
                 if self.entry.manifest.trust != Trust::Bundled || spawn.by != *owner { return Err("native worker denied".into()); }
-                return services()?.native_worker(owner, spawn);
+                return native::call(app, self.entry, &spawn.session, "start", spawn.args);
             }
             Spawn(spawn) => return delegation::spawn_extension(app, owner, spawn).map(|session| json!({"session":session})),
             Recover { session } => {
@@ -83,21 +115,27 @@ impl Host for Broker<'_, '_> {
                 return services()?.push_state(owner, &tile, state);
             }
             Approval { session, action } => {
+                if bundled && !self.nested { return Err("approval requires an active invocation".into()); }
+                if !bundled {
+                    let payload = self.gesture.as_ref().ok_or("gesture required")?;
+                    if payload["session"].as_str() != Some(&session) || action != json!({"cmd":payload["cmd"]}) || !action["cmd"].is_string() {
+                        return Err("review mismatch".into());
+                    }
+                }
                 let token = services()?.review(owner, &session, &action)?;
                 self.entry.reviews.locked().insert(token.clone(), (session, action));
                 return Ok(json!({"review":token}));
             }
-            Answer { session, decision, answer } => {
-                if !self.gesture && self.entry.manifest.trust != Trust::Bundled { return Err("gesture required".into()); }
-                return services()?.answer(owner, &session, decision, answer);
+            Answer { session, decision, answer } if bundled && answer == "allow_once" => {
+                return context::allow(app, self.entry, &session, decision);
             }
             Exec { session, invocation, review } => {
-                if !self.gesture { return Err("gesture required".into()); }
+                if self.gesture.is_none() && (!bundled || !self.entry.reviews.locked().contains_key(&review)) { return Err("gesture required".into()); }
                 let Some((target, reviewed)) = self.entry.reviews.locked().remove(&review) else { return Err("approval required".into()); };
                 if target != session || reviewed != invocation { return Err("review mismatch".into()); }
-                return services()?.execute_reviewed(owner, &session, invocation, &review);
+                return execution::start(app, self.entry, session, invocation, review);
             }
-            Cancel { request } => return services()?.cancel(owner, &request),
+            Cancel { request } => { self.entry.jobs.locked().remove(&request); }
             Get { .. } | Set { .. } | Delete { .. } | FileRead { .. } | FileWrite { .. } | FileList { .. } | Watch { .. } => {
                 let mut storage = self.entry.storage.locked();
                 let result = storage.call(call).map_err(|e| e.to_string())?;
@@ -116,6 +154,7 @@ impl Host for Broker<'_, '_> {
                 }
                 return Ok(result);
             }
+            _ => return Err("bundled capability required".into()),
         }
         Ok(Value::Null)
     }
@@ -139,7 +178,7 @@ fn deliver(app: &mut Runtime, entry: &Installed, message: Message, notice: bool)
             Ok(sender) => sender,
             Err(wait) => { app.launch(wait); return blocked(); }
         };
-        delegation::reserve_turn(app, id.as_str())?;
+        if delegation::reserve_turn(app, id.as_str()).is_err() { return blocked(); }
         let sender: omgui_harness_api::NoticeSender = if let Some(request) = message.request {
             let handle = app.handle.clone();
             let owner = owner.to_owned();

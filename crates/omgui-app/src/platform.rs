@@ -1,5 +1,3 @@
-use omgui_jam::run::ResolvedInvocation;
-use omgui_workload::process::NoWindow as _;
 use std::{fs::File, io, path::Path};
 
 pub(crate) const RUST_ANALYZER: &str = if cfg!(windows) { "rust-analyzer.exe" } else { "rust-analyzer" };
@@ -23,12 +21,6 @@ pub(crate) fn open_reviewed_executable(path: &Path) -> io::Result<File> {
     #[cfg(windows)]
     std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 1);
     options.open(path)
-}
-
-pub(crate) fn configure_invocation(command: &mut tokio::process::Command, invocation: &ResolvedInvocation) {
-    command.no_window().args(invocation.args());
-    #[cfg(windows)]
-    if let Some(raw_arg) = invocation.raw_arg() { command.raw_arg(raw_arg); }
 }
 
 #[cfg(windows)]

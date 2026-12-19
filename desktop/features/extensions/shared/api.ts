@@ -208,3 +208,23 @@ export function rpcResult(request: RpcRequest<HostRpcParams> | RpcRequest<Extens
   if (response.error) throw new Error(response.error.message);
   return response.result;
 }
+
+export interface ExtensionRpcParams {
+  'host/event': Session & {event: string; data: unknown};
+}
+
+export interface HostRpcParams {
+  'storage.mount': NoParams;
+  'storage.changed': {path: string};
+  'settings.write': {settings: unknown};
+  'sessions.context': Session;
+  'sessions.agents': Session & {source?: string | null};
+  'sessions.policy': Session & {access: string; paused: string[]};
+  'sessions.awaiting': Session & {waiting: boolean};
+  'sessions.admit': Session & {request: string; program: boolean};
+  'sessions.withdraw': {request: string};
+  'sessions.native': Session & {operation: string; args: unknown};
+  'approval.card': Session & {request: string; card: unknown};
+  'host.id': NoParams;
+  'host.notify': {message: string};
+}

@@ -221,7 +221,7 @@ async fn jam_snapshot_changes_after_a_post_but_not_a_library_read() {
     with_workspace(async |dir| {
         desktop(dir).await;
         let id = launch(dir).await;
-        Lease::acquire(dir.into()).await.unwrap().application().unwrap().open_jam(&id).unwrap();
+        Lease::acquire(dir.into()).await.unwrap().application().unwrap().extension_action("jam", "jam".into(), "open".into(), json!({"session":id}), false).unwrap();
         let snapshot = async |known| response(jam_snapshot(dir.into(), id.clone(), known, None, None, None).await);
         let first = snapshot(None).await;
         let revision = first["revision"].as_str().unwrap();

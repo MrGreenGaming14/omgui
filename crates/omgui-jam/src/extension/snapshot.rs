@@ -3,14 +3,14 @@ use std::fmt::Write as _;
 use std::hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use omgui_jam::USER;
-use omgui_jam::board::{AutoState, Board, BoardSnapshot, Post};
-use omgui_jam::graph::Edge;
-use omgui_jam::run::{FaultKind, Incident, NodeState, Resolution, Run, RunStatus, RunStore};
+use crate::USER;
+use crate::board::{AutoState, Board, BoardSnapshot, Post};
+use crate::graph::Edge;
+use crate::run::{FaultKind, Incident, NodeState, Resolution, Run, RunStatus, RunStore};
 use omgui_util_api::LockExt;
 use serde::{Deserialize, Serialize};
 
-use crate::{Application, delegation::{self, Runtime}};
+use super::Runtime;
 
 use super::{incidents, runner};
 
@@ -297,14 +297,14 @@ impl NodeRecord {
 }
 
 pub(super) fn session_board_root(runtime: &Runtime<'_>, session_id: &str) -> Result<Option<String>, String> {
-    match delegation::ancestors(runtime, session_id) {
+    match runtime.ancestors(session_id) {
         Ok(mut ancestors) => Ok(ancestors.pop()),
-        Err("parent_not_active") => Ok(None),
-        Err(error) => Err(error.into()),
+        Err(error) if error == "parent_not_active" => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
-pub(super) fn review_token(root: &str, run: &Run, node: &omgui_jam::run::NodeRun) -> Option<String> {
+pub(super) fn review_token(root: &str, run: &Run, node: &crate::run::NodeRun) -> Option<String> {
     static KEYS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
     let key = node.pending.as_ref()?.reviewed_key()?;
     let token = KEYS.hash_one((root, &run.id, run.graph_revision, &node.path, node.visit, key));
@@ -354,19 +354,17 @@ fn program_reviews(root: &str, revision: &str, run: &Run) -> String {
     }).expect("program reviews contain only JSON values")
 }
 
-impl Application {
+impl Runtime<'_> {
     pub fn session_jam_reviews_since(&self, session: &str, known: Option<&str>) -> Result<Option<String>, String> {
         let empty = || (known != Some("")).then(|| r#"{"revision":"","programs":[]}"#.to_owned());
-        let Some(root) = self.try_orchestration(|runtime| session_board_root(runtime, session))?? else { return Ok(empty()) };
-        let services = self.orchestration_services()?;
+        let Some(root) = session_board_root(self, session)? else { return Ok(empty()) };
+        let services = &self.services;
         let seq = services.run_store.revision(&root);
         if seq == 0 { return Ok(empty()); }
         let revision = format!("{root}:{seq}");
         if Some(revision.as_str()) == known { return Ok(None); }
-        let live = self.try_orchestration(|runtime| {
-            runner::keys(runtime, &root).iter().find_map(|key| runner::run(runtime, key))
-                .map(|run| program_reviews(&root, &revision, run))
-        })?;
+        let live = runner::keys(self, &root).iter().find_map(|key| runner::run(self, key))
+            .map(|run| program_reviews(&root, &revision, run));
         if live.is_some() { return Ok(live); }
         let board = services.boards.load(&root).map_err(|error| error.to_string())?;
         let Some(entry) = board.runs.last() else { return Ok(empty()) };
@@ -374,20 +372,14 @@ impl Application {
         Ok(Some(program_reviews(&root, &revision, &run)))
     }
 
-    pub fn session_jam_snapshot(&self, session_id: &str) -> Result<JamSnapshot, String> {
-        Ok(self.session_jam_snapshot_since(session_id, None, None)?.expect("no revision was supplied"))
-    }
-
     pub fn session_jam_snapshot_since(
         &self, session_id: &str, known: Option<&str>, detail: Option<&str>,
     ) -> Result<Option<JamSnapshot>, String> {
-        let context = self.try_orchestration(|runtime| {
-            session_board_root(runtime, session_id).map(|root| root.map(|root| {
-                (root, runtime.services.boards.clone(), runtime.services.run_store.clone(), runtime.state.jam.snapshots.clone())
-            }))
-        })??;
         let empty = || (known != Some("")).then(JamSnapshot::default);
-        let Some((root, boards, run_store, snapshots)) = context else { return Ok(empty()); };
+        let Some(root) = session_board_root(self, session_id)? else { return Ok(empty()); };
+        let boards = &self.services.boards;
+        let run_store = &self.services.run_store;
+        let snapshots = &self.state.snapshots;
         let run_revision = run_store.revision(&root);
         let presence = boards.presence(&root);
         let presence_offset = presence.iter().filter(|(_, state)| **state != AutoState::Idle)
@@ -423,7 +415,7 @@ impl Application {
         }).collect();
         let label = board.label(USER);
         let posts = board.posts.iter().rev().map(|post| post_snapshot(&board, post, label)).collect();
-        let runs = run_snapshots(&run_store, &board, detail, &snapshots, (seq, run_revision))?;
+        let runs = run_snapshots(run_store, &board, detail, snapshots, (seq, run_revision))?;
         let revision = format!("{root}:{}:{run_revision}", seq.wrapping_add(presence_offset));
         Ok(Some(JamSnapshot { revision, root: Some(root), channels, members, posts, runs }))
     }

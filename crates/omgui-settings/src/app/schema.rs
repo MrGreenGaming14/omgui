@@ -1,5 +1,4 @@
 use super::UnknownKey;
-use omgui_settings_api::jam::JamSettings;
 use omgui_settings_api::mcp::McpServer;
 use omgui_settings_api::theme::ColorScheme;
 use omgui_core_api::DecisionKind;
@@ -232,8 +231,6 @@ pub struct Config {
     pub sandbox: SandboxSettings,
     #[serde(default, skip_serializing_if = "InteropSettings::is_default")]
     pub interop: InteropSettings,
-    #[serde(default, skip_serializing_if = "JamSettings::is_default")]
-    pub jam: JamSettings,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extensions: BTreeMap<String, ExtensionConfig>,
     #[serde(skip)]

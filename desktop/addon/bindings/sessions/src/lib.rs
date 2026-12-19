@@ -151,7 +151,7 @@ pub async fn interrupt(data_dir: String, id: String) -> Result<()> {
 }
 
 #[napi]
-fn init_workload() -> Option<String> {
+pub fn init_workload() -> Option<String> {
     match omgui_workload::init() {
         omgui_workload::Protection::Unavailable(reason) if platform::workload::REPORT_UNAVAILABLE => Some(reason),
         _ => None,
@@ -159,8 +159,13 @@ fn init_workload() -> Option<String> {
 }
 
 #[napi]
-fn shutdown_workload() {
+pub fn shutdown_workload() {
     omgui_workload::shutdown();
+}
+
+pub fn workload_usage() -> (u64, u64) {
+    let total = omgui_workload::snapshot().total;
+    (total.tasks, total.memory)
 }
 
 #[cfg(test)]

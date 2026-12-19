@@ -221,7 +221,8 @@ impl Delegation {
         let Some(ctx) = interop.callers.get(id) else { return false; };
         if ctx.approval_mode.as_deref() != Some("full") || ctx.parent.as_ref() != Some(&self.parent) { return false; }
         if self.graph {
-            if super::run_board_cap(runtime, &self.parent) != Ok(AccessLevel::Full) { return false; }
+            let Some((owner, _)) = &child.extension else { return false; };
+            if interop.extensions.access(owner, &self.parent) != Ok(AccessLevel::Full) { return false; }
             let mode = super::run_native_mode(runtime, &self.parent, &config.interop);
             child.writer.with_dom(|dom| dom.root().is_some_and(|root|
                 super::run_source_access(runtime, &self.parent, dom, root, mode.as_deref()) == AccessLevel::Full))

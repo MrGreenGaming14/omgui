@@ -506,8 +506,8 @@ pub(crate) async fn process_manager_snapshot(data_dir: String) -> Result<String>
             ExportAdmission {
                 delegates: status.queued.delegates,
                 launch_reviews: status.queued.launch_reviews,
-                jam_agents: status.queued.jam_agents,
-                jam_programs: status.queued.jam_programs,
+                jam_agents: status.queued.extension_agents,
+                jam_programs: status.queued.extension_programs,
                 recovering: status.recovering,
                 shadow_would_defer: status.shadow_would_defer,
             }

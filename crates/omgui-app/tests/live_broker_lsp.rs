@@ -2,6 +2,8 @@
 
 use futures::future::join_all;
 use omgui_app::Application;
+#[path = "common/extension_worker.rs"]
+mod extension_worker;
 use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
 use omgui_bus_api::NodeKey;
 use omgui_base_api::delegation::AccessLevel;
@@ -131,16 +133,7 @@ impl Agent {
     async fn start(app: &Application, adapter: &ScriptedAdapter, root: &Path, number: usize, other: bool) -> Self {
         let id = if number == 1 {
             let lead = "agent-0";
-            app.orchestration_boards().unwrap().create(lead, "lead", "full").unwrap();
-            let graph = "[[node]]\nid = 'worker'\nprompt = 'Find references.'\noutcomes = ['ok']\naccess = 'full'\nexecution = 'session'\n";
-            let run = app.apply_jam_graph(lead, None, graph, false, None).unwrap();
-            timeout(Duration::from_secs(10), async {
-                loop {
-                    let worker = app.jam_run(lead, &run).unwrap().nodes.into_iter().find_map(|node| node.session);
-                    if let Some(id) = worker && app.binding(&id).is_some() { break id; }
-                    sleep(Duration::from_millis(20)).await;
-                }
-            }).await.expect("trusted Full Jam worker did not bind")
+            extension_worker::start(app, lead).await
         } else {
             let id = format!("agent-{number}");
             app.start("omp", SessionConfig {

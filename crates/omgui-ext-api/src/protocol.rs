@@ -55,6 +55,7 @@ pub enum ExtensionCall {
     #[serde(rename = "session/event")] Session(SessionEvent),
     #[serde(rename = "ui/action")] Action { tile: String, action: String, payload: Value, gesture: bool },
     #[serde(rename = "settings/changed")] Settings { settings: Value },
+    #[serde(rename = "host/event")] Hook { session: String, event: String, data: Value },
     #[serde(rename = "storage/changed")] Storage { path: String },
 }
 
@@ -136,6 +137,19 @@ pub enum HostCall {
     #[serde(rename = "approval.answer")] Answer { session: String, decision: u64, answer: Value },
     #[serde(rename = "exec.request")] Exec { session: String, invocation: Value, review: String },
     #[serde(rename = "exec.cancel")] Cancel { request: String },
+    #[serde(rename = "storage.mount")] Mount {},
+    #[serde(rename = "storage.changed")] Changed { path: String },
+    #[serde(rename = "settings.write")] SaveSettings { settings: Value },
+    #[serde(rename = "sessions.context")] Context { session: String },
+    #[serde(rename = "sessions.agents")] Agents { session: String, source: Option<String> },
+    #[serde(rename = "sessions.policy")] Policy { session: String, access: String, paused: Vec<String> },
+    #[serde(rename = "sessions.awaiting")] Awaiting { session: String, waiting: bool },
+    #[serde(rename = "sessions.admit")] Admit { session: String, request: String, program: bool },
+    #[serde(rename = "sessions.withdraw")] Withdraw { request: String },
+    #[serde(rename = "sessions.native")] Native { session: String, operation: String, args: Value },
+    #[serde(rename = "approval.card")] Card { session: String, request: String, card: Value },
+    #[serde(rename = "host.id")] Unique {},
+    #[serde(rename = "host.notify")] Notify { message: String },
     #[serde(rename = "log")] Log { message: String },
 }
 
@@ -143,13 +157,32 @@ impl HostCall {
     pub fn capability(&self) -> Capability {
         use HostCall::*;
         match self {
-            List {} | Read { .. } | Ancestors { .. } | Access { .. } | Targets { .. } | Capacity { .. } | Subscribe { .. } => Capability::SessionsRead,
-            Spawn(_) | Recover { .. } => Capability::SessionsSpawn,
+            Context { .. } | Agents { .. } | List {} | Read { .. } | Ancestors { .. } | Access { .. } | Targets { .. } | Capacity { .. } | Subscribe { .. } => Capability::SessionsRead,
+            Policy { .. } | Admit { program: false, .. } | Withdraw { .. } | Native { .. } | Spawn(_) | Recover { .. } => Capability::SessionsSpawn,
             Send(_) | Interrupt { .. } => Capability::SessionsSend,
-            Notice(_) | Digest { .. } => Capability::SessionsNotice,
-            Get { .. } | Set { .. } | Delete { .. } | FileRead { .. } | FileWrite { .. } | FileList { .. } | Watch { .. } => Capability::StorageExtension,
-            Approval { .. } | Answer { .. } | Exec { .. } | Cancel { .. } => Capability::ExecGated,
-            PushState { .. } | Log { .. } => Capability::Ui,
+            Awaiting { .. } | Notice(_) | Digest { .. } => Capability::SessionsNotice,
+            Mount {} | Changed { .. } | SaveSettings { .. } | Get { .. } | Set { .. } | Delete { .. } | FileRead { .. } | FileWrite { .. } | FileList { .. } | Watch { .. } => Capability::StorageExtension,
+            Card { .. } | Admit { program: true, .. } | Approval { .. } | Answer { .. } | Exec { .. } | Cancel { .. } => Capability::ExecGated,
+            Unique {} | Notify { .. } | PushState { .. } | Log { .. } => Capability::Ui,
         }
     }
+}
+
+/// The host executes exactly this reviewed command. Preserve native argv encoding.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Invocation {
+    pub executable: std::path::PathBuf,
+    pub args: Vec<std::ffi::OsString>,
+    pub raw_arg: Option<String>,
+    pub cwd: std::path::PathBuf,
+    pub env: Vec<(String, String)>,
+    pub timeout_ms: u64,
+    pub label: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProcessResult { pub code: Option<i32>, pub stdout: String, pub stderr: String, pub fault: bool }
+
+impl ProcessResult {
+    pub fn fault(reason: String) -> Self { Self { code: None, stdout: reason, stderr: String::new(), fault: true } }
 }

@@ -4,29 +4,17 @@ use omgui_core_api::NodeId;
 use omgui_workload::{PressureState, PressureStatus, TaskBudget, pressure_status, task_budget};
 use omgui_harness_api::workspace::{LaunchAdmissionStatus, LaunchQueueCounts};
 
-use super::{Delegate, Effects, Runtime, jam, launch_review};
+use super::{Delegate, Effects, Runtime, launch_review};
 use crate::Application;
 
 pub(crate) const SESSION_TASKS: u64 = 128;
 pub(crate) const PROGRAM_TASKS: u64 = 16;
 const TASK_HEADROOM: u64 = 64;
 
-pub(crate) type JamKey = (String, String);
-
 pub(crate) enum Entry {
     Delegate { id: String, parent: String, call: NodeId, args: Box<Delegate> },
     Review(String),
-    Agent { key: JamKey, path: String },
-    Program { key: JamKey, path: String },
-}
-
-impl Entry {
-    fn jam_address(&self) -> Option<(&JamKey, &str)> {
-        match self {
-            Self::Agent { key, path } | Self::Program { key, path } => Some((key, path)),
-            _ => None,
-        }
-    }
+    Extension { owner: String, session: String, request: String, program: bool },
 }
 
 pub(crate) enum Attempt {
@@ -97,17 +85,15 @@ impl Queue {
     pub fn launched_direct(&mut self) { self.launched(self.read()); }
 
     pub fn push(&mut self, entry: Entry) {
-        if let Some((key, path)) = entry.jam_address()
-            && let Some(queued) = self.entries.iter_mut().find(|queued| queued.jam_address() == Some((key, path)))
-        {
-            *queued = entry;
-        } else {
-            self.entries.push_back(entry);
+        if let Entry::Extension { owner, request, .. } = &entry {
+            self.withdraw(owner, Some(request));
         }
+        self.entries.push_back(entry);
     }
 
-    pub fn jam_queued(&self, root: &str, run: &str, path: &str) -> bool {
-        self.entries.iter().any(|entry| entry.jam_address().is_some_and(|(key, node)| key.0 == root && key.1 == run && node == path))
+    pub(crate) fn withdraw(&mut self, owner: &str, request: Option<&str>) {
+        self.entries.retain(|entry| !matches!(entry, Entry::Extension { owner: id, request: key, .. }
+            if id == owner && request.is_none_or(|request| request == key)));
     }
 
     pub fn delegate_queue_full(&self) -> bool {
@@ -121,20 +107,14 @@ impl Queue {
         });
     }
 
-    pub fn remove_jam(&mut self, key: &JamKey, path: Option<&str>) {
-        self.entries.retain(|entry| !entry.jam_address().is_some_and(|(owner, node)| owner == key && path.is_none_or(|path| path == node)));
-    }
-
-    pub fn retain(&mut self, keep: impl FnMut(&Entry) -> bool) { self.entries.retain(keep); }
-
     pub(super) fn status(&self, pressure: PressureStatus) -> LaunchAdmissionStatus {
         let mut queued = LaunchQueueCounts::default();
         for entry in &self.entries {
             match entry {
                 Entry::Delegate { .. } => queued.delegates += 1,
                 Entry::Review(_) => queued.launch_reviews += 1,
-                Entry::Agent { .. } => queued.jam_agents += 1,
-                Entry::Program { .. } => queued.jam_programs += 1,
+                Entry::Extension { program: false, .. } => queued.extension_agents += 1,
+                Entry::Extension { program: true, .. } => queued.extension_programs += 1,
             }
         }
         let recovering = self.recovering && (pressure.state == PressureState::Hold
@@ -156,8 +136,7 @@ pub(crate) fn drive(app: &mut Runtime) -> Effects {
         let attempt = match &mut entry {
             Entry::Delegate { id, parent, call, args } => super::resume_delegate(app, id, parent, *call, args),
             Entry::Review(id) => launch_review::resume(app, id),
-            Entry::Agent { key, path } => jam::runner::launch_queued(app, key, path),
-            Entry::Program { key, path } => jam::exec::launch_queued(app, key, path),
+            Entry::Extension { owner, session, request, program } => crate::extensions::admit(app, owner, session, request, *program),
         };
         match attempt {
             Attempt::Launched(effect) => {

@@ -68,6 +68,7 @@ impl State {
             let path = lease.data_dir().to_owned();
             let app = blocking(move || Application::load(path).map(Arc::new)
                 .map_err(|error| operation_error("Load workspace", error.message))).await?;
+            crate::install_extensions(&app)?;
             omgui_node_sessions::attach(lease.state(), app.clone());
             Ok::<_, napi::Error>(app)
         }).await?;

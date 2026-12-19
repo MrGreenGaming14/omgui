@@ -1,7 +1,6 @@
 use super::*;
-use omgui_bus_api::NodeKey;
-use omgui_core_api::{Draft, ElementKind, PatchSink, attr};
-use omgui_jam::run::NodeState;
+use super::super::tests::Fixture;
+use crate::run::NodeState;
 use serde_json::{Value, json};
 
 const SESSION: &str = "saved-session";
@@ -9,29 +8,17 @@ const GRAPH: &str = "# Preserve exact comments, quotes, and whitespace.\n[[node]
 
 struct Project {
     dir: tempfile::TempDir,
-    app: Application,
+    app: Fixture,
 }
 
 impl Project {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let app = Application::open_local(dir.path().join("data"), NodeKey([1; 32]), "local-node".into()).unwrap();
-        app.config().edit(|config| {
-            config.jam.permissions = "ask".into();
-            config.interop.enabled = true;
-            config.interop.max_live = 1;
-        }).unwrap();
+        let app = Fixture::new(dir.path());
         let cwd = dir.path().join("project");
         fs::create_dir(&cwd).unwrap();
-        let writer = app.library().create(SESSION).unwrap().writer;
-        writer.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
-            (attr::ID, omgui_core_api::Value::from(SESSION)), (attr::HARNESS, "omp".into()), (attr::NODE, app.node().into()),
-            (attr::PROJECT, "project".into()), (attr::CWD, cwd.to_str().unwrap().into()), (attr::CREATED, 1_i64.into()),
-        ], "")).unwrap();
-        app.library().close(SESSION).unwrap();
-        let settings = app.data_dir().join("projects");
-        fs::create_dir_all(&settings).unwrap();
-        fs::write(settings.join("project.json"), json!({"jam": {"project_dir": "workflows"}}).to_string()).unwrap();
+        app.host.borrow_mut().cwd = cwd;
+        app.host.borrow_mut().overrides = json!({"project_dir":"workflows"});
         Self { dir, app }
     }
 
@@ -45,7 +32,7 @@ impl Project {
     }
 
     fn call(&self, request: Value) -> Result<Value, String> {
-        self.app.session_jam_library(SESSION, &request.to_string()).map(|result| serde_json::from_str(&result).unwrap())
+        self.app.action(SESSION, "jamLibrary", json!({"request":request}), true)
     }
 }
 
@@ -54,7 +41,7 @@ fn jam_library_opens_and_saves_an_exact_project_copy_without_a_board() {
     let project = Project::new();
     let source = GRAPH.replace('\n', "\r\n");
     let original = project.put("routes.toml", &source);
-    let global = project.app.data_dir().join("jams");
+    let global = project.dir.path().join("jams");
     fs::create_dir_all(&global).unwrap();
     fs::write(global.join("global.toml"), GRAPH).unwrap();
 
@@ -68,12 +55,12 @@ fn jam_library_opens_and_saves_an_exact_project_copy_without_a_board() {
     assert_eq!(project.call(json!({"kind": "open", "name": "fallback"})).unwrap()["source"], edited.as_str());
     assert!(project.call(json!({"kind": "save", "from": "fallback", "name": "routes", "source": edited})).is_err());
     assert_eq!(fs::read_to_string(original).unwrap(), source);
-    assert!(!project.app.orchestration_boards().unwrap().exists(SESSION));
+    assert!(!project.app.boards().exists(SESSION));
     assert!(!project.cwd().join("unapproved").exists());
 }
 
-#[tokio::test]
-async fn jam_library_only_runs_current_source_and_keeps_ask_first_and_the_live_run() {
+#[test]
+fn jam_library_only_runs_current_source_and_keeps_ask_first_and_the_live_run() {
     let project = Project::new();
     let saved = project.put("routes.toml", GRAPH);
     let old = project.call(json!({"kind": "open", "name": "routes"})).unwrap()["source"].clone();
@@ -81,13 +68,13 @@ async fn jam_library_only_runs_current_source_and_keeps_ask_first_and_the_live_r
     fs::write(saved, &current).unwrap();
     let refused = project.call(json!({"kind": "run", "name": "routes", "source": old})).unwrap_err();
     assert!(refused.contains("Reopen"), "{refused}");
-    assert!(!project.app.orchestration_boards().unwrap().exists(SESSION));
+    assert!(!project.app.boards().exists(SESSION));
 
     project.call(json!({"kind": "run", "name": "routes", "source": current})).unwrap();
-    let boards = project.app.orchestration_boards().unwrap();
+    let boards = project.app.boards();
     let board = boards.load(SESSION).unwrap();
     let id = &board.live_run().unwrap().id;
-    let run = project.app.jam_run(SESSION, id).unwrap();
+    let run = project.app.runs().load(SESSION, id).unwrap();
     assert_eq!(run.nodes[0].state, NodeState::Held);
     assert_eq!(run.loaded.top().edges[0].on, "fail");
     assert!(board.approved.is_empty());
@@ -95,7 +82,6 @@ async fn jam_library_only_runs_current_source_and_keeps_ask_first_and_the_live_r
     assert!(refused.contains("already live"), "{refused}");
     assert_eq!(&boards.load(SESSION).unwrap().live_run().unwrap().id, id);
     assert!(!project.cwd().join("unapproved").exists());
-    project.app.shutdown().await.unwrap();
 }
 
 #[test]
@@ -117,7 +103,7 @@ fn jam_library_copies_bundle_assets_and_validates_at_the_new_location() {
     assert!(!jams.join("copy/routes.jam").exists());
     assert_eq!(fs::read_to_string(&original).unwrap(), main);
 
-    let global = project.app.data_dir().join("jams");
+    let global = project.dir.path().join("jams");
     fs::create_dir_all(&global).unwrap();
     fs::write(global.join("fallback.toml"), child).unwrap();
     let recursive = edited.replace("graph = 'child'", "graph = 'fallback'");

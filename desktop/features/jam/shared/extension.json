@@ -15,7 +15,25 @@
     "slots": [{"slot": "chat.reviewBanner", "id": "jam.reviews"}],
     "notices": [{"role": "jam", "label": "Jam notice"}],
     "commands": [{"name": "jammin", "aliases": [], "match": "leadingKeyword", "description": "Start a jam"}],
-    "settings": {"schema": {"type": "object"}, "scopes": ["user", "session"]},
+    "settings": {"schema": {
+      "type": "object", "additionalProperties": false,
+      "x-library": {"project": "project_dir", "default": ".omp/jams", "global": "jams", "extra": "graph_dirs"},
+      "x-migrate": {"boards": "boards", "jam-runs": "runs"},
+      "properties": {
+        "permissions": {"type": "string", "enum": ["ask", "tools", "full"], "default": "ask"},
+        "project_dir": {"type": "string", "minLength": 1, "default": ".omp/jams"},
+        "graph_dirs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "model": {"type": "string", "minLength": 1},
+        "effort": {"type": "string", "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto", "inherit"]},
+        "program_timeout_secs": {"type": "integer", "minimum": 1, "maximum": 18446744073709551, "default": 600},
+        "concurrency": {"type": "integer", "minimum": 1},
+        "max_live": {"type": "integer", "minimum": 1},
+        "max_depth": {"type": "integer", "minimum": 1, "maximum": 8, "default": 4},
+        "digest_items": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
+        "digest_interval_secs": {"type": "integer", "minimum": 1, "maximum": 86400, "default": 600},
+        "first_prompt_titles": {"type": "integer", "minimum": 0, "maximum": 100, "default": 20}
+      }
+    }, "scopes": ["user", "session"]},
     "gatedActions": [
       {"action": "jamReview", "tiles": ["jam", "jam.board", "jam.graph"], "surfaces": ["chat", "decisions"]},
       {"action": "jamLibrary", "tiles": ["jam", "jam.board", "jam.graph"], "surfaces": []}
