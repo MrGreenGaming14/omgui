@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use napi::{Error, Result, Status};
 use omgui_contracts_harness::SessionState;
-use omgui_core::{Dom, ElementKind, Role, attr};
+use omgui_core_api::{Dom, ElementKind, Role, attr};
 use omgui_tile_runtime::{Capability, Ctx, Effect, Event, Node, Sub, Tile};
 use omgui_util::text::clip;
 use omgui_util_api::error::Errc;
@@ -275,7 +275,8 @@ impl Write for ViewBytes {
 mod tests {
     use super::*;
     use omgui_node_runtime::test_host::{install_local, response, with_workspace};
-    use omgui_core::{DomWriter, TurnStatus, Value as Attr};
+    use omgui_core::DomWriter;
+    use omgui_core_api::{TurnStatus, Value as Attr};
 
     const INSTANCE: &str = "user:memo:00000000-0000-4000-8000-000000000001";
     const SOURCE: &str = r#"

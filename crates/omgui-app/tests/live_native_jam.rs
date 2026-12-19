@@ -3,7 +3,7 @@ use omgui_app::Application;
 use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
 use omgui_bus_api::NodeKey;
 use omgui_contracts_harness::SessionConfig;
-use omgui_core::{Dom, Draft};
+use omgui_core_api::{Dom, Draft};
 use omgui_harness::{
     omp::{OmpAdapter, OmpAdapterConfig},
     registry::OMP_APPROVAL_MODES,

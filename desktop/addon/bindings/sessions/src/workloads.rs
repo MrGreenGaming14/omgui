@@ -8,7 +8,7 @@ use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_app::Application;
 use omgui_contracts_harness::SessionState;
-use omgui_core::{CallStatus, Dom, ElementKind, MessageStatus, Node, TurnStatus, attr};
+use omgui_core_api::{CallStatus, Dom, ElementKind, MessageStatus, Node, TurnStatus, attr};
 use omgui_session::rewind::recovery_block;
 use omgui_util::LockExt;
 use omgui_util::text::{ellipsize, random_hex};
@@ -727,7 +727,8 @@ mod tests {
     use omgui_util::workload::Usage;
     use super::*;
     use omgui_node_runtime::test_host::with_workspace;
-    use omgui_core::{DomWriter, MemorySink, Value as Attr};
+    use omgui_core::{DomWriter, MemorySink};
+    use omgui_core_api::Value as Attr;
     use omgui_util::workload::{
         PressureReadings, PressureSignals, PressureThresholds, PressureTransition,
     };
@@ -1090,7 +1091,7 @@ mod tests {
         w.insert(
             turn,
             ElementKind::Message,
-            [(attr::ROLE, omgui_core::Role::User)],
+            [(attr::ROLE, omgui_core_api::Role::User)],
             "Investigate memory pressure",
         )
         .unwrap();
@@ -1099,7 +1100,7 @@ mod tests {
                 turn,
                 ElementKind::Call,
                 [
-                    (attr::TOOL, omgui_core::Value::from("bash")),
+                    (attr::TOOL, omgui_core_api::Value::from("bash")),
                     (attr::TITLE, "cargo check".into()),
                     (attr::STATUS, CallStatus::Running.into()),
                 ],

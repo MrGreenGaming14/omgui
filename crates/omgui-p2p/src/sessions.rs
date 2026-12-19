@@ -1,6 +1,6 @@
 use omgui_bus::{Listing, SessionWriter};
 use omgui_contracts_harness::session::{title, turn_prompt};
-use omgui_core::{Dom, ElementKind, attr};
+use omgui_core_api::{Dom, ElementKind, attr};
 use omgui_core_api::NodeId;
 use omgui_session::library::Library;
 use omgui_trust::SessionFacts;

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 pub use omgui_session::library::SessionRow;
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
-use omgui_core::{Dom, ElementKind, SessionMode, attr};
+use omgui_core_api::{Dom, ElementKind, SessionMode, attr};
 use omgui_core_api::NodeId;
 use omgui_util_api::error::Result;
 use serde::{Deserialize, Serialize};
@@ -74,7 +74,7 @@ mod tests {
     use std::sync::Arc;
     use omgui_bus::SessionWriter;
     use omgui_bus_api::NodeKey;
-    use omgui_core::{Draft, PatchSink, Value};
+    use omgui_core_api::{Draft, PatchSink, Value};
 
     fn live_catalog() -> (tempfile::TempDir, Application, Arc<SessionWriter>, NodeId, NodeId) {
         let temp = tempfile::tempdir().unwrap();

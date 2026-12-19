@@ -7,7 +7,7 @@ use std::time::Duration;
 use omgui_contracts_base::delegation::{AccessLevel, mode_access};
 use omgui_contracts_base::tools::{CallCtx, interop_tool};
 use omgui_contracts_harness::{LspBroker, SessionConfig};
-use omgui_core::attr;
+use omgui_core_api::attr;
 use omgui_mcp::lsp::{Launch, LspConnection, LspMuxStrategy, OmpLspMux};
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Error, Result};

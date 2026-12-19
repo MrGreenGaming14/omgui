@@ -1,8 +1,6 @@
 use omgui_contracts_harness::{Prompt, SessionConfig, SessionState};
-use omgui_core::{
-    CallStatus, DecisionStatus, Dom, DomWriter, ElementKind as E, JobStatus, MessageStatus, Role, SCHEMA_VERSION, TurnStatus,
-    Value, attr,
-};
+use omgui_core::DomWriter;
+use omgui_core_api::{CallStatus, DecisionStatus, Dom, ElementKind as E, JobStatus, MessageStatus, Role, SCHEMA_VERSION, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_util_api::error::Result;
 use std::collections::HashMap;

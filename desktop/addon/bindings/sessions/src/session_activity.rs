@@ -6,7 +6,8 @@ use napi_derive::napi;
 use omgui_app::session_activity::{attr_of, job_kind, job_label, transcript_ref};
 use omgui_contracts_harness::activity_timeline::TimelineUpdate;
 use omgui_contracts_harness::{Availability, AvailabilityStatus, Feature};
-use omgui_core::{Dom, JobKind, MemorySink, attr};
+use omgui_core::MemorySink;
+use omgui_core_api::{Dom, JobKind, attr};
 use omgui_core_api::NodeId;
 use omgui_harness::registry::{HARNESSES, Harness, HarnessEnv, find};
 use omgui_settings::app::ConfigStore;
@@ -598,8 +599,9 @@ pub(crate) async fn harnesses_set_executable(
 
 #[cfg(test)]
 mod tests {
+    use omgui_core::DomEdit;
     use super::*;
-    use omgui_core::{Draft, ElementKind};
+    use omgui_core_api::{Draft, ElementKind};
 
     #[tokio::test]
     async fn session_timeline_rejects_grant_only_session_ids() {
@@ -610,7 +612,7 @@ mod tests {
         let w = omgui_core::DomWriter::new(&*journal.writer).at(1);
         let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, "shared".into()), (attr::HARNESS, "omp".into()),
-            (attr::NODE, "local".into()), (attr::CREATED, omgui_core::Value::Int(1)),
+            (attr::NODE, "local".into()), (attr::CREATED, omgui_core_api::Value::Int(1)),
         ], "").unwrap();
         w.insert(root, ElementKind::Turn, [(attr::STATUS, "done")], "").unwrap();
         let peer = omgui_app::remote::key("peer-a", "shared");
@@ -633,7 +635,7 @@ mod tests {
         let w = omgui_core::DomWriter::new(&*journal.writer).at(10);
         let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, "source".into()), (attr::HARNESS, "codex".into()),
-            (attr::NODE, "local".into()), (attr::CREATED, omgui_core::Value::Int(1)),
+            (attr::NODE, "local".into()), (attr::CREATED, omgui_core_api::Value::Int(1)),
         ], "").unwrap();
         let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, "running")], "").unwrap();
         let call = w.insert(turn, ElementKind::Call, [(attr::TOOL, "shell")], "").unwrap();
@@ -708,7 +710,7 @@ mod tests {
                     omgui_core_api::DOCUMENT,
                     ElementKind::Session,
                     [
-                        (attr::ID, omgui_core::Value::from("child")),
+                        (attr::ID, omgui_core_api::Value::from("child")),
                         (attr::HARNESS, "omp".into()),
                         (attr::NODE, "n".into()),
                         (attr::CREATED, 1_i64.into()),

@@ -1,6 +1,8 @@
-use super::*;
-use crate::agent_run::{Activity, RunDetails, RunResult, RunRetry, RunTool};
-use omgui_core::{Draft, ElementKind, Value, attr, schema::native_attr};
+use omgui_contracts_harness::session_activity::*;
+use omgui_core::DomEdit;
+use omgui_core_api::{Dom, JobKind};
+use omgui_contracts_harness::agent_run::{Activity, RunDetails, RunResult, RunRetry, RunTool};
+use omgui_core_api::{Draft, ElementKind, Value, attr, schema::native_attr};
 use omgui_core_api::NodeId;
 
 fn session_dom() -> (Dom, NodeId, NodeId) {

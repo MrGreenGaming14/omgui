@@ -46,7 +46,7 @@ fn owner_prompt(text: &str) -> Prompt {
 #[test]
 fn live_shell_journals_deltas_between_bounded_compactions() {
     use std::io::Write;
-    use omgui_core::Op;
+    use omgui_core_api::Op;
 
     let temp = tempfile::tempdir().unwrap();
     let config = SessionConfig {
@@ -91,7 +91,7 @@ fn live_shell_journals_deltas_between_bounded_compactions() {
                 appends += 1;
                 bytes += text.len();
             }
-            Op::Set { name, value: Some(V::Str(text)) } if name == omgui_core::schema::TEXT => {
+            Op::Set { name, value: Some(V::Str(text)) } if name == omgui_core_api::schema::TEXT => {
                 assert_eq!(text.len(), limit / 2);
                 replacements += 1;
                 bytes += text.len();

@@ -1,12 +1,12 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use omgui_core::{Dom, ElementKind as E, JobKind, Node, Op, Patch, attr, schema::TEXT};
+use omgui_core_api::{Dom, ElementKind as E, JobKind, Node, Op, Patch, attr, schema::TEXT};
 use omgui_core_api::NodeId;
 use serde::{Deserialize, Serialize};
 
 pub const USAGE_MODE: &str = "x-omgui-usage-mode";
-const CONTEXT_ESTIMATED: &str = "x-omgui-context-estimated";
+pub const CONTEXT_ESTIMATED: &str = "x-omgui-context-estimated";
 const MAX_SAFE_NUMBER: i64 = 9_007_199_254_740_991;
 const DETAIL_CHARS: usize = 240;
 const MAX_NOTICE_BYTES: usize = 16_384;
@@ -511,6 +511,3 @@ pub fn delta(dom: &Dom, changes: impl IntoIterator<Item = Change>) -> TimelineUp
     }
     projection.update(false, rows, removed)
 }
-
-#[cfg(test)]
-mod tests;

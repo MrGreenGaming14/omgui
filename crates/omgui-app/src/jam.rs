@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use omgui_bus::SessionId;
 use omgui_contracts_harness::{Answer, Prompt};
 use omgui_contracts_base::tools::{ToolOutput, ToolSpec};
-use omgui_core::{Dom, ElementKind, Node, TurnStatus, attr};
+use omgui_core_api::{Dom, ElementKind, Node, TurnStatus, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::answer;
 use omgui_jam::board::{AutoState, Board};

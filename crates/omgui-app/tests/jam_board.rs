@@ -7,7 +7,7 @@ use omgui_app::Application;
 use omgui_bus::SessionWriter;
 use omgui_contracts_base::{delegation::AccessLevel, tools::{CallCtx, ToolOutput}};
 use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, HarnessSession, Prompt, SessionConfig};
-use omgui_core::{CallStatus, DecisionStatus, Dom, Draft, ElementKind, Patch, PatchSink, TextUpdate, TurnStatus, Value, attr};
+use omgui_core_api::{CallStatus, DecisionStatus, Dom, Draft, ElementKind, Patch, PatchSink, TextUpdate, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
 use omgui_harness::testing::ScriptedAdapter;
@@ -481,6 +481,10 @@ struct ApprovalTool(ScriptedAdapter, &'static str);
 struct ApprovalCall(Arc<dyn PatchSink>, &'static str);
 
 impl PatchSink for ApprovalCall {
+    fn commit(&self, draft: Draft) -> Result<Patch> {
+        self.commit_at(draft, omgui_util::time::now_ms())
+    }
+
     fn commit_at(&self, mut draft: Draft, ts: i64) -> Result<Patch> {
         if let Draft::Insert { parent, kind: ElementKind::Decision, .. } = &mut draft {
             *parent = self.0.commit_at(Draft::insert(*parent, ElementKind::Call, [(attr::TOOL, self.1)], ""), ts)?.node;

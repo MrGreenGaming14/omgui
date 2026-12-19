@@ -1,7 +1,7 @@
 use crate::agent_run::{Activity, RunDetails, RunResult, RunRetry, RunTool, transcript_ref};
-use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, Node, attr};
+use omgui_core_api::{CallStatus, Dom, ElementKind, JobKind, JobStatus, Node, attr};
 use omgui_core_api::NodeId;
-use omgui_core::schema::native_attr::OMP_FULL_OUTPUT;
+use omgui_core_api::schema::native_attr::OMP_FULL_OUTPUT;
 use serde::{Deserialize, Serialize};
 
 const TITLE_CHARS: usize = 240;
@@ -907,6 +907,3 @@ pub fn project_session_activity(
         jobs,
     }
 }
-
-#[cfg(test)]
-mod tests;

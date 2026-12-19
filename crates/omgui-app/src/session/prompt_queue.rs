@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use omgui_core::{Role, Value};
+use omgui_core_api::{Role, Value};
 use tokio::sync::{Notify, oneshot};
 
 use super::*;

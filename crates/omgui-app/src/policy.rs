@@ -1,7 +1,7 @@
 use std::{future::Future, path::Path};
 
 use omgui_contracts_harness::{Adapter, HarnessSession, SessionConfig};
-use omgui_core::Dom;
+use omgui_core_api::Dom;
 use omgui_settings::app::ApprovalPreference;
 use omgui_util_api::error::Result;
 

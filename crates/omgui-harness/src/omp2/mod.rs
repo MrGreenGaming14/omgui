@@ -6,7 +6,7 @@ pub use mapper::Omp2Mapper;
 use crate::kit::rpc::{id_key, v1_command, v1_result};
 use crate::kit::{Cmd, Dialect, Engine, Frame, Framing, Fut, Incoming, Probe, RpcError, Start};
 use omgui_contracts_harness::{Capabilities, DeliveryError, Feature, HarnessModel, ModelSwitch, Prompt, SessionConfig, unsupported};
-use omgui_core::{SCHEMA_VERSION, SessionMode, TurnStatus};
+use omgui_core_api::{SCHEMA_VERSION, SessionMode, TurnStatus};
 use omgui_core_api::DecisionKind;
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Result};

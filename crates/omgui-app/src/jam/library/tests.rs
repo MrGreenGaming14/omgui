@@ -1,6 +1,6 @@
 use super::*;
 use omgui_bus_api::NodeKey;
-use omgui_core::{Draft, ElementKind, PatchSink, attr};
+use omgui_core_api::{Draft, ElementKind, PatchSink, attr};
 use omgui_jam::run::NodeState;
 use serde_json::{Value, json};
 
@@ -25,7 +25,7 @@ impl Project {
         fs::create_dir(&cwd).unwrap();
         let writer = app.library().create(SESSION).unwrap().writer;
         writer.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
-            (attr::ID, omgui_core::Value::from(SESSION)), (attr::HARNESS, "omp".into()), (attr::NODE, app.node().into()),
+            (attr::ID, omgui_core_api::Value::from(SESSION)), (attr::HARNESS, "omp".into()), (attr::NODE, app.node().into()),
             (attr::PROJECT, "project".into()), (attr::CWD, cwd.to_str().unwrap().into()), (attr::CREATED, 1_i64.into()),
         ], "")).unwrap();
         app.library().close(SESSION).unwrap();

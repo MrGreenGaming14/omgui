@@ -2,7 +2,8 @@ use std::collections::{HashMap, VecDeque};
 
 use omgui_bus::{SessionId, SessionWriter};
 use omgui_contracts_harness::{Answer, Prompt};
-use omgui_core::{DecisionStatus, DomWriter, Draft, ElementKind, Node, PatchSink, Value, attr};
+use omgui_core::DomWriter;
+use omgui_core_api::{DecisionStatus, Draft, ElementKind, Node, PatchSink, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::DecisionKind;
 use omgui_jam::{USER, run::{Control, FaultKind, Incident, Resolve, Run}};

@@ -2,7 +2,7 @@ use super::*;
 use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
 use omgui_bus_api::NodeKey;
 use omgui_contracts_harness::{Adapter, Capabilities};
-use omgui_core::{Dom, Draft};
+use omgui_core_api::{Dom, Draft};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_mcp::{Manager, Options, ServerSpec, Status, allow_all, to_output, lsp::{read_frame, write_frame}};
 use std::path::Path;
@@ -103,7 +103,7 @@ async fn only_the_registered_harness_can_attach_even_with_full_access() {
 
 #[tokio::test]
 async fn a_resumed_fork_owns_a_new_route_and_a_project_move_revokes_it() {
-    use omgui_core::{PatchSink, attr};
+    use omgui_core_api::{PatchSink, attr};
     let dir = tempfile::tempdir().unwrap();
     let (app, adapter) = application(dir.path());
     let id = "fork";
@@ -132,7 +132,7 @@ async fn a_resumed_fork_owns_a_new_route_and_a_project_move_revokes_it() {
 #[tokio::test]
 async fn plan_transitions_never_restore_a_previous_full_access_route() {
     use crate::session_controls::Selection;
-    use omgui_core::SessionMode;
+    use omgui_core_api::SessionMode;
     let dir = tempfile::tempdir().unwrap();
     let (app, adapter) = application(dir.path());
     let id = "planning";

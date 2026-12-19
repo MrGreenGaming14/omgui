@@ -1,7 +1,7 @@
 use super::{append_context, push_turn};
 use omgui_contracts_base::Summarize;
 use omgui_contracts_harness::SessionConfig;
-use omgui_core::{Dom, Draft, ElementKind, MessageStatus, PatchSink, Role, Value, attr};
+use omgui_core_api::{Dom, Draft, ElementKind, MessageStatus, PatchSink, Role, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_util_api::error::Result;
 use omgui_settings::models::agents::split_front_matter;

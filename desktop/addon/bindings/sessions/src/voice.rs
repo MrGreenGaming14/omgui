@@ -8,7 +8,7 @@ use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_app::Application;
 use omgui_contracts_harness::{AudioCommand, AudioEvent, AudioRequest, AudioResponse, Feature, HarnessSession, LivePhase, LiveRole, SessionConfig, SessionState};
-use omgui_core::{ElementKind, attr};
+use omgui_core_api::{ElementKind, attr};
 use omgui_harness::registry::{HarnessEnv, find};
 use omgui_util::LockExt;
 use omgui_util_api::error::Errc;

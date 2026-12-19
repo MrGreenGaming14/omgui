@@ -1,5 +1,6 @@
 use super::*;
-use omgui_core::{Draft, MemorySink, PatchSink};
+use omgui_core::MemorySink;
+use omgui_core_api::{Draft, PatchSink};
 
 fn setup() -> (MemorySink, Mapper) {
     let sink = MemorySink::new();

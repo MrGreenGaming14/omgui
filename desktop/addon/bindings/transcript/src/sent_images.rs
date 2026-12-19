@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use omgui_app::Application;
 use omgui_contracts_harness::Attachment;
-use omgui_core::{Dom, ElementKind, Node, Role, Value, attr, schema::native_attr};
+use omgui_core_api::{Dom, ElementKind, Node, Role, Value, attr, schema::native_attr};
 use omgui_util::fs::sync_dir;
 
 pub const MAX_IMAGES: u32 = 8;

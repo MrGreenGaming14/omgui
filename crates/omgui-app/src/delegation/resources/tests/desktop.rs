@@ -1,5 +1,5 @@
 use super::*;
-use omgui_core::PatchSink;
+use omgui_core_api::PatchSink;
 use omgui_settings::app::ApprovalPreference;
 use omgui_util::exec::write_executable;
 use sha2::{Digest, Sha256};

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use omgui_bus::SessionId;
 use omgui_contracts_harness::Prompt;
-use omgui_core::attr;
+use omgui_core_api::attr;
 use omgui_jam::{MAIN, USER};
 use omgui_jam::board::{Board, CONTENT_MAX, RunEntry};
 use omgui_jam::graph::{self, Execution, Graph, Loaded, LoadError, NodeKind, Roots};

@@ -5,7 +5,7 @@ use omgui_bus::{Authorize, JournalOptions, SessionId, SessionWriter, Store};
 use omgui_bus_api::NodeKey;
 use omgui_session::library::Library;
 use omgui_contracts_base::tools::{CallCtx, call};
-use omgui_core::{Dom, Draft, ElementKind as K, PatchSink, Value, attr};
+use omgui_core_api::{Dom, Draft, ElementKind as K, PatchSink, Value, attr};
 use omgui_core_api::NodeId;
 use crate::model::{DigestContent, DigestState, PinnedFile, ProjectSettings};
 use omgui_util_api::error::{Errc, Result};

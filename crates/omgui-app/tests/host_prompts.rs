@@ -5,7 +5,7 @@ use omgui_bus::{Authorize, Event, JournalOptions, Policy, SessionId, Store};
 use omgui_bus_api::NodeKey;
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec, call};
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
-use omgui_core::{DecisionStatus, Dom, Draft, ElementKind, PatchSink, Value, attr};
+use omgui_core_api::{DecisionStatus, Dom, Draft, ElementKind, PatchSink, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
 use omgui_harness::testing::ScriptedAdapter;

@@ -4,7 +4,7 @@ use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
 use omgui_bus_api::NodeKey;
 use omgui_contracts_base::{delegation::AccessLevel, tools::{self, CallCtx}};
 use omgui_contracts_harness::{Answer, Capabilities, LaunchReviewFile, Prompt, SessionConfig};
-use omgui_core::{CallStatus, DecisionStatus, Dom, Draft, ElementKind, PatchSink, TurnStatus, Value, attr};
+use omgui_core_api::{CallStatus, DecisionStatus, Dom, Draft, ElementKind, PatchSink, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::answer;
 use omgui_harness::testing::ScriptedAdapter;
@@ -95,7 +95,7 @@ async fn until<T>(mut predicate: impl FnMut() -> Option<T>) -> T {
 #[tokio::test]
 async fn session_wait_ignores_sibling_text_but_observes_a_turn_waiting_under_a_root_question() {
     use super::super::{Operation, Reply, session_tools};
-    use omgui_core::Role;
+    use omgui_core_api::Role;
     use omgui_core_api::DecisionKind;
     let dir = tempfile::tempdir().unwrap();
     let (app, child) = application(dir.path(), false).await;

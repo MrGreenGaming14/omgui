@@ -1,4 +1,4 @@
-use omgui_core::{Dom, Draft, Patch, attr};
+use omgui_core_api::{Dom, Draft, Patch, attr};
 use omgui_session::library::Library;
 use omgui_util_api::error::{Errc, Error, Result};
 use std::collections::HashMap;

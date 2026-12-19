@@ -1,5 +1,5 @@
 use super::*;
-use omgui_core::{Attrs, PatchSink, Value, attr};
+use omgui_core_api::{Attrs, PatchSink, Value, attr};
 use omgui_trust::{PublicKey, Resource, Scope};
 use std::time::Duration;
 

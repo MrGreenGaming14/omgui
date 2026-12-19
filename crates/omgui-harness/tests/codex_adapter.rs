@@ -1,7 +1,8 @@
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Adapter, Answer, Prompt, SessionConfig};
 use omgui_contracts_account::{McpServerSpec, McpTransport};
-use omgui_core::{ElementKind, MemorySink, attr};
+use omgui_core::MemorySink;
+use omgui_core_api::{ElementKind, attr};
 use omgui_core_api::answer;
 use omgui_harness::{codex::CodexAdapter, testing::{FakeProcess, WatchSink}};
 use omgui_util_api::error::Errc;

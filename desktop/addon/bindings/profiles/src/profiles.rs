@@ -6,8 +6,8 @@ use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_app::Application;
 use omgui_button_script::{Action, Context as ScriptContext, is_nested_button};
-use omgui_core::schema::native_attr;
-use omgui_core::{ElementKind, Op, Value, attr};
+use omgui_core_api::schema::native_attr;
+use omgui_core_api::{ElementKind, Op, Value, attr};
 use omgui_projects::FileSettingsStore;
 use omgui_settings::app::{
     Axis, Bar, Button, Config, ConfigStore, HiddenStack, Layout, Origin, Place, Profile, ProfileStore, Tile, WindowTab,
@@ -1103,7 +1103,7 @@ mod tests {
     use super::*;
     use std::fs;
 
-    use omgui_core::IntoAttrs;
+    use omgui_core_api::IntoAttrs;
     use serde_json::json;
 
     use omgui_node_runtime::test_host::{install_local, response, with_workspace};
@@ -1114,8 +1114,8 @@ mod tests {
             &self,
             _: &omgui_bus::SessionId,
             _: &omgui_bus_api::NodeKey,
-            _: &omgui_core::Draft,
-            _: &omgui_core::Dom,
+            _: &omgui_core_api::Draft,
+            _: &omgui_core_api::Dom,
         ) -> omgui_util_api::error::Result<()> {
             Ok(())
         }
@@ -1129,7 +1129,7 @@ mod tests {
         (dir, Application::new(library, data, "local-node".to_owned()))
     }
 
-    fn root_attrs(id: &str, node: &str, cwd: &Path) -> omgui_core::Attrs {
+    fn root_attrs(id: &str, node: &str, cwd: &Path) -> omgui_core_api::Attrs {
         let attrs: [(&str, Value); 5] = [
             (attr::ID, id.into()),
             (attr::HARNESS, "omp".into()),
@@ -1140,10 +1140,10 @@ mod tests {
         attrs.into_attrs()
     }
 
-    fn insert_session(app: &Application, id: &str, attrs: omgui_core::Attrs) {
+    fn insert_session(app: &Application, id: &str, attrs: omgui_core_api::Attrs) {
         let writer = app.library().create(id).unwrap().writer;
         writer
-            .commit_if_revision(0, omgui_core::Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, ""))
+            .commit_if_revision(0, omgui_core_api::Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, ""))
             .unwrap();
     }
 
@@ -1160,7 +1160,7 @@ mod tests {
 
         let writer = app.library().create("imported").unwrap().writer;
         writer
-            .commit_if_revision(0, omgui_core::Draft::insert(
+            .commit_if_revision(0, omgui_core_api::Draft::insert(
                 omgui_core_api::DOCUMENT,
                 ElementKind::Session,
                 root_attrs("native-id", "", &cwd),
@@ -1168,8 +1168,8 @@ mod tests {
             ))
             .unwrap();
         let root = writer.with_dom(|dom| dom.root().unwrap().id);
-        writer.commit_if_revision(1, omgui_core::Draft::set(root, attr::ID, "imported")).unwrap();
-        writer.commit_if_revision(2, omgui_core::Draft::set(root, attr::NODE, "local-node")).unwrap();
+        writer.commit_if_revision(1, omgui_core_api::Draft::set(root, attr::ID, "imported")).unwrap();
+        writer.commit_if_revision(2, omgui_core_api::Draft::set(root, attr::NODE, "local-node")).unwrap();
         assert!(session_workspace(dir.path(), Some(&app), "imported").is_none());
 
         let mut delegated = root_attrs("delegated", "local-node", &cwd);

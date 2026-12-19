@@ -7,7 +7,7 @@ use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{Adapter, Answer, Prompt, SessionConfig};
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_settings_api::SandboxSettings;
-use omgui_core::{Dom, Draft, ElementKind, Op, Patch, PatchSink, Role, TextUpdate, attr};
+use omgui_core_api::{Dom, Draft, ElementKind, Op, Patch, PatchSink, Role, TextUpdate, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::answer;
 use omgui_util::error::fail;
@@ -524,6 +524,10 @@ struct ApprovalsSink {
 }
 
 impl PatchSink for ApprovalsSink {
+    fn commit(&self, draft: Draft) -> Result<Patch> {
+        self.commit_at(draft, omgui_util::time::now_ms())
+    }
+
     fn commit_at(&self, draft: Draft, ts: i64) -> Result<Patch> {
         let patch = self.writer.commit_at(draft, ts)?;
         let touches_status = matches!(&patch.op, Op::Insert { kind: ElementKind::Decision, .. })
@@ -542,7 +546,7 @@ impl PatchSink for ApprovalsSink {
 }
 
 fn final_message(dom: &Dom) -> Option<String> {
-    let assistant = |n: &&omgui_core::Node| {
+    let assistant = |n: &&omgui_core_api::Node| {
         n.kind == ElementKind::Message && n.str_attr(attr::ROLE) == Some(Role::Assistant.as_str()) && !n.is_thinking()
     };
     dom.iter().filter(assistant).last().map(|n| n.text.clone())

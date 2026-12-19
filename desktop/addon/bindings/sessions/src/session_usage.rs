@@ -1,6 +1,6 @@
 use napi::{Error, Result};
 use napi_derive::napi;
-use omgui_core::{Dom, ElementKind as Kind, Node, attr};
+use omgui_core_api::{Dom, ElementKind as Kind, Node, attr};
 use serde::Serialize;
 
 use omgui_node_runtime::Lease;
@@ -99,7 +99,8 @@ pub(crate) async fn session_usage(data_dir: String, id: String) -> Result<String
 
 #[cfg(test)]
 mod tests {
-    use omgui_core::Value;
+    use omgui_core::DomEdit;
+    use omgui_core_api::Value;
     use omgui_core_api::NodeId;
 
     use super::*;

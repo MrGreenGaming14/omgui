@@ -4,8 +4,9 @@ use crate::kit::TurnLedger;
 use crate::kit::rpc::id_key;
 use omgui_contracts_harness::{Answer, Prompt};
 use omgui_util_api::error::{Errc, Error, Result};
-use omgui_core::schema::{self, TEXT};
-use omgui_core::{Attrs, DecisionStatus, Dom, DomWriter, Draft, ElementKind as K, TurnStatus, Value, ValueType, attr, is_harness_root_todo};
+use omgui_core_api::schema::{self, TEXT};
+use omgui_core::{DomWriter, is_harness_root_todo};
+use omgui_core_api::{Attrs, DecisionStatus, Dom, Draft, ElementKind as K, TurnStatus, Value, ValueType, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
 use serde_json::Value as Json;
@@ -496,7 +497,7 @@ impl Omp2Mapper {
             }
         }
         attrs.insert(HANDLE_ATTR.to_owned(), Value::from(h.0));
-        if schema::validate_insert(parent_kind, e.kind(), attrs.iter().map(|(k, v)| (k.as_str(), v))).is_err() {
+        if omgui_core::schema::validate_insert(parent_kind, e.kind(), attrs.iter().map(|(k, v)| (k.as_str(), v))).is_err() {
             return self.insert_ext(w, h);
         }
         let status = attrs.get(attr::STATUS).and_then(Value::as_str).map(str::to_owned);
@@ -549,7 +550,7 @@ impl Omp2Mapper {
 
     fn write(&mut self, w: &DomWriter, id: NodeId, e: Element, prop: &str, v: &Json) -> Result<()> {
         let (mut name, mut value) = element_write(e, prop, v);
-        if schema::validate_set(e.kind(), &name, value.as_ref()).is_err() {
+        if omgui_core::schema::validate_set(e.kind(), &name, value.as_ref()).is_err() {
             (name, value) = (x(prop), to_value(v));
         }
         w.commit(Draft::Set { node: id, name: name.clone(), value: value.clone() })?;

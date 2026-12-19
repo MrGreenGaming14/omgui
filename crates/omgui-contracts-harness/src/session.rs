@@ -1,15 +1,15 @@
-use omgui_core::schema::{ElementKind, attr};
-use omgui_core::{Dom, Op, Patch};
+use omgui_core_api::schema::{ElementKind, attr};
+use omgui_core_api::{Dom, Op, Patch};
 use omgui_core_api::NodeId;
 
 pub const FILE_PART_PLACEHOLDER: &str = r#"{"type":"file"}"#;
 
-pub fn is_opencode_record(kind: ElementKind, attrs: &omgui_core::Attrs) -> bool {
+pub fn is_opencode_record(kind: ElementKind, attrs: &omgui_core_api::Attrs) -> bool {
     kind == ElementKind::Ext && attrs.get(attr::HARNESS).and_then(|v| v.as_str()) == Some("opencode")
         && matches!(attrs.get(attr::TYPE).and_then(|v| v.as_str()), Some("part" | "message"))
 }
 
-pub fn shared_text<'a>(kind: ElementKind, attrs: &omgui_core::Attrs, text: &'a str) -> &'a str {
+pub fn shared_text<'a>(kind: ElementKind, attrs: &omgui_core_api::Attrs, text: &'a str) -> &'a str {
     if !is_opencode_record(kind, attrs) { return text }
     if attrs.get(attr::TYPE).and_then(|v| v.as_str()) == Some("message") { return "{}" }
     #[derive(serde::Deserialize)]
@@ -99,7 +99,7 @@ fn explicit_title(dom: &Dom) -> Option<&str> {
     dom.root()?.str_attr(attr::TITLE).map(str::trim).filter(|t| !t.is_empty())
 }
 
-fn prompt_title(first: Option<&omgui_core::Node>) -> String {
+fn prompt_title(first: Option<&omgui_core_api::Node>) -> String {
     first.and_then(|prompt| prompt_line(&prompt.text)).unwrap_or_else(|| UNTITLED.to_owned())
 }
 

@@ -1,3 +1,4 @@
+use omgui_core::DomEdit;
 use crate::auth::{GrantAccess, GrantLease, Refuse};
 use crate::node::{Node, NodeEvent};
 use crate::projection::Projection;
@@ -6,7 +7,7 @@ use crate::wire::{self, Ack, Answer, Body, Drive, DriveResult, Envelope, Frame, 
 use crate::{NodeId, protocol, refused};
 use omgui_bus::{Authorize, Event, Journal, Persist, Policy, SessionId, SessionWriter, Store, WriterConfig};
 use omgui_bus_api::NodeKey;
-use omgui_core::{Dom, Draft, ElementKind, Patch, attr};
+use omgui_core_api::{Dom, Draft, ElementKind, Patch, attr};
 use omgui_core_api::NodeId as DomNodeId;
 use omgui_trust::Action;
 use omgui_util::LockExt;

@@ -1,4 +1,4 @@
-use omgui_core_api::NodeId;
+use crate::NodeId;
 use crate::schema::{ElementKind, TEXT};
 use crate::value::{IntoAttrs, Value};
 use serde::{Deserialize, Serialize};

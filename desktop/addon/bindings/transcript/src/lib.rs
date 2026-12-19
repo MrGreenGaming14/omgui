@@ -30,7 +30,7 @@ pub async fn transcript(data_dir: String, id: String) -> Result<String> {
         let binding = app.binding(&id);
         let (dom, stream) = changes.snapshot(app, &id, binding.is_some())?;
         let mut projected = transcript::project_local_chat(&dom);
-        if let Some(model) = dom.root().and_then(|root| root.str_attr(omgui_core::attr::MODEL)) {
+        if let Some(model) = dom.root().and_then(|root| root.str_attr(omgui_core_api::attr::MODEL)) {
             projected["model"] = Value::String(model.to_owned());
         }
         if let Some(token) = stream { projected["stream"] = Value::String(token); }
@@ -38,8 +38,8 @@ pub async fn transcript(data_dir: String, id: String) -> Result<String> {
             projected["commands"] = commands;
         }
         if binding.as_ref().is_some_and(|binding| binding.state() == omgui_contracts_harness::SessionState::Running)
-            && let Some(turn) = dom.root().and_then(|root| dom.children_of_kind(root.id, omgui_core::ElementKind::Turn).last())
-                .filter(|turn| turn.str_attr(omgui_core::attr::STATUS) == Some(omgui_core::TurnStatus::Running.as_str()))
+            && let Some(turn) = dom.root().and_then(|root| dom.children_of_kind(root.id, omgui_core_api::ElementKind::Turn).last())
+                .filter(|turn| turn.str_attr(omgui_core_api::attr::STATUS) == Some(omgui_core_api::TurnStatus::Running.as_str()))
         {
             projected["activeTurn"] = Value::String(turn.id.0.to_string());
         }

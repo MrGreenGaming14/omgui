@@ -1,7 +1,8 @@
 use super::*;
 use omgui_bus::Store;
 use omgui_contracts_harness::{DraftAttachments, Prompt};
-use omgui_core::{Value, schema::is_host_only_field};
+use omgui_core::schema::is_host_only_field;
+use omgui_core_api::Value;
 use omgui_trust::PublicKey;
 
 fn accepted(projection: &mut Projection, patch: &Patch, access: Access<'_>) -> Option<Patch> {
@@ -42,7 +43,7 @@ fn job_call_references_follow_visible_node_numbers() {
 
 #[test]
 fn peer_forks_keep_todo_series_through_seed_live_updates_and_rewind() {
-    use omgui_core::ElementKind as K;
+    use omgui_core_api::ElementKind as K;
     let mut source = Dom::new();
     let attrs = [(attr::ID, "s".into()), (attr::NODE, "owner".into()), (attr::HARNESS, "claude-code".into()), (attr::CREATED, Value::Int(1))];
     let root = source.commit(Draft::insert(omgui_core_api::DOCUMENT, K::Session, attrs, ""), 1).unwrap().node;
@@ -104,7 +105,7 @@ fn projected_opencode_fork_exports_the_shared_conversation() {
 
 #[test]
 fn legacy_native_file_parts_and_checkpoints_are_private_on_seed_updates_and_receipt() {
-    use omgui_core::schema::native_attr;
+    use omgui_core_api::schema::native_attr;
     let mut source = Dom::new();
     let attrs = [(attr::ID, "s".into()), (attr::NODE, "owner".into()), (attr::HARNESS, "opencode".into()), (attr::CREATED, Value::Int(1))];
     let root = source.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, ""), 1).unwrap();
@@ -141,7 +142,7 @@ fn legacy_native_file_parts_and_checkpoints_are_private_on_seed_updates_and_rece
 
 #[test]
 fn local_attachments_stay_out_of_seed_and_live_patches_and_older_peer_replicas() {
-    use omgui_core::schema::native_attr;
+    use omgui_core_api::schema::native_attr;
     let mut source = Dom::new();
     let root_attrs = [(attr::ID, "s".into()), (attr::NODE, "owner".into()), (attr::HARNESS, "omp".into()), (attr::CREATED, Value::Int(1))];
     let root = source.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, root_attrs, ""), 1).unwrap();

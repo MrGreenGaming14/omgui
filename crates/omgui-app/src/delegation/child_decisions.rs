@@ -3,7 +3,8 @@ use super::{AccessLevel, Runtime, Child, Json, Operation, Reply, Request, Sessio
 use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{Answer, SessionState};
 use omgui_contracts_base::tools::ToolSpec;
-use omgui_core::{DecisionStatus, Dom, DomWriter, Draft, ElementKind, Node, PatchSink, TurnStatus, Value, attr};
+use omgui_core::DomWriter;
+use omgui_core_api::{DecisionStatus, Dom, Draft, ElementKind, Node, PatchSink, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::DecisionKind;
 use omgui_session::decision::Decision;
@@ -177,7 +178,7 @@ pub fn set_notice(child: &Child, waiting: bool) {
     let marked = child.writer.with_dom(|dom| dom.get(child.job)
         .and_then(|job| job.bool_attr(attr::WAITING_FOR_INPUT)).unwrap_or_default());
     if waiting != marked {
-        let _ = child.writer.commit(omgui_core::Draft::set(child.job, attr::WAITING_FOR_INPUT, waiting));
+        let _ = child.writer.commit(omgui_core_api::Draft::set(child.job, attr::WAITING_FOR_INPUT, waiting));
     }
 }
 

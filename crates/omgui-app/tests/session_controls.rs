@@ -4,7 +4,7 @@ use omgui_app::{Application, session_controls::{LaunchChoices, Selection}};
 use omgui_bus_api::NodeKey;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Capabilities, ModelSwitch, Prompt, SessionConfig};
-use omgui_core::{ElementKind, attr};
+use omgui_core_api::{ElementKind, attr};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_settings::app::ApprovalPreference;
 use omgui_util_api::error::Errc;

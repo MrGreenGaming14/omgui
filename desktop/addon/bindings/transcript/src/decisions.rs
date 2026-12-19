@@ -7,7 +7,7 @@ use napi_derive::napi;
 use omgui_app::Application;
 use omgui_contracts_harness::session::title;
 use omgui_contracts_harness::Answer;
-use omgui_core::{DecisionStatus, Dom, ElementKind, Node, attr};
+use omgui_core_api::{DecisionStatus, Dom, ElementKind, Node, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer as value};
 use omgui_session::decision::form::{FieldType, Form};
@@ -313,8 +313,9 @@ fn validate_form(schema: Option<&str>, submission: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use omgui_core::DomEdit;
     use super::*;
-    use omgui_core::Value as Attr;
+    use omgui_core_api::Value as Attr;
 
     fn card(id: NodeId, kind: DecisionKind, attrs: &[(&str, Attr)]) -> Node {
         let mut node = Node {

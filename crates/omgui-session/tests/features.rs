@@ -4,7 +4,7 @@ use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
 use omgui_bus_api::NodeKey;
 use omgui_contracts_base::Summarize;
 use omgui_contracts_harness::{Adapter, Answer, Capabilities, Feature, HarnessSession, Prompt, SessionConfig, SessionState, unsupported};
-use omgui_core::{Dom, Draft, ElementKind as K, PatchSink, SessionMode, Value, attr};
+use omgui_core_api::{Dom, Draft, ElementKind as K, PatchSink, SessionMode, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_session::hooks::{self, Advisor, TurnHooks};
 use omgui_session::library::Library;
@@ -94,7 +94,7 @@ impl Adapter for EchoAdapter {
 
 fn config(id: &str) -> SessionConfig { SessionConfig { session_id: id.to_owned(), node: "me".into(), ..Default::default() } }
 fn prompt(text: &str) -> Prompt { Prompt { text: text.into(), by: "me".into(), ..Default::default() } }
-fn root_of(lib: &Library, id: &str) -> omgui_core::Node { lib.load(id).unwrap().root().unwrap().clone() }
+fn root_of(lib: &Library, id: &str) -> omgui_core_api::Node { lib.load(id).unwrap().root().unwrap().clone() }
 
 async fn two_turns(lib: &Library, adapter: &EchoAdapter) -> Vec<NodeId> {
     let session = adapter.start(config("s1"), lib.create("s1").unwrap().writer).await.unwrap();
@@ -381,7 +381,7 @@ async fn rewind_reopens_at_each_journal_boundary_without_resending_or_losing_the
 #[tokio::test]
 async fn rewind_recovers_the_omp_todo_snapshot_without_touching_plan_rows() {
     use omgui_contracts_harness::{OMP_REWIND_TODOS_ATTR, RewindBinding, RewindReceipt};
-    use omgui_core::TodoState;
+    use omgui_core_api::TodoState;
     use omgui_session::rewind::{self, Recovery};
 
     for len in [0, 1, 3] {

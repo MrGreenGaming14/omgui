@@ -1,6 +1,6 @@
 use futures::FutureExt;
 use omgui_bus::SessionWriter;
-use omgui_core::{Dom, Draft, ElementKind, PatchSink, Value, attr};
+use omgui_core_api::{Dom, Draft, ElementKind, PatchSink, Value, attr};
 use omgui_core_api::NodeId as DomNodeId;
 use omgui_util::time::now_ms;
 use omgui_p2p::{AddedProtocol, DriveOutcome, Endpoint, GrantDirection, Node, NodeConfig, NodeEvent, NearbySource, Stream, TransportKind};
@@ -285,7 +285,7 @@ async fn local_editor_attributes_belong_to_the_owner_even_with_drive_and_fork_gr
     let root = writer.with_dom(|dom| dom.root().unwrap().id);
     writer.commit(Draft::set(message, attr::EDITOR_FILES, "owner file fixture")).unwrap();
     writer.commit(Draft::set(root, attr::PENDING_REWIND, "owner editor fixture")).unwrap();
-    use omgui_core::schema::native_attr as native;
+    use omgui_core_api::schema::native_attr as native;
     let root_fields = [attr::PENDING_REWIND, attr::NATIVE_ID, "x-omgui-host-offline-native-title", native::CLAUDE_FORK, native::CLAUDE_RESET,
         native::CLAUDE_RESUME_AT, native::OMP_REWIND_ENTRY, native::OMP_SESSION_FILE, native::OPENCODE_REVERT];
     for name in &root_fields[1..] { writer.commit(Draft::set(root, *name, "owner lineage")).unwrap(); }

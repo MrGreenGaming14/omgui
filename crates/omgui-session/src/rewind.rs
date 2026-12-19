@@ -1,13 +1,14 @@
 use crate::library::Live;
-use omgui_contracts_harness::{OMP_REWIND_TODOS_ATTR, OmpRewindTodo, RewindBinding, RewindReceipt, omp_root_todos};
-use omgui_core::{Dom, Draft, ElementKind, Node, Op, PatchSink, Value, attr};
+use omgui_contracts_harness::{OMP_REWIND_TODOS_ATTR, OmpRewindTodo, RewindBinding, RewindReceipt};
+use omgui_core::omp_root_todos;
+use omgui_core_api::{Dom, Draft, ElementKind, Node, Op, PatchSink, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_util::LockExt;
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Result};
 use serde::{Deserialize, Serialize};
 
-use omgui_core::attr::PENDING_REWIND as MARKER;
+use omgui_core_api::attr::PENDING_REWIND as MARKER;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Recovery {

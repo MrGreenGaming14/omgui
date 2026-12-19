@@ -10,7 +10,8 @@ use host::Host;
 use omgui_contracts_account::McpTransport;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, ModelSwitch, Prompt, SessionConfig, unsupported};
-use omgui_core::{Dom, DomWriter, SCHEMA_VERSION, attr};
+use omgui_core::DomWriter;
+use omgui_core_api::{Dom, SCHEMA_VERSION, attr};
 use omgui_core_api::DecisionKind;
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Result};
@@ -232,7 +233,7 @@ async fn adopt(e: &Engine<AcpMapper>, config: &SessionConfig, offered: &Json) ->
         if delegated {
             return Ok((Some(m.modes.iter().any(|mode| mode == ASK_MODE).then(|| ASK_MODE.to_owned())), m.policy.is_read_only()));
         }
-        if config.mode != Some(omgui_core::SessionMode::Plan)
+        if config.mode != Some(omgui_core_api::SessionMode::Plan)
             && let Some(approval) = approval.filter(|mode| m.modes.iter().any(|offered| offered == mode))
         {
             m.caller_mode = Some(approval.to_owned());

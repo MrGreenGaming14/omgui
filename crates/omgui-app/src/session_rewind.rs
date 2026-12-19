@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use omgui_contracts_harness::{DeliveryError, Feature, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionState, VerifiedRewindCheckpoint};
-use omgui_core::{Dom, MemorySink, Node, PatchSink, attr};
+use omgui_core::MemorySink;
+use omgui_core_api::{Dom, Node, PatchSink, attr};
 use omgui_core_api::NodeId;
 use omgui_session::{library::Live, plan, rewind::{self, Recovery, RewindDraft}};
 use omgui_util::error::fail;
@@ -17,7 +18,7 @@ pub enum RewindFinished {
 }
 
 pub fn target_user(dom: &Dom, node: NodeId) -> Option<&Node> {
-    let turn = || std::iter::once(node).chain(dom.ancestors(node).map(|n| n.id)).find(|n| dom.get(*n).is_some_and(|n| n.kind == omgui_core::ElementKind::Turn));
+    let turn = || std::iter::once(node).chain(dom.ancestors(node).map(|n| n.id)).find(|n| dom.get(*n).is_some_and(|n| n.kind == omgui_core_api::ElementKind::Turn));
     dom.get(node).filter(|n| n.is_user_message()).or_else(|| dom.descendants(turn()?).find(|n| n.is_user_message()))
 }
 

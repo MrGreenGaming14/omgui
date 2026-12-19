@@ -1,6 +1,6 @@
 pub mod form;
 
-use omgui_core::{DecisionStatus, Dom, ElementKind, Node, attr};
+use omgui_core_api::{DecisionStatus, Dom, ElementKind, Node, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind as K, answer};
 use serde::{Deserialize, de::value::{Error, StrDeserializer}};

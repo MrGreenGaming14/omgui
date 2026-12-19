@@ -1,5 +1,7 @@
-use super::*;
-use omgui_core::{Draft, IntoAttrs, Value};
+use omgui_contracts_harness::activity_timeline::*;
+use omgui_core::DomEdit;
+use omgui_core_api::{Dom, ElementKind as E, NodeId, attr};
+use omgui_core_api::{Draft, IntoAttrs, Value};
 
 const NO_ATTRS: [(&str, Value); 0] = [];
 

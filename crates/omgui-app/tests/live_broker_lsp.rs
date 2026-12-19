@@ -6,7 +6,7 @@ use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
 use omgui_bus_api::NodeKey;
 use omgui_contracts_base::{delegation::AccessLevel, tools::ToolRun};
 use omgui_contracts_harness::{Adapter, Capabilities, SessionConfig};
-use omgui_core::{Dom, Draft};
+use omgui_core_api::{Dom, Draft};
 use omgui_harness::{
     omp::{configure_lsp_broker, rpc::SpawnOptions},
     testing::ScriptedAdapter,

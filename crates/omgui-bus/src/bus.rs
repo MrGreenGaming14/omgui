@@ -1,6 +1,7 @@
+use omgui_core::DomEdit;
 use crate::SessionId;
 use omgui_bus_api::NodeKey;
-use omgui_core::{Dom, Draft, Op, Patch, PatchSink, TextUpdate};
+use omgui_core_api::{Dom, Draft, Op, Patch, PatchSink, TextUpdate};
 use omgui_core_api::NodeId;
 use omgui_util::LockExt;
 use omgui_util::error::{Context, fail};
@@ -250,6 +251,10 @@ impl Inner {
 }
 
 impl PatchSink for SessionWriter {
+    fn commit(&self, draft: Draft) -> Result<Patch> {
+        self.commit_at(draft, omgui_util::time::now_ms())
+    }
+
     fn commit_at(&self, draft: Draft, ts: i64) -> Result<Patch> {
         let mut inner = self.writable()?;
         let patch = inner.dom.prepare(draft, ts);
@@ -258,7 +263,7 @@ impl PatchSink for SessionWriter {
 
     fn reconcile_text_at(&self, node: NodeId, update: TextUpdate<'_>, ts: i64) -> Result<Option<u64>> {
         let mut inner = self.writable()?;
-        let Some(draft) = update.draft(&inner.dom, node)? else { return Ok(None) };
+        let Some(draft) = omgui_core::sink::text_draft(update, &inner.dom, node)? else { return Ok(None) };
         let patch = inner.dom.prepare(draft, ts);
         Ok(Some(inner.write(patch)?.seq))
     }

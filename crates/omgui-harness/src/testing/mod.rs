@@ -3,7 +3,8 @@ mod scripted;
 pub use scripted::{ScriptedAdapter, Seen};
 
 use crate::kit::NativeCodec;
-use omgui_core::{Dom, Draft, MemorySink, Patch, PatchSink, TextUpdate};
+use omgui_core::MemorySink;
+use omgui_core_api::{Dom, Draft, Patch, PatchSink, TextUpdate};
 use omgui_core_api::NodeId;
 use omgui_util_api::error::Result;
 use std::collections::BTreeMap;
@@ -19,6 +20,10 @@ pub struct WatchSink {
 }
 
 impl PatchSink for WatchSink {
+    fn commit(&self, draft: Draft) -> Result<Patch> {
+        self.commit_at(draft, omgui_util::time::now_ms())
+    }
+
     fn commit_at(&self, draft: Draft, ts: i64) -> Result<Patch> {
         let patch = self.inner.commit_at(draft, ts)?;
         self.seq.send_replace(patch.seq);
