@@ -1,7 +1,7 @@
 import type {
   BlockNodeWithMath, InlineNodeWithMath, MarkdownAstBlockContent, MarkdownAstExtensionNode, MarkdownAstPhrasingContent,
 } from '@astryxdesign/core/Markdown/parser';
-import {imagePreviewPath} from '../shared/localImage';
+import {imagePreviewPath} from '../../images/shared/api';
 import {surfaceTarget} from '../../surfaces/shared/api';
 
 export type PreviewItem = {url: string; label: string; image: boolean};

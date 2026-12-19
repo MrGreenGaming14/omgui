@@ -3,7 +3,7 @@ import type {MermaidPreview} from '../../features/mermaid/shared/wiring';
 import type {LocalImageStatus} from '../../features/images/shared/api';
 import type {InspectedImage} from '../../features/images/shared/wiring';
 import type {NotesCloseAnswer, ProjectNote} from '../../features/notes/shared/wiring';
-import type {SessionLaunchChoices} from '../../features/session-controls/shared/api';
+import type {SessionLaunchChoices} from '../../features/sessions/shared/api';
 import type {WebAccessApi} from '../../features/web/shared/wiring';
 import type {Tile} from '../../features/tiling/shared/api';
 import type {

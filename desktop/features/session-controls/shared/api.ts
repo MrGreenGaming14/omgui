@@ -1,1 +1,1 @@
-export type {SessionControlState, SessionLaunchChoices} from './sessionControls';
+export type {SessionControlState} from './sessionControls';

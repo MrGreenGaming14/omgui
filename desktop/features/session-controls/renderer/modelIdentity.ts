@@ -1,4 +1,5 @@
-import type {SessionControlState, SessionLaunchChoices} from '../shared/sessionControls';
+import type {SessionControlState} from '../shared/sessionControls';
+import type {SessionLaunchChoices} from '../../sessions/shared/api';
 
 export type ModelBrand = 'anthropic' | 'openai' | 'google' | 'mistral';
 

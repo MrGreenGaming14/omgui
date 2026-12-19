@@ -151,8 +151,28 @@ test('API cycles traverse private re-exports and type edges but exclude upstream
     [`${beta}/api.ts`]: "export type {View} from '../../alpha/renderer/api';",
   };
   const {problems} = check(files);
-  assert.deepEqual(problems.map(([file, , message]) => [file, message.split(':')[0]]), [[alpha, 'api-cycle'], [`${beta}/api.ts`, 'api-cycle']]);
+  assert.deepEqual(problems.map(([file, , message]) => [file, message.split(':')[0]]), [[path, 'api-cycle'], [`${beta}/api.ts`, 'api-cycle']]);
   assert.deepEqual(check({...files, [`${beta}/api.ts`]: ''}).problems, []);
+});
+
+test('unrelated private files can close a feature cycle across layers, but tests do not', t => {
+  const {check} = fixture(t);
+  const beta = `${host}/start.ts`;
+  const files = {
+    [path]: "import type {B} from '../../beta/shared/api';",
+    [`${shared}/api.ts`]: 'export type B = string;',
+    [beta]: "import '../../gamma/shared/api';",
+    'desktop/features/gamma/shared/api.ts': '',
+    'desktop/features/alpha/shared/api.ts': '',
+  };
+  const gamma = 'desktop/features/gamma/renderer/view';
+  const back = "import 'react';\nimport '../../alpha/shared/api';";
+  assert.deepEqual(check({...files, [`${gamma}.test.ts`]: back}).problems, []);
+  assert.deepEqual(check({...files, [`${gamma}.ts`]: back}).problems, [
+    [path, 1, 'api-cycle: alpha -> beta within alpha, beta, gamma'],
+    [beta, 1, 'api-cycle: beta -> gamma within alpha, beta, gamma'],
+    [`${gamma}.ts`, 2, 'api-cycle: gamma -> alpha within alpha, beta, gamma'],
+  ]);
 });
 
 test('app shared contracts cannot depend on features and only composition entries can consume their APIs', t => {

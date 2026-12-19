@@ -4,10 +4,10 @@ import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {AgentChange, AgentDraft, AgentRef} from '../shared/domainScreens';
-import type {PreferencesProject} from '../../preferences/shared/api';
+import {splitSelectors, type PreferencesProject} from '../../preferences/shared/api';
 import {chooseProjectFolder} from '../../preferences/renderer/api';
 import type {AgentDefinitionsScreenProps} from './api';
-import {Feedback, ModelSelectors, ResourceStatus, Screen, splitSelectors} from './domainScreenControls';
+import {Feedback, ModelSelectors, ResourceStatus, Screen} from './domainScreenControls';
 
 const blank: AgentDraft = {name: '', description: '', model: [], thinking: '', tools: [], spawns: [], body: ''};
 const reference = ({id, revision}: AgentRef): AgentRef => ({id, revision});

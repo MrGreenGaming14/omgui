@@ -7,8 +7,8 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {Switch} from '@astryxdesign/core/Switch';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import {splitSelectors} from '../../domain-screens/renderer/api';
-import {publishGlowSettings} from '../../composer/renderer/api';
+import {splitSelectors} from '../shared/api';
+import {publishGlowSettings} from './composerGlowSettings';
 import {remoteFeed} from '../../../ui/remoteFeed';
 import {chooseProjectFolder} from './chooseProjectFolder';
 import {CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN,

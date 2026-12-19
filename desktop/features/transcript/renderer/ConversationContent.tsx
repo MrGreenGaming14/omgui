@@ -15,7 +15,7 @@ import Temml from 'temml';
 import type {TranscriptActivity} from '../../../app/shared/api';
 import {isRasterLink, imagePreviewPath, type LocalImageStatus, referenceName} from '../../images/shared/api';
 import {parseTranscriptFileLink} from '../../files/shared/api';
-import {groupPreviews, isSettledPreview, mayGroupPreviews, type PreviewItem} from '../../images/renderer/api';
+import {groupPreviews, isSettledPreview, mayGroupPreviews, type PreviewItem} from './previewGalleryModel';
 import {surfaceTarget} from '../../surfaces/shared/api';
 import {filePreviewLineCounts} from '../../tools/renderer/api';
 import {createTranscriptFootnotes} from './transcriptFootnoteModel';

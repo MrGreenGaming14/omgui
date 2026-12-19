@@ -10,7 +10,7 @@ import {parseSend} from '../../features/composer/shared/wiring';
 import type {Tile} from '../../features/tiling/shared/api';
 import type {LayoutState} from '../../features/tiling/shared/wiring';
 import {isTile, parseLayout, DETACHED_GESTURE_ACTIONS} from '../../features/tiling/shared/wiring';
-import type {SessionLaunchChoices} from '../../features/session-controls/shared/api';
+import type {SessionLaunchChoices} from '../../features/sessions/shared/api';
 import {parseSessionLaunchChoices} from '../../features/session-controls/shared/wiring';
 import {parseProjectName} from '../shared/projectName';
 import {isNoteRevision} from '../../features/notes/shared/wiring';
