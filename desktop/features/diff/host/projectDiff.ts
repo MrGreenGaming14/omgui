@@ -1,9 +1,9 @@
 import {execFile} from 'node:child_process';
 import {close, constants} from 'node:fs';
-import {access, copyFile, mkdir, mkdtemp, open, opendir, realpath, rm, writeFile} from 'node:fs/promises';
+import {access, copyFile, lstat, mkdir, mkdtemp, open, opendir, realpath, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {delimiter, isAbsolute, join, relative, sep} from 'node:path';
-import {gitExecutable, ignoreIndexCase, unsafeIndexComponent} from './platform';
+import {foldIndexKey, gitExecutable, ignoreIndexCase, precomposeUnicode, scratchNameConfig, unsafeIndexComponent} from './platform';
 import {promisify} from 'node:util';
 import type {ProjectDiff, ProjectDiffFile} from '../shared/projectDiff';
 
@@ -12,17 +12,15 @@ interface DiffProjectRoot {
   close(): void;
 }
 
-interface DiffProjectEntry {
-  name: string;
-  directory: boolean;
-  link: boolean;
-}
+type EntryKind = 'directory' | 'file' | 'link' | 'special';
+
+type DiffProjectEntry = {name: string; directory: boolean; link: boolean} | {name: string; kind: EntryKind};
 
 interface HandleDiffProjectRoot {
-  directory(segments: string[]): boolean;
-  list(segments: string[], limit: number): DiffProjectEntry[];
+  directory(segments: string[]): boolean | Promise<boolean>;
+  list(segments: string[], limit: number, remainingMs: number): DiffProjectEntry[] | Promise<DiffProjectEntry[]>;
   read(segments: string[], limit: number): Promise<Buffer | null>;
-  snapshot(segments: string[], target: string, remaining: number): Promise<number>;
+  snapshot(segments: string[], target: string, remaining: number): Promise<number | null>;
   close(): void;
 }
 
@@ -44,7 +42,7 @@ interface SourceTree {
   directory(path: string): Promise<boolean | undefined>;
   entries(path: string, budget: SnapshotBudget): AsyncGenerator<SourceEntry>;
   read(path: string, limit: number): Promise<Buffer | undefined>;
-  snapshot(path: string, target: string, budget: SnapshotBudget): Promise<void>;
+  snapshot(path: string, target: string, budget: SnapshotBudget): Promise<boolean>;
 }
 
 function segments(path: string) {
@@ -88,8 +86,11 @@ function descriptorTree(native: DiffProjectFs, root: DiffProjectRoot): SourceTre
     read(path, limit) {
       return usingEntry(path, false, fd => readMetadata(fd, limit));
     },
-    snapshot(path, target, budget) {
-      return usingEntry(path, false, fd => snapshotFile(native, fd, target, budget));
+    async snapshot(path, target, budget) {
+      return await usingEntry(path, false, async fd => {
+        await snapshotFile(native, fd, target, budget);
+        return true;
+      }) ?? false;
     },
   };
 }
@@ -100,15 +101,18 @@ function handleTree(root: HandleDiffProjectRoot): SourceTree {
       return root.directory(segments(path));
     },
     async *entries(path, budget) {
-      for (const item of root.list(segments(path), 100_000 - budget.visited)) {
+      const remainingMs = budget.deadline - Date.now();
+      if (remainingMs <= 0) throw new Error('This project exceeds the diff viewer’s traversal limit.');
+      for (const item of await root.list(segments(path), 100_000 - budget.visited, remainingMs)) {
         if (++budget.visited > 100_000 || Date.now() >= budget.deadline) {
           throw new Error('This project exceeds the diff viewer’s traversal limit.');
         }
+        const kind = entryKind(item);
         yield {
           name: item.name,
-          isDirectory: () => item.directory && !item.link,
-          isFile: () => !item.directory && !item.link,
-          isSymbolicLink: () => item.link,
+          isDirectory: () => kind === 'directory',
+          isFile: () => kind === 'file',
+          isSymbolicLink: () => kind === 'link',
         };
       }
     },
@@ -117,9 +121,20 @@ function handleTree(root: HandleDiffProjectRoot): SourceTree {
     },
     async snapshot(path, target, budget) {
       if (++budget.files > 100_000) throw new Error('This repository exceeds the diff viewer’s file limit.');
-      budget.copied += await root.snapshot(segments(path), target, 256 * 1024 * 1024 - budget.copied);
+      const copied = await root.snapshot(segments(path), target, 256 * 1024 * 1024 - budget.copied);
+      if (copied === null) return false;
+      budget.copied += copied;
+      return true;
     },
   };
+}
+
+function entryKind(item: DiffProjectEntry): EntryKind {
+  if (!('kind' in item)) return item.link ? 'link' : item.directory ? 'directory' : 'file';
+  switch (item.kind) {
+    case 'directory': case 'file': case 'link': case 'special': return item.kind;
+    default: throw new Error('The project diff helper returned an unknown entry kind.');
+  }
 }
 
 async function readMetadata(fd: number, limit: number) {
@@ -203,59 +218,130 @@ async function localGit(scratch: string, root: string, worktree: string): Promis
   });
 }
 
-async function snapshotWorktree(source: SourceTree, worktree: string, git: Git, budget: SnapshotBudget, ignoreCase: boolean) {
+interface IndexNames {
+  ignoreCase: boolean;
+  precompose: boolean;
+}
+
+const unrepresentable = 'The diff viewer cannot represent names that differ only by case or Unicode form.';
+
+async function snapshotWorktree(source: SourceTree, worktree: string, git: Git, budget: SnapshotBudget, names: IndexNames) {
   const entries = await git(['ls-files', '--stage', '-z']);
-  const key = (path: string) => ignoreCase ? path.toLowerCase() : path;
-  const tracked = new Map<string, boolean>();
-  const ancestors = new Set<string>();
+  const gitName = (path: string) => names.precompose ? path.normalize('NFC') : path;
+  const key = (path: string) => foldIndexKey(gitName(path), names.ignoreCase);
+  const tracked = new Map<string, {name: string; gitlink: boolean}>();
+  const ancestors = new Map<string, string>();
+  const spellings = new Map<string, string>();
+  const register = (spelling: string) => {
+    const spellingKey = key(spelling);
+    if ((spellings.get(spellingKey) ?? spelling) !== spelling) throw new Error(unrepresentable);
+    spellings.set(spellingKey, spelling);
+    return spellingKey;
+  };
   for (const entry of entries.split('\0')) {
     if (!entry) continue;
-    const name = key(entry.slice(entry.indexOf('\t') + 1));
+    const name = entry.slice(entry.indexOf('\t') + 1);
     if (name.split('/').some(part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git' ||
       unsafeIndexComponent(part))) {
       throw new Error('Git returned an unsafe index path.');
     }
-    tracked.set(name, entry.startsWith('160000 '));
+    tracked.set(register(name), {name, gitlink: entry.startsWith('160000 ')});
     for (let slash = name.lastIndexOf('/'); slash > 0; slash = name.lastIndexOf('/', slash - 1)) {
-      ancestors.add(name.slice(0, slash));
+      const ancestor = name.slice(0, slash);
+      ancestors.set(register(ancestor), ancestor);
     }
   }
 
-  let level = [''];
+  const created = new Set<string>();
+  const child = (parent: string, name: string) => parent ? `${parent}/${name}` : name;
+  const exists = async (path: string) => {
+    if (Date.now() >= budget.deadline) throw new Error('This project exceeds the diff viewer’s traversal limit.');
+    return lstat(join(worktree, path)).then(() => true, (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+      throw error;
+    });
+  };
+  const probe = join(worktree, '..', 'control-probe');
+  let level = [{path: '', scratch: ''}];
   const untracked: string[] = [];
   while (level.length) {
-    const candidates: {path: string; directory: boolean}[] = [];
+    const candidates: {path: string; scratch: string; directory: boolean}[] = [];
     for (const dir of level) {
-      for await (const item of source.entries(dir, budget)) {
+      const seen = new Set<string>();
+      const exact = new Set<string>();
+      const variants = new Set<string>();
+      for await (const item of source.entries(dir.path, budget)) {
         if (item.name.toLowerCase() === '.git') continue;
-        const path = dir ? `${dir}/${item.name}` : item.name;
-        const indexed = tracked.get(key(path));
+        const path = child(dir.path, item.name);
+        const pathKey = key(path);
+        if (seen.has(pathKey)) throw new Error(unrepresentable);
+        seen.add(pathKey);
+        const indexed = tracked.get(pathKey);
+        const control = item.name.toLowerCase();
+        if (control === '.gitignore' || control === '.gitattributes') {
+          if (item.name === control || indexed?.name.slice(indexed.name.lastIndexOf('/') + 1) === control) exact.add(control);
+          else if (item.isFile()) variants.add(control);
+        }
+        const scratch = indexed?.name ?? ancestors.get(pathKey) ?? child(dir.scratch, gitName(item.name));
         if (item.isDirectory()) {
-          if (!indexed) candidates.push({path, directory: true});
+          if (!indexed?.gitlink) candidates.push({path, scratch, directory: true});
         } else if (indexed !== undefined || item.name === '.gitattributes' || item.name === '.gitignore') {
-          if (item.isFile()) await source.snapshot(path, join(worktree, path), budget);
-          else if (item.isSymbolicLink() && indexed !== undefined) throw new Error('The diff viewer cannot mirror a tracked symbolic link.');
+          if (item.isFile()) {
+            if (await source.snapshot(path, join(worktree, scratch), budget)) created.add(scratch);
+          } else if (item.isSymbolicLink() && indexed !== undefined) {
+            throw new Error('The diff viewer cannot mirror a tracked symbolic link.');
+          }
         }
         if (!item.isDirectory() && indexed === undefined && (item.isFile() || item.isSymbolicLink())) {
-          candidates.push({path, directory: false});
+          candidates.push({path, scratch, directory: false});
         }
+      }
+      for (const name of variants) {
+        if (exact.has(name)) continue;
+        const scratch = child(dir.scratch, name);
+        if (!await exists(scratch)) {
+          if (await source.snapshot(child(dir.path, name), join(worktree, scratch), budget)) created.add(scratch);
+          continue;
+        }
+        const resolves = await source.snapshot(child(dir.path, name), probe, budget);
+        await rm(probe, {force: true});
+        if (!resolves) throw new Error(unrepresentable);
       }
     }
     if (!candidates.length) break;
-    const names = candidates.map(item => `./${item.path}${item.directory ? '/' : ''}`);
-    const output = await git(['check-ignore', '--no-index', '-z', '--stdin'], Buffer.from(`${names.join('\0')}\0`), true);
+    const queries = candidates.map(item => `./${item.scratch}${item.directory ? '/' : ''}`);
+    const output = await git(['check-ignore', '--no-index', '-z', '--stdin'], Buffer.from(`${queries.join('\0')}\0`), true);
     const ignored = new Set(output.split('\0'));
     level = [];
     for (let i = 0; i < candidates.length; i++) {
-      const {path, directory: isDir} = candidates[i];
-      if (ignored.has(names[i]) && !(isDir && ancestors.has(key(path)))) continue;
-      if (isDir) {
-        await mkdir(join(worktree, path));
-        level.push(path);
+      const {path, scratch, directory} = candidates[i];
+      if (ignored.has(queries[i]) && !(directory && ancestors.has(key(path)))) continue;
+      if (directory) {
+        await mkdir(join(worktree, scratch)).catch((error: NodeJS.ErrnoException) => {
+          throw error.code === 'EEXIST' ? new Error(unrepresentable) : error;
+        });
+        created.add(scratch);
+        level.push({path, scratch});
       } else {
-        untracked.push(path);
+        untracked.push(gitName(path));
       }
     }
+  }
+  const present = new Set<string>();
+  const absent = new Set<string>();
+  paths: for (const {name} of tracked.values()) {
+    if (created.has(name)) continue;
+    for (let slash = name.indexOf('/'); slash > 0; slash = name.indexOf('/', slash + 1)) {
+      const ancestor = name.slice(0, slash);
+      if (absent.has(ancestor)) continue paths;
+      if (created.has(ancestor) || present.has(ancestor)) continue;
+      if (!await exists(ancestor)) {
+        absent.add(ancestor);
+        continue paths;
+      }
+      present.add(ancestor);
+    }
+    if (await exists(name)) throw new Error(unrepresentable);
   }
   return untracked;
 }
@@ -351,6 +437,7 @@ async function readOpenedProjectDiff(root: string, source: SourceTree): Promise<
       `repositoryFormatVersion = ${format === 'sha256' ? 1 : 0}`,
       `filemode = ${filemode}`,
       `ignorecase = ${ignoreCase}`,
+      ...scratchNameConfig(values),
       `autocrlf = ${autocrlf === 'input' ? 'input' : /^(?:true|yes|on|1)$/.test(autocrlf ?? '')}`,
       ...(eol === 'lf' || eol === 'crlf' ? [`eol = ${eol}`] : []),
       ...(format === 'sha256' ? ['[extensions]', 'objectFormat = sha256'] : []),
@@ -378,7 +465,7 @@ async function readOpenedProjectDiff(root: string, source: SourceTree): Promise<
         if (data) await writeFile(join(scratch, 'info', name), data);
       }
     }
-    const untracked = await snapshotWorktree(source, worktree, git, budget, ignoreCase);
+    const untracked = await snapshotWorktree(source, worktree, git, budget, {ignoreCase, precompose: precomposeUnicode(values)});
     const diff = ['diff', '--no-ext-diff', '--no-textconv', '--find-renames', '--ita-invisible-in-index',
       '--no-color', '--numstat', '-z', '--patch'];
     const staged = parsePatch(await git([...diff, '--cached', ...(commit ? [commit] : []), '--']));
