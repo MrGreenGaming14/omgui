@@ -1020,7 +1020,7 @@ fn resolve_ground_image(rel: &str, folder: Option<&Path>) -> Result<PathBuf, Str
     if !super::local_metadata(&path).is_ok_and(|meta| meta.is_file()) {
         return Err(format!("file `{rel}` not found in the theme folder"));
     }
-    omgui_paths::canonicalize(&path).map_err(|e| e.to_string())
+    omgui_exec::paths::canonicalize(&path).map_err(|e| e.to_string())
 }
 
 fn number(v: f32) -> toml::Value {

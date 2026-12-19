@@ -1,6 +1,6 @@
 use super::process;
 use omgui_account_api::{CommandSpec, LoginControl, LoginUpdate};
-use omgui_account_runtime::LoginStrategy;
+use omgui_models::account::LoginStrategy;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc::{self, UnboundedSender, unbounded_channel};
 

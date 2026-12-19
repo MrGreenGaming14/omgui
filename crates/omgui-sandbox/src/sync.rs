@@ -88,13 +88,13 @@ fn check_archive(archive: &[u8]) -> Result<()> {
 }
 
 fn refuse_broad(workspace: &Path) -> Result<()> {
-    let ws = omgui_paths::canonicalize(workspace)?;
+    let ws = omgui_exec::paths::canonicalize(workspace)?;
     for (candidate, what) in [
-        (omgui_paths::home(), "your home folder or one of its parents"),
+        (omgui_exec::paths::home(), "your home folder or one of its parents"),
         (Some(std::env::temp_dir()), "the temp folder or one of its parents"),
     ] {
         let Some(candidate) = candidate else { continue };
-        let Ok(candidate) = omgui_paths::canonicalize(&candidate) else { continue };
+        let Ok(candidate) = omgui_exec::paths::canonicalize(&candidate) else { continue };
         if candidate.starts_with(&ws) {
             return Err(invalid(format!("{} is {what}; run sandbox_task from a project folder", ws.display())));
         }

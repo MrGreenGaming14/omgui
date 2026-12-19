@@ -7,7 +7,7 @@ publish.workspace = true
 [dependencies]
 omgui-workload.workspace = true
 omgui-journal.workspace = true
-omgui-paths.workspace = true
+omgui-exec = { workspace = true, features = ["paths"] }
 omgui-harness-api.workspace = true
 omgui-harness-runtime.workspace = true
 omgui-session-view.workspace = true

@@ -96,7 +96,7 @@ fn installed_codex_bundles_are_found_in_its_cache_and_fill_the_row() {
         ],"available":[]}"#, false).unwrap();
     codex_bundles(&mut listing.rows, dir.path());
     let github = &listing.rows[0];
-    assert_eq!(github.local.as_deref(), Some(omgui_paths::canonicalize(&bundle).unwrap().as_path()));
+    assert_eq!(github.local.as_deref(), Some(omgui_exec::paths::canonicalize(&bundle).unwrap().as_path()));
     assert_eq!((github.description.as_deref(), github.publisher.as_deref()), (Some("Inspect repositories."), Some("OpenAI")));
     assert_eq!((github.homepage.as_deref(), github.category.as_deref()), (Some("https://github.com/"), Some("Developer Tools")));
     assert_eq!(listing.rows[1].local, None, "a bundle missing from the cache stays unknown");

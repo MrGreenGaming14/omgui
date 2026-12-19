@@ -61,7 +61,7 @@ fn spawn_opener(program: &str, args: &[impl AsRef<std::ffi::OsStr>]) -> Result<(
 pub fn fake_program(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
     let path = dir.join(name);
     omgui_exec::exec::write_executable(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    omgui_program::resolve(&path)
+    omgui_exec::program::resolve(&path)
 }
 
 #[cfg(test)]

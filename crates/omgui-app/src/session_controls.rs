@@ -127,7 +127,7 @@ async fn omp_roles(launch: &OmpLaunch, locate: bool, resolved: Option<OmpFiles>)
         OmpLaunch { cwd: None, ..launch.clone() }.resolve().await?
     } else {
         let path = std::env::var_os("PI_CODING_AGENT_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from)
-            .or_else(|| omgui_paths::home().map(|home| home.join(".omp/agent")))
+            .or_else(|| omgui_exec::paths::home().map(|home| home.join(".omp/agent")))
             .ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, "Can't locate OMP's agent folder"))?;
         OmpFiles::new(path)
     };

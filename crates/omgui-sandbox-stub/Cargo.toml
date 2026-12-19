@@ -13,5 +13,5 @@ omgui-sandbox = { path = "../omgui-sandbox", default-features = false }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-omgui-program.workspace = true
+omgui-exec.workspace = true
 process-wrap = { version = "10", default-features = false, features = ["std", "job-object"] }

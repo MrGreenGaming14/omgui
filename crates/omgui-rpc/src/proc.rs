@@ -23,7 +23,7 @@ pub struct Piped {
 
 pub fn session_command(executable: &std::path::Path, cwd: &std::path::Path, env: &std::collections::BTreeMap<String, String>) -> Command {
     use omgui_workload::process::NoWindow;
-    let mut cmd = Command::new(omgui_program::resolve(executable));
+    let mut cmd = Command::new(omgui_exec::program::resolve(executable));
     cmd.no_window().current_dir(cwd).envs(env);
     cmd
 }

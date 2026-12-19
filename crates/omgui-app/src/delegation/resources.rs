@@ -14,7 +14,7 @@ use omgui_core_api::attr;
 use omgui_mcp::lsp::{Launch, LspConnection, LspMuxStrategy, OmpLspMux};
 use omgui_util_api::error::{Errc, Error, Result, fail};
 use omgui_workload::{PressureState, broker::{Lease, Pool}, pressure_status};
-use omgui_paths::canonicalize;
+use omgui_exec::paths::canonicalize;
 use omgui_util_api::LockExt;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;

@@ -15,7 +15,7 @@ pub(crate) fn executable(payload: &Path, version: &Version) -> Result<PathBuf> {
     let invalid = |reason: &str| omgui_util_api::error::err(Errc::Corrupt, format!("Electron release {version}: {reason}"));
     let suffix = std::env::consts::EXE_SUFFIX;
     let file = |name: &str, executable: bool| -> Result<PathBuf> {
-        let path = omgui_paths::confine(payload, Path::new(name)).context(name)?;
+        let path = omgui_exec::paths::confine(payload, Path::new(name)).context(name)?;
         let meta = fs::symlink_metadata(payload.join(name)).context(name)?;
         if !meta.is_file() || meta.len() == 0 {
             return Err(invalid(&format!("{name} is not a nonempty regular file")));

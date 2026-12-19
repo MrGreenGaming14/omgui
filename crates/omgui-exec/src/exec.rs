@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Command;
 
-use omgui_program::{is_path_var, resolve, resolve_in};
+use crate::program::{is_path_var, resolve, resolve_in};
 use omgui_workload::process::NoWindow;
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Result};

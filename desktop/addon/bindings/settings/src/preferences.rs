@@ -14,7 +14,7 @@ use omgui_model_config::config::OmpConfig;
 use omgui_settings_api::selector::{BUILTIN_ROLES, Selector, validate_role_name};
 use omgui_util_api::error::Context;
 use omgui_fs::{Snapshot, sync_dir};
-use omgui_paths::{canonicalize, home};
+use omgui_exec::paths::{canonicalize, home};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, value};

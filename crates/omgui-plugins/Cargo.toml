@@ -7,8 +7,6 @@ publish.workspace = true
 
 [dependencies]
 omgui-workload.workspace = true
-omgui-paths.workspace = true
-omgui-program.workspace = true
 omgui-rpc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -17,7 +15,7 @@ url = { version = "2" }
 jsonc-parser = { version = "0.26" }
 tempfile.workspace = true
 semver = { version = "1" }
-omgui-exec.workspace = true
+omgui-exec = { workspace = true, features = ["paths", "process"] }
 omgui-fs.workspace = true
 omgui-util-api.workspace = true
 

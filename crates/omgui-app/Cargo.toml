@@ -14,8 +14,6 @@ omgui-account-api.workspace = true
 omgui-codec.workspace = true
 omgui-journal.workspace = true
 omgui-model-config.workspace = true
-omgui-paths.workspace = true
-omgui-program.workspace = true
 omgui-rpc.workspace = true
 omgui-tools-api.workspace = true
 omgui-base-api.workspace = true
@@ -23,7 +21,7 @@ omgui-harness-api.workspace = true
 omgui-harness-runtime.workspace = true
 omgui-session-view.workspace = true
 omgui-tools.workspace = true
-omgui-models = { path = "../omgui-models" }
+omgui-models = { workspace = true, features = ["service"] }
 async-trait.workspace = true
 omgui-bus = { path = "../omgui-bus" }
 omgui-bus-api = { path = "../omgui-bus-api" }
@@ -47,7 +45,7 @@ omgui-settings = { path = "../omgui-settings" }
 omgui-settings-api = { path = "../omgui-settings-api" }
 omgui-updater = { path = "../omgui-updater" }
 omgui-trust = { path = "../omgui-trust" }
-omgui-exec.workspace = true
+omgui-exec = { workspace = true, features = ["paths", "process"] }
 omgui-fs.workspace = true
 omgui-id.workspace = true
 omgui-task.workspace = true

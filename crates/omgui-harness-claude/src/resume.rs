@@ -102,7 +102,7 @@ pub(super) async fn native_path(config: &SessionConfig, id: Uuid, artifact: Arti
     let cwd = tokio::fs::canonicalize(&config.cwd).await.ok()?;
     let cwd = crate::platform::project_path(&cwd);
     let config_dir = env("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| {
-        let home = env(omgui_rpc::platform::HOME_KEY).map(PathBuf::from).or_else(omgui_paths::home)?;
+        let home = env(omgui_rpc::platform::HOME_KEY).map(PathBuf::from).or_else(omgui_exec::paths::home)?;
         Some(home.join(".claude"))
     })?;
     let config_root = cwd.join(config_dir);

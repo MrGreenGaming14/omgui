@@ -22,7 +22,7 @@ fn scan(file: &Path, base: &Path, depth: usize, out: &mut Vec<String>) {
             "include" if depth < 16 => {
                 for pattern in words {
                     let path = match pattern.strip_prefix("~/") {
-                        Some(rest) => omgui_paths::home().unwrap_or_default().join(rest),
+                        Some(rest) => omgui_exec::paths::home().unwrap_or_default().join(rest),
                         None => base.join(pattern),
                     };
                     glob(&path).iter().for_each(|p| scan(p, base, depth + 1, out));

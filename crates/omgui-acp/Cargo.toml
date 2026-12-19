@@ -10,13 +10,12 @@ omgui-workload.workspace = true
 omgui-codec.workspace = true
 omgui-engine.workspace = true
 omgui-journal.workspace = true
-omgui-paths.workspace = true
 omgui-rpc.workspace = true
 omgui-base-api.workspace = true
 omgui-account-api.workspace = true
 omgui-harness-api.workspace = true
 omgui-harness-runtime.workspace = true
-omgui-exec.workspace = true
+omgui-exec = { workspace = true, features = ["paths", "process"] }
 omgui-util-api.workspace = true
 omgui-core-api.workspace = true
 serde.workspace = true

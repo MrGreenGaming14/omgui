@@ -45,7 +45,7 @@ fn call_title(input: &Value) -> Option<String> {
 }
 
 pub(crate) fn home(user_home: &Path) -> PathBuf {
-    omgui_paths::tool_home("CLAUDE_CONFIG_DIR", user_home, ".claude")
+    omgui_exec::paths::tool_home("CLAUDE_CONFIG_DIR", user_home, ".claude")
 }
 
 pub const BACKEND: omgui_harness_runtime::registry::Harness = omgui_harness_runtime::registry::Harness {
@@ -57,7 +57,7 @@ pub const BACKEND: omgui_harness_runtime::registry::Harness = omgui_harness_runt
     traits: omgui_account_api::HarnessTraits { approval_modes: PERMISSION_MODES, ..omgui_harness_runtime::registry::PLAIN },
     build: |_, exe| Arc::new(ClaudeAdapter::with_executable(exe.unwrap_or_else(|| EXECUTABLE.into()))),
     account: |exe| {
-        let settings = home(&omgui_paths::home().unwrap_or_default()).join("settings.json");
+        let settings = home(&omgui_exec::paths::home().unwrap_or_default()).join("settings.json");
         Some(Arc::new(account::ClaudeCode::new(exe.unwrap_or_else(|| EXECUTABLE.into()), settings)))
     },
 };

@@ -247,7 +247,7 @@ async fn one_restart_after_crash_and_no_cold_launch_on_hold() {
     std::fs::write(root.join("Cargo.toml"), "[package]\nname = 'restart'\nversion = '0.1.0'\nedition = '2021'\n").unwrap();
     std::fs::create_dir(root.join("src")).unwrap();
     std::fs::write(root.join("src/lib.rs"), "pub fn test() {}").unwrap();
-    let resources = Resources::new(omgui_program::which("omp").unwrap(), executable, Scope::Environment(None));
+    let resources = Resources::new(omgui_exec::program::which("omp").unwrap(), executable, Scope::Environment(None));
     let service = &resources.service;
     let key = key(service, root);
     let hold = || check_budget(true, None);

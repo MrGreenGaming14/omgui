@@ -15,7 +15,7 @@ impl Probe {
     }
 
     pub async fn availability(&self, executable: &Path, expected: &str) -> Availability {
-        let Some(exe) = omgui_program::which(executable) else {
+        let Some(exe) = omgui_exec::program::which(executable) else {
             self.0.store(false, Ordering::Relaxed);
             return Availability::unavailable(AvailabilityStatus::NotInstalled, format!("`{}` not found", executable.display()));
         };
@@ -46,7 +46,7 @@ async fn version_line(exe: &Path) -> Result<String> {
 pub async fn prepare(config: &mut SessionConfig, default: &Path, harness: &str, expected: &str, levels: &[AccessLevel]) -> Result<()> {
     let Some(grant) = config.delegated_access else { return Ok(()) };
     if !levels.contains(&grant) { return fail(Errc::Unsupported, "target_access_unsupported"); }
-    let exe = omgui_program::which(config.executable.as_deref().unwrap_or(default))
+    let exe = omgui_exec::program::which(config.executable.as_deref().unwrap_or(default))
         .ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, format!("{harness} executable not found")))?;
     let exe = std::path::absolute(exe)?;
     if !qualified(expected, &version_line(&exe).await?) {

@@ -412,7 +412,7 @@ impl Guard {
         }
         let recorded = root.str_attr(attr::CWD).map(PathBuf::from)
             .ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, "the session has no workspace"))?;
-        if omgui_paths::canonicalize(&recorded).ok().as_deref() != Some(self.cwd.as_path()) {
+        if omgui_exec::paths::canonicalize(&recorded).ok().as_deref() != Some(self.cwd.as_path()) {
             return deny("the session's workspace changed, so the sandbox admission is stale");
         }
         if root.str_attr(attr::PROJECT) != self.project.as_deref() {
@@ -466,7 +466,7 @@ pub async fn contribute(app: &SessionHandle, harness: &str, session: Option<&str
     if resolved.delegated_access.is_some() || resolved.mode == Some(SessionMode::Plan) { return }
     if !full_access(harness, resolved.approval_mode.as_deref()) { return }
     if resolved.model.is_none() && resolved.model_role.is_some() { return }
-    let Ok(cwd) = omgui_paths::canonicalize(&resolved.cwd) else { return };
+    let Ok(cwd) = omgui_exec::paths::canonicalize(&resolved.cwd) else { return };
     if !cwd.is_dir() { return }
     let mut resolved = resolved;
     resolved.cwd = cwd.clone();
@@ -505,11 +505,11 @@ fn apply_run(board: &Board, run: u64, parent_cwd: Option<&Path>) -> AppResult<()
             .ok_or_else(|| omgui_util_api::error::err(Errc::Conflict, "this run has no patch left to apply"))?.to_owned();
         (patch, entry.run.workspace.clone(), entry.run.identity.clone())
     };
-    let current = omgui_paths::canonicalize(&workspace)
+    let current = omgui_exec::paths::canonicalize(&workspace)
         .map_err(|e| omgui_util_api::error::err(Errc::Io, format!("the sandbox workspace is gone: {e}")))?;
     if current != workspace { return deny("the sandbox workspace changed since the run") }
     if !current.is_dir() { return deny("the sandbox workspace is not a folder") }
-    if parent_cwd.is_some_and(|cwd| omgui_paths::canonicalize(cwd).ok().as_deref() != Some(current.as_path())) {
+    if parent_cwd.is_some_and(|cwd| omgui_exec::paths::canonicalize(cwd).ok().as_deref() != Some(current.as_path())) {
         return deny("the session that produced this patch now uses another workspace");
     }
     let identity = identity.ok_or_else(|| omgui_util_api::error::err(Errc::Conflict, "this run recorded no checkout identity, so its patch can't be applied"))?;
@@ -888,7 +888,7 @@ mod tests {
         let (_cancel, trigger) = Cancel::pair();
         Guard {
             app: app.clone(), board: Arc::new(Board::default()), session: "parent".into(), harness: "omp".into(),
-            cwd: omgui_paths::canonicalize(cwd).unwrap(), project: project.map(str::to_owned),
+            cwd: omgui_exec::paths::canonicalize(cwd).unwrap(), project: project.map(str::to_owned),
             settings: ConfigStore::in_dir(app.data_dir()).load().unwrap().sandbox,
             binding: Mutex::default(), cancel: trigger, registered: Mutex::default(),
         }
@@ -1026,7 +1026,7 @@ mod tests {
         std::fs::write(repo.join("tracked.txt"), "original\n").unwrap();
         git(&repo, &["add", "."]);
         git(&repo, &["-c", "user.name=Test", "-c", "user.email=t@example.org", "commit", "-qm", "baseline"]);
-        omgui_paths::canonicalize(&repo).unwrap()
+        omgui_exec::paths::canonicalize(&repo).unwrap()
     }
 
     const PATCH: &str = "diff --git a/tracked.txt b/tracked.txt\n--- a/tracked.txt\n+++ b/tracked.txt\n@@ -1 +1 @@\n-original\n+changed\n";

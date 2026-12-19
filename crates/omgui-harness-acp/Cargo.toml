@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 omgui-engine.workspace = true
-omgui-program.workspace = true
+omgui-exec.workspace = true
 omgui-harness-runtime.workspace = true
 omgui-acp.workspace = true
 

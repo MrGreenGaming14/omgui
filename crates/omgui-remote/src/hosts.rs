@@ -275,7 +275,7 @@ fn endpoint(alias: &str, r: ResolvedHost) -> Endpoint {
         None | Some("SSH_AUTH_SOCK" | "$SSH_AUTH_SOCK") => AgentSocket::Default,
         Some(v) if v.eq_ignore_ascii_case("none") => AgentSocket::Disabled,
         Some(v) => AgentSocket::Path(match v.strip_prefix('~').and_then(|path| path.strip_prefix(std::path::is_separator)) {
-            Some(rest) => omgui_paths::home().unwrap_or_default().join(rest),
+            Some(rest) => omgui_exec::paths::home().unwrap_or_default().join(rest),
             None => PathBuf::from(v),
         }),
     };

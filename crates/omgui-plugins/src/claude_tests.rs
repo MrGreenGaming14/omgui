@@ -137,7 +137,7 @@ fn catalog_entries_carry_metadata_and_resolve_sources_inside_the_checkout() {
         (Some("Nice"), Some("Ada"), Some("review"), Some("https://example.com/good"))
     );
     assert_eq!(good.source, Some(Source::Path("./plugins/good".into())));
-    assert_eq!(good.local, Some(omgui_paths::canonicalize(checkout.join("plugins/good")).unwrap()));
+    assert_eq!(good.local, Some(omgui_exec::paths::canonicalize(checkout.join("plugins/good")).unwrap()));
     assert_eq!(row("escape").local, None);
 }
 

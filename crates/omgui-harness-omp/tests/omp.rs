@@ -5,7 +5,7 @@ use omgui_base_api::delegation::AccessLevel;
 use omgui_tools_api::{CallCtx, ToolOutput, ToolSpec};
 use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
 use omgui_harness_api::{Answer, AudioCommand, AudioEvent, AudioResponse, AvailabilityStatus, BtwRecord, DraftAttachments, Feature, LivePhase, LiveRole, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionEvent, SessionState};
-use omgui_account_runtime::HarnessAccount;
+use omgui_models::account::HarnessAccount;
 use omgui_account_api::{LoginControl, LoginUpdate, McpServerSpec, McpTransport, ModelSettings, UrlOpener};
 use omgui_core::{DomEdit, MemorySink};
 use omgui_core_api::writer::DomWriter;

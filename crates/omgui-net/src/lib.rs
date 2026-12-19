@@ -49,7 +49,7 @@ pub fn find_netd() -> Option<PathBuf> {
             let path = dir.join(platform::NETD);
             if path.is_file() { return Some(path); }
         }
-    omgui_program::which("omgui-netd")
+    omgui_exec::program::which("omgui-netd")
 }
 
 fn rpc_error(code: &str, msg: &str) -> Error {

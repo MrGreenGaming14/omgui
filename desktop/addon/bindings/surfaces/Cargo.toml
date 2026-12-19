@@ -38,7 +38,7 @@ rustix = { version = "1", features = ["fs"] }
 omgui-node-files = { path = "../files" }
 
 [dev-dependencies]
-omgui-paths.workspace = true
+omgui-exec = { workspace = true, features = ["paths"] }
 omgui-app-node = { path = "../.." }
 omgui-core.workspace = true
 omgui-node-runtime = { path = "../runtime", features = ["testing"] }

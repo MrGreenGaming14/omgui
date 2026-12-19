@@ -165,7 +165,7 @@ async fn electron_update_authenticates_stages_and_hands_off_without_replacing_th
     assert_eq!(updater.stage_electron_app(&version).await.unwrap(), version);
     assert!(updater.electron_handoff().unwrap().is_none(), "download is not activation");
     let exe = updater.install_electron_app(&version).await.unwrap();
-    assert!(exe.starts_with(omgui_paths::canonicalize(&config.root).unwrap()));
+    assert!(exe.starts_with(omgui_exec::paths::canonicalize(&config.root).unwrap()));
     assert_eq!(Updater::open(config.clone()).unwrap().electron_handoff().unwrap(), Some(exe));
     config.products[0].installed = Installed::Running(version);
     assert!(Updater::open(config.clone()).unwrap().electron_handoff().unwrap().is_none(), "the active build must not relaunch itself");
@@ -252,7 +252,7 @@ async fn restore_returns_the_previous_managed_build_once_and_keeps_the_displaced
     assert_eq!(updater.overview().products[0].pending_swap, Some(v("4.0.0")));
 
     let exe = updater.restore_electron_app(&v("2.0.0"), &turns).await.unwrap();
-    assert!(exe.starts_with(omgui_paths::canonicalize(&config.root).unwrap()));
+    assert!(exe.starts_with(omgui_exec::paths::canonicalize(&config.root).unwrap()));
     assert!(exe.ends_with(Path::new(&format!("2.0.0/payload/omgui{}", std::env::consts::EXE_SUFFIX))));
     let restored = active_of(&config);
     assert_eq!((restored.current, restored.previous, restored.restored_from), (v("2.0.0"), None, Some(v("3.0.0"))));

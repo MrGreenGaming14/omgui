@@ -12,7 +12,7 @@ struct Jams {
 impl Jams {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let base = omgui_paths::canonicalize(dir.path()).unwrap();
+        let base = omgui_exec::paths::canonicalize(dir.path()).unwrap();
         let project = base.join("project/.omp/jams");
         let global = base.join("global/jams");
         for path in [&project, &global] { std::fs::create_dir_all(path).unwrap(); }

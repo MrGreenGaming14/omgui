@@ -4,7 +4,7 @@ use omgui_backend::account_support::process;
 use omgui_rpc::rpc::RpcError;
 use async_trait::async_trait;
 use omgui_account_api::{CommandSpec, LoginControl, LoginKind, LoginUpdate, ModelSettings, SignInMethod, SignInState, UrlOpener};
-use omgui_account_runtime::{HarnessAccount, LoginStrategy};
+use omgui_models::account::{HarnessAccount, LoginStrategy};
 use omgui_harness_api::unsupported;
 use omgui_model_config::config::OmpConfig;
 use omgui_settings_api::OmpFiles;
@@ -40,7 +40,7 @@ impl Default for OmpLaunch {
 impl OmpLaunch {
     fn agent_dir(&self) -> Result<PathBuf> {
         let executable = self.executable.path();
-        let mut command = std::process::Command::new(omgui_program::resolve(&executable));
+        let mut command = std::process::Command::new(omgui_exec::program::resolve(&executable));
         command.no_window();
         command.args(["config", "path"]).envs(self.env.iter().cloned()).stdin(std::process::Stdio::null());
         if let Some(cwd) = &self.cwd {

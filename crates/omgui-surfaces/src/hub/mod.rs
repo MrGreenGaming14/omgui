@@ -76,7 +76,7 @@ impl HubConfig {
             fonts: Fonts::system(),
             screenshot_dir: state_dir.join("screenshots"),
             capture: CaptureMode::Screencast,
-            virtual_display: VirtualDisplaySetup::find(path.as_deref(), omgui_paths::home().as_deref()),
+            virtual_display: VirtualDisplaySetup::find(path.as_deref(), omgui_exec::paths::home().as_deref()),
         }
     }
 }

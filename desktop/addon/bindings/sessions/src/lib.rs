@@ -150,7 +150,7 @@ async fn session_project_root(
             return Err(Error::from_reason("This chat's working folder no longer matches its registered project folder"));
         }
         if protect_data == Some(true) {
-            let data = omgui_paths::canonicalize(lease.data_dir()).map_err(|_| unavailable())?;
+            let data = omgui_exec::paths::canonicalize(lease.data_dir()).map_err(|_| unavailable())?;
             if data.starts_with(&folder) || folder.starts_with(&data) {
                 return Err(unavailable());
             }
@@ -251,7 +251,7 @@ async fn start_session(data_dir: String, harness: String, cwd: String, choices: 
             if !cwd.is_absolute() {
                 return Err(Error::new(Status::InvalidArg, "Choose an absolute workspace folder"));
             }
-            let cwd = omgui_paths::canonicalize(&cwd).map_err(|error| operation_error("Open workspace folder", error))?;
+            let cwd = omgui_exec::paths::canonicalize(&cwd).map_err(|error| operation_error("Open workspace folder", error))?;
             if !cwd.is_dir() {
                 return Err(Error::new(Status::InvalidArg, "The workspace folder must be a directory"));
             }

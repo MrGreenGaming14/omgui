@@ -185,7 +185,7 @@ struct EntrySink {
 
 impl EntrySink {
     fn confine(&self, rel: &Path, shown: &str) -> Result<PathBuf> {
-        match omgui_paths::confine(&self.root, rel) {
+        match omgui_exec::paths::confine(&self.root, rel) {
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Err(unsafe_entry(shown, "path leaves the payload")),
             other => other.context(self.root.join(rel).display()),
         }

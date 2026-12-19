@@ -277,7 +277,7 @@ outcomes = ['done']
 
     let repeated = latest();
     assert_ne!(repeated.id, original.id, "Run again must start a new run from the saved graph");
-    assert_eq!(repeated.loaded.top().path, omgui_paths::canonicalize(source_path).unwrap());
+    assert_eq!(repeated.loaded.top().path, omgui_exec::paths::canonicalize(source_path).unwrap());
     assert_eq!(repeated.loaded.args, args);
     let (new_worker, _) = until(|| waiting_worker(&app.jam_run(root, &repeated.id).unwrap())).await;
     let repeated = app.jam_run(root, &repeated.id).unwrap();

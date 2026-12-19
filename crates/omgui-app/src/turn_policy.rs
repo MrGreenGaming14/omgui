@@ -29,7 +29,7 @@ impl Application {
 
     fn rules(&self, cwd: &Path) -> Option<String> {
         let home = self.0.session_services.locked().as_ref().map(|(home, _)| home.clone());
-        let home = home.or_else(omgui_paths::home).unwrap_or_default();
+        let home = home.or_else(omgui_exec::paths::home).unwrap_or_default();
         hooks::rules_context(&hooks::discover_rules(cwd, &home))
     }
 

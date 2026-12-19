@@ -6,7 +6,7 @@ use crate::provider::{Availability, Availability::*, Machine, Provider, Sandbox,
 use crate::SandboxKind;
 use omgui_util_api::error::{Errc, Result, fail};
 use omgui_workload::process::NoWindow;
-use omgui_program::which;
+use omgui_exec::program::which;
 use std::path::Path;
 use tokio::process::Command;
 

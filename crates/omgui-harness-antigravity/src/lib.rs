@@ -7,7 +7,7 @@ use omgui_base_api::delegation::AccessLevel;
 use omgui_harness_api::{Availability, LaunchReviewFile, unsupported};
 use omgui_harness_runtime::SessionConfig;
 use omgui_account_api::{CommandSpec, LoginKind, ModelSettings, SignInMethod, SignInState};
-use omgui_account_runtime::{HarnessAccount, LoginStrategy};
+use omgui_models::account::{HarnessAccount, LoginStrategy};
 use omgui_util_api::error::{Errc, Error, Result, fail};
 use omgui_workload::{Owner, track_tokio};
 use serde_json::{Value as Json, json};

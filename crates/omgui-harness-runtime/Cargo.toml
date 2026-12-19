@@ -6,7 +6,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-omgui-account-runtime.workspace = true
+omgui-models.workspace = true
 omgui-tools-api.workspace = true
 omgui-account-api.workspace = true
 omgui-base-api.workspace = true

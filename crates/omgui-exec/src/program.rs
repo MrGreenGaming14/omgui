@@ -1,9 +1,8 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-mod platform;
-use platform::{first_executable, git_sh};
-pub use platform::{is_executable, is_path_var};
+use crate::platform::program::{first_executable, git_sh};
+pub use crate::platform::program::{is_executable, is_path_var};
 
 pub fn which(program: impl AsRef<Path>) -> Option<PathBuf> {
     which_in(program.as_ref(), std::env::var_os("PATH").as_deref(), std::env::var_os("PATHEXT").as_deref())

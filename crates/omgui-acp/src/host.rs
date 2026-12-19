@@ -92,7 +92,7 @@ impl Terminal {
 
 impl Host {
     pub fn new(cwd: &Path) -> io::Result<Self> {
-        Ok(Self { root: omgui_paths::canonicalize(cwd)?, terminals: Mutex::default(), next: AtomicU64::new(1) })
+        Ok(Self { root: omgui_exec::paths::canonicalize(cwd)?, terminals: Mutex::default(), next: AtomicU64::new(1) })
     }
 
     pub fn root(&self) -> &Path {
@@ -108,7 +108,7 @@ impl Host {
             }
             Err(_) => path,
         };
-        omgui_paths::confine(&self.root, rel)
+        omgui_exec::paths::confine(&self.root, rel)
     }
 
     pub async fn serve(&self, method: &str, request: Json) -> Result<Json, RpcError> {

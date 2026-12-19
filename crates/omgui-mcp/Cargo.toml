@@ -8,11 +8,10 @@ publish.workspace = true
 [dependencies]
 omgui-settings-api = { path = "../omgui-settings-api" }
 omgui-workload.workspace = true
-omgui-paths.workspace = true
 omgui-tools-api.workspace = true
 omgui-base-api.workspace = true
 omgui-account-api.workspace = true
-omgui-exec.workspace = true
+omgui-exec = { workspace = true, features = ["paths", "process"] }
 omgui-fs.workspace = true
 omgui-id.workspace = true
 omgui-task.workspace = true

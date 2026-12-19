@@ -32,7 +32,7 @@ pub fn default_dir() -> PathBuf {
             "AGY_RATE_DIR must be an absolute path (/..., C:/..., C:\\..., //server/...); using the default Antigravity state folder"
         );
     }
-    resolve_dir(override_dir, omgui_paths::home())
+    resolve_dir(override_dir, omgui_exec::paths::home())
 }
 
 fn absolute_text(text: &str) -> bool {

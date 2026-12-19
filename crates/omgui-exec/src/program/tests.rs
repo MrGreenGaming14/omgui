@@ -41,7 +41,7 @@ fn which_searches_path_like_a_shell() {
 #[cfg(windows)]
 #[test]
 fn sh_is_found_in_a_git_root() {
-    use super::platform::sh_in_git_root;
+    use crate::platform::program::sh_in_git_root;
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(root.path().join("Git/cmd")).unwrap();
     std::fs::create_dir_all(root.path().join("Git/bin")).unwrap();

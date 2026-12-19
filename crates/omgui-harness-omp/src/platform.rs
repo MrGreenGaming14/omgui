@@ -83,7 +83,7 @@ impl SpawnOptions {
     }
 
     pub(crate) fn command(&self) -> (tokio::process::Command, Option<oneshot::Sender<()>>, PendingLauncher) {
-        let mut command = tokio::process::Command::new(omgui_program::resolve(&self.executable));
+        let mut command = tokio::process::Command::new(omgui_exec::program::resolve(&self.executable));
         command.no_window();
         command.arg("--mode").arg(if self.rpc_ui { "rpc-ui" } else { "rpc" });
         if self.no_ui {

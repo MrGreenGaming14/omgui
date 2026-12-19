@@ -11,7 +11,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let root = omgui_paths::canonicalize(temp.path()).unwrap();
+        let root = omgui_exec::paths::canonicalize(temp.path()).unwrap();
         let project = root.join("a");
         let other = root.join("b");
         for directory in [&project, &other] { fs::create_dir_all(directory.join(".git")).unwrap(); }

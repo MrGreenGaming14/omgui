@@ -697,7 +697,7 @@ impl OmpAdapter {
                 }
                 AccessLevel::Ask | AccessLevel::Edits => {
                     let home = config.env.get(omgui_rpc::platform::HOME_KEY)
-                        .map(PathBuf::from).or_else(omgui_paths::home);
+                        .map(PathBuf::from).or_else(omgui_exec::paths::home);
                     if home.and_then(|home| home.canonicalize().ok()).is_some_and(|home| config.cwd.canonicalize().is_ok_and(|cwd| cwd == home)) {
                         return fail(Errc::Unsupported, "OMP changes its working directory at home startup; choose a project folder to delegate writable access");
                     }

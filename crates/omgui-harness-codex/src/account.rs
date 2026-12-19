@@ -3,7 +3,7 @@ use omgui_backend::account_support::configdoc::{ConfigDoc, TomlDoc, edit_file, l
 use omgui_backend::account_support::{process, validate_effort, validate_model_name};
 use async_trait::async_trait;
 use omgui_account_api::{CommandSpec, LoginKind, ModelSettings, SignInMethod, SignInState};
-use omgui_account_runtime::{HarnessAccount, LoginStrategy};
+use omgui_models::account::{HarnessAccount, LoginStrategy};
 use omgui_util_api::error::{Errc, Result, fail};
 use std::path::PathBuf;
 

@@ -13,7 +13,7 @@ pub fn review(cwd: &Path, project_files: &[&str]) -> Result<Vec<LaunchReviewFile
 }
 
 pub fn visit(cwd: &Path, project_files: &[&str], mut found: impl FnMut(usize, PathBuf, fs::Metadata) -> Result<()>) -> Result<()> {
-    let cwd = omgui_paths::canonicalize(cwd)?;
+    let cwd = omgui_exec::paths::canonicalize(cwd)?;
     for (level, ancestor) in cwd.ancestors().enumerate() {
         let mut checked_dir = None;
         let mut dir_exists = false;

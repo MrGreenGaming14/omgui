@@ -19,12 +19,12 @@ pub fn save_source_as(
         return Err("Enter a valid jam config name without a path.".into());
     }
     let source = origin.parent().filter(|_| origin.extension().is_some_and(|ext| ext == JAM_EXT))
-        .map(|dir| omgui_paths::canonicalize(dir).map_err(|e| at(dir, e))).transpose()?;
+        .map(|dir| omgui_exec::paths::canonicalize(dir).map_err(|e| at(dir, e))).transpose()?;
     let into = if let Some(source) = &source {
         let path = std::path::absolute(into).map_err(|e| at(into, e))?;
         let mut parent = path.as_path();
         loop {
-            match omgui_paths::canonicalize(parent) {
+            match omgui_exec::paths::canonicalize(parent) {
                 Ok(real) if real.starts_with(source) => return Err(format!(
                     "{}: cannot save a jam folder inside its source folder", into.display())),
                 Ok(real) => break real.join(path.strip_prefix(parent).expect("destination ancestor")),

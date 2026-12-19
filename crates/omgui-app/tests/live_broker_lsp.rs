@@ -17,7 +17,7 @@ use omgui_session::library::Library;
 use omgui_settings::app::ApprovalPreference;
 use sha2::{Digest, Sha256};
 use omgui_exec::exec::{shell_quote, write_executable};
-use omgui_program::which;
+use omgui_exec::program::which;
 use omgui_util_api::error::{Errc, Result, fail};
 use serde_json::{Value, json};
 use std::{

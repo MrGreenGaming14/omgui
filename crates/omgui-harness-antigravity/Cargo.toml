@@ -7,10 +7,9 @@ publish.workspace = true
 
 [dependencies]
 omgui-workload.workspace = true
-omgui-account-runtime.workspace = true
+omgui-models.workspace = true
 omgui-backend.workspace = true
 omgui-engine.workspace = true
-omgui-paths.workspace = true
 omgui-rpc.workspace = true
 omgui-base-api.workspace = true
 omgui-account-api.workspace = true
@@ -20,7 +19,7 @@ async-trait.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-omgui-exec.workspace = true
+omgui-exec = { workspace = true, features = ["paths", "process"] }
 omgui-fs.workspace = true
 omgui-time.workspace = true
 omgui-util-api.workspace = true

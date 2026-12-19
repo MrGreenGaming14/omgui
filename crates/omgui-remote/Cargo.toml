@@ -7,12 +7,11 @@ publish.workspace = true
 
 [dependencies]
 omgui-workload.workspace = true
-omgui-paths.workspace = true
 omgui-tools-api.workspace = true
 omgui-account-api.workspace = true
 omgui-tools.workspace = true
 async-trait.workspace = true
-omgui-exec.workspace = true
+omgui-exec = { workspace = true, features = ["paths", "process"] }
 omgui-id.workspace = true
 omgui-ssh.workspace = true
 omgui-task.workspace = true

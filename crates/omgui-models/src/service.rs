@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use futures::future::join_all;
 use omgui_account_api::{CommandSpec, LoginControl, LoginKind, LoginUpdate, SignInMethod, SignInState};
-use omgui_account_runtime::{HarnessAccount, LoginStrategy};
+use crate::account::{HarnessAccount, LoginStrategy};
 use omgui_model_config::config::OmpConfig;
 use omgui_settings_api::OmpFiles;
 use omgui_model_config::files::{OmpFilesResolver, SettingsValidator};

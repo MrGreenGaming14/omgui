@@ -618,7 +618,7 @@ impl HarnessSession for CodexSession {
 }
 
 pub(crate) fn home(user_home: &Path) -> PathBuf {
-    omgui_paths::tool_home("CODEX_HOME", user_home, ".codex")
+    omgui_exec::paths::tool_home("CODEX_HOME", user_home, ".codex")
 }
 
 pub const BACKEND: omgui_harness_runtime::registry::Harness = omgui_harness_runtime::registry::Harness {
@@ -630,7 +630,7 @@ pub const BACKEND: omgui_harness_runtime::registry::Harness = omgui_harness_runt
     traits: omgui_account_api::HarnessTraits { approval_modes: APPROVAL_MODES, ..omgui_harness_runtime::registry::PLAIN },
     build: |env, exe| Arc::new(CodexAdapter::new(env.node.as_str()).with_executable(exe.unwrap_or_else(|| EXECUTABLE.into()))),
     account: |exe| {
-        let config = home(&omgui_paths::home().unwrap_or_default()).join("config.toml");
+        let config = home(&omgui_exec::paths::home().unwrap_or_default()).join("config.toml");
         Some(Arc::new(account::Codex::new(exe.unwrap_or_else(|| EXECUTABLE.into()), config)))
     },
 };

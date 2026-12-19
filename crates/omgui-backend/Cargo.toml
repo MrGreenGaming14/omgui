@@ -10,12 +10,10 @@ omgui-workload.workspace = true
 omgui-base-api.workspace = true
 omgui-harness-api.workspace = true
 omgui-account-api.workspace = true
-omgui-account-runtime.workspace = true
-omgui-exec.workspace = true
+omgui-models.workspace = true
+omgui-exec = { workspace = true, features = ["paths", "process"] }
 omgui-fs.workspace = true
 omgui-harness-runtime.workspace = true
-omgui-paths.workspace = true
-omgui-program.workspace = true
 omgui-rpc.workspace = true
 omgui-util-api.workspace = true
 async-trait.workspace = true

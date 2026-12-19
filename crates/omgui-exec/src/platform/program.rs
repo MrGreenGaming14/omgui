@@ -2,8 +2,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
-pub(super) fn git_sh() -> Option<PathBuf> {
-    let near_git = super::which("git").map(|git| git.ancestors().skip(1).take(3).map(Path::to_path_buf).collect::<Vec<_>>()).unwrap_or_default();
+pub(crate) fn git_sh() -> Option<PathBuf> {
+    let near_git = crate::program::which("git").map(|git| git.ancestors().skip(1).take(3).map(Path::to_path_buf).collect::<Vec<_>>()).unwrap_or_default();
     let installs = ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"].into_iter()
         .filter_map(std::env::var_os).map(|dir| PathBuf::from(dir).join("Git"))
         .chain(std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("Programs").join("Git")));
@@ -16,7 +16,7 @@ pub(crate) fn sh_in_git_root(root: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-pub(super) fn git_sh() -> Option<PathBuf> { None }
+pub(crate) fn git_sh() -> Option<PathBuf> { None }
 
 pub fn is_path_var(name: &str) -> bool { if cfg!(windows) { name.eq_ignore_ascii_case("PATH") } else { name == "PATH" } }
 

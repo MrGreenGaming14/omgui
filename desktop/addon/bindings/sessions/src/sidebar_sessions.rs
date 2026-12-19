@@ -230,7 +230,7 @@ mod tests {
             let folder = project_session_folder(dir.into(), project.clone()).await.unwrap();
             assert!(folder.available);
             let path = folder.folder.unwrap();
-            assert_eq!(Path::new(&path), omgui_paths::canonicalize(checkout.path()).unwrap());
+            assert_eq!(Path::new(&path), omgui_exec::paths::canonicalize(checkout.path()).unwrap());
 
             let error = move_session(dir.into(), "s".into(), Some("missing".into())).await.unwrap_err();
             assert_eq!(error.reason, "Project not found");
@@ -264,7 +264,7 @@ mod tests {
                 session_project_root(dir.into(), "s".into(), None, Some(other.clone()))
                     .await.unwrap_err().reason.contains("no longer matches"),
             );
-            let nested = omgui_paths::canonicalize(nested.path()).unwrap();
+            let nested = omgui_exec::paths::canonicalize(nested.path()).unwrap();
             app.library().commit("s", Draft::set(root, attr::CWD, nested.to_str().unwrap())).unwrap();
             assert_eq!(session_project_root(dir.into(), "s".into(), None, None).await.unwrap(), nested.to_str().unwrap());
             assert_eq!(

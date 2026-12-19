@@ -1,4 +1,4 @@
-use omgui_account_runtime::{HarnessAccount, LoginStrategy};
+use crate::account::{HarnessAccount, LoginStrategy};
 use omgui_util_api::error::Result;
 
 use omgui_model_config::rpc::LoginProvider;

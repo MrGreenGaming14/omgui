@@ -14,7 +14,7 @@ fn preview_accepts_every_documented_marketplace_source() {
         assert!(preview.command().contains("plugin marketplace add"));
     }
     let local = plan("./local", dir.path()).unwrap();
-    let resolved = omgui_paths::canonicalize(dir.path().join("local")).unwrap();
+    let resolved = omgui_exec::paths::canonicalize(dir.path().join("local")).unwrap();
     assert_eq!(local.args().last().unwrap(), &resolved.to_string_lossy().to_string());
     assert!(local.effects()[0].contains("user profile"));
     assert_eq!(local.warnings().len(), 1);
@@ -26,7 +26,7 @@ fn preview_resolves_the_program_once_at_plan_time() {
     let dir = tempfile::tempdir().unwrap();
     let program = omgui_backend::account_support::fake_program(dir.path(), "fake-omp-program", "exit 0");
     let planned = preview(Action { harness: "omp".into(), kind: ActionKind::AddMarketplace, target: "owner/repo".into(), scope: None }, &program, dir.path()).unwrap();
-    assert_eq!(planned.program(), omgui_program::resolve(&program));
+    assert_eq!(planned.program(), omgui_exec::program::resolve(&program));
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn claude_preview_builds_the_exact_scoped_command() {
         assert!(!planned.command().contains("--accept-command"));
         assert!(!planned.command().contains("--yes"));
         assert_eq!(planned.reload(), Some(RELOAD_CLAUDE));
-        assert_eq!(planned.program(), omgui_program::resolve(program));
+        assert_eq!(planned.program(), omgui_exec::program::resolve(program));
     }
     let install = claude_scoped(ActionKind::Install, "code-review@team", Some("project"), dir.path()).unwrap();
     let settings = dir.path().join(".claude").join("settings.json");
@@ -794,7 +794,7 @@ fi
         assert_eq!(install.effects()[2], "omp, Claude Code and other harnesses are not changed.");
         assert_eq!(install.warnings(), [TRUSTED.to_owned(), CODEX_SIGN_IN.to_owned()].as_slice());
         assert_eq!(install.reload(), Some(RELOAD_CODEX));
-        assert_eq!(install.program(), omgui_program::resolve(Path::new("/opt/codex")));
+        assert_eq!(install.program(), omgui_exec::program::resolve(Path::new("/opt/codex")));
 
         let remove = codex_planned(ActionKind::Remove, "code-review@team", Some("user"), dir.path()).unwrap();
         let expected: Vec<String> = ["plugin", "remove", "code-review@team", "--json"].iter().map(|word| word.to_string()).collect();

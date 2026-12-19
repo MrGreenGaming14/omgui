@@ -262,7 +262,7 @@ impl Application {
         let run_store = RunStore::open(self.data_dir().join("jam-runs")).map_err(|error| error.to_string())?;
         Ok(services.get_or_init(|| Services {
             config: self.config().clone(), boards, run_store,
-            home: omgui_paths::home().unwrap_or_else(|| PathBuf::from(".")),
+            home: omgui_exec::paths::home().unwrap_or_else(|| PathBuf::from(".")),
         }))
     }
 

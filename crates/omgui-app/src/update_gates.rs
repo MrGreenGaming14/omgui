@@ -142,7 +142,7 @@ async fn session_version(executable: PathBuf) -> Result<u32> {
 
 async fn config_keys(executable: PathBuf) -> Result<ConfigSchema> {
     let dir = workdir()?;
-    let mut cmd = tokio::process::Command::new(omgui_program::resolve(&executable));
+    let mut cmd = tokio::process::Command::new(omgui_exec::program::resolve(&executable));
     cmd.args(["config", "list", "--json"]).current_dir(dir.path());
     let cmd = track_tokio(cmd, Owner::Job("OMP configuration check".into())).context("config list")?;
     let stdout = timed(omgui_exec::exec::run_checked(cmd)).await.context("config list")?;

@@ -264,7 +264,7 @@ fn launch_review_walks_every_ancestor_with_its_level() {
     std::fs::write(root.join(".agents").join("hooks.json"), "repo-hooks").unwrap();
     std::fs::write(outer.path().join(".agents").join("mcp_config.json"), "outer-mcp").unwrap();
 
-    let outer = omgui_paths::canonicalize(outer.path()).unwrap();
+    let outer = omgui_exec::paths::canonicalize(outer.path()).unwrap();
     let files = launch_review(&cwd).unwrap();
     let ours: Vec<_> = files.iter().filter(|file| file.path.starts_with(&outer)).map(|file| (file.level, file.content.as_str())).collect();
     assert_eq!(ours, [(0, "cwd-hooks"), (0, "cwd-mcp"), (1, "src-hooks"), (2, "repo-hooks"), (3, "outer-mcp")]);
@@ -328,7 +328,7 @@ fn launch_review_refuses_an_oversize_startup_file() {
     let agents = dir.path().join(".agents");
     std::fs::create_dir_all(&agents).unwrap();
     std::fs::write(agents.join("hooks.json"), "x".repeat(64 * 1024)).unwrap();
-    let cwd = omgui_paths::canonicalize(dir.path()).unwrap();
+    let cwd = omgui_exec::paths::canonicalize(dir.path()).unwrap();
     let files = launch_review(&cwd).unwrap();
     assert_eq!(files.iter().filter(|file| file.path.starts_with(&cwd)).map(|file| file.content.len()).collect::<Vec<_>>(), [64 * 1024], "a file at the limit is shown in full");
 

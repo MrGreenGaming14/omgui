@@ -8,7 +8,7 @@ use omgui_util_api::LockExt;
 use tokio::sync::watch;
 
 pub async fn probe(program: &Path, version_args: &[&str]) -> Availability {
-    let Some(exe) = omgui_program::which(program) else {
+    let Some(exe) = omgui_exec::program::which(program) else {
         return Availability::unavailable(AvailabilityStatus::NotInstalled, format!("`{}` not found", program.display()));
     };
     let key = ProbeKey { executable: exe.clone(), args: version_args.iter().map(|arg| (*arg).to_owned()).collect() };

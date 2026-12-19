@@ -45,8 +45,8 @@ impl Recorder {
                 (private.join("gemini").join(super::SETTINGS_FOLDER), private.join("usage-cursor.json"), config.usage_parent.clone())
             }
             None => (
-                omgui_paths::home()?.join(".gemini").join("antigravity-cli"),
-                omgui_paths::data_dir("omgui")?.join("antigravity-usage-cursor.json"),
+                omgui_exec::paths::home()?.join(".gemini").join("antigravity-cli"),
+                omgui_exec::paths::data_dir("omgui")?.join("antigravity-usage-cursor.json"),
                 None,
             ),
         };

@@ -1,7 +1,6 @@
 use std::{fs, io, path::{Component, Path, PathBuf}};
 
-mod platform;
-pub use platform::*;
+pub use crate::platform::paths::*;
 
 pub fn confine(root: &Path, rel: &Path) -> io::Result<PathBuf> {
     let escape = || io::Error::new(io::ErrorKind::PermissionDenied, format!("{} is outside {}", rel.display(), root.display()));

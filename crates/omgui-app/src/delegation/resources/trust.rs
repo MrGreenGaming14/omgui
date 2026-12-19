@@ -1,7 +1,7 @@
 use super::{Resources, LanguageServers, CAPACITY, IDLE};
 use crate::{Application, platform};
-use omgui_program::{is_executable, which};
-use omgui_paths::canonicalize;
+use omgui_exec::program::{is_executable, which};
+use omgui_exec::paths::canonicalize;
 use omgui_fs::{read_json, write_atomic};
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Result, fail};

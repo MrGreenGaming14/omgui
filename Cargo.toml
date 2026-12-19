@@ -9,18 +9,16 @@ publish = false
 
 [workspace.dependencies]
 omgui-workload = { path = "crates/omgui-workload" }
-omgui-account-runtime = { path = "crates/omgui-account-runtime" }
 omgui-backend = { path = "crates/omgui-backend" }
 omgui-codec = { path = "crates/omgui-codec" }
 omgui-engine = { path = "crates/omgui-engine" }
 omgui-journal = { path = "crates/omgui-journal" }
 omgui-model-config = { path = "crates/omgui-model-config" }
-omgui-paths = { path = "crates/omgui-paths" }
-omgui-program = { path = "crates/omgui-program" }
+omgui-models = { path = "crates/omgui-models", default-features = false }
 omgui-rpc = { path = "crates/omgui-rpc" }
 omgui-tools-api = { path = "crates/omgui-tools-api" }
 omgui-util-api = { path = "crates/omgui-util-api" }
-omgui-exec = { path = "crates/omgui-exec" }
+omgui-exec = { path = "crates/omgui-exec", default-features = false }
 omgui-fs = { path = "crates/omgui-fs" }
 omgui-id = { path = "crates/omgui-id" }
 omgui-ssh = { path = "crates/omgui-ssh" }

@@ -111,7 +111,7 @@ impl OneShot {
         let mut overlay = tempfile::Builder::new().prefix("omgui-oneshot-").suffix(".yml").tempfile().context("creating the memory overlay")?;
         std::io::Write::write_all(&mut overlay, MEMORY_OFF.as_bytes()).context("writing the memory overlay")?;
         let executable = self.program.path();
-        let mut cmd = tokio::process::Command::new(omgui_program::resolve(&executable));
+        let mut cmd = tokio::process::Command::new(omgui_exec::program::resolve(&executable));
         cmd.no_window();
         cmd.args(["-p", "--mode", "text", "--no-session", "--no-tools", "--no-title", "--no-context-files", "--no-rules", "--no-skills", "--no-extensions", "--no-lsp"]);
         cmd.arg("--model").arg(model).arg("--config").arg(overlay.path()).arg("--cwd").arg(&self.cwd);

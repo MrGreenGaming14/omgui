@@ -11,7 +11,7 @@ async fn versions_quoting_and_running_programs() {
     let (ok, bad) = (dir.path().join("ok tool"), dir.path().join("bad"));
     write_executable(&ok, "#!/bin/sh\necho \"v$1\"\n").unwrap();
     write_executable(&bad, "#!/bin/sh\necho 'bad flag' >&2\nexit 3\n").unwrap();
-    assert!(omgui_program::which(&ok).as_deref() == Some(ok.as_path()) && omgui_program::which("sh").is_some());
+    assert!(crate::program::which(&ok).as_deref() == Some(ok.as_path()) && crate::program::which("sh").is_some());
     assert_eq!(probe_cli(&ok, &["1.2"], Duration::from_secs(5)).await.unwrap(), "v1.2\n");
     assert!(probe_cli(&bad, &[], Duration::from_secs(5)).await.unwrap_err().to_string().contains("bad flag"));
     assert!(run_checked(Command::new(&bad)).await.unwrap_err().message.contains("bad flag"));
