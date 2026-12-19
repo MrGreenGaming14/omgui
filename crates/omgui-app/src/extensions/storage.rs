@@ -11,6 +11,22 @@ pub(super) struct Storage {
     pending: Option<String>,
 }
 
+pub(super) fn history_dir(data: &Path, manifest: &omgui_ext_api::Manifest, name: &str) -> io::Result<PathBuf> {
+    let target = omgui_fs::confined(data, &Path::new("extensions").join(&manifest.id).join(name))?;
+    let legacy = manifest.contributes.settings.as_ref()
+        .and_then(|settings| settings.schema["x-migrate"].as_object())
+        .and_then(|moves| moves.iter().find(|(_, dest)| dest.as_str() == Some(name)));
+    if let Some((legacy, _)) = legacy {
+        let source = omgui_fs::confined(data, Path::new(legacy))?;
+        if source.try_exists()? && !occupied(&target)? { return Ok(source); }
+    }
+    Ok(target)
+}
+
+fn occupied(target: &Path) -> io::Result<bool> {
+    Ok(target.try_exists()? && (!target.is_dir() || fs::read_dir(target)?.next().transpose()?.is_some()))
+}
+
 impl Storage {
     pub(super) fn new(data: &Path, id: &str) -> Self {
         Self {
@@ -27,7 +43,6 @@ impl Storage {
 
     pub(super) fn mount(&self, schema: &Value) -> io::Result<Value> {
         let root = self.path(Path::new(""))?;
-        fs::create_dir_all(&root)?;
         if let Some(migrations) = schema["x-migrate"].as_object() {
             for (old, new) in migrations {
                 let old = omgui_fs::confined(&self.data, Path::new(old))?;
@@ -142,13 +157,12 @@ fn confines_files_and_routes_watches_only_to_matching_owners() {
 fn migrate(source: &Path, target: &Path) -> io::Result<()> {
     if !source.try_exists()? { return Ok(()); }
     if !source.is_dir() { return Err(io::ErrorKind::NotADirectory.into()); }
-    if target.try_exists()? {
-        if !target.is_dir() || fs::read_dir(target)?.next().transpose()?.is_some() {
-            tracing::warn!(?source, ?target, "extension migration skipped: destination occupied; retaining both copies");
-            return Ok(());
-        }
-        fs::remove_dir(target)?;
+    if occupied(target)? {
+        tracing::warn!(?source, ?target, "extension migration skipped: destination occupied; retaining both copies");
+        return Ok(());
     }
+    if target.try_exists()? { fs::remove_dir(target)?; }
+    fs::create_dir_all(target.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
     fs::rename(source, target)
 }
 
@@ -158,6 +172,8 @@ fn native_journal_migration_is_idempotent_and_never_merges() {
         let dir = tempfile::tempdir().unwrap();
         let store = Storage::new(dir.path(), "fixture");
         let schema = json!({"x-migrate":{"boards":"boards","fixture-runs":"runs"}});
+        store.mount(&schema).unwrap();
+        assert!(!dir.path().join("extensions").exists());
         for (from, to) in [("boards", "boards"), ("fixture-runs", "runs")] {
             let old = dir.path().join(from);
             let new = dir.path().join("extensions/fixture").join(to);

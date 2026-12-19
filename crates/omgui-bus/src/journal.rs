@@ -998,8 +998,10 @@ impl Store {
     pub fn new(root: impl Into<PathBuf>, options: JournalOptions) -> Result<Self> {
         let root = root.into();
         fs::create_dir_all(&root).with_context(|| root.display())?;
-        Ok(Self { root, options })
+        Ok(Self::lazy(root, options))
     }
+
+    pub fn lazy(root: PathBuf, options: JournalOptions) -> Self { Self { root, options } }
 
     pub fn with_root(&self, root: &Path) -> Result<Self> { Self::new(root, self.options.clone()) }
     pub fn root(&self) -> &Path { &self.root }
@@ -1041,7 +1043,11 @@ impl Store {
 
     pub fn list(&self) -> Result<Vec<Listing>> {
         let mut out = Vec::new();
-        for entry in fs::read_dir(&self.root).with_context(|| self.root.display())? {
+        let entries = match fs::read_dir(&self.root) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(out),
+            result => result.with_context(|| self.root.display())?,
+        };
+        for entry in entries {
             let dir = entry.with_context(|| self.root.display())?.path();
             if dir.join(JOURNAL_FILE).is_file() {
                 let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -1085,6 +1091,7 @@ impl Store {
 
     pub fn inspect(&self, id: &str) -> Result<SessionInfo> { self.info(&self.dir(id)?) }
     pub fn create(&self, id: &str) -> Result<Journal> {
+        fs::create_dir_all(&self.root).with_context(|| self.root.display())?;
         let header = Header { session_id: id.to_owned(), parent_session: None, forked_at: None };
         Journal::create(&self.root.join(id), header, self.options.clone())
     }
@@ -1095,6 +1102,7 @@ impl Store {
         if dir.try_exists().with_context(|| dir.display())? {
             return fail(Errc::AlreadyExists, format!("session {id} already exists"));
         }
+        fs::create_dir_all(&self.root).with_context(|| self.root.display())?;
         let staging = tempfile::Builder::new().prefix(".start-").tempdir_in(&self.root)
             .with_context(|| self.root.display())?;
         let header = Header { session_id: id.to_owned(), parent_session: None, forked_at: None };

@@ -4,7 +4,7 @@ use std::hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::USER;
-use crate::board::{AutoState, Board, BoardSnapshot, Post};
+use crate::board::{AutoState, Board, BoardSnapshot, Boards, Post};
 use crate::graph::Edge;
 use crate::run::{FaultKind, Incident, NodeState, Resolution, Run, RunStatus, RunStore};
 use omgui_util_api::LockExt;
@@ -354,32 +354,76 @@ fn program_reviews(root: &str, revision: &str, run: &Run) -> String {
     }).expect("program reviews contain only JSON values")
 }
 
+struct History<'a> {
+    boards: &'a Boards,
+    run_store: &'a RunStore,
+    snapshots: &'a RunSnapshots,
+}
+
+impl super::Jam {
+    pub fn history(
+        source: Option<(String, Boards, RunStore)>, known: Option<&str>, detail: Option<&str>, reviews_only: bool,
+    ) -> Result<Option<String>, String> {
+        let Some((root, boards, run_store)) = source else {
+            return if reviews_only { Ok(empty_reviews(known)) } else { encode(empty_snapshot(known)) };
+        };
+        let history = History { boards: &boards, run_store: &run_store, snapshots: &RunSnapshots::default() };
+        if reviews_only { history.reviews(root, known, None) } else { encode(history.snapshot(root, known, detail)?) }
+    }
+}
+
+fn encode(snapshot: Option<JamSnapshot>) -> Result<Option<String>, String> {
+    snapshot.map(|value| serde_json::to_string(&value)).transpose().map_err(|e| e.to_string())
+}
+
+fn empty_reviews(known: Option<&str>) -> Option<String> {
+    (known != Some("")).then(|| r#"{"revision":"","programs":[]}"#.to_owned())
+}
+
+fn empty_snapshot(known: Option<&str>) -> Option<JamSnapshot> {
+    (known != Some("")).then(JamSnapshot::default)
+}
+
 impl Runtime<'_> {
+    fn history(&self) -> History<'_> {
+        History { boards: &self.services.boards, run_store: &self.services.run_store, snapshots: &self.state.snapshots }
+    }
+
     pub fn session_jam_reviews_since(&self, session: &str, known: Option<&str>) -> Result<Option<String>, String> {
-        let empty = || (known != Some("")).then(|| r#"{"revision":"","programs":[]}"#.to_owned());
-        let Some(root) = session_board_root(self, session)? else { return Ok(empty()) };
-        let services = &self.services;
-        let seq = services.run_store.revision(&root);
-        if seq == 0 { return Ok(empty()); }
-        let revision = format!("{root}:{seq}");
-        if Some(revision.as_str()) == known { return Ok(None); }
-        let live = runner::keys(self, &root).iter().find_map(|key| runner::run(self, key))
-            .map(|run| program_reviews(&root, &revision, run));
-        if live.is_some() { return Ok(live); }
-        let board = services.boards.load(&root).map_err(|error| error.to_string())?;
-        let Some(entry) = board.runs.last() else { return Ok(empty()) };
-        let run = services.run_store.load(&root, &entry.id).map_err(|error| error.to_string())?;
-        Ok(Some(program_reviews(&root, &revision, &run)))
+        let Some(root) = session_board_root(self, session)? else { return Ok(empty_reviews(known)) };
+        self.history().reviews(root, known, Some(self))
     }
 
     pub fn session_jam_snapshot_since(
         &self, session_id: &str, known: Option<&str>, detail: Option<&str>,
     ) -> Result<Option<JamSnapshot>, String> {
-        let empty = || (known != Some("")).then(JamSnapshot::default);
-        let Some(root) = session_board_root(self, session_id)? else { return Ok(empty()); };
-        let boards = &self.services.boards;
-        let run_store = &self.services.run_store;
-        let snapshots = &self.state.snapshots;
+        let Some(root) = session_board_root(self, session_id)? else { return Ok(empty_snapshot(known)) };
+        self.history().snapshot(root, known, detail)
+    }
+}
+
+impl History<'_> {
+    fn reviews(&self, root: String, known: Option<&str>, live: Option<&Runtime>) -> Result<Option<String>, String> {
+        let empty = || empty_reviews(known);
+        let seq = self.run_store.revision(&root);
+        if seq == 0 { return Ok(empty()); }
+        let revision = format!("{root}:{seq}");
+        if Some(revision.as_str()) == known { return Ok(None); }
+        if let Some(app) = live
+            && let Some(run) = runner::keys(app, &root).iter().find_map(|key| runner::run(app, key))
+        {
+            return Ok(Some(program_reviews(&root, &revision, run)));
+        }
+        let Some(board) = self.boards.snapshot(&root).map_err(|error| error.to_string())? else { return Ok(empty()) };
+        let Some(entry) = board.runs.last() else { return Ok(empty()) };
+        let run = self.run_store.load(&root, &entry.id).map_err(|error| error.to_string())?;
+        Ok(Some(program_reviews(&root, &revision, &run)))
+    }
+
+    fn snapshot(&self, root: String, known: Option<&str>, detail: Option<&str>) -> Result<Option<JamSnapshot>, String> {
+        let boards = self.boards;
+        let run_store = self.run_store;
+        let snapshots = self.snapshots;
         let run_revision = run_store.revision(&root);
         let presence = boards.presence(&root);
         let presence_offset = presence.iter().filter(|(_, state)| **state != AutoState::Idle)
@@ -396,7 +440,7 @@ impl Runtime<'_> {
             Some(board_seq.wrapping_sub(presence_offset))
         });
         let (seq, board) = match boards.snapshot_since(&root, known_seq).map_err(|error| error.to_string())? {
-            BoardSnapshot::Missing => return Ok(empty()),
+            BoardSnapshot::Missing => return Ok(empty_snapshot(known)),
             BoardSnapshot::Unchanged => return Ok(None),
             BoardSnapshot::Changed { revision, board } => (revision, board),
         };

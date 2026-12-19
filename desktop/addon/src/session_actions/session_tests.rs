@@ -218,6 +218,26 @@ async fn side_questions_cannot_start_or_cancel_work_in_closed_history() {
 }
 
 #[tokio::test]
+async fn archived_jam_reads_legacy_boards_without_activating_or_migrating() {
+    with_workspace(async |dir| {
+        crate::runtime::test_host::seed_history(dir);
+        let data = Path::new(dir);
+        let snapshot = async |known| response(jam_snapshot(dir.into(), "s".into(), known, None, None, None).await);
+        assert_eq!(snapshot(None).await["root"], json!(null));
+        let boards = omgui_jam::board::Boards::open(data.join("boards")).unwrap();
+        boards.create("s", "lead", "ask").unwrap();
+        boards.post("s", "s", None, "History", "Archived post").unwrap();
+        drop(boards);
+        let saved = snapshot(Some(String::new())).await;
+        assert_eq!(saved["posts"][0]["title"], "History");
+        assert!(snapshot(Some(saved["revision"].as_str().unwrap().into())).await.is_null());
+        assert!(data.join("boards/s").is_dir());
+        assert!(!data.join("extensions").exists());
+        assert!(!data.join("node.key").exists());
+    }).await;
+}
+
+#[tokio::test]
 async fn jam_snapshot_changes_after_a_post_but_not_a_library_read() {
     with_workspace(async |dir| {
         desktop(dir).await;

@@ -5,7 +5,7 @@ use omgui_core_api::{Dom, Draft, ElementKind as K, Node, Value, attr};
 use omgui_core_api::NodeId;
 use crate::settings::JamOverrides;
 use omgui_util_api::LockExt;
-use omgui_util_api::error::{Context, Errc, Error, Result, fail};
+use omgui_util_api::error::{Errc, Error, Result, fail};
 use omgui_util_api::time::now_ms;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -68,13 +68,11 @@ impl Authorize for OwnerOnly {
 
 impl Boards {
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self> {
-        let dir = dir.into();
-        std::fs::create_dir_all(&dir).with_context(|| dir.display())?;
-        let dir = dir.canonicalize().with_context(|| dir.display())?;
+        let dir = crate::store_path(dir.into())?;
         let mut open = OPEN.locked();
         if let Some(inner) = open.get(&dir).and_then(Weak::upgrade) { return Ok(Self(inner)); }
         open.retain(|_, inner| inner.strong_count() != 0);
-        let store = Store::new(dir.clone(), JournalOptions::default())?;
+        let store = Store::lazy(dir.clone(), JournalOptions::default());
         let (events, _) = broadcast::channel(256);
         let (changes, _) = watch::channel(0);
         let inner = Arc::new(Inner { store, live: Mutex::default(), presence: Mutex::default(),

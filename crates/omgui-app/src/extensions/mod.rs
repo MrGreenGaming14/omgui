@@ -120,6 +120,10 @@ impl Installed {
 }
 
 impl Application {
+    pub fn extension_history_dir(&self, manifest: &Manifest, name: &str) -> std::io::Result<std::path::PathBuf> {
+        storage::history_dir(self.data_dir(), manifest, name)
+    }
+
     pub fn extension_manifest(&self, id: &str) -> Result<Manifest, String> {
         self.try_orchestration(|runtime| runtime.state.interop.extensions.lookup(id).map(|entry| entry.manifest.clone()))?
     }

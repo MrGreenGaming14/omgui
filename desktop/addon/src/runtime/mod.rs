@@ -122,6 +122,7 @@ impl Lease {
 
     pub async fn load_application(&self) -> Result<&AppHandle> { self.state.load(self).await }
 
+    pub fn application_history(&self) -> Result<Option<AppHandle>> { self.state.history(self) }
 
     pub async fn history<T: Send + 'static>(
         self,
