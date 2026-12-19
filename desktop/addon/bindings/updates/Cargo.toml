@@ -8,7 +8,6 @@ publish.workspace = true
 async-trait.workspace = true
 napi.workspace = true
 napi-derive.workspace = true
-omgui-app = { path = "../../../../crates/omgui-app" }
 omgui-contracts-harness.workspace = true
 omgui-harness = { workspace = true, features = ["omp", "acp", "claude", "codex", "opencode", "omp2"] }
 omgui-node-runtime = { path = "../runtime" }

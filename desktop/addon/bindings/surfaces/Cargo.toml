@@ -10,7 +10,6 @@ bytes.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 napi.workspace = true
 napi-derive.workspace = true
-omgui-app = { path = "../../../../crates/omgui-app" }
 omgui-contracts-account.workspace = true
 omgui-contracts-base.workspace = true
 omgui-contracts-harness.workspace = true
@@ -37,6 +36,7 @@ rustix = { version = "1", features = ["fs"] }
 omgui-node-files = { path = "../files" }
 
 [dev-dependencies]
+omgui-app-node = { path = "../.." }
 omgui-node-runtime = { path = "../runtime", features = ["testing"] }
 omgui-trust = { path = "../../../../crates/omgui-trust" }
 tempfile.workspace = true

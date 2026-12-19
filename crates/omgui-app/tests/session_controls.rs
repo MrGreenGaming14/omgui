@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use omgui_app::{Application, session_controls::{LaunchChoices, Selection}};
+use omgui_app::Application;
+use omgui_contracts_harness::workspace::{LaunchChoices, Selection};
 use omgui_bus_api::NodeKey;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Capabilities, ModelSwitch, Prompt, SessionConfig};

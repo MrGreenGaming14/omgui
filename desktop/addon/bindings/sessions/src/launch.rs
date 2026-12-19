@@ -1,5 +1,5 @@
 use napi::Result;
-use omgui_app::Application;
+use omgui_node_runtime::SessionHandle;
 use omgui_contracts_harness::SessionConfig;
 use omgui_core::attr;
 use omgui_node_updates::updates::{installation, launch};
@@ -9,12 +9,13 @@ use omgui_node_tools::{Tools, sandbox, session_tools, tools};
 use omgui_node_runtime::Lease;
 use omgui_node_workspace::{blocking, operation_error};
 
-async fn contribute_tools(lease: &Lease, app: &Application, harness: &str, config: &mut SessionConfig) -> Option<tools::SessionToolsLaunch> {
+async fn contribute_tools(lease: &Lease, app: &SessionHandle, harness: &str, config: &mut SessionConfig) -> Option<tools::SessionToolsLaunch> {
     if config.delegated_access.is_some() || app.binding(&config.session_id).is_some() { return None; }
+    let capabilities = app.adapter(harness)?.capabilities();
     let session = config.session_id.clone();
     let manager = lease.tools().mcp_manager(lease.data_dir()).await.ok();
-    surfaces::contribute_config(app, lease, harness, &session, config, manager).await;
-    session_tools::contribute(lease, app, harness, config).await
+    surfaces::contribute_config(&capabilities, lease, harness, &session, config, manager).await;
+    session_tools::contribute(lease, app, harness, &capabilities, config).await
 }
 
 pub(crate) async fn start(lease: &Lease, harness: &str, config: SessionConfig) -> Result<()> {

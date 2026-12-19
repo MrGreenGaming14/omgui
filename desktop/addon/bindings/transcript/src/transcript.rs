@@ -671,7 +671,7 @@ fn project_call(dom: &Dom, approvals: &ApprovalLookup<'_>, call: &Node) -> Value
         } else { None });
         with_preview(meta, preview_kind, preview_input, output, path, started_at)
     } else { meta };
-    if !before_execution && let Some(full_output) = omgui_app::session_activity::full_output_ref(dom, call) {
+    if !before_execution && let Some(full_output) = omgui_contracts_harness::session_activity::full_output_ref(dom, call) {
         projected["activity"]["fullOutput"] = serde_json::json!(full_output);
     }
     projected

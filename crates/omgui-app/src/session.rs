@@ -5,7 +5,6 @@ use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use futures::FutureExt as _;
-use futures::future::{BoxFuture, Shared};
 use omgui_bus::{Changes, SessionWriter};
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{BtwRecord, DeliveryError, Feature, HarnessSession, Prompt, SessionConfig, SessionEvent, SessionState};
@@ -27,10 +26,10 @@ use crate::turn_policy::TurnPolicy;
 use crate::{AppEvent, Application, RegisteredAdapter};
 
 mod prompt_queue;
-pub use prompt_queue::{PromptDelivery, PromptMode, QueuedDelivery};
+use omgui_contracts_harness::workspace::{PromptDelivery, PromptMode, QueuedDelivery};
 use prompt_queue::PromptQueue;
 
-pub type Retirement = Shared<BoxFuture<'static, Result<()>>>;
+use omgui_session::services::Retirement;
 
 struct Retiring {
     shutdown: Retirement,
@@ -72,7 +71,7 @@ struct ManagedLaunch {
 #[derive(Default)]
 pub(super) struct Sessions {
     pub(super) slots: HashMap<String, Arc<Slot>>,
-    pub(super) model_catalogs: HashMap<String, Vec<session_controls::ModelChoice>>,
+    pub(super) model_catalogs: HashMap<String, Vec<omgui_contracts_harness::workspace::ModelChoice>>,
     stopping: bool,
 }
 

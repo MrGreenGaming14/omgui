@@ -4,7 +4,7 @@ use std::sync::Arc;
 use napi::bindgen_prelude::{Either, Null};
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_app::Application;
+use omgui_node_runtime::SessionHandle;
 use omgui_contracts_harness::session::title;
 use omgui_contracts_harness::Answer;
 use omgui_core::{DecisionStatus, Dom, ElementKind, Node, attr};
@@ -253,7 +253,7 @@ pub fn validate_in(dom: &Dom, decision: &str, values: Vec<String>, reason: Strin
     Ok((id, reply))
 }
 
-pub async fn answer(app: &Application, session: &str, decision: &str, values: Vec<String>, reason: String) -> Result<()> {
+pub async fn answer(app: &SessionHandle, session: &str, decision: &str, values: Vec<String>, reason: String) -> Result<()> {
     let live = app.library().live(session).ok_or_else(|| Error::from_reason("The selected session is not open"))?;
     let (id, reply) = live.writer.with_dom(|dom| validate_in(dom, decision, values, reason))?;
     app.answer(session, id, reply).await.map_err(|err| Error::from_reason(format!("Answer decision: {err}")))

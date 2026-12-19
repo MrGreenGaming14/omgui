@@ -7,7 +7,6 @@ publish.workspace = true
 [dependencies]
 napi.workspace = true
 napi-derive.workspace = true
-omgui-app = { path = "../../../../crates/omgui-app" }
 omgui-contracts-harness.workspace = true
 omgui-core.workspace = true
 omgui-core-api.workspace = true
@@ -27,6 +26,7 @@ rustix = { version = "1", features = ["fs"] }
 omgui-node-files = { path = "../files" }
 
 [dev-dependencies]
+omgui-app-node = { path = "../.." }
 omgui-harness = { workspace = true, features = ["testing"] }
 omgui-node-runtime = { path = "../runtime", features = ["testing"] }
 omgui-trust = { path = "../../../../crates/omgui-trust" }

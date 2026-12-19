@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use napi::{Error, Result};
 use napi_derive::napi;
-use omgui_app::{AppEvent, Application};
+use omgui_contracts_harness::workspace::AppEvent;
+use omgui_session::library::Library;
+use crate::SessionHandle;
 use omgui_bus::Store;
 use omgui_core::Dom;
 use omgui_util::LockExt;
@@ -39,7 +41,7 @@ impl Observer {
         Self { feed, app: Some(app), task }
     }
 
-    fn attach(&mut self, app: &Application) {
+    fn attach(&mut self, app: &SessionHandle) {
         if let Some(sender) = self.app.take() {
             let _ = sender.send(app.subscribe());
         }
@@ -60,16 +62,16 @@ impl omgui_node_workspace::Resource for Changes {
 }
 
 impl Changes {
-    pub(crate) fn attach(&self, app: &Application) {
+    pub(crate) fn attach(&self, app: &SessionHandle) {
         if let Some(observer) = self.0.locked().as_mut() {
             observer.attach(app);
         }
     }
 
-    pub fn snapshot(&self, app: &Application, id: &str, bound: bool) -> Result<(Arc<Dom>, Option<String>)> {
+    pub fn snapshot(&self, app: &SessionHandle, id: &str, bound: bool) -> Result<(Arc<Dom>, Option<String>)> {
         let feed = self.0.locked().as_ref().map(|observer| Arc::clone(&observer.feed));
         if let Some(feed) = feed
-            && let Some((dom, token)) = feed.subscribe(app, id, bound)
+            && let Some((dom, token)) = feed.subscribe(app.library(), id, bound)
         {
             return Ok((Arc::new(dom), Some(token)));
         }
@@ -139,11 +141,11 @@ impl Feed {
         }
     }
 
-    fn subscribe(&self, app: &Application, id: &str, bound: bool) -> Option<(Dom, String)> {
+    fn subscribe(&self, library: &Library, id: &str, bound: bool) -> Option<(Dom, String)> {
         let mut selected = self.streams.locked();
         selected.retain(|s| s.session != id);
         if !bound { return None; }
-        let live = app.library().live(id)?;
+        let live = library.live(id)?;
         let (dom, stream) = Stream::start(&live.writer);
         let token = stream.token();
         if selected.len() == 2 { selected.pop_front(); }
@@ -340,6 +342,12 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
+    fn library(dir: &Path) -> Library {
+        let store = Store::new(dir.join("sessions"), omgui_bus::JournalOptions::default()).unwrap();
+        let peer = omgui_p2p::NodeSlot::default();
+        Library::new(store, omgui_bus_api::NodeKey([0; 32]), Arc::new(peer.authorizer()))
+    }
+
     async fn read(feed: &Feed, cursor: Option<&str>) -> Value {
         serde_json::from_str(&feed.watch(cursor, Duration::ZERO).await.unwrap()).unwrap()
     }
@@ -349,8 +357,8 @@ mod tests {
         use omgui_core::{DomWriter, ElementKind, TurnStatus, Value as Attr, attr};
 
         let dir = tempfile::tempdir().unwrap();
-        let app = Application::open_local(dir.path().into(), omgui_bus_api::NodeKey([0; 32]), "fixture".into()).unwrap();
-        let writer = app.library().create("s").unwrap().writer;
+        let library = library(dir.path());
+        let writer = library.create("s").unwrap().writer;
         let w = DomWriter::new(&*writer).at(1);
         let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, Attr::from("s")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
@@ -440,16 +448,16 @@ mod tests {
         use omgui_core::{DomWriter, ElementKind, TurnStatus, Value as Attr, attr};
 
         let dir = tempfile::tempdir().unwrap();
-        let app = Application::open_local(dir.path().into(), omgui_bus_api::NodeKey([0; 32]), "fixture".into()).unwrap();
+        let library = library(dir.path());
         let feed = Feed::new();
         let start = |id: &str| {
-            let writer = app.library().create(id).unwrap().writer;
+            let writer = library.create(id).unwrap().writer;
             let w = DomWriter::new(&*writer).at(1);
             let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
                 (attr::ID, Attr::from(id)), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
             ], "").unwrap();
             let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "").unwrap();
-            let (snapshot, token) = feed.subscribe(&app, id, true).unwrap();
+            let (snapshot, token) = feed.subscribe(&library, id, true).unwrap();
             let message = w.insert(turn, ElementKind::Message, [(attr::ROLE, "assistant"), (attr::STATUS, "streaming")], id).unwrap();
             (writer, message, token, snapshot.seq())
         };

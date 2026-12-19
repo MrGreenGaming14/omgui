@@ -12,18 +12,6 @@ const MAX_QUEUED_PROMPTS: usize = 32;
 static NEXT_PROMPT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 type Delivery = Result<QueuedDelivery, DeliveryError>;
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum QueuedDelivery { Sent, Withdrawn }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PromptMode { Steer { turn: Option<NodeId> }, Queue }
-
-#[derive(Debug)]
-pub enum PromptDelivery {
-    Sent,
-    Queued { sequence: u64, receipt: oneshot::Receiver<Delivery> },
-}
-
 struct QueuedPrompt {
     sequence: u64,
     prompt: Prompt,

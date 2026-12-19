@@ -24,3 +24,6 @@ impl omgui_node_workspace::Resource for tools::Runtime {
         Ok(())
     }
 }
+
+#[cfg(test)]
+use omgui_app_node as _;

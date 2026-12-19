@@ -6,7 +6,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use common::{application, start, until};
-use omgui_app::{Application, jam::JamAction};
+use omgui_app::Application;
+use omgui_contracts_harness::workspace::JamAction;
 use omgui_contracts_base::tools::{CallCtx, ToolOutput};
 use omgui_jam::board::{Board, Boards};
 use omgui_jam::graph;

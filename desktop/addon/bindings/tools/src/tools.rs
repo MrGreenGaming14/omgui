@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use omgui_app::{AppEvent, Application, host_prompts};
+use omgui_contracts_harness::workspace::AppEvent;
+use omgui_remote::host_prompts;
 use omgui_remote::{Prompt, PromptView};
 use napi::{Error, Result, Status as NapiStatus};
 use napi_derive::napi;
@@ -124,7 +125,7 @@ impl Runtime {
         self.mcp_registry(data_dir).await.map(|registry| registry.manager().clone())
     }
 
-    pub fn remote_service(&self, data_dir: &Path, netd: &omgui_p2p::NetdSlot, app: &Application) -> std::result::Result<Arc<omgui_remote::RemoteService>, String> {
+    pub fn remote_service(&self, data_dir: &Path, netd: &omgui_p2p::NetdSlot, app: &Arc<dyn host_prompts::HostPrompts>) -> std::result::Result<Arc<omgui_remote::RemoteService>, String> {
         self.remote.get_or_init(|| {
             let path = data_dir.join("remote-audit.db");
             let audit = omgui_remote::Audit::open(&path).unwrap_or_else(|error| {
@@ -206,7 +207,7 @@ impl Runtime {
 
     pub(crate) async fn session_tools_spec(
         self: &Arc<Self>,
-        app: &Application,
+        mut events: tokio::sync::broadcast::Receiver<AppEvent>,
         session: &str,
         tools: Vec<ToolSpec>,
     ) -> std::result::Result<(McpServerSpec, SessionToolsLaunch), String> {
@@ -235,7 +236,6 @@ impl Runtime {
         if endpoints.contains_key(session) {
             return Err("This session already has a workspace tool endpoint".to_owned());
         }
-        let mut events = app.subscribe();
         let cleanup_session = session.to_owned();
         let cleanup = tokio::spawn(async move {
             loop {
@@ -963,7 +963,7 @@ fn prompt_text(value: String) -> String {
 #[napi]
 pub(crate) async fn tools_host_prompts(data_dir: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
-    encode(lease.app().map_or_else(Vec::new, |app| host_prompt_cards(app.pending_host_prompts())))
+    encode(lease.hosts().map_or_else(Vec::new, |app| host_prompt_cards(app.pending_host_prompts())))
 }
 
 #[napi]
@@ -971,7 +971,7 @@ pub(crate) async fn tools_answer_host_prompt(data_dir: String, id: String, value
     let id: u64 = id.parse().ok().filter(|id| *id > 0).ok_or_else(|| invalid("Invalid host question"))?;
     if value != host_prompts::TRUST && value != host_prompts::REJECT { return Err(invalid("Invalid host question answer")); }
     let lease = Lease::acquire(data_dir).await?;
-    let app = lease.app().ok_or_else(|| Error::from_reason("This host question is no longer waiting"))?;
+    let app = lease.hosts().ok_or_else(|| Error::from_reason("This host question is no longer waiting"))?;
     if !app.pending_host_prompts().iter().any(|entry| entry.id == id && matches!(&entry.prompt, Prompt::HostKey(_))) {
         return Err(Error::from_reason("This host question is no longer waiting"));
     }

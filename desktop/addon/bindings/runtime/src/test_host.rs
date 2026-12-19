@@ -1,5 +1,5 @@
 use omgui_trust::NodeIdentity;
-use super::{Application, Lease};
+use super::{SessionHandle, Lease, factory};
 pub use omgui_node_workspace::test_host::{response, run_in_workspace, with_workspace};
 
 pub fn seed_history(dir: &str) -> std::path::PathBuf {
@@ -10,10 +10,11 @@ pub fn seed_history(dir: &str) -> std::path::PathBuf {
     journal
 }
 
-pub async fn install_local(dir: &str, identity: &NodeIdentity) -> Application {
+pub async fn install_local(dir: &str, identity: &NodeIdentity) -> SessionHandle {
     let lease = Lease::acquire(dir.into()).await.unwrap();
     let key = identity.public_key();
-    let app = Application::open_local(lease.data_dir().into(), key.into(), key.to_string()).unwrap();
-    assert!(lease.state.app.set(app.clone()).is_ok(), "workspace already loaded");
+    let services = (factory().local)(lease.data_dir().into(), key.into(), key.to_string()).unwrap();
+    let app = services.sessions.clone();
+    assert!(lease.state.app.set(services).is_ok(), "workspace already loaded");
     app
 }

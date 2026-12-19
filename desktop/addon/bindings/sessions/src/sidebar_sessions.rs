@@ -94,10 +94,10 @@ async fn delete_session(data_dir: String, id: String) -> Result<()> {
     let closing = blocking({
         let app = app.clone();
         let id = id.clone();
-        move || app.request_close(&id).map_err(|error| operation_error("Close session", error))
+        move || app.request_delete(&id).map_err(|error| operation_error("Close session", error))
     }).await?;
     lease.tools().forget_session(&id);
-    if let Err(error) = closing.finish(true, false).await {
+    if let Err(error) = closing.await {
         let app = app.clone();
         let session = id.clone();
         let deleted = blocking(move || Ok(app.snapshot(&session).is_err_and(|error| error.code == Errc::NotFound))).await?;

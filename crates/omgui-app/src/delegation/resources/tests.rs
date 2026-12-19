@@ -131,7 +131,7 @@ async fn a_resumed_fork_owns_a_new_route_and_a_project_move_revokes_it() {
 
 #[tokio::test]
 async fn plan_transitions_never_restore_a_previous_full_access_route() {
-    use crate::session_controls::Selection;
+    use omgui_contracts_harness::workspace::Selection;
     use omgui_core::SessionMode;
     let dir = tempfile::tempdir().unwrap();
     let (app, adapter) = application(dir.path());

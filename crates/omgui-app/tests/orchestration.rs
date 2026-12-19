@@ -1102,7 +1102,7 @@ outcomes = ['ok']
     std::fs::write(d.join("exit-owner"), b"").unwrap();
     tokio::time::timeout(Duration::from_secs(4), async {
         loop {
-            if matches!(events.recv().await.unwrap(), omgui_app::AppEvent::Closed { session } if session == root) { break; }
+            if matches!(events.recv().await.unwrap(), omgui_contracts_harness::workspace::AppEvent::Closed { session } if session == root) { break; }
         }
     }).await.expect("process exit was observed");
     assert!(app.binding(&root).is_none());

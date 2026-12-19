@@ -1,7 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use omgui_app::{AppEvent, Application, PromptDelivery, PromptMode, QueuedDelivery};
+use omgui_app::Application;
+use omgui_contracts_harness::workspace::{AppEvent, PromptDelivery, PromptMode, QueuedDelivery};
 use omgui_bus_api::NodeKey;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, DeliveryError, Feature, HarnessSession, ModelSwitch, Prompt, SessionConfig};
@@ -1382,7 +1383,7 @@ async fn plan_approval_is_refused_while_running_or_reviewing() {
 
 #[tokio::test]
 async fn plan_relaunch_refreshes_live_model_and_effort() {
-    use omgui_app::session_controls::Selection;
+    use omgui_contracts_harness::workspace::Selection;
     let data = tempfile::tempdir().unwrap();
     let app = Application::open_local(data.path().to_owned(), NodeKey([9; 32]), "local".into()).unwrap();
     let capabilities = Capabilities::builder().host_tools().model_switch(ModelSwitch::PerCall).build();

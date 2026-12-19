@@ -8,13 +8,12 @@ use bytes::Bytes;
 use napi::bindgen_prelude::Buffer;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_app::Application;
 use omgui_contracts_account::McpServerSpec;
 use omgui_contracts_base::surface::{
     Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, Rect, Surface, SurfaceUri,
 };
 use omgui_core_api::SurfaceMode;
-use omgui_contracts_harness::SessionConfig;
+use omgui_contracts_harness::{Capabilities, SessionConfig};
 use omgui_mcp::Manager;
 use omgui_settings::app::BrowserCapture;
 use omgui_surfaces::docs::{Format, LinkTarget, Paged, open_pages};
@@ -265,18 +264,16 @@ async fn endpoint_specs(lease: &Lease, session: &str, manager: Option<Manager>) 
 }
 
 pub async fn contribute_config(
-    app: &Application,
+    capabilities: &Capabilities,
     lease: &Lease,
     harness: &str,
     session: &str,
     config: &mut SessionConfig,
     manager: Option<Manager>,
 ) {
-    let Some(adapter) = app.adapter(harness) else { return };
     if config.delegated_access.is_some() {
         return;
     }
-    let capabilities = adapter.capabilities();
     if capabilities.host_tools {
         if let Ok(surfaces) = workspace_with(lease, manager).await {
             config.host_tools.extend(surfaces.hub.tools());

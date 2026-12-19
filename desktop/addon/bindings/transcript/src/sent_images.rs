@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use omgui_app::Application;
+use omgui_session::library::Library;
 use omgui_contracts_harness::Attachment;
 use omgui_core::{Dom, ElementKind, Node, Role, Value, attr, schema::native_attr};
 use omgui_util::fs::sync_dir;
@@ -59,11 +59,11 @@ pub(crate) fn keys(node: &Node) -> Option<&[Value]> {
     node.attr(native_attr::SENT_IMAGES)?.as_list()
 }
 
-pub fn recorded(app: &Application, session: &str, key: &str) -> Option<bool> {
-    if let Some(live) = app.library().live(session) {
+pub fn recorded(library: &Library, session: &str, key: &str) -> Option<bool> {
+    if let Some(live) = library.live(session) {
         return Some(live.writer.with_dom(|dom| recorded_in_dom(dom, session, key)));
     }
-    app.snapshot(session).ok().map(|dom| recorded_in_dom(&dom, session, key))
+    library.load(session).ok().map(|dom| recorded_in_dom(&dom, session, key))
 }
 
 fn recorded_in_dom(dom: &Dom, session: &str, key: &str) -> bool {

@@ -1,26 +1,9 @@
 use omgui_jam::{USER, run::Control};
-use serde::Deserialize;
 
 use crate::Application;
 use super::{exec, incident_action, runner, snapshot::{review_token, session_board_root}};
 
-#[derive(Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum JamAction {
-    Post { channel: String, title: String, body: String },
-    Reply { post: String, body: String },
-    Read { ids: Vec<String> },
-    Channel { name: String, members: Vec<String> },
-    Place { run: String, node: String, position: [f32; 2] },
-    #[serde(rename = "resetLayout")]
-    ResetLayout { run: String },
-    Pause { run: String },
-    Resume { run: String },
-    Cancel { run: String },
-    Rerun { run: String },
-    Review { run: String, path: String, token: String, allow: bool },
-    Resolve { run: String, incident: u32, action: String, outcome: Option<String> },
-}
+use omgui_contracts_harness::workspace::JamAction;
 
 impl Application {
     pub fn session_jam_action(&self, session: &str, action: JamAction) -> Result<(), String> {

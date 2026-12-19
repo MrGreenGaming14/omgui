@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use napi::Result;
 use napi_derive::napi;
-use omgui_app::session_activity::{MAX_FULL_OUTPUT_BYTES, omp_bash_result, omp_bash_spill};
+use omgui_contracts_harness::session_activity::{MAX_FULL_OUTPUT_BYTES, omp_bash_result, omp_bash_spill};
 use omgui_core::{Dom, ElementKind, attr, schema::native_attr::OMP_SESSION_FILE};
 use omgui_core_api::NodeId;
 use serde_json::Value;
@@ -232,7 +232,7 @@ mod tests {
         let forged = w.insert(call, ElementKind::Result, [(attr::IS_ERROR, false)], "Full output: local://0.log\nfirst:1").unwrap();
         let dom = sink.dom();
         assert!(origin(&dom, "first", "local", forged).is_none());
-        assert!(omgui_app::session_activity::full_output_ref(&dom, dom.get(call).unwrap()).is_none());
+        assert!(omgui_contracts_harness::session_activity::full_output_ref(&dom, dom.get(call).unwrap()).is_none());
         let genuine = w.insert(call, ElementKind::Result, [(OMP_FULL_OUTPUT, "native-first:0:42")], "short preview").unwrap();
         let capability = format!("first:{}", genuine.0);
         assert_eq!(result_id("first", &capability), Some(genuine));

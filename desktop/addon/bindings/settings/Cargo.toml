@@ -27,6 +27,7 @@ tokio.workspace = true
 toml_edit = { version = "0.25", features = ["serde"] }
 
 [dev-dependencies]
+omgui-app-node = { path = "../.." }
 omgui-core.workspace = true
 omgui-node-accounts = { path = "../accounts", features = ["testing"] }
 omgui-node-runtime = { path = "../runtime", features = ["testing"] }

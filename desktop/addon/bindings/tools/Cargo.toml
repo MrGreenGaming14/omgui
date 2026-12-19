@@ -9,7 +9,6 @@ async-trait.workspace = true
 futures.workspace = true
 napi.workspace = true
 napi-derive.workspace = true
-omgui-app = { path = "../../../../crates/omgui-app" }
 omgui-bus = { path = "../../../../crates/omgui-bus" }
 omgui-contracts-account.workspace = true
 omgui-contracts-base.workspace = true
@@ -36,6 +35,7 @@ tokio.workspace = true
 toml_edit = { version = "0.25", features = ["serde"] }
 
 [dev-dependencies]
+omgui-app-node = { path = "../.." }
 omgui-bus-api = { path = "../../../../crates/omgui-bus-api" }
 omgui-node-runtime = { path = "../runtime", features = ["testing"] }
 omgui-session = { path = "../../../../crates/omgui-session" }

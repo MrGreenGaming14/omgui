@@ -2984,7 +2984,9 @@ dependencies = [
 name = "omgui-app-node"
 version = "0.1.0"
 dependencies = [
+ "ctor",
  "napi-build",
+ "omgui-app",
  "omgui-node-accounts",
  "omgui-node-files",
  "omgui-node-mermaid",
@@ -2999,6 +3001,7 @@ dependencies = [
  "omgui-node-transcript",
  "omgui-node-updates",
  "omgui-node-workspace",
+ "serde_json",
 ]
 
 [[package]]
@@ -3372,7 +3375,7 @@ dependencies = [
  "bytes",
  "napi",
  "napi-derive",
- "omgui-app",
+ "omgui-app-node",
  "omgui-contracts-harness",
  "omgui-core",
  "omgui-core-api",
@@ -3402,7 +3405,7 @@ dependencies = [
  "async-trait",
  "napi",
  "napi-derive",
- "omgui-app",
+ "omgui-app-node",
  "omgui-bus",
  "omgui-bus-api",
  "omgui-button-script",
@@ -3433,15 +3436,18 @@ dependencies = [
  "futures",
  "napi",
  "napi-derive",
- "omgui-app",
  "omgui-bus",
  "omgui-bus-api",
+ "omgui-contracts-harness",
  "omgui-core",
  "omgui-core-api",
  "omgui-node-workspace",
  "omgui-p2p",
+ "omgui-remote",
+ "omgui-session",
  "omgui-trust",
  "omgui-util",
+ "omgui-util-api",
  "serde",
  "serde_json",
  "tempfile",
@@ -3456,7 +3462,7 @@ dependencies = [
  "image",
  "napi",
  "napi-derive",
- "omgui-app",
+ "omgui-app-node",
  "omgui-contracts-harness",
  "omgui-core",
  "omgui-core-api",
@@ -3488,6 +3494,7 @@ version = "0.1.0"
 dependencies = [
  "napi",
  "napi-derive",
+ "omgui-app-node",
  "omgui-contracts-harness",
  "omgui-core",
  "omgui-harness",
@@ -3519,7 +3526,7 @@ dependencies = [
  "image",
  "napi",
  "napi-derive",
- "omgui-app",
+ "omgui-app-node",
  "omgui-contracts-account",
  "omgui-contracts-base",
  "omgui-contracts-harness",
@@ -3565,7 +3572,7 @@ dependencies = [
  "futures",
  "napi",
  "napi-derive",
- "omgui-app",
+ "omgui-app-node",
  "omgui-bus",
  "omgui-bus-api",
  "omgui-contracts-account",
@@ -3601,7 +3608,7 @@ version = "0.1.0"
 dependencies = [
  "napi",
  "napi-derive",
- "omgui-app",
+ "omgui-app-node",
  "omgui-contracts-harness",
  "omgui-core",
  "omgui-core-api",
@@ -3626,7 +3633,6 @@ dependencies = [
  "async-trait",
  "napi",
  "napi-derive",
- "omgui-app",
  "omgui-contracts-harness",
  "omgui-harness",
  "omgui-node-runtime",
@@ -3663,6 +3669,7 @@ dependencies = [
 name = "omgui-p2p"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "data-encoding",
  "futures",
  "omgui-bus",
@@ -3726,6 +3733,7 @@ dependencies = [
 name = "omgui-remote"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "base64 0.22.1",
  "bytes",
  "omgui-contracts-account",

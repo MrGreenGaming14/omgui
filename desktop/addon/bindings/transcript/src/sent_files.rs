@@ -2,7 +2,7 @@ use crate::platform::{create_private_dir, create_private_file};
 use std::io::{self, Write};
 use std::path::Path;
 
-use omgui_app::Application;
+use omgui_session::library::Library;
 use omgui_core::{Dom, ElementKind, Role, attr};
 use omgui_util::fs::sync_dir;
 use omgui_util::text::clip;
@@ -251,11 +251,11 @@ pub(crate) fn parse_manifest_files(context: &str) -> Vec<SentFileSummary> {
         .collect()
 }
 
-pub fn recorded(app: &Application, session: &str, batch_dir_name: &str) -> Option<bool> {
-    if let Some(live) = app.library().live(session) {
+pub fn recorded(library: &Library, session: &str, batch_dir_name: &str) -> Option<bool> {
+    if let Some(live) = library.live(session) {
         return Some(live.writer.with_dom(|dom| recorded_in_dom(dom, session, batch_dir_name)));
     }
-    app.snapshot(session).ok().map(|dom| recorded_in_dom(&dom, session, batch_dir_name))
+    library.load(session).ok().map(|dom| recorded_in_dom(&dom, session, batch_dir_name))
 }
 
 fn recorded_in_dom(dom: &Dom, session: &str, batch_dir_name: &str) -> bool {

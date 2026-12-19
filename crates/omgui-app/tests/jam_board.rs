@@ -276,7 +276,7 @@ async fn omp_board_tools_respect_private_channels_and_persist_threads_and_unread
     let thread = snapshot["posts"].as_array().unwrap().iter().find(|row| row["id"] == private).unwrap();
     assert_eq!(thread["channel"], "#planning");
     assert_eq!(thread["replies"][0]["id"], reply);
-    app.session_jam_action(LEAD, omgui_app::jam::JamAction::Read { ids: vec![private.into(), reply.into()] }).unwrap();
+    app.session_jam_action(LEAD, omgui_contracts_harness::workspace::JamAction::Read { ids: vec![private.into(), reply.into()] }).unwrap();
 
     app.shutdown().await.unwrap();
     drop(app);

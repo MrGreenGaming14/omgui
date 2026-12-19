@@ -8,7 +8,6 @@ publish.workspace = true
 futures.workspace = true
 napi.workspace = true
 napi-derive.workspace = true
-omgui-app = { path = "../../../../crates/omgui-app" }
 omgui-contracts-harness.workspace = true
 omgui-core.workspace = true
 omgui-core-api.workspace = true
@@ -32,6 +31,7 @@ tempfile.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+omgui-app-node = { path = "../.." }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 omgui-harness = { workspace = true, features = ["testing"] }
 omgui-node-runtime = { path = "../runtime", features = ["testing"] }

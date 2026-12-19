@@ -3,7 +3,8 @@ mod common;
 
 use std::{collections::BTreeMap, fs, path::Path};
 
-use omgui_app::{Application, delegation::record_lineage, jam::JamAction};
+use omgui_app::{Application, delegation::record_lineage};
+use omgui_contracts_harness::workspace::JamAction;
 use omgui_bus_api::NodeKey;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_core::{Draft, ElementKind, PatchSink, attr};
