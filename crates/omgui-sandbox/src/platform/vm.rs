@@ -112,11 +112,10 @@ pub(super) async fn firecracker(m: Machine, spec: SandboxSpec) -> Result<Sandbox
     Ok(sandbox)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod tests {
     use super::*;
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[tokio::test]
     async fn firecracker_reads_complete_replies_without_waiting_for_socket_close() {
         use tokio::io::AsyncWriteExt;
