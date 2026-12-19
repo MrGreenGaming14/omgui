@@ -1,5 +1,9 @@
 pub mod front_matter;
+pub mod jam;
+pub mod mcp;
 pub mod selector;
+pub mod theme;
+pub mod validation;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

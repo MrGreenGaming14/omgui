@@ -134,7 +134,7 @@ impl Application {
 fn native_command(dom: &Dom, text: &str) -> bool {
     let Some(name) = text.trim_start().strip_prefix('/').and_then(|text| text.split_whitespace().next()) else { return false; };
     let Some(protocol) = dom.root().and_then(|root| root.str_attr(attr::HARNESS)) else { return false; };
-    if protocol == omgui_harness_acp::BACKEND.id || protocol == omgui_harness_antigravity::HARNESS {
+    if protocol == crate::acp::BACKEND.id || protocol == omgui_harness_antigravity::HARNESS {
         return latest_acp_commands(dom)
             .is_some_and(|list| list.iter().any(|command| command.get("name").and_then(serde_json::Value::as_str) == Some(name)));
     }
@@ -152,7 +152,7 @@ mod tests {
     use omgui_core::MemorySink;
     use omgui_harness_omp::HARNESS;
     use omgui_journal::commands::COMMANDS;
-    use omgui_harness_acp as acp;
+    use crate::acp;
     use serde_json::json;
 
     #[test]

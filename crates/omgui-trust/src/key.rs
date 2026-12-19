@@ -1,11 +1,10 @@
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
+use crate::{Challenge, KeySource, Proof, PublicKey};
 
 use biscuit_auth::{Algorithm, PrivateKey};
-use data_encoding::{BASE32_NOPAD, Encoding, HEXLOWER, HEXLOWER_PERMISSIVE};
-use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
+use ed25519_dalek::{Signer, SigningKey};
 use omgui_util_api::error::{Context, Errc, Error, Result, fail};
 use zeroize::Zeroizing;
 
@@ -52,13 +51,6 @@ impl fmt::Debug for NodeIdentity { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> 
 
 fn seed_of(secret: &[u8]) -> Result<[u8; SEED_LEN]> {
     secret.try_into().or_else(|_| fail(Errc::Corrupt, format!("stored node key has {} bytes, expected {SEED_LEN}", secret.len())))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum KeySource {
-    Keychain,
-    File { path: PathBuf, keychain_error: String },
-    Memory { reason: String },
 }
 
 const NODE_KEY_STORE_ENV: &str = "OMGUI_NODE_KEY_STORE";
@@ -165,63 +157,14 @@ fn keychain_error(e: keyring::Error) -> Error {
 }
 
 use crate::platform::store_private;
-#[derive(Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct PublicKey(pub [u8; 32]);
 
-impl PublicKey {
-    pub fn as_bytes(&self) -> &[u8; 32] { &self.0 }
-    pub fn from_hex(text: &str) -> Result<Self> { Self::decode(&HEXLOWER_PERMISSIVE, text) }
-    pub fn fmt_short(&self) -> String { HEXLOWER.encode(&self.0[..5]) }
-    fn decode(encoding: &Encoding, text: &str) -> Result<Self> {
-        let bytes = encoding.decode(text.as_bytes()).ok().and_then(|b| b.try_into().ok());
-        bytes.map(Self).ok_or_else(|| omgui_util_api::error::err(Errc::InvalidArgument, format!("not a public key: {text:?}")))
-    }
-
-    pub fn verify(&self, message: &[u8], signature: &[u8; 64]) -> bool {
-        let signature = ed25519_dalek::Signature::from_bytes(signature);
-        VerifyingKey::from_bytes(&self.0).is_ok_and(|key| key.verify_strict(message, &signature).is_ok())
-    }
+pub(crate) fn biscuit_key(key: PublicKey) -> Result<biscuit_auth::PublicKey> {
+    biscuit_auth::PublicKey::from_bytes(&key.0, Algorithm::Ed25519).or_code(Errc::InvalidArgument)
 }
 
-impl fmt::Display for PublicKey { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(&HEXLOWER.encode(&self.0)) } }
-
-impl fmt::Debug for PublicKey { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "PublicKey({self})") } }
-
-impl FromStr for PublicKey {
-    type Err = Error;
-
-    fn from_str(text: &str) -> Result<Self> {
-        let key = if text.len() == 64 { Self::from_hex(text)? } else { Self::decode(&BASE32_NOPAD, &text.to_ascii_uppercase())? };
-        VerifyingKey::from_bytes(&key.0).map(|_| key).or_code(Errc::InvalidArgument)
-    }
+pub(crate) fn public_key(key: &biscuit_auth::PublicKey) -> Result<PublicKey> {
+    key.to_bytes().try_into().map(PublicKey).or_else(|_| fail(Errc::InvalidArgument, "not an ed25519 key"))
 }
-
-impl From<omgui_bus_api::NodeKey> for PublicKey { fn from(key: omgui_bus_api::NodeKey) -> Self { Self(key.0) } }
-impl From<PublicKey> for omgui_bus_api::NodeKey { fn from(key: PublicKey) -> Self { Self(key.0) } }
-impl TryFrom<PublicKey> for biscuit_auth::PublicKey {
-    type Error = Error;
-    fn try_from(key: PublicKey) -> Result<Self> { Self::from_bytes(&key.0, Algorithm::Ed25519).or_code(Errc::InvalidArgument) }
-}
-impl TryFrom<&biscuit_auth::PublicKey> for PublicKey {
-    type Error = Error;
-    fn try_from(key: &biscuit_auth::PublicKey) -> Result<Self> {
-        key.to_bytes().try_into().map(Self).or_else(|_| fail(Errc::InvalidArgument, "not an ed25519 key"))
-    }
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Challenge(pub [u8; 32]);
-
-impl Challenge {
-    pub fn random() -> Result<Self> {
-        let mut nonce = [0u8; 32];
-        getrandom::fill(&mut nonce).or_code(Errc::Io)?;
-        Ok(Self(nonce))
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Proof(pub [u8; 64]);
 
 fn proof_message(challenge: &Challenge, token: &[u8]) -> Vec<u8> { [b"omgui-grant-proof/1\0".as_slice(), &challenge.0, token].concat() }
 

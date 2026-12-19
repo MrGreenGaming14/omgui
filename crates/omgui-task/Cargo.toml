@@ -1,6 +1,6 @@
 [package]
 name = "omgui-task"
-description = "Tokio task error conversion"
+description = "Tokio task cancellation and error conversion"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -8,3 +8,4 @@ publish.workspace = true
 [dependencies]
 omgui-util-api.workspace = true
 tokio = { version = "1", features = ["rt"] }
+tokio-util = "0.7"

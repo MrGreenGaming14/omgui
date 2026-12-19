@@ -1,5 +1,5 @@
 use omgui_core_api::{Dom, Draft, Patch, attr};
-use omgui_session::library::Library;
+use omgui_core_api::projects::ProjectSessions;
 use omgui_util_api::error::{Errc, Error, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -28,11 +28,11 @@ pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T>
 
 #[derive(Clone)]
 pub struct LiveSessions {
-    pub(crate) library: Arc<Library>,
+    pub(crate) library: Arc<dyn ProjectSessions>,
 }
 
 impl LiveSessions {
-    pub fn new(library: Arc<Library>) -> Self {
+    pub fn new(library: Arc<impl ProjectSessions + 'static>) -> Self {
         Self { library }
     }
 

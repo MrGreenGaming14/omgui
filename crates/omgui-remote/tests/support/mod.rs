@@ -201,7 +201,9 @@ impl Rig {
             known_hosts_write: known_hosts.clone(),
             agent: Some(socket),
         };
-        let service = Arc::new(RemoteService::new(Audit::memory(), queue, config));
+        let service = Arc::new(RemoteService::new(Audit::memory(), queue, config, || {
+            omgui_trust::NodeIdentity::generate().map(|id| Arc::new(id) as _)
+        }));
         service.hosts().replace_all([Host {
             name: "box".into(),
             target: endpoint(server.port),

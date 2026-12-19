@@ -21,7 +21,7 @@ omgui-harness-api.workspace = true
 omgui-harness-runtime.workspace = true
 omgui-session-view.workspace = true
 omgui-tools.workspace = true
-omgui-models = { workspace = true, features = ["service"] }
+omgui-models.workspace = true
 async-trait.workspace = true
 omgui-bus = { path = "../omgui-bus" }
 omgui-bus-api = { path = "../omgui-bus-api" }
@@ -29,7 +29,8 @@ omgui-core.workspace = true
 omgui-core-api.workspace = true
 omgui-harness = { workspace = true, optional = true }
 omgui-harness-omp.workspace = true
-omgui-harness-acp.workspace = true
+omgui-acp.workspace = true
+omgui-engine.workspace = true
 omgui-harness-claude.workspace = true
 omgui-harness-codex.workspace = true
 omgui-harness-opencode.workspace = true
@@ -61,6 +62,7 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+omgui-p2p = { path = "../omgui-p2p", features = ["testing"] }
 rmcp = { version = "3.11", default-features = false, features = ["client", "server"] }
 omgui-harness = { workspace = true, features = ["testing"] }
 zip = { version = "9.7", default-features = false, features = ["deflate"] }

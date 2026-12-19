@@ -1,8 +1,11 @@
 mod declarations;
+mod layers;
 mod names;
 
+use layers::{classified, forbidden_edge};
+
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -40,22 +43,9 @@ fn api(name: &str) -> bool {
     name.starts_with("omgui-") && name.ends_with("-api")
 }
 
-fn forbidden_edge(from: &str, to: &str) -> bool {
-    (from.starts_with("omgui-node-") && matches!(to, "omgui-app" | "omgui-harness"))
-        || (from.starts_with("omgui-harness-")
-            && !matches!(from, "omgui-harness-runtime" | "omgui-harness-api")
-            && to == "omgui-harness")
-}
+const DEV_ALLOWLIST: &str = "crates/omgui-api-lint/dev-edges.txt";
 
 impl Package {
-    fn implementation(&self) -> bool {
-        !api(&self.name)
-            && !matches!(self.name.as_str(), "omgui-app-node" | "omgui-ci-features")
-            && self.targets.iter().flat_map(|t| &t.kind).any(|kind| {
-                matches!(kind.as_str(), "lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro")
-            })
-    }
-
     fn check(&self, packages: &[Package], problems: &mut Problems) {
         let manifest = &self.manifest_path;
         for dep in &self.dependencies {
@@ -106,6 +96,31 @@ impl Problems {
     }
 }
 
+fn check_dev_edges(edges: BTreeMap<String, &Path>, problems: &mut Problems) -> std::io::Result<()> {
+    let path = problems.root.join(DEV_ALLOWLIST);
+    let mut exceptions = BTreeSet::new();
+    let raw = std::fs::read_to_string(&path)?;
+    for (index, line) in raw.lines().enumerate() {
+        let Some((edge, reason)) = line.split_once(" # ") else {
+            problems.report(&path, index + 1, "dev-edge requires a reason after ` # `");
+            continue;
+        };
+        if reason.trim().is_empty() || exceptions.last().is_some_and(|prev: &&str| edge <= *prev) {
+            problems.report(&path, index + 1, "dev-edges must be sorted, unique and justified");
+        }
+        if !edges.contains_key(edge) {
+            problems.report(&path, index + 1, format!("stale dev-edge: remove {edge}"));
+        }
+        exceptions.insert(edge);
+    }
+    for (edge, manifest) in edges {
+        if !exceptions.contains(edge.as_str()) {
+            problems.report(manifest, 1, format!("forbidden dev-edge: {edge}"));
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let output = Command::new("cargo")
         .args(["metadata", "--format-version", "1", "--no-deps"])
@@ -116,26 +131,40 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
     let workspace: Workspace = serde_json::from_slice(&output.stdout)?;
     let mut problems = Problems { root: workspace.workspace_root, messages: BTreeSet::new() };
-    let implementations: BTreeSet<_> = workspace.packages.iter()
-        .filter(|pkg| pkg.implementation()).map(|pkg| pkg.name.as_str()).collect();
-    let mut edges = BTreeSet::new();
-    let mut manifests = std::collections::BTreeMap::new();
+    let members: BTreeSet<_> = workspace.packages.iter().map(|pkg| pkg.name.as_str()).collect();
+    let mut edges = BTreeMap::new();
+    let mut dev_edges = BTreeMap::new();
+    layers::check_primitives(&workspace.packages, &mut problems);
     for pkg in &workspace.packages {
-        if api(&pkg.name) {
+        let from = pkg.name.as_str();
+        let manifest = pkg.manifest_path.strip_prefix(&problems.root)?;
+        if !classified(from, manifest) {
+            problems.report(&pkg.manifest_path, 1, format!("unclassified workspace package: {from}"));
+        }
+        if api(from) {
             pkg.check(&workspace.packages, &mut problems);
-        } else if implementations.contains(pkg.name.as_str()) {
-            for dep in &pkg.dependencies {
-                if dep.kind.is_none() && pkg.name != dep.name && implementations.contains(dep.name.as_str()) {
-                    let edge = format!("{} -> {}", pkg.name, dep.name);
-                    if forbidden_edge(&pkg.name, &dep.name) {
-                        problems.report(&pkg.manifest_path, 1, format!("forbidden boundary edge: {edge}"));
-                    }
-                    manifests.entry(edge.clone()).or_insert_with(|| pkg.manifest_path.clone());
-                    edges.insert(edge);
+        }
+        for dep in &pkg.dependencies {
+            let to = dep.name.as_str();
+            if from == to || !members.contains(to) || api(to) { continue; }
+            let forbidden = forbidden_edge(from, to);
+            if dep.kind.as_deref() == Some("dev") {
+                if forbidden && layers::private_edge(from, to) {
+                    problems.report(&pkg.manifest_path, 1, format!("forbidden private dev-edge: {from} -> {to}"));
+                } else if forbidden || layers::root(to) {
+                    dev_edges.insert(format!("{from} -> {to}"), pkg.manifest_path.as_path());
                 }
+                continue;
+            }
+            if forbidden {
+                problems.report(&pkg.manifest_path, 1, format!("forbidden boundary edge: {from} -> {to}"));
+            }
+            if !api(from) {
+                edges.insert(format!("{from} -> {to}"), pkg.manifest_path.as_path());
             }
         }
     }
+    check_dev_edges(dev_edges, &mut problems)?;
     let path = problems.root.join(EDGE_ALLOWLIST);
     let mut allowed = BTreeSet::new();
     let mut previous: Option<&str> = None;
@@ -156,17 +185,18 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             problems.report(&path, index + 1, format!("implementation edges must be strictly sorted and unique: {entry}"));
         }
         previous = Some(entry);
-        allowed.insert(entry.to_owned());
+        allowed.insert(entry);
     }
     println!("Implementation edges: {} (allowed: {})", edges.len(), allowed.len());
-    for edge in edges.difference(&allowed) {
-        let manifest = manifests.get(edge).map(PathBuf::as_path).unwrap_or(&path);
-        problems.report(manifest, 1, format!("unexpected implementation edge: {edge}"));
+    for &entry in &allowed {
+        if !edges.contains_key(entry) {
+            problems.report(&path, 1, format!("stale implementation edge: remove {entry}"));
+        }
     }
-    for edge in allowed.difference(&edges) {
-        problems.report(&path, 1, format!("stale implementation edge: remove {edge}"));
-    }
-    for edge in &edges {
+    for (edge, manifest) in edges {
+        if !allowed.contains(edge.as_str()) {
+            problems.report(manifest, 1, format!("unexpected implementation edge: {edge}"));
+        }
         println!("{edge}");
     }
     if problems.messages.is_empty() {

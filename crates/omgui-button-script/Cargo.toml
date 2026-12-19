@@ -16,6 +16,5 @@ tokio.workspace = true
 toml = "1.2"
 
 [dev-dependencies]
-omgui-settings = { path = "../omgui-settings" }
 serde_json.workspace = true
 tempfile.workspace = true

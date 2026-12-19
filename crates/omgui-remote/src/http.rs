@@ -1,6 +1,6 @@
 use omgui_account_api::McpServerSpec;
 use omgui_tools_api::{CallCtx, ToolSpec};
-use omgui_mcp::{HttpHost, ToolServer};
+use omgui_tools_api::mcp::{McpHost, McpServer, Route};
 use omgui_util_api::error::Result;
 
 use crate::service::SERVER_NAME;
@@ -9,13 +9,13 @@ const INSTRUCTIONS: &str = "Work on SSH hosts that do not run the app. Host name
 
 #[derive(Debug)]
 pub struct RemoteHttp {
-    host: HttpHost,
+    host: Box<dyn McpHost>,
 }
 
 impl RemoteHttp {
-    pub async fn start(tools: Vec<ToolSpec>) -> Result<Self> {
-        let server = ToolServer::new(tools, SERVER_NAME).with_instructions(INSTRUCTIONS);
-        Ok(Self { host: HttpHost::start(vec![("mcp".to_owned(), server)]).await? })
+    pub async fn start(tools: Vec<ToolSpec>, server: impl McpServer) -> Result<Self> {
+        let route = Route { path: "mcp", name: SERVER_NAME.to_owned(), instructions: Some(INSTRUCTIONS), tools, resources: None };
+        Ok(Self { host: server.start(vec![route]).await? })
     }
 
     pub fn url(&self) -> String {

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "desktop/addon", "desktop/addon/bindings/*"]
+members = ["crates/*", "desktop/addon", "desktop/addon/napi", "desktop/addon/bindings/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,7 +14,7 @@ omgui-codec = { path = "crates/omgui-codec" }
 omgui-engine = { path = "crates/omgui-engine" }
 omgui-journal = { path = "crates/omgui-journal" }
 omgui-model-config = { path = "crates/omgui-model-config" }
-omgui-models = { path = "crates/omgui-models", default-features = false }
+omgui-models = { path = "crates/omgui-models" }
 omgui-rpc = { path = "crates/omgui-rpc" }
 omgui-tools-api = { path = "crates/omgui-tools-api" }
 omgui-util-api = { path = "crates/omgui-util-api" }
@@ -33,11 +33,9 @@ omgui-harness-api = { path = "crates/omgui-harness-api" }
 omgui-harness-runtime = { path = "crates/omgui-harness-runtime" }
 omgui-session-view = { path = "crates/omgui-session-view" }
 omgui-tools = { path = "crates/omgui-tools" }
-omgui-surface-stream = { path = "crates/omgui-surface-stream" }
 omgui-harness = { path = "crates/omgui-harness" }
 omgui-harness-omp = { path = "crates/omgui-harness-omp" }
 omgui-acp = { path = "crates/omgui-acp" }
-omgui-harness-acp = { path = "crates/omgui-harness-acp" }
 omgui-harness-claude = { path = "crates/omgui-harness-claude" }
 omgui-harness-codex = { path = "crates/omgui-harness-codex" }
 omgui-harness-opencode = { path = "crates/omgui-harness-opencode" }

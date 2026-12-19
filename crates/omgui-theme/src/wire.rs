@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 mod recipes;
 
 pub use recipes::Recipes;
-use omgui_settings::app::Appearance;
+use crate::Appearance;
 use omgui_util_api::error::Error;
 
 use crate::model::font::{Stretch, Style, Weight};

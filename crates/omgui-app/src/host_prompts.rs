@@ -66,12 +66,14 @@ impl Card {
 }
 
 impl Application {
-    pub fn configure_ssh(&self, audit: Audit, config: RemoteServiceConfig, netd: Option<(omgui_p2p::NetdSlot, omgui_trust::NodeIdentity)>) -> Arc<RemoteService> {
+    pub fn configure_ssh(&self, audit: Audit, config: RemoteServiceConfig, netd: Option<(omgui_p2p::NetdSlot, Arc<dyn omgui_bus_api::trust::TlsVerifySigner>)>) -> Arc<RemoteService> {
         let prompts = &self.0.host_prompts;
         prompts.service.get_or_init(|| {
             let service = Arc::new(match netd {
-                Some((slot, identity)) => RemoteService::with_netd(audit, prompts.queue.clone(), config, slot, Some(identity)),
-                None => RemoteService::new(audit, prompts.queue.clone(), config),
+                Some((slot, identity)) => RemoteService::with_netd(audit, prompts.queue.clone(), config, slot, identity),
+                None => RemoteService::new(audit, prompts.queue.clone(), config, || {
+                    omgui_trust::NodeIdentity::generate().map(|id| Arc::new(id) as _)
+                }),
             });
             service.set_peer_authority(self.peer_remote_guard());
             service

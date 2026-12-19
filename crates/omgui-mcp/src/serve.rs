@@ -10,10 +10,12 @@ use base64::engine::general_purpose::STANDARD;
 use futures::FutureExt;
 use omgui_account_api::{McpServerSpec, McpTransport};
 use omgui_tools_api::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
+use omgui_tools_api::mcp::{McpHost, McpServer, Route, SurfaceResources};
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Result, fail};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ListToolsResult, PaginatedRequestParams,
+    ListResourcesResult, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
     ResourceContents, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
@@ -28,12 +30,6 @@ use crate::{Filter, Manager, Status};
 
 pub fn image(data: &str, mime: &str) -> Option<OutputBlock> {
     Some(OutputBlock::Image { mime: mime.to_owned(), data: STANDARD.decode(data).ok()?.into() })
-}
-
-pub async fn detached<T: Send + 'static, F: Future<Output = Result<T>> + Send + 'static>(work: impl FnOnce(CancellationToken) -> F) -> Result<T> {
-    let cancel = CancellationToken::new();
-    let _guard = cancel.clone().drop_guard();
-    tokio::spawn(work(cancel)).await.map_err(omgui_task::join_error)?
 }
 
 pub fn to_output(result: CallToolResult) -> ToolOutput {
@@ -75,11 +71,12 @@ pub struct ToolServer {
     info: Implementation,
     instructions: Option<String>,
     filter: Option<Arc<ToolFilter>>,
+    resources: Option<Arc<dyn SurfaceResources>>,
 }
 
 impl ToolServer {
     pub fn new(tools: Vec<ToolSpec>, name: &str) -> Self {
-        Self { tools: tools.into(), info: Implementation::new(name, env!("CARGO_PKG_VERSION")), instructions: None, filter: None }
+        Self { tools: tools.into(), info: Implementation::new(name, env!("CARGO_PKG_VERSION")), instructions: None, filter: None, resources: None }
     }
 
     pub fn with_instructions(mut self, text: &str) -> Self {
@@ -114,11 +111,30 @@ impl ToolServer {
 
 impl ServerHandler for ToolServer {
     fn get_info(&self) -> ServerConfig {
-        let config = ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(self.info.clone());
+        let capabilities = ServerCapabilities::builder().enable_tools();
+        let capabilities = if self.resources.is_some() { capabilities.enable_resources().build() } else { capabilities.build() };
+        let config = ServerConfig::new(capabilities).with_server_info(self.info.clone());
         match &self.instructions {
             Some(text) => config.with_instructions(text.clone()),
             None => config,
         }
+    }
+
+    async fn list_resources(&self, _: Option<PaginatedRequestParams>, context: RequestContext<RoleServer>) -> Result<ListResourcesResult, ErrorData> {
+        let Some(resources) = &self.resources else { return Ok(ListResourcesResult::with_all_items(Vec::new())) };
+        let infos = resources.list(owner_of(&context)).await;
+        Ok(ListResourcesResult::with_all_items(infos.into_iter().filter_map(crate::surfaces::resource).collect()))
+    }
+
+    async fn read_resource(&self, request: ReadResourceRequestParams, context: RequestContext<RoleServer>) -> Result<ReadResourceResponse, ErrorData> {
+        let not_found = || ErrorData::resource_not_found(request.uri.clone(), None);
+        let resources = self.resources.as_ref().ok_or_else(not_found)?;
+        let uri = request.uri.parse().map_err(|_| not_found())?;
+        let (mime, data) = resources.read(uri, owner_of(&context)).await.map_err(|error| {
+            if error.code == Errc::NotFound { not_found() } else { ErrorData::internal_error(error.message, None) }
+        })?;
+        let contents = ResourceContents::BlobResourceContents { uri: request.uri, mime_type: Some(mime), blob: STANDARD.encode(data), meta: None };
+        Ok(ReadResourceResult::new(vec![contents]).into())
     }
 
     async fn list_tools(&self, _: Option<PaginatedRequestParams>, context: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
@@ -269,8 +285,33 @@ impl Drop for HttpHost {
     }
 }
 
-pub fn request_ctx(context: &RequestContext<RoleServer>) -> Option<&CallCtx> {
+fn owner_of(context: &RequestContext<RoleServer>) -> Option<&str> {
+    request_ctx(context).map(|ctx| ctx.session_id.as_str()).filter(|s| !s.is_empty())
+}
+
+fn request_ctx(context: &RequestContext<RoleServer>) -> Option<&CallCtx> {
     context.extensions.get::<http::request::Parts>().and_then(|parts| parts.extensions.get::<CallCtx>())
+}
+
+pub struct HttpServer;
+
+impl McpServer for HttpServer {
+    async fn start(self, routes: Vec<Route>) -> Result<Box<dyn McpHost>> {
+        let routes = routes.into_iter().map(|route| {
+            let mut server = ToolServer::new(route.tools, &route.name);
+            server.instructions = route.instructions.map(str::to_owned);
+            server.resources = route.resources;
+            (route.path.to_owned(), server)
+        });
+        Ok(Box::new(HttpHost::start(routes.collect()).await?))
+    }
+}
+
+impl McpHost for HttpHost {
+    fn url(&self, path: &str) -> String { self.url(path) }
+    fn token(&self, ctx: CallCtx) -> String { self.token(ctx) }
+    fn spec(&self, name: &str, path: &str, token: &str) -> McpServerSpec { self.spec(name, path, token) }
+    fn forget(&self, session_id: &str) { self.forget(session_id) }
 }
 
 #[cfg(test)]

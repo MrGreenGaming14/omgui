@@ -1,5 +1,5 @@
 mod catalog;
-pub use catalog::{Catalog, ProjectMember, SessionRow};
+pub use catalog::{Catalog, SessionRow};
 
 use omgui_core::DomEdit;
 use super::no_session;
@@ -459,5 +459,24 @@ impl Library {
 
     pub fn export_xml(&self, id: &str, out: &Path) -> Result<()> {
         std::fs::write(out, omgui_core::xml::to_string(&*self.load(id)?)).with_context(|| out.display().to_string())
+    }
+}
+
+impl omgui_bus_api::sharing::SharedSessions<Store, SessionWriter> for Library {
+    fn store(&self) -> &Store { self.store() }
+    fn live_writer(&self, id: &str) -> Option<Arc<SessionWriter>> { self.live(id).map(|live| live.writer) }
+    fn open_writer(&self, id: &str) -> Option<Arc<SessionWriter>> { self.open(id).ok().map(|live| live.writer) }
+    fn load(&self, id: &str) -> Option<Arc<Dom>> { self.load(id).ok() }
+}
+
+use omgui_core_api::projects::{ProjectMember, ProjectSessions};
+
+impl ProjectSessions for Library {
+    fn load(&self, id: &str) -> Result<Arc<Dom>> { self.load(id) }
+    fn commit(&self, id: &str, draft: Draft) -> Result<Patch> { self.commit(id, draft) }
+    fn native_sessions(&self, harness: &str) -> Result<std::collections::HashMap<String, String>> { self.native_sessions(harness) }
+    fn project_members(&self, project: Option<&str>) -> Result<Vec<Arc<ProjectMember>>> { self.project_members(project) }
+    fn visit_project(&self, project: &str, visit: &mut dyn FnMut(&Arc<ProjectMember>, &Dom)) -> Result<()> {
+        self.visit_project(project, visit)
     }
 }

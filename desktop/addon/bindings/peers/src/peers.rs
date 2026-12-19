@@ -7,14 +7,11 @@ use omgui_p2p::binding::{Peers, RemoteBinding};
 use omgui_harness_api::{Answer, Prompt};
 use omgui_core_api::Dom;
 use omgui_p2p::{
-    Availability, BuiltinTailscaleState, DiscoverySource, Endpoint, FolderEntry, GrantDirection, GrantInfo, KeySource,
+    Availability, BuiltinTailscaleState, DiscoverySource, Endpoint, FolderEntry, GrantDirection, GrantInfo,
     NearbySource, Node, NodeConfig, NodeId, RemoteSession, TransportKind, data_dir as p2p_data_dir, resource_label,
 };
-use omgui_settings::app::{ConfigStore, Relay};
 use omgui_settings_api::{TailscaleMode, TailscaleSettings};
-use omgui_trust::{Action, GrantId, GrantStore, NodeIdentity, Resource, Scope, load_app_identity};
-use omgui_updater::model::Standing;
-use omgui_updater::peers::{parse_version, standing};
+use omgui_bus_api::trust::{Action, GrantId, Resource, Scope};
 use omgui_util_api::error::{Context as _, fail};
 use omgui_util_api::error::{Errc, Error as UtilError, Result as UtilResult};
 use omgui_util_api::time::ago;
@@ -23,9 +20,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
 
-use omgui_node_runtime::Lease;
-use omgui_node_transcript::{decisions, transcript};
-use omgui_node_workspace::{blocking, operation_error};
+use omgui_napi::Lease;
+use crate::host;
+use omgui_napi::{blocking, operation_error};
 
 const MAX_HOURS: u64 = 24 * 365 * 10;
 const MAX_PREVIEW_BYTES: usize = 16 * 1024 * 1024;
@@ -36,8 +33,8 @@ const RELAY_NOTICE: &str = "Self-hosted relays are no longer used; peers connect
 const CHOSEN_FOLDER: &str = "folder";
 
 #[async_trait::async_trait]
-impl omgui_node_workspace::Resource for Slot {
-    fn order() -> omgui_node_workspace::Shutdown { omgui_node_workspace::Shutdown::Peers }
+impl omgui_napi::Resource for Slot {
+    fn order() -> omgui_napi::Shutdown { omgui_napi::Shutdown::Peers }
 
     async fn shutdown(&self) -> napi::Result<()> {
         self.stop().await;
@@ -54,7 +51,6 @@ struct Inner {
     next_screen: u64,
     started: bool,
     peers: Option<Arc<dyn Peers>>,
-    grants: Option<Arc<GrantStore>>,
     start_error: Option<String>,
     tailscale: TailscaleSettings,
     tailscale_applying: bool,
@@ -69,7 +65,6 @@ impl Default for Inner {
             next_screen: 0,
             started: false,
             peers: None,
-            grants: None,
             start_error: None,
             tailscale: omgui_settings_api::DEFAULT_TAILSCALE,
             tailscale_applying: false,
@@ -186,36 +181,19 @@ impl Slot {
 
 async fn start(lease: &Lease, app: &Arc<dyn Peers>, inner: &mut Inner) -> Result<()> {
     let data = lease.data_dir().to_path_buf();
-    let existing = inner.grants.clone();
-    let (grants, identity, key_source, config, system_tailscale) = blocking(move || {
-        let config = ConfigStore::in_dir(&data).load().unwrap_or_default();
-        let grants = match existing {
-            Some(grants) => grants,
-            None => Arc::new(GrantStore::open(&data.join("grants.db")).map_err(|error| operation_error("Open the grant store", error))?),
-        };
-        let (identity, key_source) = match load_app_identity(&data) {
-            Ok(loaded) => loaded,
-            Err(error) => {
-                let identity = NodeIdentity::generate().map_err(|error| operation_error("Create a node key", error))?;
-                (identity, KeySource::Memory { reason: error.to_string() })
-            }
-        };
-        Ok((grants, identity, key_source, config, omgui_exec::program::which("tailscale").is_some()))
+    let mut node = NodeConfig::new(p2p_data_dir(lease.data_dir()), hostname(), env!("CARGO_PKG_VERSION"));
+    node.netd = (host().netd)(lease.state());
+    let (node, system_tailscale) = blocking(move || {
+        (host().configure)(&data, &mut node);
+        Ok((node, omgui_exec::program::which("tailscale").is_some()))
     }).await?;
 
-    let mut node = NodeConfig::new(p2p_data_dir(lease.data_dir()), hostname(), env!("CARGO_PKG_VERSION"));
-    node.bind.set_port(config.network.port);
-    node.netd = lease.netd().clone();
-    node.mdns = config.network.discovery.mdns;
-    node.tailscale = config.network.effective_tailscale();
-
-    inner.grants = Some(Arc::clone(&grants));
     inner.tailscale = node.tailscale.clone();
     inner.tailscale_notice = None;
     inner.system_tailscale = system_tailscale;
     inner.peers = Some(app.clone());
     inner.started = true;
-    inner.start_error = app.start_peer_node(node, &identity, key_source, grants).await.err().map(|error| error.to_string());
+    inner.start_error = app.start_peer_node(node).await.err().map(|error| error.to_string());
     Ok(())
 }
 
@@ -420,16 +398,6 @@ fn transport_label(transport: Option<TransportKind>) -> &'static str {
     }
 }
 
-fn relation(local: &str, version: Option<&str>) -> &'static str {
-    let Ok(local) = parse_version(local) else { return "version unknown" };
-    match standing(&local, version.and_then(|version| parse_version(version).ok()).as_ref()) {
-        Standing::Current => "current",
-        Standing::Behind { .. } => "behind",
-        Standing::Ahead => "ahead",
-        Standing::Unknown => "version unknown",
-    }
-}
-
 fn session_title(session: &RemoteSession) -> String {
     if session.title.is_empty() { format!("Session {}", session.id) } else { session.title.clone() }
 }
@@ -476,10 +444,10 @@ fn resource_key(resource: &Resource) -> String {
     serde_json::to_string(resource).unwrap_or_default()
 }
 
-fn resources(node: &Node, config: &omgui_settings::app::Config) -> Vec<(Resource, String)> {
+fn resources(node: &Node, hosts: Vec<String>) -> Vec<(Resource, String)> {
     let mut out = node.resources();
-    for host in config.remote_hosts.keys() {
-        let resource = Resource::Ssh { host: host.clone() };
+    for host in hosts {
+        let resource = Resource::Ssh { host };
         if !out.iter().any(|(existing, _)| existing == &resource) {
             let label = resource_label(&resource);
             out.push((resource, label));
@@ -488,9 +456,9 @@ fn resources(node: &Node, config: &omgui_settings::app::Config) -> Vec<(Resource
     out
 }
 
-async fn load_config(lease: &Lease) -> Result<omgui_settings::app::Config> {
+async fn load_config(lease: &Lease) -> Result<(Vec<String>, bool)> {
     let data = lease.data_dir().to_path_buf();
-    blocking(move || Ok(ConfigStore::in_dir(&data).load().unwrap_or_default())).await
+    blocking(move || Ok((host().sharing)(&data))).await
 }
 
 fn screen_json(inner: &Inner) -> Value {
@@ -509,7 +477,7 @@ fn screen_json(inner: &Inner) -> Value {
         }),
         Screen::Remote(remote) => {
             let binding = &remote.binding;
-            let title = binding.snapshot().ok().and_then(|dom| omgui_session_view::session::title(&dom)).filter(|title| !title.is_empty());
+            let title = binding.snapshot().ok().and_then(|dom| omgui_core_api::session::title(&dom)).filter(|title| !title.is_empty());
             let ended = binding.ended();
             let can_drive = binding.can(Action::Drive);
             json!({
@@ -532,10 +500,10 @@ fn screen_json(inner: &Inner) -> Value {
 }
 
 async fn snapshot(lease: &Lease, app: &Arc<dyn Peers>, slot: &Slot) -> Result<Value> {
-    let config = load_config(lease).await?;
+    let (hosts, legacy_relay) = load_config(lease).await?;
     let inner = slot.inner.lock().await;
     let now = now_ms();
-    let notice = matches!(config.network.relay, Relay::Url(_)).then_some(RELAY_NOTICE);
+    let notice = legacy_relay.then_some(RELAY_NOTICE);
     let applying = inner.tailscale_applying;
     let mut tailscale = json!({
         "mode": inner.tailscale.mode,
@@ -567,7 +535,7 @@ async fn snapshot(lease: &Lease, app: &Arc<dyn Peers>, slot: &Slot) -> Result<Va
     let remote = app.cached_remote_sessions();
     let peers = node.peers();
     let online = |key: NodeId| peers.iter().any(|peer| peer.key == key && peer.online);
-    let resources = resources(&node, &config);
+    let resources = resources(&node, hosts);
     let key_source = match &status.key_source {
         KeySource::Keychain => "OS keychain".to_owned(),
         KeySource::File { path, keychain_error } => format!("{} (keychain unavailable: {keychain_error})", path.display()),
@@ -585,7 +553,7 @@ async fn snapshot(lease: &Lease, app: &Arc<dyn Peers>, slot: &Slot) -> Result<Va
         "lastSeenMs": peer.last_seen_ms,
         "lastSeen": if peer.online { "now".to_owned() } else { peer.last_seen_ms.map_or_else(|| "never".to_owned(), |at| ago(now, at)) },
         "appVersion": peer.app_version.clone().unwrap_or_default(),
-        "relation": relation(&status.app_version, peer.app_version.as_deref()),
+        "relation": (host().relation)(&status.app_version, peer.app_version.as_deref()),
         "transport": transport_label(peer.transport),
         "protocol": match peer.shared_protocol { Some(true) => "Shared protocol available", Some(false) => "No shared protocol", None => "Not contacted yet" },
         "hasAddress": !peer.addresses.is_empty(),
@@ -601,7 +569,7 @@ async fn snapshot(lease: &Lease, app: &Arc<dyn Peers>, slot: &Slot) -> Result<Va
         "seenMs": nearby.seen_ms,
         "lastSeen": "now",
         "appVersion": nearby.app_version.clone().unwrap_or_default(),
-        "relation": relation(&status.app_version, nearby.app_version.as_deref()),
+        "relation": (host().relation)(&status.app_version, nearby.app_version.as_deref()),
     })).collect();
     let session_rows: Vec<Value> = remote.iter().map(|session| json!({
         "peer": session.peer.to_string(),
@@ -672,7 +640,7 @@ async fn reply(lease: &Lease, app: &Arc<dyn Peers>, slot: &Slot) -> Result<Strin
 }
 
 async fn loaded(lease: &Lease) -> Result<(Arc<dyn Peers>, Arc<Slot>)> {
-    let app = lease.services().await?.peers.clone();
+    let app = (host().load)(lease).await?;
     let slot = lease.state().resource::<Slot>();
     slot.ensure_node(lease, &app).await?;
     Ok((app, slot))
@@ -706,7 +674,7 @@ async fn peers_check_presence(data_dir: String) -> Result<String> {
 #[napi]
 async fn peers_restart_node(data_dir: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
-    let app = lease.services().await?.peers.clone();
+    let app = (host().load)(&lease).await?;
     let slot = lease.state().resource::<Slot>();
     slot.stop().await;
     slot.ensure_node(&lease, &app).await?;
@@ -781,8 +749,8 @@ async fn peers_issue_grant(data_dir: String, input: String, chosen_folder: Optio
     let resource = if input.resource == CHOSEN_FOLDER {
         Resource::Folder { path: chosen_folder.ok_or_else(|| invalid("Choose a folder to share first"))? }
     } else {
-        let config = load_config(&lease).await?;
-        resources(&node, &config).into_iter().map(|(resource, _)| resource).find(|resource| resource_key(resource) == input.resource)
+        let (hosts, _) = load_config(&lease).await?;
+        resources(&node, hosts).into_iter().map(|(resource, _)| resource).find(|resource| resource_key(resource) == input.resource)
             .ok_or_else(|| Error::from_reason("This resource is no longer available"))?
     };
     if matches!(resource, Resource::Ssh { .. }) && !input.ssh_confirmed {
@@ -800,7 +768,7 @@ async fn peers_renew_grant(data_dir: String, grant: String) -> Result<String> {
     let id = parse_grant_id(&grant)?;
     let lease = Lease::acquire(data_dir).await?;
     let (app, slot, node) = with_node(&lease).await?;
-    let record = node.grant_store().issued().map_err(failed("Renew grant"))?.into_iter().find(|record| record.id == id)
+    let record = node.issued_grants().map_err(failed("Renew grant"))?.into_iter().find(|record| record.id == id)
         .ok_or_else(|| Error::from_reason("Renew grant: unknown grant"))?;
     let until = record.until_ms.map(|until| now_ms().saturating_add((until - record.created_ms).max(60_000)));
     node.renew_grant(&id, until).await.map_err(failed("Renew grant"))?;
@@ -843,17 +811,7 @@ async fn apply_tailscale(lease: &Lease, change: impl FnOnce(&mut TailscaleSettin
     } else {
         let data = lease.data_dir().to_path_buf();
         blocking(move || {
-            ConfigStore::in_dir(&data).edit(|config| {
-                let previous = config.network.tailscale.take();
-                let mut settings = previous.clone().unwrap_or_else(|| config.network.effective_tailscale());
-                change(&mut settings);
-                config.network.tailscale = Some(settings.clone());
-                if let Err(error) = config.validate() {
-                    config.network.tailscale = previous;
-                    return Err(error.to_string());
-                }
-                Ok(settings)
-            }).map_err(|error| operation_error("Save Tailscale settings", error))
+            (host().save_tailscale)(&data, Box::new(change))
         }).await
     };
     let applied: std::result::Result<(), String> = match saved {
@@ -940,7 +898,7 @@ async fn web_start(data_dir: String, port: u32, token: String) -> Result<String>
 #[napi]
 async fn web_stop(data_dir: String) -> Result<()> {
     let lease = Lease::acquire(data_dir).await?;
-    let Some(node) = lease.services().await?.peers.peer_slot().get() else { return Ok(()) };
+    let Some(node) = (host().load)(&lease).await?.peer_slot().get() else { return Ok(()) };
     node.stop_web().await.map_err(failed("Stop the web app"))
 }
 
@@ -1114,7 +1072,7 @@ async fn peers_remote_transcript(data_dir: String, screen: String) -> Result<Str
     let lease = Lease::acquire(data_dir).await?;
     let binding = remote_binding(&lease, &screen).await?;
     let dom = binding.snapshot().unwrap_or_else(|_| Dom::new());
-    to_string(&transcript::project(&dom))
+    to_string(&(host().project)(&dom))
 }
 
 fn require_drive(binding: &RemoteBinding) -> Result<()> {
@@ -1143,7 +1101,7 @@ async fn peers_answer_remote_decision(data_dir: String, screen: String, decision
     let binding = remote_binding(&lease, &screen).await?;
     require_drive(&binding)?;
     let dom = binding.snapshot().map_err(failed("Read the remote session"))?;
-    let (id, reply) = decisions::validate_in(&dom, &decision, values, reason)?;
+    let (id, reply) = (host().decision)(&dom, &decision, values, reason)?;
     binding.answer(id, Answer { by: String::new(), ..reply }).await.map_err(failed("Answer the remote session"))
 }
 
@@ -1160,22 +1118,14 @@ async fn peers_fork_remote_session(data_dir: String, peer: String, session: Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omgui_node_runtime::test_host::{install_local, response, with_workspace};
+    use omgui_napi::test_host::{response, with_workspace};
 
     async fn offline_node(dir: &str) {
-        let identity = NodeIdentity::generate().unwrap();
-        let app = install_local(dir, &identity).await;
-        let grants = Arc::new(GrantStore::open(&app.data_dir().join("grants.db")).unwrap());
-        let config = NodeConfig::new(p2p_data_dir(app.data_dir()), "local", env!("CARGO_PKG_VERSION"));
-        let node = Node::open(config, &identity, KeySource::Memory { reason: "test".into() },
-            Arc::clone(app.library()), Arc::clone(&grants)).unwrap();
+        let app = omgui_app_node::offline_peers(dir).await;
         let lease = Lease::acquire(dir.into()).await.unwrap();
-        let app = lease.peers().unwrap().clone();
-        app.peer_slot().set(Some(node));
         let slot = lease.state().resource::<Slot>();
         let mut inner = slot.inner.lock().await;
         inner.peers = Some(app);
-        inner.grants = Some(grants);
         inner.started = true;
     }
 
@@ -1189,7 +1139,7 @@ mod tests {
             let error = peers_add_peer(dir.into(), own.into(), String::new()).await.unwrap_err();
             assert_eq!(error.reason, OWN_KEY);
 
-            let key = NodeIdentity::generate().unwrap().public_key().to_string();
+            let key = omgui_app_node::test_peer_id().to_string();
             let added = response(peers_add_peer(dir.into(), key.clone(), String::new()).await);
             assert_eq!(added["peers"].as_array().unwrap().len(), 1);
             assert_eq!(added["peers"][0]["key"], key);
@@ -1206,7 +1156,7 @@ mod tests {
     async fn offline_grants_require_a_saved_peer_and_revocation_survives_refresh() {
         with_workspace(async |dir| {
             offline_node(dir).await;
-            let key = NodeIdentity::generate().unwrap().public_key().to_string();
+            let key = omgui_app_node::test_peer_id().to_string();
             let input = json!({
                 "peer":key, "resource":"folder", "permission":"view", "ttlHours":1,
                 "reshare":false, "futureSessions":false, "sshConfirmed":false
@@ -1249,7 +1199,7 @@ mod tests {
             let error = peers_tailscale_logout(dir.into()).await.unwrap_err();
             assert_eq!(error.reason, "Built-in Tailscale is not selected");
 
-            omgui_node_workspace::shutdown(dir.into()).await.unwrap();
+            omgui_napi::shutdown(dir.into()).await.unwrap();
             let error = peers_restart_node(dir.into()).await.unwrap_err();
             assert_eq!(error.reason, "The desktop workspace has shut down");
         }).await;
@@ -1259,7 +1209,7 @@ mod tests {
     async fn folder_preview_is_private_to_the_current_screen_and_read_only() {
         with_workspace(async |dir| {
             offline_node(dir).await;
-            let peer = NodeIdentity::generate().unwrap().public_key().to_string();
+            let peer = omgui_app_node::test_peer_id().to_string();
             let error = peers_open_folder(dir.into(), peer.clone(), "/srv".into()).await.unwrap_err();
             assert_eq!(error.reason, "This folder is no longer shared with this node");
             let lease = Lease::acquire(dir.into()).await.unwrap();
@@ -1289,7 +1239,7 @@ mod tests {
     async fn remote_session_actions_reject_invalid_ids_and_stale_screens() {
         with_workspace(async |dir| {
             offline_node(dir).await;
-            let peer = NodeIdentity::generate().unwrap().public_key().to_string();
+            let peer = omgui_app_node::test_peer_id().to_string();
             let error = peers_open_remote_session(dir.into(), peer.clone(), String::new()).await.unwrap_err();
             assert_eq!(error.reason, "Invalid remote session id");
             let error = peers_fork_remote_session(dir.into(), peer, "s".repeat(257)).await.unwrap_err();
@@ -1341,8 +1291,8 @@ mod tests {
 
     #[test]
     fn keys_are_checked_against_this_node() {
-        let own = NodeIdentity::generate().unwrap().public_key();
-        let other = NodeIdentity::generate().unwrap().public_key();
+        let own = omgui_app_node::test_peer_id();
+        let other = omgui_app_node::test_peer_id();
         assert_eq!(key_problem(&own.to_string(), own), Some(OWN_KEY));
         assert_eq!(key_problem(&format!("  {own} "), own), Some(OWN_KEY));
         assert_eq!(key_problem("not-a-key", own), Some(INVALID_KEY));

@@ -118,9 +118,9 @@ pub fn project_context(sessions: &LiveSessions, store: &FileSettingsStore, proje
     });
     let notes = if notes.is_some() && !store.load(project)?.notes_in_context { None } else { notes };
     let mut candidates = Vec::new();
-    sessions.library.visit_project(project, |info, dom| {
+    sessions.library.visit_project(project, &mut |info, dom| {
         if session != Some(&info.id) && !is_excluded(dom) && let Some(digest) = digest_of(dom) {
-            candidates.push(Candidate { session: info.id.clone(), title: omgui_session_view::session::title(dom), digest, last_active: info.last_active });
+            candidates.push(Candidate { session: info.id.clone(), title: omgui_core_api::session::title(dom), digest, last_active: info.last_active });
         }
     })?;
     let mut out = render_header(project, &settings, notes.as_deref());

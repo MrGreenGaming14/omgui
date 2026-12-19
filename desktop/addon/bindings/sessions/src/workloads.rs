@@ -1,4 +1,4 @@
-use crate::platform::ExportUsage;
+use crate::workload_platform::ExportUsage;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_node_runtime::SessionHandle;
+use crate::SessionHandle;
 use omgui_harness_api::SessionState;
 use omgui_core_api::{CallStatus, Dom, ElementKind, MessageStatus, Node, TurnStatus, attr};
 use omgui_session::rewind::recovery_block;
@@ -19,8 +19,8 @@ use omgui_workload::{
 };
 use serde::Serialize;
 
-use omgui_node_runtime::Lease;
-use omgui_node_workspace::{blocking, operation_error};
+use crate::Lease;
+use omgui_napi::{blocking, operation_error};
 
 const MAX_STOP_TICKETS: usize = 32;
 const MAX_TITLE_CHARS: usize = 60;
@@ -328,7 +328,7 @@ fn group_status(group: &Group, session: Option<&SessionMeta>, unique_session: bo
         return (GroupStatus::Paused, "Paused".into());
     }
     if group.usage.tasks == 0 {
-        return (GroupStatus::Exited, crate::platform::EMPTY_GROUP.into());
+        return (GroupStatus::Exited, crate::workload_platform::EMPTY_GROUP.into());
     }
     if unique_session
         && let Some(session) = session
@@ -431,7 +431,7 @@ fn build_report(
             let label = group_label(&group.owner, session_meta.and_then(|meta| meta.title.as_deref()));
             let (state, state_detail) = group_status(&group, session_meta, unique_session);
             let active = active_protection && group.usage.tasks > 0;
-            let is_terminal = crate::platform::TERMINAL_SIGNALS && matches!(group.owner, Owner::Terminal { .. });
+            let is_terminal = crate::workload_platform::TERMINAL_SIGNALS && matches!(group.owner, Owner::Terminal { .. });
             let can_interrupt = active
                 && !group.paused
                 && unique_session
@@ -727,7 +727,7 @@ pub(crate) async fn process_manager_confirm_stop(
 mod tests {
     use omgui_workload::Usage;
     use super::*;
-    use omgui_node_runtime::test_host::with_workspace;
+    use omgui_napi::test_host::with_workspace;
     use omgui_core_api::writer::DomWriter;
     use omgui_core::MemorySink;
     use omgui_core_api::Value as Attr;
@@ -854,7 +854,7 @@ mod tests {
                 assert!(error.reason.contains("group ID"));
             }
 
-            omgui_node_workspace::shutdown(dir.into()).await.unwrap();
+            omgui_napi::shutdown(dir.into()).await.unwrap();
             let error = process_manager_snapshot(dir.into()).await.unwrap_err();
             assert!(error.reason.contains("workspace has shut down"));
         }).await;

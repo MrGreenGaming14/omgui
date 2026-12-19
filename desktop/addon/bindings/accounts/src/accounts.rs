@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -6,7 +6,7 @@ use std::time::Duration;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_models::service::Backend;
-use omgui_settings::app::{Config, ConfigStore};
+use crate::Executables;
 use omgui_account_api::{LoginUpdate, UrlOpener};
 use omgui_models::login::{Auth, Credential, ProviderEntry, ProviderKey, Removal};
 use omgui_util_api::LockExt;
@@ -16,7 +16,7 @@ use omgui_util_api::text::is_http_url;
 use serde::Serialize;
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
-use omgui_node_workspace::{Lease, blocking, operation_error};
+use omgui_napi::{Lease, blocking, operation_error};
 
 const MAX_WAIT_MS: u32 = 30_000;
 const MAX_FINISHED_SESSIONS: usize = 16;
@@ -27,7 +27,7 @@ static WORKSPACES: LazyLock<Mutex<HashMap<PathBuf, Arc<WorkspaceAccounts>>>> =
     LazyLock::new(Mutex::default);
 
 struct CachedBackend {
-    executables: BTreeMap<String, PathBuf>,
+    executables: Executables,
     backend: Backend,
 }
 
@@ -374,29 +374,23 @@ fn workspace_accounts(data_dir: &Path) -> Arc<WorkspaceAccounts> {
         .clone()
 }
 
-fn load_config(data: &Path) -> Result<Config> {
-    ConfigStore::in_dir(data)
-        .load()
-        .map_err(|e| operation_error("Load account settings", e))
-}
-
-pub(super) fn build_backend(config: &Config) -> Backend {
+pub(super) fn build_backend(config: &Executables) -> Backend {
     Backend::new((crate::factory().parts)(config, Arc::new(HostUrlOpener)))
 }
 
 async fn workspace_backend(workspace: &WorkspaceAccounts, data_dir: &Path) -> Result<Backend> {
     let dir = data_dir.to_owned();
-    let config = blocking(move || load_config(&dir)).await?;
+    let config = blocking(move || (crate::factory().executables)(&dir)).await?;
     let mut cached = workspace.backend.lock().await;
     if let Some(current) = cached.as_ref()
-        && current.executables == config.harness.executables
+        && current.executables == config
     {
         return Ok(current.backend.clone());
     }
     let backend = build_backend(&config);
     *workspace.providers.locked() = Vec::new();
     *cached = Some(CachedBackend {
-        executables: config.harness.executables,
+        executables: config,
         backend: backend.clone(),
     });
     Ok(backend)
@@ -712,16 +706,16 @@ pub(crate) async fn accounts_sign_out(
 pub async fn with_model_files(run: impl AsyncFnOnce(&str)) {
     use omgui_settings_api::OmpFiles;
 
-    omgui_node_workspace::test_host::with_workspace(async |dir| {
+    omgui_napi::test_host::with_workspace(async |dir| {
         let root = Path::new(dir);
-        let mut config = Config::default();
-        config.harness.executables.insert("omp".into(), root.join("uninstalled-omp"));
+        let mut config = Executables::new();
+        config.insert("omp".into(), root.join("uninstalled-omp"));
         let mut parts = (crate::factory().parts)(&config, Arc::new(HostUrlOpener));
         parts.files = omgui_models::service::FilesSource::Fixed(OmpFiles::new(root));
         parts.harnesses.clear();
         let backend = Backend::new(parts);
         *workspace_accounts(root).backend.lock().await = Some(CachedBackend {
-            executables: Config::default().harness.executables,
+            executables: (crate::factory().executables)(root).unwrap(),
             backend,
         });
         run(dir).await;
@@ -732,7 +726,7 @@ pub async fn with_model_files(run: impl AsyncFnOnce(&str)) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omgui_node_workspace::test_host::response;
+    use omgui_napi::test_host::response;
 
     #[tokio::test]
     async fn stale_provider_fails_login_and_cannot_be_used_for_sign_out() {

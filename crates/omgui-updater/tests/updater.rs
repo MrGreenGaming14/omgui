@@ -721,8 +721,7 @@ done
                 }],
                 ..Default::default()
             };
-            let claude = omgui_app::HARNESSES.find("claude-code").unwrap();
-            (claude.build)(&Default::default(), Some(installed)).start(config, Arc::new(MemorySink::new())).await
+            (omgui_harness_claude::BACKEND.build)(&Default::default(), Some(installed)).start(config, Arc::new(MemorySink::new())).await
         }
     });
     let worker_file = dir.path().join("worker");

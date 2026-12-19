@@ -1,6 +1,8 @@
 pub mod dom;
 pub mod patch;
+pub mod projects;
 pub mod schema;
+pub mod session;
 pub mod sink;
 pub mod value;
 pub mod writer;

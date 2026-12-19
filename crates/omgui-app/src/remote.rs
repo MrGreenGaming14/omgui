@@ -21,6 +21,7 @@ use omgui_p2p::binding::{RemoteBinding, closed, key};
 #[derive(Default)]
 pub(crate) struct RemoteSessions {
     peer: NodeSlot,
+    grants: Mutex<Option<Arc<GrantStore>>>,
     bindings: Mutex<Bindings>,
     drivers: Mutex<HashMap<String, Driver>>,
 }
@@ -31,7 +32,7 @@ struct Driver {
 }
 
 impl RemoteSessions {
-    pub(crate) fn new(peer: NodeSlot) -> Self { Self { peer, bindings: Mutex::default(), drivers: Mutex::default() } }
+    pub(crate) fn new(peer: NodeSlot) -> Self { Self { peer, ..Self::default() } }
 
     fn record_driver(&self, session: &str, peer: PeerId, writer: &Arc<SessionWriter>) {
         let mut drivers = self.drivers.locked();
@@ -119,8 +120,27 @@ impl Application {
         self.0.remote.record_driver(session, peer, writer);
     }
 
-    pub async fn start_peer_node(&self, config: NodeConfig, identity: &NodeIdentity, key_source: KeySource, grants: Arc<GrantStore>) -> Result<()> {
-        let node = Node::open(config, identity, key_source, Arc::clone(self.library()), grants)?;
+    pub async fn start_peer_node(&self, config: NodeConfig) -> Result<()> {
+        let app = self.clone();
+        let node = tokio::task::spawn_blocking(move || {
+            let data = app.data_dir();
+            let grants = {
+                let mut slot = app.0.remote.grants.locked();
+                match slot.as_ref() {
+                    Some(store) => Arc::clone(store),
+                    None => {
+                        let store = Arc::new(GrantStore::open(&data.join("grants.db"))?);
+                        *slot = Some(Arc::clone(&store));
+                        store
+                    }
+                }
+            };
+            let (identity, source) = match omgui_trust::load_app_identity(data) {
+                Ok(pair) => pair,
+                Err(error) => (NodeIdentity::generate()?, KeySource::Memory { reason: error.to_string() }),
+            };
+            Node::open(config, source, app.library().clone(), grants.authority(&identity))
+        }).await.map_err(omgui_task::join_error)??;
         let generation = {
             let mut bindings = self.0.remote.bindings.locked();
             if bindings.events.is_some() {

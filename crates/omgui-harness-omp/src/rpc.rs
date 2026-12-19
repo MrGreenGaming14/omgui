@@ -224,7 +224,7 @@ pub struct RestoredMessage {
     pub text: String,
 }
 
-use omgui_model_config::rpc::ModelInfo;
+pub type ModelInfo = omgui_account_api::rpc::ModelInfo<Map<String, Value>>;
 
 #[derive(Deserialize)]
 pub(crate) struct Models {

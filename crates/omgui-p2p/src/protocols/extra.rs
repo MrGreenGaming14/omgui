@@ -4,7 +4,7 @@ use crate::wire::{self, Ack, Body, Envelope, Frame};
 use crate::{NodeId, refused};
 use futures::future::BoxFuture;
 use omgui_bus::Authorize;
-use omgui_trust::{Action, Resource};
+use omgui_bus_api::trust::{Action, Resource};
 use omgui_util_api::RwLockExt;
 use omgui_util_api::error::{Errc, Result};
 use std::pin::Pin;

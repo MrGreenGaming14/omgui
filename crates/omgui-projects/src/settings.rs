@@ -83,12 +83,12 @@ impl FileSettingsStore {
     pub fn load(&self, project: &str) -> Result<ProjectSettings> {
         let path = self.file(project, SETTINGS);
         let settings: ProjectSettings = omgui_fs::read_json(&path)?.unwrap_or_default();
-        omgui_settings::app::validate_jam_overrides(&settings.jam).with_context(|| path.display())?;
+        omgui_settings_api::jam::validate_jam_overrides(&settings.jam).with_context(|| path.display())?;
         Ok(settings)
     }
 
     pub(crate) fn save(&self, project: &str, settings: &ProjectSettings) -> Result<()> {
-        omgui_settings::app::validate_jam_overrides(&settings.jam)?;
+        omgui_settings_api::jam::validate_jam_overrides(&settings.jam)?;
         omgui_fs::write_json_atomic(&self.file(project, SETTINGS), settings)
     }
 
@@ -267,7 +267,7 @@ impl FileSettingsStore {
         let mut json: Value = settings_file.contents().map(serde_json::from_slice)
             .transpose().with_context(|| path.display())?.unwrap_or_else(|| Value::Object(Default::default()));
         let settings = ProjectSettings::deserialize(&json).with_context(|| path.display())?;
-        omgui_settings::app::validate_jam_overrides(&settings.jam).with_context(|| path.display())?;
+        omgui_settings_api::jam::validate_jam_overrides(&settings.jam).with_context(|| path.display())?;
         if settings.notes_in_context != was_shared {
             return Err(at(&path, Errc::Conflict, "note sharing changed since it was loaded"));
         }

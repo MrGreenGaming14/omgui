@@ -9,7 +9,7 @@ publish.workspace = true
 omgui-fs.workspace = true
 omgui-settings-api = { path = "../omgui-settings-api" }
 omgui-util-api.workspace = true
-async-trait.workspace = true
+omgui-account-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 yaml-rust2 = "0.13"

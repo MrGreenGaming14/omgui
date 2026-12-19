@@ -8,7 +8,7 @@ use crate::protocol;
 use crate::vnc::server::Passwords;
 use async_trait::async_trait;
 use bytes::Bytes;
-use omgui_surface_stream::{Document, Frame, Surface};
+use crate::stream::{Document, Frame, Surface};
 use omgui_base_api::surface::{Encoding, InputEvent, Rect, SurfaceInfo, SurfaceUri};
 use omgui_core_api::SurfaceMode;
 use omgui_util_api::LockExt;

@@ -3,8 +3,8 @@ use napi_derive::napi;
 use omgui_core_api::{Dom, ElementKind as Kind, Node, attr};
 use serde::Serialize;
 
-use omgui_node_runtime::Lease;
-use omgui_node_workspace::{operation_error, validate_session_id};
+use crate::Lease;
+use omgui_napi::{operation_error, validate_session_id};
 
 #[derive(Default, Serialize)]
 struct Metric {
@@ -88,7 +88,7 @@ fn totals(dom: &Dom) -> Totals {
 }
 
 #[napi]
-pub(crate) async fn session_usage(data_dir: String, id: String) -> Result<String> {
+pub async fn session_usage(data_dir: String, id: String) -> Result<String> {
     validate_session_id(&id)?;
     Lease::acquire(data_dir).await?.history(move |app| {
         let app = app.ok_or_else(|| Error::from_reason(format!("Session {id} doesn't exist")))?;

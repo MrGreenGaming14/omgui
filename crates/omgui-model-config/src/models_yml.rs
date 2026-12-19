@@ -3,7 +3,7 @@ use std::path::Path;
 use omgui_util_api::error::Result;
 use omgui_fs::Snapshot;
 
-use super::files::SettingsValidator;
+use omgui_settings_api::validation::SettingsValidator;
 use super::yaml::{Yaml, YamlDocument, load_doc};
 
 pub const APIS: [&str; 15] = [
@@ -56,7 +56,7 @@ impl ModelsYml {
     pub fn snapshot(&self) -> &Snapshot { &self.snapshot }
     pub fn text(&self) -> &str { self.doc.text() }
     pub fn save(&mut self) -> Result<()> { self.snapshot.save_checked(self.doc.text().as_bytes()) }
-    pub async fn validate(&self, validator: &dyn SettingsValidator) -> Result<()> { validator.check_models(self.doc.text()).await }
+    pub async fn validate(&self, validator: &dyn SettingsValidator<serde_json::Value>) -> Result<()> { validator.check_models(self.doc.text()).await }
 
     pub fn providers(&self) -> Vec<ProviderEntry> {
         let map = self.doc.get(&["providers"]).and_then(Yaml::as_hash);

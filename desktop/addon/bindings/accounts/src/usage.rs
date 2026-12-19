@@ -7,12 +7,11 @@ use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_harness_api::quota::{LiveUsageError, QuotaLimit};
 use omgui_models::usage as quota;
-use omgui_settings::app::{Config, ConfigStore, ProfileStore};
-use omgui_util_api::error::Errc;
+use crate::Executables;
 use serde::Serialize;
 use tokio::io::AsyncWriteExt;
 
-use omgui_node_workspace::{Lease, blocking};
+use omgui_napi::{Lease, blocking};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,24 +55,12 @@ struct Limit {
     stale: bool,
 }
 
-fn config(data: &Path) -> Result<Config> {
-    ConfigStore::in_dir(data).load().map_err(|_| Error::from_reason("Could not read the workspace configuration."))
+fn program(config: &Executables) -> PathBuf {
+    config.get("omp").cloned().unwrap_or_else(|| PathBuf::from("omp"))
 }
 
-fn show_summary(data: &Path, config: &Config) -> Result<bool> {
-    match ProfileStore::new(data.join("profiles")).load(&config.profile) {
-        Ok(profile) => Ok(profile.show_usage_summary),
-        Err(error) if error.code == Errc::NotFound => Ok(true),
-        Err(_) => Err(Error::from_reason("Could not read the active profile.")),
-    }
-}
-
-fn program(config: &Config) -> PathBuf {
-    config.harness.executables.get("omp").cloned().unwrap_or_else(|| PathBuf::from("omp"))
-}
-
-fn antigravity_program(config: &Config) -> PathBuf {
-    config.harness.executables.get("antigravity").cloned()
+fn antigravity_program(config: &Executables) -> PathBuf {
+    config.get("antigravity").cloned()
         .unwrap_or_else(|| PathBuf::from("agy"))
 }
 
@@ -260,11 +247,7 @@ pub(crate) async fn usage_report(data_dir: String, mode: String) -> Result<Strin
     };
     let lease = Lease::acquire(data_dir).await?;
     let dir = lease.data_dir().to_owned();
-    let (config, show_summary) = blocking(move || {
-        let config = config(&dir)?;
-        let show_summary = show_summary(&dir, &config)?;
-        Ok((config, show_summary))
-    }).await?;
+    let (config, show_summary) = blocking(move || (crate::factory().usage)(&dir)).await?;
     let path = program(&config);
     let read = |result: std::result::Result<quota::Usage, String>| result.unwrap_or_else(|error| quota::Usage {
         report_error: Some(error), ..quota::Usage::default()
@@ -289,7 +272,8 @@ pub(crate) async fn usage_redeem_reset(data_dir: String, target: String) -> Resu
     let target = quota::ResetTarget::parse(&target).ok_or_else(|| Error::new(Status::InvalidArg, "Invalid usage reset target"))?;
     let lease = Lease::acquire(data_dir).await?;
     let dir = lease.data_dir().to_owned();
-    let path = blocking(move || config(&dir).map(|config| program(&config))).await?;
+    let path = blocking(move || (crate::factory().executables)(&dir).map(|config| program(&config))
+        .map_err(|_| Error::from_reason("Could not read the workspace configuration."))).await?;
     quota::redeem_reset(&path, &target).await.map_err(Error::from_reason)
 }
 
@@ -299,7 +283,7 @@ mod tests {
 
     #[tokio::test]
     async fn usage_requests_validate_before_consulting_the_configured_program() {
-        omgui_node_workspace::test_host::with_workspace(async |dir| {
+        omgui_napi::test_host::with_workspace(async |dir| {
             std::fs::write(Path::new(dir).join("config.toml"), "[").unwrap();
             let invalid = usage_report(dir.into(), "cached".into()).await.unwrap_err();
             assert_eq!(invalid.status, Status::InvalidArg);
@@ -388,9 +372,9 @@ mod tests {
 
     #[test]
     fn configured_antigravity_executable_falls_back_to_agy() {
-        let mut config = Config::default();
+        let mut config = Executables::default();
         assert_eq!(antigravity_program(&config), PathBuf::from("agy"));
-        config.harness.executables.insert("antigravity".into(), PathBuf::from("/custom/agy"));
+        config.insert("antigravity".into(), PathBuf::from("/custom/agy"));
         assert_eq!(antigravity_program(&config), PathBuf::from("/custom/agy"));
     }
 

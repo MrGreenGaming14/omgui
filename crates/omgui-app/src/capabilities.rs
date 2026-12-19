@@ -1,12 +1,11 @@
 use std::sync::Arc;
 use omgui_core_api::NodeId;
 use omgui_util_api::error::Result;
-use tokio::sync::watch;
 use std::path::{Path, PathBuf};
 use futures::future::BoxFuture;
 use omgui_bus::SessionWriter;
 use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
-use omgui_session::workspace::{Activity, Delivery, Jam};
+use omgui_session::workspace::{Activity, Delivery};
 use omgui_harness_api::workspace::{AppEvent, CloseHook, Controls, LaunchAdmissionStatus, LaunchChoices, Selection};
 use omgui_core_api::Dom;
 use omgui_settings_api::{ProjectTools, SandboxSettings};
@@ -15,13 +14,12 @@ use tokio::sync::broadcast;
 use omgui_harness_api::{Answer, BtwRecord, DeliveryError, Prompt};
 use omgui_session_view::session_activity::SessionActivitySnapshot;
 use omgui_session_view::session_tree::SessionTreeSnapshot;
-use omgui_harness_api::workspace::{BtwSnapshot, JamAction, PromptMode, RewindResult};
+use omgui_harness_api::workspace::{BtwSnapshot, PromptMode, RewindResult};
 use omgui_session::workspace::PromptDelivery;
 use omgui_core_api::SessionMode;
 use omgui_p2p::{NetdSlot, NodeConfig, NodeSlot, RemoteSession, binding::{Peers, RemoteBinding}};
 use omgui_remote::{Audit, PromptView, RemoteService, RemoteServiceConfig, host_prompts::HostPrompts};
 use omgui_session::{library::{Library, SessionRow}, services::{CloseGuard, History, Retirement, Sessions}};
-use omgui_trust::{GrantStore, KeySource, NodeIdentity};
 use crate::Application;
 
 #[async_trait::async_trait]
@@ -63,29 +61,14 @@ impl Activity for Application {
     }
 }
 
-impl Jam for Application {
-    fn open_jam(&self, session: &str) -> Result<String, String> {
-        Application::open_jam(self, session)
-    }
-
-    fn jam_changes(&self) -> Result<(watch::Receiver<u64>, watch::Receiver<u64>), String> {
-        Application::jam_changes(self)
-    }
-
-    fn session_jam_reviews_since(&self, session: &str, known: Option<&str>) -> Result<Option<String>, String> {
-        Application::session_jam_reviews_since(self, session, known)
-    }
-
-    fn jam_json(&self, session: &str, known: Option<&str>, detail: Option<&str>) -> Result<Option<String>, String> {
+impl Application {
+    pub fn jam_json(&self, session: &str, known: Option<&str>, detail: Option<&str>) -> Result<Option<String>, String> {
         self.session_jam_snapshot_since(session, known, detail)?.map(|snapshot| serde_json::to_string(&snapshot).map_err(|error| error.to_string())).transpose()
     }
 
-    fn session_jam_library(&self, session: &str, request: &str) -> Result<String, String> {
-        Application::session_jam_library(self, session, request)
-    }
-
-    fn session_jam_action(&self, session: &str, action: JamAction) -> Result<(), String> {
-        Application::session_jam_action(self, session, action)
+    pub fn tool_settings(&self, project: &str) -> Result<(ProjectTools, SandboxSettings)> {
+        let mut config = self.config().load()?;
+        Ok((config.projects.remove(project).unwrap_or_default(), config.sandbox))
     }
 }
 
@@ -193,10 +176,6 @@ impl Sessions for Application {
     fn activity(&self) -> &dyn Activity {
         self
     }
-
-    fn jam(&self) -> &dyn Jam {
-        self
-    }
 }
 
 #[async_trait::async_trait]
@@ -205,8 +184,8 @@ impl Peers for Application {
         Application::peer_slot(self)
     }
 
-    async fn start_peer_node(&self, config: NodeConfig, identity: &NodeIdentity, source: KeySource, grants: Arc<GrantStore>) -> Result<()> {
-        Application::start_peer_node(self, config, identity, source, grants).await
+    async fn start_peer_node(&self, config: NodeConfig) -> Result<()> {
+        Application::start_peer_node(self, config).await
     }
 
     async fn stop_peer_node(&self) {
@@ -228,23 +207,11 @@ impl Peers for Application {
     async fn fork_remote_session(&self, peer: &str, session: &str) -> Result<String> {
         Application::fork_remote_session(self, peer, session).await
     }
-
-    fn rust_sharing_status(&self) -> serde_json::Value {
-        Application::rust_sharing_status(self)
-    }
-
-    fn trust_rust_analyzer(&self, workspace: &Path, executable: &Path, sha256: &str) -> Result<()> {
-        Application::trust_rust_analyzer(self, workspace, executable, sha256)
-    }
-
-    fn revoke_rust_analyzer(&self, workspace: &Path) -> Result<()> {
-        Application::revoke_rust_analyzer(self, workspace)
-    }
 }
 
 #[async_trait::async_trait]
 impl HostPrompts for Application {
-    fn configure_ssh(&self, audit: Audit, config: RemoteServiceConfig, netd: Option<(NetdSlot, NodeIdentity)>) -> Arc<RemoteService> {
+    fn configure_ssh(&self, audit: Audit, config: RemoteServiceConfig, netd: Option<(NetdSlot, Arc<dyn omgui_bus_api::trust::TlsVerifySigner>)>) -> Arc<RemoteService> {
         self.configure_ssh(audit, config, netd)
     }
 
@@ -260,11 +227,6 @@ impl HostPrompts for Application {
 impl History for Application {
     fn library(&self) -> &Arc<Library> {
         Application::library(self)
-    }
-
-    fn tool_settings(&self, project: &str) -> Result<(ProjectTools, SandboxSettings)> {
-        let mut config = self.config().load()?;
-        Ok((config.projects.remove(project).unwrap_or_default(), config.sandbox))
     }
 
     fn node(&self) -> &str {

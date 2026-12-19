@@ -1,6 +1,7 @@
 use super::*;
 use crate::key::{Slot, load_file_identity, load_identity};
-use crate::scope::{KINDS, folder_ancestors};
+use crate::scope::KINDS;
+use omgui_bus_api::trust::folder_ancestors;
 use proptest::prelude::*;
 use crate::token::token_scopes;
 use Action::*;
@@ -221,9 +222,9 @@ fn one_key_for_biscuit_and_the_bus() {
     let b32 = BASE32_NOPAD.encode(public.as_bytes());
     assert_eq!(b32.parse::<PublicKey>().unwrap(), public);
     assert_eq!(b32.to_ascii_lowercase().parse::<PublicKey>().unwrap(), public);
-    let biscuit = biscuit_auth::PublicKey::try_from(public).unwrap();
+    let biscuit = crate::key::biscuit_key(public).unwrap();
     assert_eq!(biscuit.to_bytes().as_slice(), public.as_bytes());
-    assert_eq!(PublicKey::try_from(&biscuit).unwrap(), public);
+    assert_eq!(crate::key::public_key(&biscuit).unwrap(), public);
     let signature = id.sign(b"dial me");
     assert!(public.verify(b"dial me", &signature) && !public.verify(b"dial you", &signature));
     assert!("not a key".parse::<PublicKey>().is_err());

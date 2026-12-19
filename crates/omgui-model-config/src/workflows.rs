@@ -6,7 +6,8 @@ use omgui_util_api::error::{Context, Error, Result};
 use omgui_fs::Snapshot;
 
 use super::config::OmpConfig;
-use super::files::{SettingsValidator, read_optional};
+use super::files::read_optional;
+use omgui_settings_api::validation::SettingsValidator;
 use omgui_settings_api::OmpFiles;
 use omgui_settings_api::selector::invalid;
 use omgui_settings_api::selector::{Selector, validate_role_name};
@@ -332,7 +333,7 @@ impl WorkflowFiles {
         snapshot.rules.ensure_current()
     }
 
-    pub async fn save(&self, workflow: &Workflow, previous_role: Option<&str>, snapshot: &WorkflowSnapshot, validator: &dyn SettingsValidator) -> Result<()> {
+    pub async fn save(&self, workflow: &Workflow, previous_role: Option<&str>, snapshot: &WorkflowSnapshot, validator: &dyn SettingsValidator<serde_json::Value>) -> Result<()> {
         self.check_snapshot(snapshot)?;
         validate_role_name(&workflow.role)?;
         if workflow.role.eq_ignore_ascii_case("default") { return Err(invalid("role", "`default` is reserved")); }
@@ -410,7 +411,7 @@ impl WorkflowFiles {
         self.commit(config, snapshot, &new_rules, validator).await
     }
 
-    pub async fn delete(&self, role: &str, snapshot: &WorkflowSnapshot, validator: &dyn SettingsValidator) -> Result<()> {
+    pub async fn delete(&self, role: &str, snapshot: &WorkflowSnapshot, validator: &dyn SettingsValidator<serde_json::Value>) -> Result<()> {
         self.check_snapshot(snapshot)?;
         if role.eq_ignore_ascii_case("default") { return Err(invalid("role", "`default` is reserved")); }
         let text = std::str::from_utf8(snapshot.rules.contents().unwrap_or_default()).map_err(|e| invalid("RULES.md", e.to_string()))?;
@@ -432,7 +433,7 @@ impl WorkflowFiles {
         self.commit(config, snapshot, &new_rules, validator).await
     }
 
-    async fn commit(&self, mut config: OmpConfig, snapshot: &WorkflowSnapshot, new_rules: &str, validator: &dyn SettingsValidator) -> Result<()> {
+    async fn commit(&self, mut config: OmpConfig, snapshot: &WorkflowSnapshot, new_rules: &str, validator: &dyn SettingsValidator<serde_json::Value>) -> Result<()> {
         self.check_snapshot(snapshot)?;
         let edited = config.is_edited();
         if edited { config.validate(validator).await?; self.check_snapshot(snapshot)?; config.save()?; }

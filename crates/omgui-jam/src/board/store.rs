@@ -438,8 +438,8 @@ impl Boards {
     }
 
     pub fn set_settings(&self, root: &str, settings: &JamOverrides) -> Result<()> {
-        omgui_settings::app::validate_jam_overrides(settings)?;
-        let json = if omgui_settings::app::jam_overrides_empty(settings) { None } else { Some(serde_json::to_string(settings)?) };
+        omgui_settings_api::jam::validate_jam_overrides(settings)?;
+        let json = if omgui_settings_api::jam::jam_overrides_empty(settings) { None } else { Some(serde_json::to_string(settings)?) };
         self.change(root, |dom, board| {
             if dom.get(board).expect("board root").str_attr(attr::JAM_SETTINGS) == json.as_deref() { return Ok(Change::unchanged(())); }
             let draft = match json.as_deref() {

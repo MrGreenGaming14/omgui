@@ -1,3 +1,5 @@
+pub mod mcp;
+
 use bytes::Bytes;
 use std::pin::Pin;
 use omgui_util_api::error::Result;

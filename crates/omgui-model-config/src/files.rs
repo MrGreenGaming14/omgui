@@ -1,4 +1,3 @@
-use omgui_settings_api::OmpFiles;
 use std::path::Path;
 
 use omgui_util_api::error::{Context, Errc, Result};

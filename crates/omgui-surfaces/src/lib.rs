@@ -3,6 +3,7 @@ pub mod docs;
 pub mod feed;
 mod hub;
 pub mod pixels;
+pub mod stream;
 pub mod vnc;
 
 pub use hub::{

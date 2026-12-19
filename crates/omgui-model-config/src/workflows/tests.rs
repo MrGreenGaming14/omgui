@@ -2,13 +2,12 @@ use super::*;
 use omgui_util_api::error::{Errc, fail};
 
 struct Omp(bool);
-#[async_trait::async_trait]
-impl SettingsValidator for Omp {
-    async fn check_config(&self, _: &str, _: &[(String, serde_json::Value)]) -> Result<()> {
-        if self.0 { Ok(()) } else { fail(Errc::Rejected, "omp rejected config.yml") }
+impl SettingsValidator<serde_json::Value> for Omp {
+    fn check_config<'a>(&'a self, _: &'a str, _: &'a [(String, serde_json::Value)]) -> omgui_settings_api::validation::ValidationFuture<'a, ()> {
+        Box::pin(async move { if self.0 { Ok(()) } else { fail(Errc::Rejected, "omp rejected config.yml") } })
     }
-    async fn check_models(&self, _: &str) -> Result<()> {
-        Ok(())
+    fn check_models<'a>(&'a self, _: &'a str) -> omgui_settings_api::validation::ValidationFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
     }
 }
 

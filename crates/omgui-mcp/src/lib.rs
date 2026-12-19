@@ -8,10 +8,11 @@ mod registry;
 pub mod lsp;
 mod serve;
 mod spec;
+mod surfaces;
 
 pub use manager::{Backoff, Event, Manager, Options, ServerView, Status, ToolView, surface_uri};
 pub use registry::{Registry, session_disabled_tools};
-pub use serve::{image, HttpHost, ToolServer, detached, host_tools, request_ctx, to_output};
+pub use serve::{image, HttpHost, HttpServer, ToolServer, host_tools, to_output};
 pub use spec::{ServerSpec, http, parse_command, parse_header, validate_name};
 
 pub use rmcp::model;

@@ -2,7 +2,7 @@ use crate::docs::{Fonts, Format, PageSize, Paged, json, open_pages, request, sou
 use crate::{mode_error, not_found};
 use async_trait::async_trait;
 use bytes::Bytes;
-use omgui_surface_stream::{Document, Frame, Surface};
+use crate::stream::{Document, Frame, Surface};
 use omgui_base_api::surface::{InputEvent, SurfaceInfo, SurfaceUri};
 use omgui_core_api::SurfaceMode;
 use omgui_util_api::LockExt;

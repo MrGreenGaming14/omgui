@@ -1,7 +1,7 @@
 use super::{Listed, Origin};
 use crate::vnc::RfbServer;
 use async_trait::async_trait;
-use omgui_surface_stream::Surface;
+use crate::stream::Surface;
 use omgui_base_api::surface::SurfaceInfo;
 use omgui_util_api::error::Result;
 use std::sync::Arc;

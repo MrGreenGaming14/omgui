@@ -7,11 +7,9 @@ publish.workspace = true
 
 [dependencies]
 omgui-workload.workspace = true
-omgui-models = { workspace = true, features = ["service"] }
 omgui-backend.workspace = true
 omgui-codec.workspace = true
 omgui-journal.workspace = true
-omgui-model-config.workspace = true
 omgui-rpc.workspace = true
 omgui-settings-api = { path = "../omgui-settings-api" }
 omgui-tools-api.workspace = true
@@ -41,11 +39,9 @@ omgui-core-api.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
-omgui-engine.workspace = true
 omgui-rpc = { workspace = true, features = ["testing"] }
 omgui-harness = { workspace = true, features = ["testing"] }
 omgui-bus = { path = "../omgui-bus" }
 omgui-bus-api = { path = "../omgui-bus-api" }
 omgui-session = { path = "../omgui-session" }
-omgui-harness-omp2.workspace = true
 futures.workspace = true

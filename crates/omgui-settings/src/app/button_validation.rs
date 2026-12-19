@@ -2,9 +2,7 @@ use std::path::{Component, Path};
 
 use super::{Button, ParamType, Profile, TileDef};
 
-pub fn valid_control_id(id: &str) -> bool {
-    !id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
+use omgui_settings_api::theme::valid_control_id;
 
 fn portable_script_path(file: &Path) -> bool {
     if file.as_os_str().is_empty() {

@@ -4,16 +4,14 @@ use crate::mode_error;
 use crate::pixels::png_size;
 use async_trait::async_trait;
 use bytes::Bytes;
-use omgui_surface_stream::{Document, Frame, Surface};
-use omgui_base_api::surface::{Encoding, Input, InputEvent, MouseButton, Rect, SurfaceInfo, SurfaceUri};
+use crate::stream::{Document, Frame, Surface};
+use omgui_base_api::surface::{Encoding, Input, InputEvent, MouseButton, Rect, SurfaceInfo};
 use omgui_core_api::SurfaceMode;
 use omgui_tools_api::{OutputBlock, ToolOutput};
-use omgui_mcp::Manager;
-use omgui_mcp::model::{Resource, ResourceContents};
+use omgui_tools_api::mcp::McpClient;
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Result, fail};
 use omgui_util_api::time::now_us;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,36 +19,10 @@ use std::time::Duration;
 use tokio::sync::{Notify, broadcast};
 use tokio::task::JoinHandle;
 
-pub(crate) const META_KEY: &str = "omp/surface";
-
 const POLL: Duration = Duration::from_millis(500);
 
-#[derive(Serialize, Deserialize)]
-pub(crate) struct SurfaceMeta {
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) mode: String,
-}
-
-pub(crate) fn declared_info(uri: SurfaceUri, resource: &Resource) -> SurfaceInfo {
-    let value = serde_json::to_value(resource).unwrap_or_default();
-    let meta = value.get("_meta").and_then(|m| m.get(META_KEY)).and_then(|m| SurfaceMeta::deserialize(m).ok());
-    let mime = resource.mime_type.clone();
-    match meta.and_then(|m| Some((m.mode.parse().ok()?, m))) {
-        Some((mode, m)) => SurfaceInfo { uri, name: resource.name.clone(), width: m.width, height: m.height, mode, mime },
-        None => SurfaceInfo {
-            uri,
-            name: resource.title.clone().unwrap_or_else(|| resource.name.clone()),
-            width: 0,
-            height: 0,
-            mode: if mime.is_some() { SurfaceMode::Document } else { SurfaceMode::Pixel },
-            mime,
-        },
-    }
-}
-
 struct Shared {
-    manager: Manager,
+    manager: Arc<dyn McpClient>,
     server: String,
     info: Mutex<SurfaceInfo>,
     feed: FrameFeed,
@@ -61,9 +33,7 @@ struct Shared {
 
 impl Shared {
     async fn call(&self, tool: &str, arguments: Value) -> Result<ToolOutput> {
-        let arguments = if let Value::Object(map) = arguments { Some(map) } else { None };
-        let result = self.manager.call_tool(&self.server, tool, arguments, &omgui_mcp::allow_all).await?;
-        let output = omgui_mcp::to_output(result);
+        let output = self.manager.call(&self.server, tool, arguments).await?;
         if output.is_error {
             return fail(Errc::Rejected, format!("{tool} on {}: {}", self.server, output.joined_text()));
         }
@@ -142,7 +112,7 @@ impl Drop for McpSurface {
 }
 
 impl McpSurface {
-    pub(crate) fn new(manager: Manager, server: String, info: SurfaceInfo) -> Self {
+    pub(crate) fn new(manager: Arc<dyn McpClient>, server: String, info: SurfaceInfo) -> Self {
         let pixel = info.mode == SurfaceMode::Pixel;
         let shared = Arc::new(Shared {
             manager,
@@ -202,18 +172,8 @@ impl Surface for McpSurface {
     }
 
     async fn document(&self) -> Result<Document> {
-        use base64::Engine;
         let info = self.in_mode(SurfaceMode::Document)?;
-        let contents = self.shared.manager.read_resource(&self.shared.server, info.uri.as_str()).await?;
-        let found = contents.into_iter().find_map(|c| match c {
-            ResourceContents::BlobResourceContents { blob, mime_type, .. } => {
-                let data = base64::engine::general_purpose::STANDARD.decode(blob).ok()?;
-                Some((mime_type, Bytes::from(data)))
-            }
-            ResourceContents::TextResourceContents { text, mime_type, .. } => Some((mime_type, Bytes::from(text))),
-            _ => None,
-        });
-        let (mime, data) = found.ok_or_else(|| omgui_util_api::error::err(Errc::Protocol, format!("{} has no contents", info.uri)))?;
+        let (mime, data) = self.shared.manager.document(&self.shared.server, &info.uri).await?;
         let mime = mime.or(info.mime).unwrap_or_else(|| "application/octet-stream".to_owned());
         Ok(Document { name: info.name, mime, data })
     }

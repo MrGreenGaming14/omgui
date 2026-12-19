@@ -1,5 +1,5 @@
 use crate::app::schema::{Appearance, CURRENT_VERSION};
-use super::button_validation::valid_control_id;
+use omgui_settings_api::theme::{valid_control_id, valid_slug};
 use super::{Button, Stamp, TileDef, invalid};
 use omgui_util_api::error::{Context, Errc, Error, Result, fail};
 use omgui_fs::write_atomic;
@@ -154,16 +154,6 @@ impl Default for Profile {
 }
 
 fn current_version() -> u32 { CURRENT_VERSION }
-
-const RESERVED: &[&str] = &[
-    "con", "prn", "aux", "nul",
-    "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
-    "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
-];
-
-pub fn valid_slug(slug: &str) -> bool {
-    valid_control_id(slug) && !RESERVED.contains(&slug)
-}
 
 fn slug_from_name(name: &str) -> String {
     let slug: String = name.chars().filter_map(|c| {

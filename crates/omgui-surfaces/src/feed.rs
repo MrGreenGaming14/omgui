@@ -1,4 +1,4 @@
-use omgui_surface_stream::Frame;
+use crate::stream::Frame;
 use omgui_util_api::LockExt;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};

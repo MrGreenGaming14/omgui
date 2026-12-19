@@ -404,7 +404,7 @@ impl Drop for Net {
 impl Net {
     pub async fn bind(
         netd: Arc<NetdClient>,
-        identity: &omgui_trust::NodeIdentity,
+        identity: &dyn omgui_bus_api::trust::Authority<NodeId>,
         options: BindOptions<'_>,
         router: Router,
         on_discovery: OnDiscovery,
@@ -414,7 +414,7 @@ impl Net {
         let events = netd.subscribe_events();
         let resp: Value = netd.call("p2p.bind", &json!({
             "bind_addr": options.bind.to_string(),
-            "pubkey_hex": HEXLOWER.encode(identity.public_key().as_bytes()),
+            "pubkey_hex": HEXLOWER.encode(&identity.public_key().0),
             "cert_der_b64": cert,
             "alpns": alpns,
             "mdns": options.mdns,

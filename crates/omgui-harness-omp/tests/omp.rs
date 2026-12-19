@@ -5,21 +5,17 @@ use omgui_base_api::delegation::AccessLevel;
 use omgui_tools_api::{CallCtx, ToolOutput, ToolSpec};
 use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
 use omgui_harness_api::{Answer, AudioCommand, AudioEvent, AudioResponse, AvailabilityStatus, BtwRecord, DraftAttachments, Feature, LivePhase, LiveRole, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionEvent, SessionState};
-use omgui_models::account::HarnessAccount;
-use omgui_account_api::{LoginControl, LoginUpdate, McpServerSpec, McpTransport, ModelSettings, UrlOpener};
+use omgui_account_api::{McpServerSpec, McpTransport};
 use omgui_core::{DomEdit, MemorySink};
 use omgui_core_api::writer::DomWriter;
 use omgui_core_api::{Dom, Draft, ElementKind, Node, PatchSink, attr};
 use omgui_core_api::NodeId;
 use omgui_codec::native::NativeCodec;
-use omgui_harness_omp::account::{OmpAccount, OmpLaunch, OmpService};
 use omgui_harness_omp::history::{delete_project_session, project_history, project_session};
 use omgui_harness_omp::mapper::{Input, Mapper};
 use omgui_harness_omp::rpc::{Incoming, RpcClient, SpawnOptions};
 use omgui_harness_omp::{MEMORY_OFF, OmpAdapter, OmpAdapterConfig, OmpNative, OneShot};
-use omgui_harness::testing::{FakeProcess, WatchSink, handshake_v2, round_trip};
-use omgui_models::login::OmpProviderAccount;
-use omgui_model_config::rpc::{LoginProvider, LogoutAccount, OmpRpc};
+use omgui_harness::testing::{FakeProcess, WatchSink, handshake_v2, reply, round_trip};
 use omgui_util_api::error::Errc;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -648,10 +644,6 @@ async fn an_existing_summarizer_follows_omp_activation_and_fallback() {
     assert_eq!(ask().await.unwrap(), "configured");
 }
 
-fn reply(command: &str, data: &str) -> String {
-    format!("< {command} {command}\n> {{\"type\":\"response\",\"id\":\"{{{{{command}}}}}\",\"command\":\"{command}\",\"success\":true,\"data\":{data}}}\n")
-}
-
 fn failure(command: &str, error: &str) -> String {
     format!("< {command} {command}\n> {{\"type\":\"response\",\"id\":\"{{{{{command}}}}}\",\"command\":\"{command}\",\"success\":false,\"error\":\"{error}\"}}\n")
 }
@@ -672,24 +664,6 @@ fn session_script(state: &str, audio: bool) -> String {
 
 fn adapter(dir: &Path, fake: &FakeProcess) -> OmpAdapter {
     OmpAdapter::new(OmpAdapterConfig { executable: fake.executable().to_owned(), ..OmpAdapterConfig::new("owner", dir.join("state")) })
-}
-
-fn version_counting_wrapper(dir: &Path, fake: &FakeProcess) -> std::path::PathBuf {
-    let count = dir.join("version-count");
-    let harness = fake.executable().display();
-    #[cfg(windows)]
-    let wrapper = dir.join("wrap.cmd");
-    #[cfg(not(windows))]
-    let wrapper = dir.join("wrap");
-    #[cfg(windows)]
-    std::fs::write(&wrapper, format!("@echo off\r\nif \"%~1\"==\"--version\" echo x>>\"{}\"\r\n\"{}\" %*\r\n", count.display(), harness)).unwrap();
-    #[cfg(not(windows))]
-    omgui_exec::exec::write_executable(&wrapper, format!("#!/bin/sh\ncase \"$1\" in --version) printf x >> \"{}\" ;; esac\nexec \"{}\" \"$@\"\n", count.display(), harness)).unwrap();
-    wrapper
-}
-
-fn version_probe_count(dir: &Path) -> usize {
-    std::fs::read(dir.join("version-count")).unwrap_or_default().iter().filter(|&&byte| byte == b'x').count()
 }
 
 fn native_policy(cwd: &Path, mode: &str, approvals: Value, bash: Value) {
@@ -1146,27 +1120,6 @@ async fn omp_concurrent_availability_for_different_executables_does_not_share_he
     for dir in [&first_dir, &second_dir] {
         assert_eq!(std::fs::metadata(dir.path().join("help-count")).unwrap().len(), 1);
     }
-}
-
-#[tokio::test]
-async fn omp_and_omp2_share_concurrent_version_probes() {
-    let dir = tempfile::tempdir().unwrap();
-    let script = r#"< set_dom_subscription sub
-> {"type":"response","id":{{sub}},"success":true}
-< get_state st
-> {"type":"response","id":{{st}},"success":true,"data":{"sessionId":"native-7"}}
-"#;
-    let fake = FakeProcess::install(dir.path(), script).unwrap();
-    std::fs::write(dir.path().join("help"), DELEGATION_HELP).unwrap();
-    std::fs::write(dir.path().join("version"), "19.5.0\n").unwrap();
-    let wrapper = version_counting_wrapper(dir.path(), &fake);
-    std::fs::write(dir.path().join("version-count"), "").unwrap();
-    let omp = OmpAdapter::new(OmpAdapterConfig { executable: wrapper.clone(), ..OmpAdapterConfig::new("owner", dir.path().join("state")) });
-    let omp2 = omgui_engine::EngineAdapter::new(&omgui_harness_omp2::DIALECT, wrapper);
-    let (omp_ready, omp2_ready) = futures::join!(omp.availability(), omp2.availability());
-    assert!(omp_ready.is_ready(), "{omp_ready:?}");
-    assert!(omp2_ready.is_ready(), "{omp2_ready:?}");
-    assert_eq!(version_probe_count(dir.path()), 1, "OMP and OMP² share one concurrent version probe");
 }
 
 #[tokio::test]
@@ -2880,81 +2833,9 @@ async fn side_questions_stream_records_and_deltas_against_a_fake_omp() {
     assert!(fake.received().iter().any(|frame| frame["type"] == "btw" && frame["question"] == "why"));
 }
 
-#[derive(Default)]
-struct Opener(Mutex<Vec<String>>);
-
-impl UrlOpener for Opener {
-    fn open_url(&self, url: &str) -> omgui_util_api::error::Result<()> {
-        self.0.lock().unwrap().push(url.to_owned());
-        Ok(())
-    }
-}
-
-#[tokio::test]
-async fn the_service_logs_in_lists_models_logs_out_and_dismisses_stray_dialogs() {
-    let mut script = handshake_v2();
-    script.push_str("< login login\n");
-    script.push_str("> {\"type\":\"extension_ui_request\",\"id\":\"u1\",\"method\":\"open_url\",\"url\":\"https://auth.example/authorize\",\"launchUrl\":\"http://127.0.0.1:9/l\"}\n");
-    script.push_str("> {\"type\":\"extension_ui_request\",\"id\":\"u2\",\"method\":\"input\",\"title\":\"Paste the callback URL\"}\n< extension_ui_response\n");
-    script.push_str("> {\"type\":\"response\",\"id\":\"{{login}}\",\"command\":\"login\",\"success\":true}\n");
-    script.push_str("< get_available_models gm\n> {\"type\":\"extension_ui_request\",\"id\":\"d1\",\"method\":\"confirm\",\"title\":\"Trust?\"}\n< extension_ui_response\n");
-    script.push_str("> {\"type\":\"response\",\"id\":\"{{gm}}\",\"command\":\"get_available_models\",\"success\":true,\"data\":{\"models\":[{\"id\":\"m1\",\"name\":\"M One\",\"provider\":\"gw\"}]}}\n");
-    let accounts = r#"{"accounts":[{"credentialId":7,"provider":"anthropic","label":"me@example.com","detail":"Claude Max","type":"oauth","active":true}]}"#;
-    script.push_str(&reply("get_logout_accounts", accounts));
-    script.push_str(&reply("logout", r#"{"remainingSource":"ANTHROPIC_API_KEY"}"#));
-    script.push_str(&reply("logout", "{}"));
-    let dir = tempfile::tempdir().unwrap();
-    let fake = FakeProcess::install(dir.path(), &script).unwrap();
-    let launch = OmpLaunch { executable: fake.executable().to_owned().into(), ..OmpLaunch::default() };
-    let service = Arc::new(OmpService::new(launch.clone()));
-    let opener = Arc::new(Opener::default());
-    let account = OmpAccount { rpc: service.clone(), opener: opener.clone(), launch };
-    let provider = LoginProvider { id: "anthropic".into(), name: "Anthropic".into(), available: true, authenticated: false };
-    let (control_tx, control_rx) = tokio::sync::mpsc::channel(16);
-    let (state_tx, mut state_rx) = tokio::sync::mpsc::channel(16);
-    let answer = async {
-        let mut updates = Vec::new();
-        while let Some(update) = state_rx.recv().await {
-            if matches!(update, LoginUpdate::Prompt { .. }) {
-                control_tx.send(LoginControl::SubmitInput("http://127.0.0.1:9/cb?code=1".into())).await.unwrap();
-            }
-            updates.push(update);
-        }
-        updates
-    };
-    let (_, updates) = tokio::join!(account.login_provider(provider).unwrap().run(control_rx, state_tx), answer);
-    assert_eq!(updates.last(), Some(&LoginUpdate::Succeeded { account: None }));
-    assert_eq!(*opener.0.lock().unwrap(), ["https://auth.example/authorize"]);
-    assert_eq!(service.get_available_models().await.unwrap()[0].id, "m1");
-    let account = |credential_id, label: &str| LogoutAccount { credential_id, provider: "anthropic".into(), label: label.into(), detail: "Claude Max".into(), kind: "oauth".into(), active: true };
-    assert_eq!(service.get_logout_accounts("anthropic").await.unwrap(), [account(7, "me@example.com")]);
-    assert_eq!(service.logout("anthropic", 7).await.unwrap().as_deref(), Some("ANTHROPIC_API_KEY"));
-    assert_eq!(service.logout("anthropic", 9).await.unwrap(), None);
-    let sent = fake.received();
-    assert!(sent.iter().any(|f| f["type"] == "extension_ui_response" && f["id"] == "u2" && f["value"] == "http://127.0.0.1:9/cb?code=1"));
-    assert!(sent.iter().any(|f| f["type"] == "extension_ui_response" && f["id"] == "d1" && f["cancelled"] == true));
-    assert!(sent.iter().any(|f| f["type"] == "logout" && f["credentialId"] == 9));
-}
-
-#[test]
-fn the_account_edits_the_default_role_without_losing_other_candidates() {
-    let dir = tempfile::tempdir().unwrap();
-    let fake = FakeProcess::install(dir.path(), "exit 64\n").unwrap();
-    let config = dir.path().join("config.yml");
-    std::fs::write(&config, "# keep\nmodelRoles:\n  default: old/model:low,other/model\n").unwrap();
-    let launch = OmpLaunch { executable: fake.executable().to_owned().into(), cwd: None, env: vec![("PI_CODING_AGENT_DIR".into(), dir.path().as_os_str().into())] };
-    let account = OmpAccount { rpc: Arc::new(OmpService::new(launch.clone())), opener: Arc::new(Opener::default()), launch };
-    assert_eq!(account.read_model().unwrap(), ModelSettings { model: Some("old/model".into()), effort: Some("low".into()) });
-    let after = ModelSettings { model: Some("new/model".into()), effort: Some("high".into()) };
-    account.write_model(&after).unwrap();
-    assert_eq!(account.read_model().unwrap(), after);
-    let text = std::fs::read_to_string(config).unwrap();
-    assert!(text.contains("# keep") && text.contains("new/model:high,other/model"));
-}
-
 #[tokio::test]
 async fn the_validator_runs_omp_in_a_temporary_agent_dir_and_reports_refusals() {
-    use omgui_model_config::files::SettingsValidator;
+    use omgui_settings_api::validation::SettingsValidator;
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeProcess::install(dir.path(), "").unwrap();
     std::fs::write(dir.path().join("config-response"), r#"{"modelRoles":{"value":{"smol":"openai/gpt"}}}"#).unwrap();

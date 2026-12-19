@@ -5,25 +5,18 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-omgui-journal.workspace = true
 omgui-base-api.workspace = true
 omgui-account-api.workspace = true
 omgui-harness-api.workspace = true
 omgui-harness-runtime.workspace = true
-omgui-session-view.workspace = true
-omgui-surface-stream.workspace = true
 async-trait.workspace = true
+futures.workspace = true
+omgui-napi = { path = "../../napi" }
 bytes.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 napi.workspace = true
 napi-derive.workspace = true
 omgui-core-api.workspace = true
-omgui-mcp = { path = "../../../../crates/omgui-mcp" }
-omgui-node-runtime = { path = "../runtime" }
-omgui-node-settings = { path = "../settings" }
-omgui-node-tools = { path = "../tools" }
-omgui-node-workspace = { path = "../workspace" }
-omgui-settings = { path = "../../../../crates/omgui-settings" }
 omgui-surfaces = { path = "../../../../crates/omgui-surfaces" }
 omgui-util-api.workspace = true
 serde.workspace = true
@@ -31,16 +24,7 @@ serde_json.workspace = true
 sha2 = "0.11"
 tokio.workspace = true
 
-[target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs"] }
-
-[target.'cfg(windows)'.dependencies]
-omgui-node-files = { path = "../files" }
-
 [dev-dependencies]
-omgui-exec = { workspace = true, features = ["paths"] }
 omgui-app-node = { path = "../.." }
-omgui-core.workspace = true
-omgui-node-runtime = { path = "../runtime", features = ["testing"] }
-omgui-trust = { path = "../../../../crates/omgui-trust" }
+omgui-napi = { path = "../../napi", features = ["testing"] }
 tempfile.workspace = true

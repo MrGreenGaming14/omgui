@@ -1,4 +1,5 @@
 use omgui_theme::{Interaction, api::{ThemeCommand, ThemeService}};
+use omgui_settings::app::ThemePreferences;
 use std::fs;
 
 #[test]
@@ -10,10 +11,10 @@ fn independent_hosts_can_render_and_edit_the_same_theme_id_without_node() {
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("parent.toml"), format!("base = 'light'\ncolor.accent = '{color}'\n")).unwrap();
         fs::write(dir.join("shared.toml"), "extends = 'parent'\nstyle.button.primary.hover.bg = 'accent'\n").unwrap();
-        ThemeService::new(root.path()).edit(true, ThemeCommand::Select { id: "shared".into() }).unwrap();
+        ThemeService::new(root.path(), &ThemePreferences).edit(true, ThemeCommand::Select { id: "shared".into() }).unwrap();
     }
-    let a = ThemeService::new(first.path());
-    let b = ThemeService::new(second.path());
+    let a = ThemeService::new(first.path(), &ThemePreferences);
+    let b = ThemeService::new(second.path(), &ThemePreferences);
     let (catalog, notices) = a.catalog();
     assert!(notices.is_empty(), "{notices:?}");
     assert_eq!(catalog.theme_children("parent"), ["shared"]);
@@ -41,7 +42,7 @@ fn chat_thought_stream_override_and_reset_persist() {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir(dir.path().join("themes")).unwrap();
     fs::write(dir.path().join("themes/parent.toml"), "base = 'dark'\nchat.thought_stream = 'omp'\n").unwrap();
-    let service = ThemeService::new(dir.path());
+    let service = ThemeService::new(dir.path(), &ThemePreferences);
     service.edit(true, ThemeCommand::Select { id: "parent".into() }).unwrap();
     let base = service.read(true, None).unwrap();
     assert_eq!(base.values["chat.thought_stream"], "omp");
@@ -61,7 +62,7 @@ fn chat_thought_stream_override_and_reset_persist() {
 #[test]
 fn standalone_theme_edits_round_trip_without_replacing_the_source_profile() {
     let dir = tempfile::tempdir().unwrap();
-    let service = ThemeService::new(dir.path());
+    let service = ThemeService::new(dir.path(), &ThemePreferences);
     service.edit(false, ThemeCommand::Select { id: "system".into() }).unwrap();
     let light = service.read(false, None).unwrap();
     assert_eq!(light.variant, "light");

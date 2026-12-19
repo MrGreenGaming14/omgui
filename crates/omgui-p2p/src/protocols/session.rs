@@ -9,7 +9,7 @@ use omgui_bus::{Authorize, Event, Journal, Persist, Policy, SessionId, SessionWr
 use omgui_bus_api::NodeKey;
 use omgui_core_api::{Dom, Draft, ElementKind, Patch, attr};
 use omgui_core_api::NodeId as DomNodeId;
-use omgui_trust::Action;
+use omgui_bus_api::trust::Action;
 use omgui_util_api::LockExt;
 use omgui_util_api::error::fail;
 use omgui_util_api::time::now_ms;

@@ -10,7 +10,7 @@ omgui-exec = { workspace = true, features = ["paths"] }
 base64 = "0.22"
 fontdb = "0.23"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
-omgui-settings = { path = "../omgui-settings" }
+omgui-settings-api = { path = "../omgui-settings-api" }
 omgui-fs.workspace = true
 omgui-util-api.workspace = true
 resvg = { version = "0.45", default-features = false }
@@ -21,6 +21,9 @@ tempfile.workspace = true
 toml = "1.2"
 toml_edit = { version = "0.25", features = ["serde"] }
 ttf-parser = "0.25"
+
+[dev-dependencies]
+omgui-settings = { path = "../omgui-settings" }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }

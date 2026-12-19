@@ -1,7 +1,6 @@
 use omgui_util_api::error::OrCode;
-use crate::key::{NodeIdentity, PublicKey};
-use crate::scope::Scope;
-use crate::token::{Chain, GrantId, attenuate, mint, token_scopes};
+use crate::{GrantId, GrantSpec, IssuedGrant, IssuedRecord, NodeIdentity, PublicKey, ReceivedGrant, Scope};
+use crate::token::{Chain, attenuate, mint};
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Result, fail};
 use rusqlite::types::Type;
@@ -20,22 +19,11 @@ CREATE TABLE IF NOT EXISTS grants_revocations (id TEXT PRIMARY KEY, issuer TEXT 
 const ISSUED: &str = "SELECT id, holder, spec, parent, created_ms, revoked_ms FROM grants_issued";
 const RECEIVED: &str = "SELECT id, issuer, root, token, expires_ms, reshare, refused_ms FROM grants_received";
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GrantSpec {
-    pub scopes: Vec<Scope>,
-    pub ttl_ms: i64,
-    pub reshare: bool,
-    #[serde(default)]
-    pub until_ms: Option<i64>,
-}
-
-impl GrantSpec {
-    fn token_expiry(&self, id: &GrantId, now_ms: i64) -> Result<i64> {
-        let expires_ms = now_ms.saturating_add(self.ttl_ms);
-        match self.until_ms {
-            Some(until) if until <= now_ms => crate::denied(format!("grant {id} has ended")),
-            until => Ok(until.map_or(expires_ms, |until| expires_ms.min(until))),
-        }
+fn token_expiry(spec: &GrantSpec, id: &GrantId, now_ms: i64) -> Result<i64> {
+    let expires_ms = now_ms.saturating_add(spec.ttl_ms);
+    match spec.until_ms {
+        Some(until) if until <= now_ms => crate::denied(format!("grant {id} has ended")),
+        until => Ok(until.map_or(expires_ms, |until| expires_ms.min(until))),
     }
 }
 
@@ -53,45 +41,9 @@ enum Definition {
     Reshare(Narrowing),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IssuedGrant {
-    pub id: GrantId,
-    pub holder: PublicKey,
-    pub token: Vec<u8>,
-    pub expires_ms: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReceivedGrant {
-    pub id: GrantId,
-    pub issuer: PublicKey,
-    pub root: PublicKey,
-    pub token: Vec<u8>,
-    pub expires_ms: i64,
-    pub reshare: bool,
-    pub refused_ms: Option<i64>,
-}
-
-impl ReceivedGrant {
-    pub fn scopes(&self) -> Result<Vec<Scope>> { token_scopes(&self.token, &self.root) }
-    pub fn live(&self, now_ms: i64) -> bool { self.refused_ms.is_none() && self.expires_ms > now_ms }
-    fn from_row(r: &Row<'_>) -> rusqlite::Result<Self> {
-        let (id, issuer, root, token, expires_ms, reshare, refused_ms) = (r.get(0)?, key(r, 1)?, key(r, 2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?);
-        Ok(Self { id: GrantId(id), issuer, root, token, expires_ms, reshare, refused_ms })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IssuedRecord {
-    pub id: GrantId,
-    pub holder: PublicKey,
-    pub scopes: Option<Vec<Scope>>,
-    pub ttl_ms: i64,
-    pub reshare: bool,
-    pub until_ms: Option<i64>,
-    pub parent: Option<GrantId>,
-    pub created_ms: i64,
-    pub revoked_ms: Option<i64>,
+fn received_row(r: &Row<'_>) -> rusqlite::Result<ReceivedGrant> {
+    let (id, issuer, root, token, expires_ms, reshare, refused_ms) = (r.get(0)?, key(r, 1)?, key(r, 2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?);
+    Ok(ReceivedGrant { id: GrantId(id), issuer, root, token, expires_ms, reshare, refused_ms })
 }
 
 type IssuedRow = (GrantId, PublicKey, Definition, Option<GrantId>, i64, Option<i64>);
@@ -145,7 +97,7 @@ impl GrantStore {
 
     fn mint_root(issuer: &NodeIdentity, id: &GrantId, holder: PublicKey, spec: &GrantSpec, now_ms: i64) -> Result<IssuedGrant> {
         spec.scopes.iter().try_for_each(Scope::validate)?;
-        let expires_ms = spec.token_expiry(id, now_ms)?;
+        let expires_ms = token_expiry(spec, id, now_ms)?;
         let token = mint(issuer, id, &holder, &spec.scopes, expires_ms, spec.reshare)?;
         Ok(IssuedGrant { id: id.clone(), holder, token, expires_ms })
     }
@@ -155,7 +107,7 @@ impl GrantStore {
             return fail(Errc::InvalidArgument, "a grant needs at least one scope");
         }
         check_ttl(spec.ttl_ms)?;
-        let issued = Self::mint_root(issuer, &GrantId::random(), holder, &spec, now_ms)?;
+        let issued = Self::mint_root(issuer, &GrantId(omgui_id::random_hex(16)), holder, &spec, now_ms)?;
         self.insert_issued(&issued, &Definition::Root(spec), None, now_ms)
     }
 
@@ -185,7 +137,7 @@ impl GrantStore {
             Some(scopes) => scopes.iter().try_for_each(Scope::validate)?,
             None => {}
         }
-        let issued = self.attenuate_from(holder, parent, GrantId::random(), new_holder, &narrowing, now_ms)?;
+        let issued = self.attenuate_from(holder, parent, GrantId(omgui_id::random_hex(16)), new_holder, &narrowing, now_ms)?;
         self.insert_issued(&issued, &Definition::Reshare(narrowing), Some(parent), now_ms)
     }
 
@@ -272,13 +224,13 @@ impl GrantStore {
     }
 
     pub fn received(&self, id: &GrantId) -> Result<Option<ReceivedGrant>> {
-        self.db.locked().query_row(&format!("{RECEIVED} WHERE id = ?1"), params![id.0], ReceivedGrant::from_row).optional().or_code(Errc::Io)
+        self.db.locked().query_row(&format!("{RECEIVED} WHERE id = ?1"), params![id.0], received_row).optional().or_code(Errc::Io)
     }
 
     pub fn received_all(&self) -> Result<Vec<ReceivedGrant>> {
         let db = self.db.locked();
         let mut statement = db.prepare(&format!("{RECEIVED} ORDER BY expires_ms, id")).or_code(Errc::Io)?;
-        statement.query_map([], ReceivedGrant::from_row).and_then(Iterator::collect).or_code(Errc::Io)
+        statement.query_map([], received_row).and_then(Iterator::collect).or_code(Errc::Io)
     }
 
     pub async fn renew_due<F, Fut>(&self, own: &PublicKey, margin_ms: i64, now_ms: i64, renew: F) -> Result<Vec<(GrantId, Result<i64>)>>

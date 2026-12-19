@@ -4,7 +4,7 @@ use crate::node::Node;
 use crate::transport::{Connection, SendHalf, Stream};
 use crate::wire::{self, Envelope, FolderReply, FolderRequest, WireEntry};
 use crate::{NodeId, protocol};
-use omgui_trust::{Action, Request, VerifiedGrant};
+use omgui_bus_api::trust::{Action, Request, VerifiedGrant};
 use omgui_util_api::error::{Errc, Error, Result};
 use prost::Message;
 use std::io::Read;

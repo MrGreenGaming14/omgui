@@ -6,6 +6,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-account-api.workspace = true
+omgui-base-api.workspace = true
 omgui-util-api.workspace = true
 bytes.workspace = true
 serde_json.workspace = true

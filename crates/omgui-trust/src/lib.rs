@@ -1,3 +1,4 @@
+mod authority;
 mod platform;
 mod key;
 mod scope;
@@ -7,11 +8,14 @@ mod token;
 #[cfg(test)]
 mod tests;
 
-pub use key::{Challenge, KeySource, NodeIdentity, Proof, PublicKey, load_app_identity, prove};
-pub use scope::{Action, Request, Resource, Scope, SessionFacts, Target};
-pub use store::{GrantSpec, GrantStore, IssuedGrant, IssuedRecord, Narrowing, ReceivedGrant};
-pub use token::{GrantId, Link, VerifiedGrant};
+pub use key::{NodeIdentity, load_app_identity, prove};
+pub use omgui_bus_api::trust::{Action, Challenge, DEFAULT_TTL_MS, GrantId, GrantSpec, KeySource, Proof, Request, Resource, Scope, SessionFacts, Target};
+pub use omgui_id::PublicKey;
+pub use store::{GrantStore, Narrowing};
+pub use token::{Link, VerifiedGrant};
 
-pub const DEFAULT_TTL_MS: i64 = 10 * 60_000;
+pub type IssuedGrant = omgui_bus_api::trust::IssuedGrant<PublicKey>;
+pub type IssuedRecord = omgui_bus_api::trust::IssuedRecord<PublicKey>;
+pub type ReceivedGrant = omgui_bus_api::trust::ReceivedGrant<PublicKey>;
 
 pub(crate) fn denied<T>(msg: impl Into<String>) -> omgui_util_api::error::Result<T> { omgui_util_api::error::fail(omgui_util_api::error::Errc::PermissionDenied, msg) }

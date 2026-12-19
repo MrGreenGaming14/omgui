@@ -7,7 +7,8 @@ use omgui_base_api::delegation::AccessLevel;
 use omgui_harness_api::{Availability, LaunchReviewFile, unsupported};
 use omgui_harness_runtime::SessionConfig;
 use omgui_account_api::{CommandSpec, LoginKind, ModelSettings, SignInMethod, SignInState};
-use omgui_models::account::{HarnessAccount, LoginStrategy};
+use omgui_account_api::ports::{AccountFuture, HarnessAccount};
+use omgui_harness_runtime::registry::Login;
 use omgui_util_api::error::{Errc, Error, Result, fail};
 use omgui_workload::{Owner, track_tokio};
 use serde_json::{Value as Json, json};
@@ -232,8 +233,7 @@ impl Inbound for StatusProbe {
     async fn on_closed(&self, _: Option<ExitStatus>, _: &str) {}
 }
 
-#[async_trait]
-impl HarnessAccount for Antigravity {
+impl HarnessAccount<Login> for Antigravity {
     fn id(&self) -> &'static str {
         HARNESS
     }
@@ -242,14 +242,16 @@ impl HarnessAccount for Antigravity {
         BACKEND.label
     }
 
-    async fn sign_in_state(&self) -> SignInState {
-        match self.probe().await {
-            Ok(state) => state,
-            Err(err) => SignInState::Unknown { reason: format!("cannot check Antigravity sign-in: {err}") },
-        }
+    fn sign_in_state(&self) -> AccountFuture<'_, SignInState> {
+        Box::pin(async move {
+            match self.probe().await {
+                Ok(state) => state,
+                Err(err) => SignInState::Unknown { reason: format!("cannot check Antigravity sign-in: {err}") },
+            }
+        })
     }
 
-    fn login(&self, kind: LoginKind) -> Result<Box<dyn LoginStrategy>> {
+    fn login(&self, kind: LoginKind) -> Result<Box<Login>> {
         if kind != LoginKind::Browser {
             return fail(Errc::Unsupported, "Antigravity supports browser login only");
         }

@@ -27,9 +27,9 @@ impl Application {
     pub fn refresh_harnesses(&self) -> Result<String> {
         let mut registered = self.0.configured_executables.locked();
         let mut settings = self.config().load()?.harness;
-        let acp = omgui_harness_acp::BACKEND.id;
+        let acp = crate::acp::BACKEND.id;
         if !settings.executables.contains_key(acp)
-            && let Some(program) = omgui_harness_acp::detected_acp_executable()
+            && let Some(program) = crate::acp::detected_acp_executable()
         {
             settings.executables.insert(acp.to_owned(), program);
         }

@@ -17,10 +17,10 @@ use crate::browser::{BrowserConfig, Tab};
 use crate::docs::{DocSurface, DocsServer, Fonts};
 use crate::not_found;
 use crate::vnc::RfbServer;
-use omgui_surface_stream::Surface;
+use crate::stream::Surface;
 use omgui_base_api::surface::{SurfaceInfo, SurfaceUri};
 use omgui_tools_api::ToolSpec;
-use omgui_mcp::Manager;
+use omgui_tools_api::mcp::McpClient;
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Result};
 use std::collections::{HashMap, HashSet};
@@ -413,8 +413,8 @@ impl SurfaceHub {
         listed
     }
 
-    pub async fn refresh_declared(&self, manager: &Manager) -> Vec<(String, String)> {
-        let failed = self.mcp.refresh_declared(manager).await;
+    pub async fn refresh_declared(&self, manager: &(impl McpClient + Clone + 'static)) -> Vec<(String, String)> {
+        let failed = self.mcp.refresh_declared(Arc::new(manager.clone())).await;
         self.emit(HubEvent::Declared);
         failed
     }

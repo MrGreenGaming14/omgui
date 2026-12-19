@@ -1,5 +1,6 @@
 use data_encoding::{BASE64, HEXLOWER};
-use omgui_net::{NetdClient, TlsVerifySigner, pipe};
+use omgui_bus_api::trust::TlsVerifySigner;
+use omgui_net::{NetdClient, pipe};
 use omgui_trust::NodeIdentity;
 use omgui_util_api::error::Errc;
 use serde_json::{Value, json};
@@ -117,7 +118,7 @@ async fn protocol_acceptance() {
     let resp: serde_json::Value = client.call("test.sign", &serde_json::json!({"payload_b64": BASE64.encode(&transcript)}))
         .await.unwrap_or_else(|e| panic!("test.sign failed: {e:?}"));
     let sig: [u8; 64] = BASE64.decode(resp["sig_b64"].as_str().expect("sig_b64 string").as_bytes()).expect("decodable signature").try_into().expect("64-byte signature");
-    assert!(signer.public_key().verify(&transcript, &sig), "signature must verify");
+    assert!(omgui_trust::PublicKey::from(signer.public_key()).verify(&transcript, &sig), "signature must verify");
     let mut payload = b"omgui-grant-proof/1\0".to_vec();
     payload.extend_from_slice(&[0x42u8; 32]);
     let err = client.call::<_, serde_json::Value>("test.sign", &serde_json::json!({"payload_b64": BASE64.encode(&payload)}))

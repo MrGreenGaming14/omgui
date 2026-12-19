@@ -1,8 +1,3 @@
-use crate::account::{HarnessAccount, LoginStrategy};
-use omgui_util_api::error::Result;
-
-use omgui_model_config::rpc::LoginProvider;
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProviderKey { pub harness: String, pub provider: String }
 
@@ -35,8 +30,4 @@ pub struct Credential {
     pub label: String,
     pub detail: String,
     pub active: bool,
-}
-
-pub trait OmpProviderAccount: HarnessAccount {
-    fn login_provider(&self, provider: LoginProvider) -> Result<Box<dyn LoginStrategy>>;
 }
