@@ -1,11 +1,11 @@
-use std::{collections::BTreeSet, fs, io, path::{Component, Path, PathBuf}};
+use std::{collections::BTreeSet, fs, io, path::{Path, PathBuf}};
 
 use omgui_jam::{folder, graph::{self, JAM_EXT}};
 use serde::{Deserialize, Serialize};
 
 use crate::{Application, delegation};
 
-use crate::platform::is_link;
+use omgui_fs::is_link;
 use super::runner;
 
 #[derive(Deserialize)]
@@ -84,17 +84,10 @@ fn check_name(name: &str) -> Result<(), String> {
 }
 
 fn project_dir(cwd: &Path, relative: &Path) -> Result<PathBuf, String> {
-    let mut dir = omgui_exec::paths::canonicalize(cwd).map_err(|error| at(cwd, error))?;
-    for part in relative.components() {
-        let name = match part {
-            Component::Normal(name) => name,
-            Component::CurDir => continue,
-            _ => return Err("The project jam directory must be project-relative.".into()),
-        };
-        dir.push(name);
-        if metadata(&dir).map_err(|error| at(&dir, error))?.is_some_and(|meta| !meta.is_dir() || is_link(&meta)) {
-            return Err(format!("{}: the project jam directory must not use symlinks or non-directories.", dir.display()));
-        }
+    let root = omgui_exec::paths::canonicalize(cwd).map_err(|error| at(cwd, error))?;
+    let dir = omgui_fs::confined(&root, relative).map_err(|error| at(relative, error))?;
+    if metadata(&dir).map_err(|error| at(&dir, error))?.is_some_and(|meta| !meta.is_dir()) {
+        return Err(format!("{}: the project jam directory must be a directory.", dir.display()));
     }
     Ok(dir)
 }

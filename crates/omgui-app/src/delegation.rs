@@ -111,11 +111,12 @@ impl Subagent {
 enum Launch<'a> {
     Call(&'static str),
     Resume(&'a str, NodeId),
-    Graph,
+    Graph(&'a str),
+    Extension(&'a str),
 }
 
 #[derive(Clone, Debug)]
-pub enum Operation { Info, Capabilities, Workload, Delegate(Delegate), Subagent(Subagent), Status(String), Observe(String), Acknowledge { id: String, snapshot: Json, status: watch::Receiver<Json>, delivery: Arc<Mutex<Delivery>> }, Cancel(String), Answer(child_decisions::Args), Question(child_decisions::QuestionArgs), Session(session_tools::Operation), Jam(jam::Op), Wake(String, Arc<Mutex<Delivery>>), LaunchReview(String) }
+pub enum Operation { Info, Capabilities, Workload, Delegate(Delegate), Subagent(Subagent), Status(String), Observe(String), Acknowledge { id: String, snapshot: Json, status: watch::Receiver<Json>, delivery: Arc<Mutex<Delivery>> }, Cancel(String), Answer(child_decisions::Args), Question(child_decisions::QuestionArgs), Session(session_tools::Operation), Extension { id: String, call: omgui_ext_api::ToolCall }, Wake(String, Arc<Mutex<Delivery>>), LaunchReview(String) }
 
 type StartedJob = (String, watch::Receiver<Json>, Arc<Mutex<Delivery>>);
 
@@ -124,7 +125,7 @@ pub type Outcome = Result<StartedJob, &'static str>;
 pub type Observation = (watch::Receiver<Json>, Arc<Mutex<Delivery>>);
 
 #[derive(Clone, Debug)]
-pub enum Reply { Info(Result<Json, &'static str>), Capabilities(Json), Workload(Result<Json, &'static str>), Delegate(Outcome), Status(Result<Json, &'static str>), Observe(Result<Observation, &'static str>), Acknowledged(Json), Cancel(Result<Json, &'static str>), Answer(Result<Json, &'static str>), Question(Result<Json, &'static str>), Session(Result<session_tools::Answer, &'static str>), Jam(Result<String, String>) }
+pub enum Reply { Info(Result<Json, &'static str>), Capabilities(Json), Workload(Result<Json, &'static str>), Delegate(Outcome), Status(Result<Json, &'static str>), Observe(Result<Observation, &'static str>), Acknowledged(Json), Cancel(Result<Json, &'static str>), Answer(Result<Json, &'static str>), Question(Result<Json, &'static str>), Session(Result<session_tools::Answer, &'static str>), Extension(ToolOutput) }
 
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -158,6 +159,7 @@ pub struct Child {
     announced: HashSet<NodeId>,
     pub question: Option<(NodeId, Request)>,
     board_join: Option<(String, String)>,
+    extension: Option<(String, Option<omgui_ext_api::BoardJoin>)>,
 }
 
 pub struct PendingResult { id: String, delivery: Arc<Mutex<Delivery>> }
@@ -168,6 +170,7 @@ pub(crate) struct Starting {
 }
 
 pub(crate) struct Interop {
+    pub(crate) extensions: crate::extensions::Registry,
     pub host: Option<Arc<HttpHost>>,
     resources: Option<resources::Resources>,
     callers: HashMap<String, CallCtx>,
@@ -183,7 +186,7 @@ pub(crate) struct Interop {
 
 impl Interop {
     fn new(send: mpsc::Sender<Request>, data: &Path) -> Self {
-        Self { host: None, resources: resources::Resources::configured(data), callers: Default::default(), projects: Default::default(), send, starting: None, live: HashMap::new(), idle: HashMap::new(), pending: HashMap::new(), launches: HashMap::new(), session_tools: Default::default() }
+        Self { extensions: crate::extensions::Registry::new(data), host: None, resources: resources::Resources::configured(data), callers: Default::default(), projects: Default::default(), send, starting: None, live: HashMap::new(), idle: HashMap::new(), pending: HashMap::new(), launches: HashMap::new(), session_tools: Default::default() }
     }
 
     fn child(&self, id: &str) -> Option<&Child> {
@@ -332,7 +335,7 @@ async fn launch_tool(send: mpsc::Sender<Request>, ctx: CallCtx, operation: Opera
     }
 }
 
-pub fn tool_specs(requests: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
+fn tool_specs(requests: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
         let send = requests.clone();
         let info = omgui_tools::typed("session_info", "Read the calling session's identity, harness, approval mode, effective caller access and parent.", move |ctx, _: NoArgs| {
             let send = send.clone();
@@ -411,12 +414,17 @@ pub fn tool_specs(requests: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
         }).destructive();
         let mut tools = vec![info, caps, workload, subagent, delegate, status, wait, cancel, child_decisions::spec(requests)];
         tools.extend(session_tools::specs(requests));
-        tools.extend(jam::specs(requests));
         tools
     }
 
 impl Interop {
-    pub fn tools(&self) -> Vec<ToolSpec> { tool_specs(&self.send) }
+    pub(crate) fn core_tools(&self) -> Vec<ToolSpec> { tool_specs(&self.send) }
+
+    pub fn tools(&self) -> Vec<ToolSpec> {
+        let mut tools = self.core_tools();
+        self.extensions.tools(&self.send, &mut tools);
+        tools
+    }
 
     pub fn session_tools(&self, harness: &str) -> Vec<ToolSpec> {
         let mut tools = self.tools();
@@ -591,12 +599,12 @@ pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -
         });
     }
     let mut request = match request {
-        Request { session, operation: Operation::Jam(op), reply, .. } => {
+        Request { session, operation: Operation::Extension { id, call }, reply, .. } => {
             let (result, task) = match caller_access(app, &session, config.as_ref()) {
-                Ok(_) => jam::handle(app, &session, op),
-                Err(code) => (Err(code.to_owned()), Effects::none()),
+                Ok(_) => crate::extensions::tool(app, &id, &session, call),
+                Err(code) => (ToolOutput::error(code), Effects::none()),
             };
-            if let Some(reply) = reply.locked().take() { let _ = reply.send(Reply::Jam(result)); }
+            if let Some(reply) = reply.locked().take() { let _ = reply.send(Reply::Extension(result)); }
             return task;
         }
         request => request,
@@ -618,16 +626,7 @@ pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -
                     "parent": caller.parent, "caller_access": access.as_str(),
                 }))), Effects::none()))
             }
-            Operation::Capabilities => {
-                let targets: Vec<_> = app.available_targets().filter(|(id, _, _)| policy.target(id)).filter_map(|(id, models, adapter)| {
-                    let levels: Vec<_> = adapter.delegation_access().iter().copied().filter(|level| *level <= access).map(AccessLevel::as_str).collect();
-                    (!levels.is_empty()).then(|| json!({
-                        "harness": id, "access": levels,
-                        "models": models,
-                    }))
-                }).collect();
-                Ok((Reply::Capabilities(json!({"caller_access":access.as_str(),"targets":targets})), Effects::none()))
-            }
+            Operation::Capabilities => Ok((Reply::Capabilities(targets(app, policy, access)), Effects::none())),
             Operation::Delegate(args) => start(app, &request.session, args, "delegate", policy, access),
             Operation::Subagent(args) => {
                 let harness = subagent_harness(app, &request.session)?;
@@ -637,7 +636,7 @@ pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -
             Operation::Observe(id) => observe(app, &request.session, id).map(|value| (Reply::Observe(Ok(value)), Effects::none())),
             Operation::Cancel(id) => task_cancel(app, &request.session, id, access).map(|(status, task)| (Reply::Cancel(Ok(status)), task)),
             Operation::Session(operation) => session_tools::handle(app, &request.session, operation, access).map(|(answer, task)| (Reply::Session(Ok(answer)), task)),
-            Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Acknowledge { .. } | Operation::Jam(..) | Operation::LaunchReview(..) | Operation::Workload => unreachable!(),
+            Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Acknowledge { .. } | Operation::Extension { .. } | Operation::LaunchReview(..) | Operation::Workload => unreachable!(),
         }
     })();
     match result {
@@ -658,7 +657,7 @@ pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -
                 Operation::Observe(_) => Reply::Observe(Err(code)),
                 Operation::Cancel(_) => Reply::Cancel(Err(code)),
                 Operation::Session(_) => Reply::Session(Err(code)),
-                Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Acknowledge { .. } | Operation::Jam(..) | Operation::LaunchReview(..) | Operation::Workload => unreachable!(),
+                Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Acknowledge { .. } | Operation::Extension { .. } | Operation::LaunchReview(..) | Operation::Workload => unreachable!(),
             });
             Effects::none()
         }
@@ -710,8 +709,36 @@ pub(super) fn start_run_node(
     if !policy.inject("omp") { return Err("target_disabled"); }
     let board_cap = run_board_cap(app, root)?;
     let writer = ParentJournal::Stored(Arc::clone(app.handle.library()), root.to_owned());
-    let ((id, _, _), task) = start_job(app, root, writer, Launch::Graph, args, (policy, board_cap), |app, id, _| prompt(app, id))?;
+    let ((id, _, _), task) = start_job(app, root, writer, Launch::Graph("jam"), args, (policy, board_cap), |app, id, _| prompt(app, id))?;
     Ok((id, task))
+}
+
+pub(crate) fn targets(app: &Runtime, policy: &InteropSettings, access: AccessLevel) -> Json {
+    let targets: Vec<_> = app.available_targets().filter(|(id, _, _)| policy.target(id)).filter_map(|(id, models, adapter)| {
+        let levels: Vec<_> = adapter.delegation_access().iter().copied().filter(|level| *level <= access).map(AccessLevel::as_str).collect();
+        (!levels.is_empty()).then(|| json!({"harness": id, "access": levels, "models": models}))
+    }).collect();
+    json!({"caller_access":access.as_str(),"targets":targets})
+}
+
+pub(crate) fn spawn_extension(app: &mut Runtime, owner: &str, spawn: omgui_ext_api::Spawn) -> Result<String, String> {
+    if spawn.by != owner { return Err("invalid extension origin".into()); }
+    let args: Delegate = serde_json::from_value(spawn.args).map_err(|error| error.to_string())?;
+    let config = app.services.config.load().map_err(|error| error.to_string())?;
+    let access = caller_access(app, &spawn.session, Some(&config))?;
+    let policy = &config.interop;
+    if !policy.target(&args.harness) || !policy.inject(&args.harness) { return Err("target_disabled".into()); }
+    if !app.state.admission.has_task_room(admission::SESSION_TASKS) { return Err(HOST_CAPACITY.into()); }
+    if let Some(join) = &spawn.board_join
+        && ancestors(app, &spawn.session)?.last() != Some(&join.root) {
+        return Err("invalid join root".into());
+    }
+    let writer = ParentJournal::Open(app.sessions().writer(&spawn.session).ok_or("parent_not_active")?);
+    let ((id, _, _), effects) = start_job(app, &spawn.session, writer, Launch::Extension(owner), &args, (policy, access),
+        |_, _, _| Ok(args.task.clone()))?;
+    app.state.interop.live.get_mut(&id).unwrap().extension = Some((owner.to_owned(), spawn.board_join));
+    app.launch(effects);
+    Ok(id)
 }
 
 type NativeOwner = (Arc<dyn omgui_harness_runtime::HarnessSession>, AccessLevel);
@@ -818,7 +845,8 @@ fn start_job(
     (policy, access_cap): (&omgui_settings::app::InteropSettings, AccessLevel),
     make_prompt: impl FnOnce(&mut Runtime, &str, &str) -> Result<String, &'static str>,
 ) -> Result<(StartedJob, Effects), &'static str> {
-    let graph = matches!(launch, Launch::Graph);
+    let origin = match launch { Launch::Graph(owner) | Launch::Extension(owner) => Some(owner), _ => None };
+    let graph = matches!(launch, Launch::Graph(_));
     let resume = match launch { Launch::Resume(id, call) => Some((id, call)), _ => None };
     if app.state.admission.stopped { return Err("parent_not_active"); }
     if !policy.target(&args.harness) { return Err("target_disabled"); }
@@ -856,7 +884,7 @@ fn start_job(
                 Some(call)
             }
             Launch::Call(tool) => Some(call_node(dom, args, tool).ok_or("parent_call_pending")?),
-            Launch::Graph => None,
+            Launch::Graph(_) | Launch::Extension(_) => None,
         };
         let cwd = root.str_attr(attr::CWD).filter(|cwd| !cwd.is_empty()).ok_or("parent_cwd_unavailable")?;
         let usage_parent = root.str_attr(attr::NATIVE_ID).map(|session_id| UsageParent {
@@ -868,6 +896,7 @@ fn start_job(
     if !cwd.is_absolute() || !cwd.is_dir() { return Err("parent_cwd_unavailable"); }
     if policy.max_live == 0 || !graph && policy.max_children == 0 { return Err("too_many_children_disabled"); }
     let wait = if !graph && resume.is_none() { launch_wait_reason(app) } else { None };
+    if let Some(reason) = wait && origin.is_some() { return Err(reason); }
     if wait.is_none() && app.state.interop.starting.is_some() { return Err("session_starting"); }
     let id = resume.map_or_else(sessions::new_session_id, |(id, _)| id.to_owned());
     if let Err(code) = check_capacity(app, parent_id, &id, policy, graph)
@@ -905,7 +934,7 @@ fn start_job(
     }
     let mut text = make_prompt(app, &id, role)?;
     append_target_tool_rules(&mut text, &args.harness, access, config.delegated_commands.as_deref());
-    let prompt = Prompt { text, by: if graph { "jam" } else { "delegate" }.into(), ..Default::default() };
+    let prompt = Prompt { text, by: origin.unwrap_or("delegate").into(), ..Default::default() };
     let review = child_launch_review(adapter.as_ref(), &config.cwd, access)?;
     let decision = (!review.is_empty()).then(|| launch_review::raise(app, &writer, parent_id, &args.harness, &review)).transpose()?;
     let (job, updates, delivery) = if resume.is_some() {
@@ -956,7 +985,7 @@ fn record_job(app: &mut Runtime, writer: ParentJournal, record: JobRecord<'_>) -
     let (status, updates) = watch::channel(wait.map_or_else(|| working(id), |reason| queued(id, reason)));
     let delivery = Arc::new(Mutex::new(if graph { Delivery::Acknowledged } else if matches!(args.mode, Mode::Async) { Delivery::Wake } else { Delivery::Waiting }));
     app.state.interop.live.insert(id.to_owned(), Child { parent: parent.to_owned(), job, writer, status, delivery: delivery.clone(), queued_delegate: wait.is_some(),
-        answer_by: args.answer_by, opening_send: true, follow_up: false, previous_turn: None, announced: HashSet::new(), question: None, board_join: None });
+        answer_by: args.answer_by, opening_send: true, follow_up: false, previous_turn: None, announced: HashSet::new(), question: None, board_join: None, extension: None });
     Ok((updates, delivery))
 }
 
@@ -998,10 +1027,11 @@ pub(super) fn runner_child(app: &Runtime, parent: &str, child: &str) -> bool {
 }
 
 fn runner_child_live(child: &Child) -> bool {
+    if child.extension.is_some() { return false; }
     child.writer.with_dom(|dom| dom.get(child.job).is_some_and(|job| runner_job(dom, job)))
 }
 
-pub(super) fn recover_graph_jobs(app: &Runtime, parent: &str) {
+pub(crate) fn recover_graph_jobs(app: &Runtime, parent: &str) {
     for child in app.state.interop.live.values().filter(|child| child.parent == parent && !child.follow_up) {
         if child.writer.with_dom(|dom| dom.get(child.job).is_some_and(|job|
             runner_job(dom, job) && job.str_attr(attr::STATUS) == Some(JobStatus::Cancelled.as_str())
@@ -1039,7 +1069,7 @@ pub(crate) fn running_counts(app: &Runtime, parent_id: &str, id: &str) -> (usize
     (siblings, total)
 }
 
-fn check_capacity(app: &Runtime, parent_id: &str, id: &str, policy: &omgui_settings::app::InteropSettings, graph: bool) -> Result<(), &'static str> {
+pub(crate) fn check_capacity(app: &Runtime, parent_id: &str, id: &str, policy: &omgui_settings::app::InteropSettings, graph: bool) -> Result<(), &'static str> {
     let ancestors = ancestors(app, parent_id)?;
     let ancestor_refs: Vec<_> = ancestors.iter().map(String::as_str).collect();
     let (siblings, total) = running_counts(app, if graph { "" } else { parent_id }, id);

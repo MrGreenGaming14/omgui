@@ -1,6 +1,6 @@
 use omgui_jam::run::ResolvedInvocation;
 use omgui_workload::process::NoWindow as _;
-use std::{fs::{self, File}, io, path::Path};
+use std::{fs::File, io, path::Path};
 
 pub(crate) const RUST_ANALYZER: &str = if cfg!(windows) { "rust-analyzer.exe" } else { "rust-analyzer" };
 pub(crate) const RUSTUP: &str = if cfg!(windows) { "rustup.exe" } else { "rustup" };
@@ -15,15 +15,6 @@ pub(crate) fn local_absolute(path: &Path) -> bool {
         }
     }
     path.is_absolute()
-}
-
-pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        if meta.file_attributes() & 0x400 != 0 { return true; }
-    }
-    meta.is_symlink()
 }
 
 pub(crate) fn open_reviewed_executable(path: &Path) -> io::Result<File> {

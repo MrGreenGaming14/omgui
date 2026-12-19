@@ -164,6 +164,13 @@ impl BusySendMode {
     fn is_queue(&self) -> bool { *self == Self::Queue }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExtensionConfig {
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub settings: serde_json::Map<String, serde_json::Value>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default = "default_profile")]
@@ -227,6 +234,8 @@ pub struct Config {
     pub interop: InteropSettings,
     #[serde(default, skip_serializing_if = "JamSettings::is_default")]
     pub jam: JamSettings,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extensions: BTreeMap<String, ExtensionConfig>,
     #[serde(skip)]
     pub(crate) unknown: Vec<UnknownKey>,
 }
