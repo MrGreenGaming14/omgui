@@ -62,6 +62,7 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+omgui-p2p = { path = "../omgui-p2p", features = ["testing"] }
 rmcp = { version = "3.11", default-features = false, features = ["client", "server"] }
 omgui-harness = { workspace = true, features = ["testing"] }
 zip = { version = "9.7", default-features = false, features = ["deflate"] }

@@ -134,6 +134,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let members: BTreeSet<_> = workspace.packages.iter().map(|pkg| pkg.name.as_str()).collect();
     let mut edges = BTreeMap::new();
     let mut dev_edges = BTreeMap::new();
+    layers::check_primitives(&workspace.packages, &mut problems);
     for pkg in &workspace.packages {
         let from = pkg.name.as_str();
         let manifest = pkg.manifest_path.strip_prefix(&problems.root)?;
@@ -148,7 +149,9 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             if from == to || !members.contains(to) || api(to) { continue; }
             let forbidden = forbidden_edge(from, to);
             if dep.kind.as_deref() == Some("dev") {
-                if forbidden || layers::root(to) {
+                if forbidden && layers::private_edge(from, to) {
+                    problems.report(&pkg.manifest_path, 1, format!("forbidden private dev-edge: {from} -> {to}"));
+                } else if forbidden || layers::root(to) {
                     dev_edges.insert(format!("{from} -> {to}"), pkg.manifest_path.as_path());
                 }
                 continue;

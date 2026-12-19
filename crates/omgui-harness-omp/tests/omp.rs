@@ -666,24 +666,6 @@ fn adapter(dir: &Path, fake: &FakeProcess) -> OmpAdapter {
     OmpAdapter::new(OmpAdapterConfig { executable: fake.executable().to_owned(), ..OmpAdapterConfig::new("owner", dir.join("state")) })
 }
 
-fn version_counting_wrapper(dir: &Path, fake: &FakeProcess) -> std::path::PathBuf {
-    let count = dir.join("version-count");
-    let harness = fake.executable().display();
-    #[cfg(windows)]
-    let wrapper = dir.join("wrap.cmd");
-    #[cfg(not(windows))]
-    let wrapper = dir.join("wrap");
-    #[cfg(windows)]
-    std::fs::write(&wrapper, format!("@echo off\r\nif \"%~1\"==\"--version\" echo x>>\"{}\"\r\n\"{}\" %*\r\n", count.display(), harness)).unwrap();
-    #[cfg(not(windows))]
-    omgui_exec::exec::write_executable(&wrapper, format!("#!/bin/sh\ncase \"$1\" in --version) printf x >> \"{}\" ;; esac\nexec \"{}\" \"$@\"\n", count.display(), harness)).unwrap();
-    wrapper
-}
-
-fn version_probe_count(dir: &Path) -> usize {
-    std::fs::read(dir.join("version-count")).unwrap_or_default().iter().filter(|&&byte| byte == b'x').count()
-}
-
 fn native_policy(cwd: &Path, mode: &str, approvals: Value, bash: Value) {
     let policy = json!({
         "tools.approvalMode": {"value": mode},
@@ -1138,27 +1120,6 @@ async fn omp_concurrent_availability_for_different_executables_does_not_share_he
     for dir in [&first_dir, &second_dir] {
         assert_eq!(std::fs::metadata(dir.path().join("help-count")).unwrap().len(), 1);
     }
-}
-
-#[tokio::test]
-async fn omp_and_omp2_share_concurrent_version_probes() {
-    let dir = tempfile::tempdir().unwrap();
-    let script = r#"< set_dom_subscription sub
-> {"type":"response","id":{{sub}},"success":true}
-< get_state st
-> {"type":"response","id":{{st}},"success":true,"data":{"sessionId":"native-7"}}
-"#;
-    let fake = FakeProcess::install(dir.path(), script).unwrap();
-    std::fs::write(dir.path().join("help"), DELEGATION_HELP).unwrap();
-    std::fs::write(dir.path().join("version"), "19.5.0\n").unwrap();
-    let wrapper = version_counting_wrapper(dir.path(), &fake);
-    std::fs::write(dir.path().join("version-count"), "").unwrap();
-    let omp = OmpAdapter::new(OmpAdapterConfig { executable: wrapper.clone(), ..OmpAdapterConfig::new("owner", dir.path().join("state")) });
-    let omp2 = omgui_engine::EngineAdapter::new(&omgui_harness_omp2::DIALECT, wrapper);
-    let (omp_ready, omp2_ready) = futures::join!(omp.availability(), omp2.availability());
-    assert!(omp_ready.is_ready(), "{omp_ready:?}");
-    assert!(omp2_ready.is_ready(), "{omp2_ready:?}");
-    assert_eq!(version_probe_count(dir.path()), 1, "OMP and OMP² share one concurrent version probe");
 }
 
 #[tokio::test]

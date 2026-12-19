@@ -30,7 +30,7 @@ fn lint(root: &Path, success: bool) -> (String, String) {
 
 #[test]
 fn declarations_and_local_exports_pass_and_only_implementation_edges_are_reported() {
-    let temp = workspace(&["omgui-app-node -> omgui-core", "omgui-session -> omgui-core"]);
+    let temp = workspace(&["omgui-app-node -> omgui-core", "omgui-p2p -> omgui-core", "omgui-session -> omgui-core"]);
     let root = temp.path();
     package(root, "omgui-util-api", "", "pub struct Id(pub u64);");
     package(root, "omgui-data-api", "[dependencies]\nomgui-util-api = {path='../omgui-util-api'}\nserde = {version='1', features=['derive']}", r#"
@@ -49,30 +49,70 @@ pub trait Reader { type Error; fn read(&self) -> Result<Rows, Self::Error>; }
 "#);
     package(root, "omgui-core", "", "pub fn run() {}");
     let deps = "[dependencies]\nomgui-data-api = {path='../omgui-data-api'}\nstore = {package='omgui-core', path='../omgui-core'}";
+    package(root, "omgui-p2p", deps, "");
     package(root, "omgui-session", deps, "fn open() {}");
     package(root, "omgui-app-node", deps, "fn wire() {}");
     let (summary, _) = lint(root, true);
-    assert_eq!(summary, "Implementation edges: 2 (allowed: 2)\nomgui-app-node -> omgui-core\nomgui-session -> omgui-core\n");
+    assert_eq!(summary, "Implementation edges: 3 (allowed: 3)\nomgui-app-node -> omgui-core\nomgui-p2p -> omgui-core\nomgui-session -> omgui-core\n");
 }
 
 #[test]
 fn normal_edges_must_match_the_explicit_allowlist_and_cannot_swap() {
-    let temp = workspace(&["omgui-session -> omgui-core"]);
+    let temp = workspace(&["omgui-harness-omp -> omgui-codec"]);
     let root = temp.path();
-    package(root, "omgui-core", "", "");
-    package(root, "omgui-fs", "", "");
-    let deps = "[dev-dependencies]\nomgui-core = {path='../omgui-core'}\n[build-dependencies]\nomgui-fs = {path='../omgui-fs'}";
-    package(root, "omgui-session", deps, "");
+    package(root, "omgui-codec", "", "");
+    package(root, "omgui-engine", "", "");
+    let deps = "[dev-dependencies]\nomgui-codec = {path='../omgui-codec'}\n[build-dependencies]\nomgui-engine = {path='../omgui-engine'}";
+    package(root, "omgui-harness-omp", deps, "");
     let (_, errors) = lint(root, false);
-    assert!(errors.contains("stale implementation edge: remove omgui-session -> omgui-core"), "{errors}");
+    assert!(errors.contains("stale implementation edge: remove omgui-harness-omp -> omgui-codec"), "{errors}");
 
-    package(root, "omgui-session", "[dependencies]\nomgui-core = {path='../omgui-core'}", "");
+    package(root, "omgui-harness-omp", "[dependencies]\nomgui-codec = {path='../omgui-codec'}", "");
     lint(root, true);
 
-    package(root, "omgui-session", "[dependencies]\nomgui-fs = {path='../omgui-fs'}", "");
+    package(root, "omgui-harness-omp", "[dependencies]\nomgui-engine = {path='../omgui-engine'}", "");
     let (_, errors) = lint(root, false);
-    assert!(errors.contains("unexpected implementation edge: omgui-session -> omgui-fs"), "{errors}");
-    assert!(errors.contains("stale implementation edge: remove omgui-session -> omgui-core"), "{errors}");
+    assert!(errors.contains("unexpected implementation edge: omgui-harness-omp -> omgui-engine"), "{errors}");
+    assert!(errors.contains("stale implementation edge: remove omgui-harness-omp -> omgui-codec"), "{errors}");
+}
+
+#[test]
+fn drivers_and_roots_do_not_make_a_provider_utility_cross_domain() {
+    let temp = workspace(&["omgui-app -> omgui-time", "omgui-harness-claude -> omgui-time", "omgui-harness-omp -> omgui-time"]);
+    let root = temp.path();
+    package(root, "omgui-time", "", "");
+    for from in ["omgui-app", "omgui-harness-claude", "omgui-harness-omp"] {
+        package(root, from, "[dependencies]\nomgui-time = {path='../omgui-time'}", "");
+    }
+    package(root, "omgui-jam", "[dev-dependencies]\nomgui-time = {path='../omgui-time'}", "");
+    let (_, errors) = lint(root, false);
+    assert!(errors.contains("omgui-time: primitive needs normal consumers in at least two domains"), "{errors}");
+}
+
+#[test]
+fn provider_internals_and_sibling_drivers_cannot_be_allowlisted() {
+    for (from, to) in [
+        ("omgui-jam", "omgui-engine"),
+        ("omgui-p2p", "omgui-codec"),
+        ("omgui-node-files", "omgui-rpc"),
+        ("omgui-harness-claude", "omgui-harness-codex"),
+        ("omgui-engine", "omgui-harness-omp"),
+    ] {
+        let edge = format!("{from} -> {to}");
+        let temp = workspace(&[&edge]);
+        let root = temp.path();
+        package(root, to, "", "");
+        let dep = format!("driver = {{package='{to}',path='../{to}'}}");
+        package(root, from, &format!("[dependencies]\n{dep}"), "");
+        let (_, errors) = lint(root, false);
+        assert!(errors.contains(&format!("{from}/Cargo.toml:1: forbidden boundary edge: {edge}")), "{errors}");
+
+        fs::write(root.join("crates/omgui-api-lint/implementation-edges.txt"), "").unwrap();
+        fs::write(root.join("crates/omgui-api-lint/dev-edges.txt"), format!("{edge} # integration fixture\n")).unwrap();
+        package(root, from, &format!("[dev-dependencies]\n{dep}"), "");
+        let (_, errors) = lint(root, false);
+        assert!(errors.contains(&format!("forbidden private dev-edge: {edge}")), "{errors}");
+    }
 }
 
 #[test]

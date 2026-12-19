@@ -16,6 +16,43 @@ use omgui_harness::testing::{FakeProcess, ScriptedAdapter};
 use omgui_util_api::error::{Errc, Result};
 use tempfile::TempDir;
 
+#[tokio::test]
+async fn omp_and_omp2_share_concurrent_version_probes() {
+    use omgui_harness_omp::{OmpAdapter, OmpAdapterConfig};
+    let dir = tempfile::tempdir().unwrap();
+    let script = r#"< set_dom_subscription sub
+> {"type":"response","id":{{sub}},"success":true}
+< get_state st
+> {"type":"response","id":{{st}},"success":true,"data":{"sessionId":"native-7"}}
+"#;
+    let fake = FakeProcess::install(dir.path(), script).unwrap();
+    std::fs::write(dir.path().join("help"), r#"
+  --no-tools    Allow only the built-in tools named in --tools; load no MCP,
+                LSP, extensions, custom tools or memory
+  --approval-mode=<value>    Override tools.approvalMode for this session (always-ask|always-ask-cached|write|yolo)
+  --no-extensions    Disable extension discovery
+"#).unwrap();
+    std::fs::write(dir.path().join("version"), "19.5.0\n").unwrap();
+    let count = dir.path().join("version-count");
+    std::fs::write(&count, "").unwrap();
+    let harness = fake.executable().display();
+    #[cfg(windows)]
+    let wrapper = dir.path().join("wrap.cmd");
+    #[cfg(not(windows))]
+    let wrapper = dir.path().join("wrap");
+    #[cfg(windows)]
+    std::fs::write(&wrapper, format!("@echo off\r\nif \"%~1\"==\"--version\" echo x>>\"{}\"\r\n\"{}\" %*\r\n", count.display(), harness)).unwrap();
+    #[cfg(not(windows))]
+    omgui_exec::exec::write_executable(&wrapper, format!("#!/bin/sh\ncase \"$1\" in --version) printf x >> \"{}\" ;; esac\nexec \"{}\" \"$@\"\n", count.display(), harness)).unwrap();
+    let omp = OmpAdapter::new(OmpAdapterConfig { executable: wrapper.clone(), ..OmpAdapterConfig::new("owner", dir.path().join("state")) });
+    let omp2 = omgui_engine::EngineAdapter::new(&omgui_harness_omp2::DIALECT, wrapper);
+    let (omp_ready, omp2_ready) = futures::join!(omp.availability(), omp2.availability());
+    assert!(omp_ready.is_ready(), "{omp_ready:?}");
+    assert!(omp2_ready.is_ready(), "{omp2_ready:?}");
+    let probes = std::fs::read(count).unwrap().iter().filter(|&&byte| byte == b'x').count();
+    assert_eq!(probes, 1, "OMP and OMP² share one concurrent version probe");
+}
+
 fn application() -> (TempDir, Application) {
     let data = tempfile::tempdir().unwrap();
     let app = Application::open_local(data.path().to_owned(), NodeKey([1; 32]), "local".into()).unwrap();
