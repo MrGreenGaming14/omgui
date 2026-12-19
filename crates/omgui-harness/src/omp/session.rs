@@ -186,12 +186,12 @@ impl OmpAdapterConfig {
         let path = write_state_file(&self.state_dir, "goal-continuation.yml", GOAL_CONTINUATION)?;
         let Ok(mut files) = std::env::join_paths([std::path::absolute(path)?]) else { return Ok(()) };
         let existing = options.env.iter_mut().find(|(key, _)| {
-            key == KEY || cfg!(windows) && key.to_str().is_some_and(|key| key.eq_ignore_ascii_case(KEY))
+            crate::platform::omp::env_key(key, KEY)
         });
         let inherited = existing.is_none().then(|| std::env::var_os(KEY)).flatten();
         let user_files = existing.as_ref().map(|(_, value)| value.as_os_str()).or(inherited.as_deref());
         if let Some(user_files) = user_files.filter(|files| !files.is_empty()) {
-            files.push(if cfg!(windows) { ";" } else { ":" });
+            files.push(crate::platform::omp::PATH_LIST_SEPARATOR);
             files.push(user_files);
         }
         if let Some((_, value)) = existing {
@@ -471,9 +471,7 @@ struct PluginDir { root: PathBuf }
 impl PluginDir {
     fn create(state_dir: &Path, servers: &[McpServerSpec]) -> Result<Self> {
         let parent = std::path::absolute(state_dir)?.join("mcp");
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        let mut builder = crate::platform::private_dir();
         builder.recursive(true).create(&parent)?;
         builder.recursive(false);
         let root = loop {
@@ -691,7 +689,7 @@ impl OmpAdapter {
                     Some(add_config(&mut options, &self.config.state_dir, &json!({"extensions": [], "mcp": {"enableProjectConfig": false}, "tools": {"approval": approvals}}))?)
                 }
                 AccessLevel::Ask | AccessLevel::Edits => {
-                    let home = config.env.get(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                    let home = config.env.get(crate::platform::HOME_KEY)
                         .map(PathBuf::from).or_else(omgui_util::fs::home);
                     if home.and_then(|home| home.canonicalize().ok()).is_some_and(|home| config.cwd.canonicalize().is_ok_and(|cwd| cwd == home)) {
                         return fail(Errc::Unsupported, "OMP changes its working directory at home startup; choose a project folder to delegate writable access");
@@ -709,13 +707,12 @@ impl OmpAdapter {
             let extension = write_state_file(&self.config.state_dir, "model-refresh.ts", include_str!("model-refresh.ts"))?;
             options.args.extend(["--extension".into(), std::path::absolute(extension)?.into_os_string()]);
         }
-        #[cfg(unix)]
-        if cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))) &&
-            config.delegated_access.is_none() && !config.sandbox_only && !config.app_plan && config.disabled_tools.is_empty() {
+        if config.delegated_access.is_none() && !config.sandbox_only && !config.app_plan && config.disabled_tools.is_empty()
+            && let Some(extension) = options.jam_extension_mut() {
             let probe = crate::kit::proc::session_command(&config, &self.config.executable);
-            if access_probe(probe, "--version", &[]).await.as_deref().is_ok_and(super::jam::compatible) {
-                let launcher = concat!(include_str!("launch-admission.ts"), "\n", include_str!("jam-launcher.ts"));
-                options.jam_extension = write_state_file(&self.config.state_dir, "jam-launcher.ts", launcher)
+            if access_probe(probe, "--version", &[]).await.as_deref().is_ok_and(crate::platform::omp::compatible) {
+                let launcher = concat!(include_str!("platform.ts"), "\n", include_str!("launch-admission.ts"), "\n", include_str!("jam-launcher.ts"));
+                *extension = write_state_file(&self.config.state_dir, "jam-launcher.ts", launcher)
                     .ok().and_then(|path| std::path::absolute(path).ok());
             }
         }
@@ -724,11 +721,8 @@ impl OmpAdapter {
             match RpcClient::start(options.clone()).await {
                 Ok(spawned) => break spawned,
                 Err(StartFailure { error: RpcError::Exited { stderr, cause: ExitCause::Other, .. }, .. }) if drop_unavailable_tools(&mut options, &stderr) => {}
-                #[cfg(unix)]
                 Err(StartFailure { stage: "ready", error: RpcError::Exited { cause: ExitCause::Other, .. } }
-                    | StartFailure { stage: "spawn", error: RpcError::Io(_) }) if options.jam_extension.is_some() => {
-                    options.jam_extension = None;
-                }
+                    | StartFailure { stage: "spawn", error: RpcError::Io(_) }) if options.jam_extension_mut().and_then(Option::take).is_some() => {}
                 Err(StartFailure { stage, error }) => return Err(crate::kit::rpc::startup_error(HARNESS, stage, error)),
             }
         };

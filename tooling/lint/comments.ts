@@ -5,7 +5,7 @@ import ts from 'typescript';
 import exemptions from './exempt-paths.json';
 import type {Problem} from './scan.ts';
 import {shell, yaml} from './shell.ts';
-import type {Comment} from './tokens.ts';
+import type {CodeToken, Comment} from './tokens.ts';
 import {LexError, lineOf, tokens} from './tokens.ts';
 
 const languages = {
@@ -87,7 +87,7 @@ function html(text: string, emit: Comment) {
 
 type Language = (typeof languages)[keyof typeof languages];
 
-export function comments(path: string, kind: Language, text: string, file: ts.SourceFile | undefined, problems: Problem[]) {
+export function comments(path: string, kind: Language | undefined, text: string, file: ts.SourceFile | undefined, problems: Problem[], code?: CodeToken) {
   const emit: Comment = (line, raw, end) => {
     const body = raw.trim();
     if (kind === 'lean' && end !== undefined && /^(?:\.github\/ci|formal)\/[^/]+\.lean$/.test(path) &&
@@ -98,6 +98,7 @@ export function comments(path: string, kind: Language, text: string, file: ts.So
   };
   try {
     switch (kind) {
+      case undefined: tokens(text, 'rust', undefined, code); break;
       case 'js':
         if (file) javascript(file, emit);
         break;
@@ -114,7 +115,7 @@ export function comments(path: string, kind: Language, text: string, file: ts.So
         break;
       case 'yaml': yaml(text, emit); break;
       case 'shell': shell(text, emit); break;
-      default: tokens(text, kind, emit);
+      default: tokens(text, kind, emit, code);
     }
   } catch (error) {
     if (error instanceof LexError) problems.push([path, 0, `cannot tokenize: ${error.message}`]);

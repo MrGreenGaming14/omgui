@@ -30,14 +30,7 @@ pub fn persist(session: &Path, images: Vec<Vec<u8>>) -> io::Result<(tempfile::Te
     if session.canonicalize()? != session {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(BATCH_PREFIX).rand_bytes(BATCH_LEN);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o700));
-    }
-    let batch = builder.tempdir_in(session)?;
+    let batch = crate::platform::private_batch(session, BATCH_PREFIX, BATCH_LEN)?;
     let name = batch_name(&batch);
     let mut attachments = Vec::with_capacity(images.len());
     let mut keys = Vec::with_capacity(images.len());
@@ -84,50 +77,12 @@ fn recorded_in_dom(dom: &Dom, session: &str, key: &str) -> bool {
 
 pub fn read(data_dir: &Path, session: &str, key: &str) -> io::Result<Vec<u8>> {
     let (batch, ordinal) = key.split_at(BATCH_LEN);
-    let file = open(data_dir, session, &format!("{BATCH_PREFIX}{batch}"), &format!("{ordinal}.png"))?;
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.len() > MAX_BYTES as u64 {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.nlink() != 1 { return Err(io::ErrorKind::PermissionDenied.into()); }
-    }
+    let file = crate::platform::open_image(data_dir, session, &format!("{BATCH_PREFIX}{batch}"), &format!("{ordinal}.png"))?;
+    let meta = crate::platform::image_metadata(&file)?;
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > MAX_BYTES || !bytes.starts_with(PNG_SIGNATURE) {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(bytes)
-}
-
-#[cfg(unix)]
-fn open(data_dir: &Path, session: &str, batch: &str, name: &str) -> io::Result<File> {
-    use rustix::fs::{Mode, OFlags, open, openat};
-    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::DIRECTORY;
-    use std::path::Component;
-    let mut parts = data_dir.components();
-    if parts.next() != Some(Component::RootDir) {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    let mut dir = open("/", flags, Mode::empty())?;
-    for part in parts {
-        let Component::Normal(name) = part else { return Err(io::ErrorKind::InvalidInput.into()) };
-        dir = openat(&dir, name, flags, Mode::empty())?;
-    }
-    let dir = openat(&dir, "sessions", flags, Mode::empty())?;
-    let dir = openat(&dir, session, flags, Mode::empty())?;
-    let dir = openat(&dir, batch, flags, Mode::empty())?;
-    Ok(openat(&dir, name, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK, Mode::empty())?.into())
-}
-
-#[cfg(windows)]
-fn open(data_dir: &Path, session: &str, batch: &str, name: &str) -> io::Result<File> {
-    omgui_node_files::windows_image_file::open(data_dir, &session_dir(Path::new(""), session).join(batch).join(name))
-}
-
-#[cfg(not(any(unix, windows)))]
-fn open(_data_dir: &Path, _session: &str, _batch: &str, _name: &str) -> io::Result<File> {
-    Err(io::ErrorKind::Unsupported.into())
 }

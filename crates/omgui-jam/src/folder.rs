@@ -80,7 +80,7 @@ pub fn save_source_as(
     }
 }
 
-fn at(path: &Path, error: io::Error) -> String { format!("{}: {error}", path.display()) }
+pub(crate) fn at(path: &Path, error: io::Error) -> String { format!("{}: {error}", path.display()) }
 
 fn copy_assets(source: &Path, dest: &Path, skip: Option<&OsStr>) -> Result<(), String> {
     for child in fs::read_dir(source).map_err(|e| at(source, e))? {
@@ -94,15 +94,7 @@ fn copy_assets(source: &Path, dest: &Path, skip: Option<&OsStr>) -> Result<(), S
             fs::create_dir(&target).map_err(|e| at(&target, e))?;
             copy_assets(&src, &target, None)?;
         } else if kind.is_file() {
-            let mut input = fs::File::open(&src).map_err(|e| at(&src, e))?;
-            let mut output = fs::File::create_new(&target).map_err(|e| at(&target, e))?;
-            io::copy(&mut input, &mut output).map_err(|e| at(&target, e))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                let mode = input.metadata().map_err(|e| at(&src, e))?.permissions().mode();
-                output.set_permissions(fs::Permissions::from_mode(mode & 0o777)).map_err(|e| at(&target, e))?;
-            }
+            crate::platform::copy_asset(&src, &target)?;
         } else {
             return Err(format!("{}: jam folder assets must be regular files or directories", src.display()));
         }
@@ -150,11 +142,7 @@ pub fn import_zip(zip: &Path, into: &Path) -> Result<String, String> {
         total += copied;
         if total > MAX_BYTES { return Err(at(&format!("unpacks to more than {} MiB", MAX_BYTES / (1024 * 1024)))); }
         out.flush().map_err(fail)?;
-        #[cfg(unix)]
-        if let Some(mode) = entry.unix_mode().filter(|mode| mode & 0o111 != 0) {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode & 0o755)).map_err(fail)?;
-        }
+        crate::platform::restore_executable(&target, || entry.unix_mode()).map_err(fail)?;
     }
     std::fs::rename(&payload, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     Ok(name)

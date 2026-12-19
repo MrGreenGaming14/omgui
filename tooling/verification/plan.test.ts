@@ -111,10 +111,17 @@ test('Windows follows platform-specific code in either revision, not its crate o
   assert.deepEqual(queued.go, []);
   assert.deepEqual(queued.rust, {});
   assert.ok(!('mutation' in portable.jobs));
-  const specific = commit({[file]: '#[cfg(windows)] fn run() {}'});
-  const plain = commit({[file]: 'fn run() {}'});
-  for (const [from, to] of [[ui, specific], [specific, plain]]) {
-    assert.deepEqual(Object.keys(plan(root, from, to, pr).rust), Object.values(runners));
+  const portableRust = commit({[file]: '#[cfg(test)] mod tests { #[cfg(windows)] fn run() {} }'});
+  assert.deepEqual(Object.keys(plan(root, ui, portableRust, pr).rust), [linux]);
+  let plain = portableRust;
+  for (const name of ['platform.rs', 'platform/mod.rs', 'platform/linux.rs', 'io/exec_windows.rs', 'fd_unix.rs', 'ui_macos.rs', 'fs_linux.rs']) {
+    const path = `crates/leaf/src/${name}`;
+    const specific = commit({[path]: 'fn run() {}'});
+    const removed = commit({[path]: null});
+    for (const [from, to] of [[plain, specific], [specific, removed]]) {
+      assert.deepEqual(Object.keys(plan(root, from, to, pr).rust), Object.values(runners), name);
+    }
+    plain = removed;
   }
   const addon = commit({'desktop/addon/build.mjs': 'export const platform = process.platform;'});
   assert.deepEqual(plan(root, plain, addon, pr).desktop.map(row => row.os), Object.values(runners));
@@ -233,7 +240,8 @@ test('product edits reach feature scenarios without imports and shared host edit
 test('desktop planning separates a native file edit, native dependencies, runtime reach and addon canaries', t => {
   const {root, base, commit} = repository(t, {
     'Cargo.toml': workspace(true),
-    ...pkg('native_dep'),
+    ...pkg('native_dep', '', 'pub mod platform;'),
+    'crates/native_dep/src/platform.rs': '',
     'desktop/addon/Cargo.toml': manifest('addon') + '[dependencies]\nnative_dep = { path = "../../crates/native_dep" }\n',
     'desktop/addon/src/lib.rs': '',
     ...desktop(),
@@ -249,7 +257,7 @@ test('desktop planning separates a native file edit, native dependencies, runtim
   const ui = commit({[product]: 'export const screen = 2;'});
   assert.deepEqual(plan(root, imported, ui, pr).desktop.map(row => [row.platform, row.typecheck, row.unit_files, row.bundle, row.runtime_files]),
     [['linux', true, [unit], true, scenarios('linux')]]);
-  const addon = commit({'crates/native_dep/src/lib.rs': 'pub const EDIT: bool = cfg!(unix);'});
+  const addon = commit({'crates/native_dep/src/platform.rs': 'pub const EDIT: bool = cfg!(unix);'});
   assert.deepEqual(plan(root, ui, addon, pr).desktop.map(row => [row.platform, row.native, row.runtime_files]),
     platforms.map(({platform}) => [platform, 'full', platform === 'linux' ? [canary] : []]));
   const importer = commit({[otherNative]: `import './${linuxNative.split('/').pop()}';`});
@@ -279,6 +287,27 @@ test('full runs schedule every desktop check for its declared platform and the R
     for (const {os} of platforms) assert.equal(result.rust[os].packages, 'all');
     assert.deepEqual(result.desktop.map(row => [row.platform, row.typecheck, row.units, row.unit_files, row.bundle, row.native, row.runtime_files]),
       platforms.map(({platform}) => [platform, true, true, [], true, 'full', scenarios(platform)]));
+  }
+});
+
+test('lint policy and checks affect only lint while shared verification code invalidates every job', t => {
+  const {root, base, commit} = repository(t, {'Cargo.toml': workspace(), ...pkg('leaf'), ...desktop()});
+  const global = commit({'tooling/verification/plan.ts': 'export const version = 1;'});
+  let prior = plan(root, base, global, pr);
+  let previous = global;
+  for (const file of ['tooling/lint/comments.ts', '.github/ci/lint-fixtures.json', '.github/ci/lint-exceptions.json']) {
+    const head = commit({[file]: ''});
+    assert.deepEqual(Object.keys(plan(root, previous, head, pr).jobs), ['lint']);
+    const next = plan(root, base, head, pr);
+    assert.notEqual(next.jobs.lint.key, prior.jobs.lint.key);
+    for (const job of [`rust:${linux}`, `go:${linux}`, 'desktop:linux']) assert.equal(next.jobs[job].key, prior.jobs[job].key);
+    prior = next;
+    previous = head;
+  }
+  for (const file of ['tooling/verification/plan.ts', 'tooling/lint/imports.ts', '.github/ci/ci_reuse.py']) {
+    const next = plan(root, base, commit({[file]: 'changed'}), pr);
+    for (const job of [`rust:${linux}`, `go:${linux}`, 'desktop:linux']) assert.notEqual(next.jobs[job].key, prior.jobs[job].key);
+    prior = next;
   }
 });
 

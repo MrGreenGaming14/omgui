@@ -7,10 +7,7 @@ use futures::future::BoxFuture;
 use omgui_util::error::{Context, fail};
 use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::exec::{NoWindow, retry_busy};
-#[cfg(windows)]
-use omgui_util::exec::job_tree as tree;
-#[cfg(not(windows))]
-use omgui_util::exec::tree;
+use crate::platform::{Socket, connect, endpoint, tree};
 use omgui_util::workload::{AnalyzerReservation, track_analyzer};
 use process_wrap::tokio::ChildWrapper;
 use serde_json::{Value, json};
@@ -19,10 +16,6 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-#[cfg(unix)]
-use tokio::net::UnixStream as Socket;
-#[cfg(windows)]
-use tokio::net::windows::named_pipe::NamedPipeClient as Socket;
 use tokio::process::Command;
 use tokio::time::{sleep, timeout};
 
@@ -136,14 +129,7 @@ impl OmpLspMux {
         let hello = json!({"v":1, "token":token, "client":{"pid":std::process::id(), "build":env!("CARGO_PKG_VERSION"), "exe":[self.omp]}});
         let mut control = handshake(socket, &hello).await?;
         let mut stream = handshake(connect(&endpoint).await?, &hello).await?;
-        let command = &self.analyzer;
-        #[cfg(target_os = "linux")]
-        let pinned = worker._verified.as_ref().map(|file| {
-            use std::os::fd::AsRawFd;
-            PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd()))
-        });
-        #[cfg(target_os = "linux")]
-        let command = pinned.as_ref().unwrap_or(command);
+        let command = crate::platform::analyzer_command(&self.analyzer, worker._verified.as_ref());
         let mut params = json!({"command":command, "args":launch.args, "cwd":launch.root,
             "initializationOptions":launch.init["initializationOptions"]});
         let reservation = call(&mut control, json!({"id":"reserve", "op":"call", "module":"lsp", "method":"acquire", "params":params})).await?;
@@ -157,21 +143,6 @@ impl OmpLspMux {
         call(&mut stream, json!({"id":"attach", "op":"attach", "unit":unit, "channel":channel})).await?;
         Ok((stream, daemon))
     }
-}
-
-#[cfg(unix)]
-fn endpoint(dir: &Path) -> PathBuf { dir.join("daemon.sock") }
-#[cfg(unix)]
-async fn connect(endpoint: &Path) -> std::io::Result<Socket> { Socket::connect(endpoint).await }
-
-#[cfg(windows)]
-fn endpoint(dir: &Path) -> PathBuf {
-    let hash = xxhash_rust::xxh64::xxh64(dir.to_string_lossy().to_lowercase().as_bytes(), 0);
-    format!(r"\\.\pipe\omp-daemon-{hash:016x}").into()
-}
-#[cfg(windows)]
-async fn connect(endpoint: &Path) -> std::io::Result<Socket> {
-    tokio::net::windows::named_pipe::ClientOptions::new().open(endpoint)
 }
 
 fn protocol() -> Error { omgui_util::error::err(Errc::Protocol, "Invalid OMP LSP mux response") }

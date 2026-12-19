@@ -14,11 +14,55 @@ runs:
   steps:
     - uses: ./.github/actions/toolchains
       id: pins
-    - name: Install sccache
-      uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
+    - name: Restore sccache binary
+      id: binary
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
-        version: v${{ steps.pins.outputs.sccache }}
-        disable_annotations: "true"
+        key: sccache-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.sccache }}
+        path: ${{ runner.temp }}/sccache-bin
+    - name: Download and verify sccache
+      if: steps.binary.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        VERSION: ${{ steps.pins.outputs.sccache }}
+      run: |
+        set -euo pipefail
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64) target=x86_64-unknown-linux-musl; platform=linuxX64 ;;
+          Windows-X64) target=x86_64-pc-windows-msvc; platform=windowsX64 ;;
+          macOS-ARM64) target=aarch64-apple-darwin; platform=macosArm64 ;;
+          macOS-X64) target=x86_64-apple-darwin; platform=macosX64 ;;
+          *) echo "::error::Unsupported sccache platform: $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
+        esac
+        sha=$(jq -er ".${platform}Sha256.sccache" tooling/toolchains.json | tr -d '\r')
+        cd "$RUNNER_TEMP"
+        archive="sccache-v$VERSION-$target.tar.gz"
+        if ! curl -fsSL --proto '=https' --connect-timeout 10 --max-time 30 --retry 2 --retry-max-time 65 \
+          -o "$archive" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$archive"; then
+          echo "::error::Failed to download $archive. Set SCCACHE_DISABLE=true to skip sccache."
+          exit 1
+        fi
+        if [[ "$(openssl dgst -sha256 -r "$archive" | cut -d ' ' -f1)" != "$sha" ]]; then
+          echo "::error::SHA-256 mismatch for $archive"
+          exit 1
+        fi
+        mkdir -p sccache-bin
+        tar -xzf "$archive" -C sccache-bin --strip-components=1
+    - name: Cache sccache binary
+      if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && steps.binary.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        key: ${{ steps.binary.outputs.cache-primary-key }}
+        path: ${{ runner.temp }}/sccache-bin
+    - name: Configure sccache and Actions cache access
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+      with:
+        script: |
+          core.addPath(require('node:path').join(process.env.RUNNER_TEMP, 'sccache-bin'))
+          core.exportVariable('ACTIONS_CACHE_SERVICE_V2', 'on')
+          core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL)
+          core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN)
     - name: Start sccache
       shell: bash
       env:

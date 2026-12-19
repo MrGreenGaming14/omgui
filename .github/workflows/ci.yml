@@ -33,6 +33,7 @@ jobs:
       rust_os: ${{ steps.plan.outputs.rust_os }}
       rust_done: ${{ steps.plan.outputs.rust_done }}
       rust_sources: ${{ steps.plan.outputs.rust_sources }}
+      addon_sources: ${{ steps.plan.outputs.addon_sources }}
       go_os: ${{ steps.plan.outputs.go_os }}
       rust_key: ${{ steps.plan.outputs.rust_key }}
       go_key: ${{ steps.plan.outputs.go_key }}
@@ -48,20 +49,6 @@ jobs:
       observe: ${{ steps.audit.outputs.observe }}
       node: ${{ steps.node.outputs.node-version }}
     steps:
-      - name: Require the branch to be up to date with its base
-        if: github.event_name == 'pull_request'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASE: ${{ github.event.pull_request.base.ref }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          behind="$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD_SHA" --jq .behind_by)"
-          if [ "$behind" -gt 0 ]; then
-            echo "::error::Branch is $behind commit(s) behind $BASE; merge or rebase onto $BASE to run CI"
-            exit 1
-          fi
       - name: Checkout (v4)
         timeout-minutes: 10
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -115,6 +102,7 @@ jobs:
         shell: bash
         env:
           BASE: ${{ steps.diff.outputs.base }}
+          CI_QUEUED: ${{ steps.diff.outputs.queued }}
         run: |
           set -euo pipefail
           source .github/ci/lean.sh
@@ -132,7 +120,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.lean.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && steps.lean.outputs.cache-hit != 'true'
         with:
           path: ${{ runner.temp }}/lean.tar.zst
           key: ${{ steps.lean.outputs.cache-primary-key }}
@@ -306,6 +294,7 @@ jobs:
     if: needs.setup.outputs.desktop != '[]'
     permissions:
       contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -390,21 +379,20 @@ jobs:
         env:
           NODE_VERSION: ${{ steps.node.outputs.node-version }}
         run: python .github/ci/ci-rust.py addon --cache-key >> "$GITHUB_OUTPUT"
-      - name: Restore native addon (cache v4)
+      - if: matrix.addon
         timeout-minutes: 10
-        if: matrix.addon
         id: addon
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        uses: ./.github/actions/restore-addon
         with:
           key: ${{ steps.addon-key.outputs.key }}
-          path: desktop/native
+          sources: ${{ toJSON(fromJSON(needs.setup.outputs.addon_sources)[matrix.platform]) }}
       - uses: ./.github/actions/rust/cache
-        timeout-minutes: 10
+        timeout-minutes: 8
         if: matrix.addon && steps.addon.outputs.cache-hit != 'true'
         with:
           cache-key: backend-ci
           save-cache: 'false'
-          trusted: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          trusted: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' }}
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
       - name: Check standalone native addon dependencies for all targets
         if: matrix.check_addon && needs.setup.outputs.rust != 'true'
@@ -418,6 +406,18 @@ jobs:
         with:
           key: ${{ steps.addon-key.outputs.key }}
           path: desktop/native
+      - name: Archive native executables for the merge queue
+        if: github.event_name == 'pull_request' && steps.addon-key.outcome == 'success'
+        working-directory: .
+        shell: bash
+        run: tar -cf - -C desktop native > "$RUNNER_TEMP/native.tar"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.event_name == 'pull_request' && steps.addon-key.outcome == 'success'
+        with:
+          name: ${{ steps.addon-key.outputs.key }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native.tar
+          if-no-files-found: error
+          retention-days: 2
       - name: Run native integration tests
         timeout-minutes: 30
         if: env.NATIVE_TESTS != 'none'
@@ -450,12 +450,12 @@ jobs:
           if-no-files-found: error
           overwrite: true
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.timings.outcome == 'success' && steps.timings.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && steps.timings.outcome == 'success' && steps.timings.outputs.cache-hit != 'true'
         with:
           key: ${{ steps.telemetry.outputs.key }}
           path: ${{ runner.temp }}/omgui-timings.json
       - name: Save tested native addon
-        if: env.NATIVE_TESTS != 'none' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.addon.outputs.cache-hit != 'true'
+        if: env.NATIVE_TESTS != 'none' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && steps.addon.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           key: ${{ steps.addon-key.outputs.key }}
@@ -481,6 +481,7 @@ jobs:
     if: needs.setup.outputs.macos != 'null'
     permissions:
       contents: read
+      actions: read
     runs-on: ${{ fromJSON(needs.setup.outputs.macos).os }}
     timeout-minutes: 45
     env:
@@ -550,12 +551,12 @@ jobs:
           CARGO_BUILD_BUILD_DIR: target
         run: python .github/ci/ci-rust.py backend --skip-dependency-check --prepare
       - uses: ./.github/actions/rust/cache
-        timeout-minutes: 10
+        timeout-minutes: 8
         if: env.MACOS_RUST == 'true'
         with:
           cache-key: backend-ci
-          save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-          trusted: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-cache: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' }}
+          trusted: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' }}
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
       - name: Restore the sandbox stub
         timeout-minutes: 10
@@ -573,7 +574,7 @@ jobs:
           CARGO_BUILD_BUILD_DIR: target
         run: cargo build --locked --profile ci -p omgui-sandbox-stub
       - name: Cache the sandbox stub
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.stub.outcome == 'success' && steps.stub.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && steps.stub.outcome == 'success' && steps.stub.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ steps.rust-plan.outputs.stub_path }}
@@ -598,7 +599,7 @@ jobs:
         env:
           NETD: ${{ steps.rust-plan.outputs.netd_path }}
       - name: Cache the test-tagged omgui-netd
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.netd.outcome == 'success' && steps.netd.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && steps.netd.outcome == 'success' && steps.netd.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ steps.rust-plan.outputs.netd_path }}
@@ -695,21 +696,20 @@ jobs:
         env:
           NODE_VERSION: ${{ steps.node.outputs.node-version }}
         run: python .github/ci/ci-rust.py addon --cache-key >> "$GITHUB_OUTPUT"
-      - name: Restore native addon (cache v4)
+      - if: env.MACOS_DESKTOP == 'true' && fromJSON(needs.setup.outputs.macos).desktop.addon
         timeout-minutes: 10
-        if: env.MACOS_DESKTOP == 'true' && fromJSON(needs.setup.outputs.macos).desktop.addon
         id: addon
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        uses: ./.github/actions/restore-addon
         with:
           key: ${{ steps.addon-key.outputs.key }}
-          path: desktop/native
+          sources: ${{ toJSON(fromJSON(needs.setup.outputs.addon_sources).macos) }}
       - uses: ./.github/actions/rust/cache
-        timeout-minutes: 10
+        timeout-minutes: 8
         if: env.MACOS_RUST != 'true' && env.MACOS_DESKTOP == 'true' && fromJSON(needs.setup.outputs.macos).desktop.addon && steps.addon.outputs.cache-hit != 'true'
         with:
           cache-key: backend-ci
           save-cache: 'false'
-          trusted: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          trusted: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' }}
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
       - name: Check standalone native addon dependencies for all targets
         if: env.MACOS_DESKTOP == 'true' && fromJSON(needs.setup.outputs.macos).desktop.check_addon && needs.setup.outputs.rust != 'true'
@@ -723,6 +723,18 @@ jobs:
         with:
           key: ${{ steps.addon-key.outputs.key }}
           path: desktop/native
+      - name: Archive native executables for the merge queue
+        if: github.event_name == 'pull_request' && steps.addon-key.outcome == 'success'
+        working-directory: .
+        shell: bash
+        run: tar -cf - -C desktop native > "$RUNNER_TEMP/native.tar"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.event_name == 'pull_request' && steps.addon-key.outcome == 'success'
+        with:
+          name: ${{ steps.addon-key.outputs.key }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native.tar
+          if-no-files-found: error
+          retention-days: 2
       - name: Run native integration tests
         timeout-minutes: 30
         if: env.NATIVE_TESTS != 'none'
@@ -776,12 +788,12 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.timings.outcome == 'success' && steps.timings.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && steps.timings.outcome == 'success' && steps.timings.outputs.cache-hit != 'true'
         with:
           key: ${{ steps.telemetry.outputs.key }}
           path: ${{ runner.temp }}/omgui-timings.json
       - name: Save tested native addon
-        if: env.NATIVE_TESTS != 'none' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.addon.outputs.cache-hit != 'true'
+        if: env.NATIVE_TESTS != 'none' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && steps.addon.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           key: ${{ steps.addon-key.outputs.key }}

@@ -1,5 +1,5 @@
 use super::{Resources, LanguageServers, CAPACITY, IDLE};
-use crate::Application;
+use crate::{Application, platform};
 use omgui_util::{exec::{is_executable, which}, fs::{canonicalize, read_json, write_atomic}};
 use omgui_util::LockExt;
 use omgui_util::error::fail;
@@ -40,10 +40,7 @@ impl Scope {
 }
 
 fn canonical(path: &Path) -> bool {
-    #[cfg(windows)]
-    if !matches!(path.components().next(), Some(std::path::Component::Prefix(p))
-        if matches!(p.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_))) { return false; }
-    path.is_absolute() && canonicalize(path).is_ok_and(|actual| actual.as_os_str() == path.as_os_str())
+    platform::local_absolute(path) && canonicalize(path).is_ok_and(|actual| actual.as_os_str() == path.as_os_str())
 }
 
 fn digest(file: &mut File) -> Result<String> {
@@ -60,19 +57,14 @@ fn digest(file: &mut File) -> Result<String> {
 }
 
 pub(super) fn verified_file(executable: &Path, expected: &str) -> Result<File> {
-    let name = if cfg!(windows) { "rust-analyzer.exe" } else { "rust-analyzer" };
-    if executable.file_name().is_none_or(|n| n != name) || !canonical(executable) || !is_executable(executable) {
+    if executable.file_name().is_none_or(|n| n != platform::RUST_ANALYZER) || !canonical(executable) || !is_executable(executable) {
         return fail(Errc::PermissionDenied, CHANGED);
     }
-    let mut options = File::options();
-    options.read(true);
-    #[cfg(windows)]
-    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 1);
-    let mut file = options.open(executable)?;
+    let mut file = platform::open_reviewed_executable(executable)?;
     if !file.metadata()?.is_file() || digest(&mut file)? != expected {
         return fail(Errc::PermissionDenied, CHANGED);
     }
-    let rustup = executable.with_file_name(if cfg!(windows) { "rustup.exe" } else { "rustup" });
+    let rustup = executable.with_file_name(platform::RUSTUP);
     if rustup.metadata().is_ok_and(|meta| meta.is_file() && file.metadata().is_ok_and(|f| f.len() == meta.len()))
         && digest(&mut File::open(rustup)?)? == expected {
         return fail(Errc::PermissionDenied, "Select the toolchain's rust-analyzer executable, not a rustup proxy.");
@@ -183,7 +175,7 @@ impl Resources {
 
     pub(super) fn new(omp: PathBuf, executable: PathBuf, scope: Scope) -> Self {
         let bridge = std::env::var_os("OMGUI_LSP_BRIDGE").map(PathBuf::from).or_else(|| {
-            std::env::current_exe().ok().map(|exe| exe.with_file_name(if cfg!(windows) { "omgui-bridge.exe" } else { "omgui-bridge" }))
+            std::env::current_exe().ok().map(|exe| exe.with_file_name(platform::BRIDGE))
         }).unwrap_or_default();
         let sha256 = match &scope { Scope::Desktop(grant) => Some(grant.sha256.clone()), _ => None };
         let mux = OmpLspMux::new(omp.clone(), executable.clone());

@@ -5,15 +5,12 @@ mod screencast;
 mod server;
 mod structured;
 mod tab;
-#[cfg(target_os = "linux")]
-mod x11;
-#[cfg(target_os = "linux")]
-mod xvfb;
+#[path = "../platform/mod.rs"]
+pub(crate) mod platform;
 
-pub use chrome::{BrowserConfig, VIRTUAL_DISPLAY_UNAVAILABLE, browser_label, chrome_candidates, find_chrome, find_xvfb};
+pub use chrome::{BrowserConfig, browser_label, chrome_candidates, find_chrome, find_xvfb};
 pub use server::BrowserServer;
-#[cfg(target_os = "linux")]
-pub use server::bootstrap_chromium;
+pub use platform::*;
 pub use structured::{Bounds, OutlineNode, PageInfo};
 pub use tab::Tab;
 
@@ -25,9 +22,4 @@ pub const SERVER_NAME: &str = "browser";
 
 fn cdp(e: chromiumoxide::error::CdpError) -> Error {
     omgui_util::error::err(Errc::Io, format!("chrome devtools protocol: {e}"))
-}
-
-#[cfg(target_os = "linux")]
-fn display_error(e: impl std::fmt::Display) -> Error {
-    omgui_util::error::err(Errc::Io, format!("virtual display: {e}"))
 }

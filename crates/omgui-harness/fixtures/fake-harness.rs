@@ -3,10 +3,12 @@ use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufRead, BufWriter, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
+
+mod jam_unix;
 
 fn main() -> ExitCode {
     match run() {
@@ -148,7 +150,7 @@ fn transcript(dir: &Path, stdin: &mut impl BufRead, stdout: &mut impl Write) -> 
         let step = step.strip_suffix('\r').unwrap_or(step);
         let (step, lane) = if let Some(step) = step.strip_prefix("jam ") {
             if jam.is_none() {
-                jam = Some(open_jam()?);
+                jam = Some(jam_unix::open_jam()?);
             }
             (step, jam.as_mut())
         } else {
@@ -206,16 +208,6 @@ fn transcript(dir: &Path, stdin: &mut impl BufRead, stdout: &mut impl Write) -> 
     }
     while read_logged(stdin, &mut stdin_log, &mut line)? {}
     Ok(0)
-}
-
-fn open_jam() -> io::Result<BufReader<File>> {
-    #[cfg(unix)]
-    if env::var_os("OMGUI_JAM_FD").is_some_and(|fd| fd == "3") {
-        use std::os::fd::FromRawFd;
-        // RpcClient passes ownership of its private Unix socket on fd 3.
-        return Ok(BufReader::new(unsafe { File::from_raw_fd(3) }));
-    }
-    Err(io::Error::other("missing Jam fd"))
 }
 
 fn read_logged(input: &mut (impl BufRead + ?Sized), log: &mut File, line: &mut String) -> io::Result<bool> {

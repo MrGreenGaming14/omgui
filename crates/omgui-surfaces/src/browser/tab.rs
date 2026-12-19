@@ -1,12 +1,9 @@
-use crate::browser::chrome::JPEG_QUALITY;
+use super::platform::Capture;
 use crate::browser::input::{Command, InputMapper};
-use crate::browser::screencast;
 use crate::browser::server::Instance;
 use crate::browser::structured::{self, OutlineNode, PageInfo};
 use crate::browser::cdp;
-#[cfg(target_os = "linux")]
-use crate::browser::x11::CaptureTarget;
-use crate::feed::{FrameFeed, InputLog};
+use crate::feed::InputLog;
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -23,15 +20,8 @@ use omgui_util::time::now_us;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::{Semaphore, broadcast};
-use tokio::task::JoinHandle;
 
 pub(super) const WHEEL_WINDOW: u32 = 2;
-
-pub(crate) enum Capture {
-    Screencast { feed: Arc<FrameFeed>, pump: JoinHandle<()> },
-    #[cfg(target_os = "linux")]
-    Display { target: Arc<CaptureTarget>, screen: (u32, u32), thread: Mutex<Option<std::thread::JoinHandle<()>>> },
-}
 
 pub struct Tab {
     pub(crate) uri: SurfaceUri,
@@ -83,33 +73,8 @@ impl Tab {
         structured::outline(&self.page, self.size()).await
     }
 
-    fn size(&self) -> (u32, u32) {
+    pub(super) fn size(&self) -> (u32, u32) {
         *self.size.locked()
-    }
-
-    async fn resize(&self, width: u32, height: u32) -> Result<()> {
-        #[cfg(target_os = "linux")]
-        let (width, height) = match &self.capture {
-            Capture::Display { screen, .. } => (width.min(screen.0), height.min(screen.1)),
-            Capture::Screencast { .. } => (width, height),
-        };
-        if (width, height) == self.size() {
-            return Ok(());
-        }
-        match &self.capture {
-            Capture::Screencast { .. } => {
-                screencast::stop(&self.page).await?;
-                set_viewport(&self.page, width, height).await?;
-                screencast::start(&self.page, width, height, JPEG_QUALITY).await?;
-                *self.size.locked() = (width, height);
-            }
-            #[cfg(target_os = "linux")]
-            Capture::Display { target, .. } => {
-                set_viewport(&self.page, width, height).await?;
-                target.resize(width, height);
-            }
-        }
-        Ok(())
     }
 
     async fn dispatch(&self, event: &InputEvent) -> Result<()> {
@@ -126,13 +91,6 @@ impl Tab {
         Ok(())
     }
 
-    pub(crate) fn stop_feed(&self) {
-        match &self.capture {
-            Capture::Screencast { pump, .. } => pump.abort(),
-            #[cfg(target_os = "linux")]
-            Capture::Display { target, .. } => target.stop(),
-        }
-    }
 }
 
 impl Drop for Tab {
@@ -155,24 +113,11 @@ impl Surface for Tab {
     }
 
     fn frames(&self) -> Result<broadcast::Receiver<Arc<Frame>>> {
-        match &self.capture {
-            Capture::Screencast { feed, .. } => {
-                let receiver = feed.subscribe();
-                feed.republish_keyframe();
-                Ok(receiver)
-            }
-            #[cfg(target_os = "linux")]
-            Capture::Display { target, .. } => target.subscribe(),
-        }
+        self.capture.frames()
     }
 
     async fn request_keyframe(&self) -> Result<()> {
-        match &self.capture {
-            Capture::Screencast { feed, .. } => feed.republish_keyframe(),
-            #[cfg(target_os = "linux")]
-            Capture::Display { target, .. } => target.request_keyframe()?,
-        }
-        Ok(())
+        self.capture.request_keyframe()
     }
 
     async fn input(&self, event: InputEvent) -> Result<()> {

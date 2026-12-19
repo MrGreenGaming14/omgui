@@ -146,6 +146,31 @@ test('reports lost coverage through a move and does not reuse historical justifi
   assert.deepEqual(diff.justifiedRemovals, []);
 });
 
+test('Cargo unit targets retain fixture edges when path attributes become nested platform modules', t => {
+  const {root, write, commit} = repository(t);
+  write({
+    'Cargo.toml': '[package]\nname = "sample"\nversion = "0.1.0"\nedition = "2021"\n[lib]\nname = "library"\n',
+    'src/lib.rs': '#[cfg(windows)] #[path = "platform/windows.rs"] mod windows;',
+    'src/main.rs': '#[cfg(unix)] #[path = "platform/unix.rs"] mod unix;\nfn main() {}',
+    'src/platform/windows.rs': '',
+    'src/platform/unix.rs': '',
+  });
+  const common = commit();
+  write({
+    'src/lib.rs': 'mod platform;',
+    'src/main.rs': 'mod platform;\nfn main() {}',
+    'src/platform/mod.rs': '#[cfg(windows)] mod windows;\n#[cfg(unix)] mod unix;',
+  });
+  const diff = drift(root, discover(root), common);
+  assert.deepEqual(diff.removedEdges, []);
+  assert.deepEqual(diff.addedEdges, [
+    {kind: 'rust-fixture', from: 'src/platform/mod.rs', to: 'sample:library'},
+    {kind: 'rust-fixture', from: 'src/platform/mod.rs', to: 'sample:sample'},
+    {kind: 'rust-fixture', from: 'src/platform/unix.rs', to: 'sample:library'},
+    {kind: 'rust-fixture', from: 'src/platform/windows.rs', to: 'sample:sample'},
+  ]);
+});
+
 test('discovers Cargo unit and integration targets and traces changes to referenced fixture inputs', t => {
   const {root, write, commit} = repository(t);
   const sample = 'crates/sample';

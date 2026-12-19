@@ -1,3 +1,4 @@
+use crate::platform::{interpreter, resolve_executable};
 use super::{Action, NodeState, Run, RunStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -73,11 +74,7 @@ impl ResolvedInvocation {
             (name, args, None)
         } else {
             let script = shell.expect("program specifies argv or shell");
-            #[cfg(windows)]
-            let command = ("cmd", vec!["/D".into(), "/S".into(), "/C".into()], Some(format!("\"{script}\"")));
-            #[cfg(not(windows))]
-            let command = ("sh", vec!["-c".into(), script.into()], None);
-            (PathBuf::from(command.0), command.1, command.2)
+            crate::platform::shell_command(script)
         };
         let executable = resolve_executable(&name, &cwd, env);
         let found = executable.is_some();
@@ -107,40 +104,6 @@ impl ResolvedInvocation {
 
 fn absolute(path: &Path) -> PathBuf {
     if path.is_absolute() { path.to_owned() } else { std::path::absolute(path).unwrap_or_else(|_| path.to_owned()) }
-}
-
-fn resolve_executable(program: &Path, cwd: &Path, env: &[(String, String)]) -> Option<PathBuf> {
-    use omgui_util::exec::{is_path_var, which_in};
-
-    if program.as_os_str().is_empty() { return None; }
-    let pathext = std::env::var_os("PATHEXT");
-    let find = |path: &Path| which_in(path, None, pathext.as_deref());
-    if program.is_absolute() || program.components().count() > 1 {
-        let path = cwd.join(program);
-        return Some(find(&path).unwrap_or(path));
-    }
-    let path = env.iter().rev().find(|(key, _)| is_path_var(key)).map(|(_, value)| OsString::from(value))
-        .or_else(|| std::env::var_os("PATH"));
-    #[cfg(unix)]
-    let path = path.or_else(|| Some(OsString::from("/bin:/usr/bin")));
-    let found = path.as_ref().and_then(|path| std::env::split_paths(path).find_map(|dir| find(&cwd.join(dir).join(program))));
-    #[cfg(windows)]
-    let found = found.or_else(|| find(&PathBuf::from(std::env::var_os("SystemRoot")?).join("System32").join(program)));
-    found
-}
-
-fn interpreter(script: &Path) -> &'static [&'static str] {
-    #[cfg(unix)]
-    if omgui_util::exec::is_executable(script) { return &[]; }
-    let extension = script.extension().and_then(OsStr::to_str);
-    match extension.map(str::to_ascii_lowercase).as_deref() {
-        Some("py") if cfg!(windows) => &["python"],
-        Some("py") => &["python3"],
-        Some("sh") => &["sh"],
-        Some("ps1") => &["pwsh", "-NoProfile", "-File"],
-        Some("js" | "mjs") => &["node"],
-        _ => &[],
-    }
 }
 
 struct Env<'a>(&'a [(String, String)]);

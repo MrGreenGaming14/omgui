@@ -1,3 +1,4 @@
+use crate::platform::acp::identity;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -67,18 +68,6 @@ pub(crate) fn append_with(agent_dir: &Path, call: &Call, mut before_write: impl 
         }
     }
     Err(std::io::Error::other("the usage line was not in the live external usage file after writing it"))
-}
-
-#[cfg(unix)]
-fn identity(meta: &std::fs::Metadata) -> (u64, u64) {
-    use std::os::unix::fs::MetadataExt;
-    (meta.dev(), meta.ino())
-}
-
-#[cfg(not(unix))]
-fn identity(meta: &std::fs::Metadata) -> (u64, u64) {
-    let modified = meta.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |elapsed| elapsed.as_nanos() as u64);
-    (meta.len(), modified)
 }
 
 #[cfg(test)]

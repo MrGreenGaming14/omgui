@@ -6,8 +6,6 @@ use omgui_util_api::error::{Errc, Result};
 use semver::Version;
 use serde::Deserialize;
 
-pub const ELECTRON_RELEASE_SUPPORTED: bool = cfg!(all(target_arch = "x86_64", any(target_os = "linux", windows)));
-
 #[derive(Deserialize)]
 struct Package {
     version: Version,
@@ -23,15 +21,9 @@ pub(crate) fn executable(payload: &Path, version: &Version) -> Result<PathBuf> {
         if !meta.is_file() || meta.len() == 0 {
             return Err(invalid(&format!("{name} is not a nonempty regular file")));
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if executable && meta.permissions().mode() & 0o100 == 0 {
-                return Err(invalid(&format!("{name} is not executable")));
-            }
+        if executable && !crate::platform::owner_can_execute(&meta) {
+            return Err(invalid(&format!("{name} is not executable")));
         }
-        #[cfg(not(unix))]
-        let _ = executable;
         Ok(path)
     };
     let manifest = file("resources/app/package.json", false)
@@ -53,8 +45,7 @@ pub(crate) fn executable(payload: &Path, version: &Version) -> Result<PathBuf> {
     ] {
         file(name, false)?;
     }
-    #[cfg(target_os = "linux")]
-    for name in ["chrome-sandbox", "chrome_crashpad_handler"] {
+    for name in crate::platform::ELECTRON_HELPERS {
         file(name, true)?;
     }
     file(&format!("omgui{suffix}"), true)

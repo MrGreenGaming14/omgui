@@ -104,6 +104,7 @@ function checkSetup(path, action, step) {
 }
 
 function checkDocuments(documents, goMod) {
+  const main = "(github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main'";
   for (const [path, doc] of documents) {
     const steps = [];
     if (path.startsWith('.github/workflows/')) {
@@ -121,14 +122,24 @@ function checkDocuments(documents, goMod) {
       const reusable = Object.values(doc.jobs ?? {}).includes(step);
       checkUses(step.uses, documents, reusable);
       const action = step.uses.toLowerCase().split('@', 1)[0];
+      if (action === 'actions/cache/save') {
+        const prAddon = path === '.github/workflows/ci.yml' && step.with.path === 'desktop/native'
+          && step.if?.startsWith("github.event_name == 'pull_request' && ");
+        assert.ok(prAddon || step.if?.includes(main), `${path} cache save must be guarded by main push or schedule`);
+      }
+      if (action === './.github/actions/rust/cache' && /^\.github\/workflows\/ci(?:-rust-backend)?\.yml$/.test(path)) {
+        assert.equal(step.with.trusted, '${{ ' + main + ' }}');
+        if (step.with['save-cache'] !== 'false') assert.equal(step.with['save-cache'], step.with.trusted);
+      }
       if (action === 'actions/checkout') assert.equal(step.with?.['persist-credentials'], false, `${path} checkout must not persist credentials`);
       checkSetup(path, action, step);
       if (action === 'dtolnay/rust-toolchain') assert.equal(step.with?.toolchain, pin('rust'));
       if (action === 'golangci/golangci-lint-action') assert.equal(step.with?.version, `v${pin('golangciLint')}`);
-      if (action === 'mozilla-actions/sccache-action') assert.equal(step.with?.version, `v${pin('sccache')}`);
       if (action === 'taiki-e/install-action') checkToolPins(path, step.with?.tool);
     }
   }
+  const sccache = documents.get('.github/actions/sccache/action.yml').runs.steps;
+  assert.equal(sccache.find(step => step.env?.VERSION)?.env.VERSION, pin('sccache'));
   const ci = documents.get('.github/workflows/ci.yml');
   assert.deepEqual(ci.on.merge_group, { types: ['checks_requested'] });
   assert.ok(ci.on.pull_request.types.includes('edited'));
@@ -146,6 +157,14 @@ function checkDocuments(documents, goMod) {
   assert.ok(ci.jobs.history.needs.includes('macos'));
   assert.ok(!ci.jobs.mutation && !ci.jobs.coverage.needs.includes('mutation') && !ci.jobs.history.needs.includes('mutation'));
   const rustBackend = documents.get('.github/workflows/ci-rust-backend.yml');
+  assert.equal(documents.get(release).jobs.checks.uses, './.github/workflows/ci.yml');
+  for (const job of [ci.jobs.desktop, ci.jobs.macos]) {
+    assert.equal(job.permissions.actions, 'read');
+    assert.ok(job.steps.some(step => step.uses === './.github/actions/restore-addon'));
+  }
+  const clippy = rustBackend.jobs.clippy.steps.find(step => step.with?.name?.startsWith('coverage-clippy-'));
+  assert.equal(clippy.if, 'always()');
+  assert.equal(clippy.with.path.trim(), "${{ runner.temp }}/results.jsonl\n${{ job.status == 'success' && format('{0}/passed.jsonl', runner.temp) || '' }}");
   assert.equal(rustBackend.jobs.clippy.needs, undefined);
   assert.equal(rustBackend.jobs.test.needs, 'compile');
   assert.ok(!rustBackend.jobs.compile.steps.some(step => String(step.run ?? '').includes('ci-rust.py clippy')));
@@ -179,6 +198,12 @@ test('repository workflows and composite actions enforce release security policy
   assert.match(lean, /^\s*curl .*--proto ['"]?=https['"]? /m);
   const { goMod } = JSON.parse(readFileSync(resolve(root, 'tooling/toolchains.json'), 'utf8'));
   checkDocuments(documents, readFileSync(resolve(root, goMod), 'utf8'));
+});
+
+test('composite actions cannot save shared caches without a trusted main event', () => {
+  const save = { uses: `actions/cache/save@${'a'.repeat(40)}`, if: "steps.binary.outputs.cache-hit != 'true'" };
+  const documents = new Map([['.github/actions/example/action.yml', { runs: { steps: [save] } }]]);
+  assert.throws(() => checkDocuments(documents), /cache save must be guarded/);
 });
 
 test('pin consumers require a preceding unconditional toolchains step in the same job', () => {

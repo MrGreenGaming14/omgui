@@ -1,3 +1,5 @@
+use crate::platform::plugins::{kill_tree, spawn_child};
+use crate::platform::take_output;
 use super::{Action, ActionKind, Capability, Installed, Outcome, Plugin, Preview};
 use std::path::{Component, Path};
 use std::time::Duration;
@@ -1031,67 +1033,6 @@ impl Executed {
     }
 }
 
-#[cfg(windows)]
-type Child = Box<dyn process_wrap::tokio::ChildWrapper>;
-#[cfg(not(windows))]
-type Child = tokio::process::Child;
-
-fn spawn_child(program: &Path, args: &[String], cwd: &Path, agy: bool) -> std::io::Result<Child> {
-    use std::process::Stdio;
-    let mut command = tokio::process::Command::new(program);
-    command.args(args).current_dir(cwd).stdin(Stdio::null())
-        .stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    if agy { command.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true"); }
-    let mut command = omgui_util::workload::track_tokio(command, omgui_util::workload::Owner::Job("Plugin action".into()))?;
-    #[cfg(unix)]
-    command.command_mut().process_group(0);
-    #[cfg(windows)]
-    {
-        use omgui_util::exec::NoWindow as _;
-        command.command_mut().no_window();
-        let mut command = command.wrapped();
-        omgui_util::exec::job_tree(&mut command);
-        command.spawn()
-    }
-    #[cfg(not(windows))]
-    command.spawn()
-}
-
-fn take_stdout(child: &mut Child) -> Option<tokio::process::ChildStdout> {
-    #[cfg(windows)]
-    {
-        child.stdout().take()
-    }
-    #[cfg(not(windows))]
-    {
-        child.stdout.take()
-    }
-}
-
-fn take_stderr(child: &mut Child) -> Option<tokio::process::ChildStderr> {
-    #[cfg(windows)]
-    {
-        child.stderr().take()
-    }
-    #[cfg(not(windows))]
-    {
-        child.stderr.take()
-    }
-}
-
-async fn wait_child(child: &mut Child) -> std::io::Result<std::process::ExitStatus> {
-    child.wait().await
-}
-
-async fn kill_tree(child: &mut Child) {
-    #[cfg(unix)]
-    if let Some(pid) = child.id() {
-        unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL); }
-    }
-    let _ = child.start_kill();
-    let _ = wait_child(child).await;
-}
-
 async fn execute(program: &Path, args: &[String], cwd: &Path, timeout: Duration) -> Executed {
     execute_native(program, args, cwd, timeout, false).await
 }
@@ -1109,11 +1050,10 @@ async fn execute_native(program: &Path, args: &[String], cwd: &Path, timeout: Du
             error: Some(err.to_string()),
         },
     };
-    let mut stdout = take_stdout(&mut child);
-    let mut stderr = take_stderr(&mut child);
+    let (mut stdout, mut stderr) = take_output(&mut child);
     let collected = tokio::time::timeout(timeout, async {
         let (stdout, stderr) = tokio::join!(drain(stdout.take()), drain(stderr.take()));
-        (stdout, stderr, wait_child(&mut child).await)
+        (stdout, stderr, child.wait().await)
     })
     .await;
     match collected {

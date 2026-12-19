@@ -1,10 +1,14 @@
+#[path = "platform/sync.rs"]
+mod platform;
+
+use platform::{check_collisions, check_guest_name};
 use crate::client::StubClient;
 use crate::proto::ExecRequest;
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::exec::NoWindow;
 use omgui_util::workload::{Owner, track_tokio};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -48,57 +52,6 @@ fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn windows_name_problem(name: &str) -> Option<&'static str> {
-    if name.contains(':') {
-        return Some("contains ':' (a drive or stream)");
-    }
-    if name.chars().any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '|' | '?' | '*')) {
-        return Some("contains a character Windows does not allow");
-    }
-    if name.ends_with('.') || name.ends_with(' ') {
-        return Some("ends with a dot or a space");
-    }
-    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ').to_uppercase();
-    const DEVICES: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
-    let numbered = |prefix: &str| {
-        stem.strip_prefix(prefix).is_some_and(|rest| matches!(rest.chars().collect::<Vec<_>>()[..], [c] if matches!(c, '1'..='9' | '¹' | '²' | '³')))
-    };
-    if DEVICES.contains(&stem.as_str()) || numbered("COM") || numbered("LPT") {
-        return Some("is a reserved device name");
-    }
-    if name.eq_ignore_ascii_case("git~1") {
-        return Some("is the short name of .git");
-    }
-    None
-}
-
-fn check_guest_name(name: &str, top: bool) -> Result<()> {
-    check_name(name)?;
-    if !cfg!(windows) {
-        return Ok(());
-    }
-    if let Some(problem) = windows_name_problem(name) {
-        return Err(invalid(format!("guest entry {name:?} can't be copied to Windows: it {problem}")));
-    }
-    if name.eq_ignore_ascii_case(".git") && !(top && name == ".git") {
-        return Err(invalid(format!("guest entry {name:?} can't be copied to Windows: it would replace .git")));
-    }
-    Ok(())
-}
-
-fn check_collisions<'a>(names: impl Iterator<Item = &'a str>, dir: &str) -> Result<()> {
-    if !cfg!(windows) {
-        return Ok(());
-    }
-    let mut seen = HashSet::new();
-    for name in names {
-        if !seen.insert(name.to_lowercase()) {
-            return Err(invalid(format!("guest entries of {dir} differ only in case ({name:?}); Windows can't hold both")));
-        }
-    }
-    Ok(())
-}
-
 fn member_names(path: &[u8]) -> Result<Vec<String>> {
     let path = std::str::from_utf8(path).map_err(|_| invalid(format!("non-UTF8 workspace path: {}", String::from_utf8_lossy(path))))?;
     let path = path.trim_end_matches('/');
@@ -118,7 +71,7 @@ fn check_archive(archive: &[u8]) -> Result<()> {
         match entry.header().entry_type() {
             tar::EntryType::Regular | tar::EntryType::Continuous | tar::EntryType::Directory => {}
             tar::EntryType::Link => drop(member_names(&entry.link_name_bytes().unwrap_or_default())?),
-            tar::EntryType::Symlink if cfg!(windows) => {
+            tar::EntryType::Symlink if !platform::GUEST_LINKS_SUPPORTED => {
                 return Err(invalid(format!("guest symlink {wire} can't be copied to Windows; replace it with a regular file or remove it")));
             }
             tar::EntryType::Symlink => {}
@@ -133,27 +86,6 @@ fn check_archive(archive: &[u8]) -> Result<()> {
         check_collisions(names.iter().map(String::as_str), if dir.is_empty() { "." } else { dir })?;
     }
     Ok(())
-}
-
-#[cfg(windows)]
-fn check_sendable(dir: &Path, top: bool) -> Result<Vec<String>> {
-    let mut git = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if top && name.eq_ignore_ascii_case(".git") {
-            git.extend(name.to_str().filter(|name| *name != ".git").map(str::to_owned));
-            continue;
-        }
-        let meta = std::fs::symlink_metadata(entry.path())?;
-        if crate::isolation::is_link(&meta) {
-            return Err(invalid(format!("{} is a link; links can't be copied to a guest from Windows", entry.path().display())));
-        }
-        if meta.is_dir() {
-            check_sendable(&entry.path(), false)?;
-        }
-    }
-    Ok(git)
 }
 
 fn refuse_broad(workspace: &Path) -> Result<()> {
@@ -179,11 +111,8 @@ fn manifest(root: &Path, limits: Limits) -> Result<Manifest> {
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if rel.is_empty() {
-                let is_git = if cfg!(windows) { name.eq_ignore_ascii_case(".git") } else { name == ".git" };
-                if is_git || name.starts_with(STAGING_PREFIX) || name == ARCHIVE {
-                    continue;
-                }
+            if rel.is_empty() && (platform::is_git(&name) || name.starts_with(STAGING_PREFIX) || name == ARCHIVE) {
+                continue;
             }
             let child_rel = if rel.is_empty() { name } else { format!("{rel}/{name}") };
             let meta = std::fs::symlink_metadata(entry.path())?;
@@ -228,10 +157,7 @@ async fn tar(dir: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
 pub async fn copy_in(client: &StubClient, workspace: &Path) -> Result<Manifest> {
     refuse_broad(workspace)?;
     let base = manifest(workspace, LIMITS)?;
-    #[cfg(windows)]
-    let excludes: Vec<String> = check_sendable(workspace, true)?.into_iter().map(|name| format!("--exclude=./{name}")).collect();
-    #[cfg(not(windows))]
-    let excludes: Vec<String> = Vec::new();
+    let excludes = platform::archive_excludes(workspace)?;
     let args: Vec<&str> = PACK[..PACK.len() - 1].iter().copied().chain(excludes.iter().map(String::as_str)).chain(PACK.last().copied()).collect();
     let archive = tar(workspace, &args, &[]).await?;
     for (index, part) in archive.chunks(PART).enumerate() {
@@ -254,11 +180,6 @@ pub(crate) async fn copy_out_checked(
 ) -> Result<()> {
     let archive = client.run(ExecRequest { argv: ["tar"].iter().chain(PACK).map(|arg| (*arg).to_owned()).collect(), ..ExecRequest::default() }).await?;
     unpack_checked(workspace, &archive, base, before_apply).await
-}
-
-#[cfg(all(test, unix))]
-async fn unpack(workspace: &Path, archive: &[u8], base: &Manifest) -> Result<()> {
-    unpack_checked(workspace, archive, base, || Ok(())).await
 }
 
 async fn unpack_checked(

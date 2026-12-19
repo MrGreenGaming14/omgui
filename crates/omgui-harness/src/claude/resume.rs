@@ -4,7 +4,7 @@ use omgui_core::{Dom, ElementKind, attr};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::fs::Metadata;
+use crate::platform::claude::same_snapshot;
 use std::path::{Path, PathBuf};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use uuid::Uuid;
@@ -100,11 +100,9 @@ pub(super) async fn native_path(config: &SessionConfig, id: Uuid, artifact: Arti
             .filter(|value| !value.is_empty())
     };
     let cwd = tokio::fs::canonicalize(&config.cwd).await.ok()?;
-    #[cfg(windows)]
-    let cwd = omgui_util::fs::simplify(&cwd);
+    let cwd = crate::platform::claude::project_path(&cwd);
     let config_dir = env("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| {
-        let home_key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-        let home = env(home_key).map(PathBuf::from).or_else(omgui_util::fs::home)?;
+        let home = env(crate::platform::HOME_KEY).map(PathBuf::from).or_else(omgui_util::fs::home)?;
         Some(home.join(".claude"))
     })?;
     let config_root = cwd.join(config_dir);
@@ -151,17 +149,6 @@ async fn read_tail(path: &Path, limit: u64) -> Option<(Vec<u8>, bool)> {
         return None;
     }
     Some((tail, offset > 0))
-}
-
-fn same_snapshot(before: &Metadata, after: &Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if (before.dev(), before.ino(), before.ctime(), before.ctime_nsec()) != (after.dev(), after.ino(), after.ctime(), after.ctime_nsec()) {
-            return false;
-        }
-    }
-    before.len() == after.len() && before.modified().ok().zip(after.modified().ok()).is_some_and(|(a, b)| a == b)
 }
 
 fn scan(tail: &[u8], clipped: bool, id: Uuid, known: &HashSet<&str>, mut resume_at: Option<&str>) -> Audit {

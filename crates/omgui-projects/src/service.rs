@@ -90,10 +90,7 @@ fn sync_links(folder: &Path, mut wanted: BTreeSet<&Path>) -> std::io::Result<()>
             name.push(format!("-{n}"));
             n += 1;
         }
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(dir, links.join(&name))?;
-        #[cfg(windows)]
-        std::os::windows::fs::symlink_dir(dir, links.join(&name))?;
+        crate::platform::symlink_dir(dir, links.join(&name))?;
         taken.insert(name);
     }
     Ok(())

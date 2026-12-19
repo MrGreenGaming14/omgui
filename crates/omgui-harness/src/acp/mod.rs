@@ -450,7 +450,7 @@ fn mcp_servers(config: &SessionConfig, agent: &Json, allow_session_tools: bool) 
             McpTransport::Http { url, headers } if http => json!({ "type": "http", "name": server.name, "url": url, "headers": pairs(headers) }),
             McpTransport::Http { url, headers } if server.name == "loa" => {
                 let exe = std::env::current_exe()?;
-                let bridge = exe.with_file_name(if cfg!(windows) { "omgui-bridge.exe" } else { "omgui-bridge" });
+                let bridge = exe.with_file_name(crate::platform::acp::BRIDGE);
                 let authorization = headers.get("Authorization").ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, "loa needs a session token"))?;
                 json!({
                     "name": server.name, "command": if bridge.is_file() { bridge } else { exe }, "args": ["mcp-bridge"],

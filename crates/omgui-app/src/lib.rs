@@ -4,6 +4,7 @@ pub mod decision;
 pub mod delegation;
 pub mod host_prompts;
 pub mod jam;
+mod platform;
 mod policy;
 mod session;
 pub mod session_controls;
