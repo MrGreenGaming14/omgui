@@ -3266,7 +3266,6 @@ dependencies = [
  "omgui-core-api",
  "omgui-exec",
  "omgui-fs",
- "omgui-harness-omp",
  "omgui-util-api",
  "process-wrap",
  "proptest",

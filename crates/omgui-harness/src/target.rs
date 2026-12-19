@@ -90,7 +90,7 @@ mod tests {
         for line in ["codex-cli 0.177.3", "2.1.346 (Claude Code)"] {
             assert!(qualified(line, &format!("{line}\r\n")));
             for malformed in ["".to_owned(), format!("{line}-beta"), format!("warning\n{line}"), format!("v{line}"), format!("{line}1")] {
-                assert!(!qualified(expected, &malformed));
+                assert!(!qualified(line, &malformed));
             }
         }
         assert!(!qualified("codex-cli 0.177.3", "codex-cli 0.178.0"));

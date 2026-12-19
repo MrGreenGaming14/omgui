@@ -298,7 +298,7 @@ impl<F: Framing> Core<F> {
         self.state.locked().exit.error()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     async fn dispatch(self: &Arc<Self>, line: &[u8], inbound: &Arc<dyn Inbound>) {
         self.dispatch_with_classifier(line, inbound, |framing, msg, _| framing.classify(msg)).await;
     }
@@ -620,7 +620,7 @@ impl<F: Framing> Drop for StdioRpc<F> {
     }
 }
 
-#[cfg_attr(test, derive(Default))]
+#[cfg_attr(any(test, feature = "testing"), derive(Default))]
 pub struct Writer<F>(std::sync::Weak<Core<F>>);
 
 impl<F> Clone for Writer<F> {
@@ -642,6 +642,12 @@ impl<F: Framing> Writer<F> {
         self.0.upgrade().ok_or(RpcError::Closed)?.send(frame)
     }
 }
+
+#[cfg(any(test, feature = "testing"))]
+#[path = "wire.rs"]
+mod wire;
+#[cfg(any(test, feature = "testing"))]
+pub use wire::Wire;
 
 #[cfg(test)]
 #[path = "rpc_tests.rs"]

@@ -16,7 +16,7 @@ async fn boot_and_mcp_timeouts_distinguish_stages_and_retry_only_registration() 
         let adapter = ClaudeAdapter {
             boot_limit: Duration::from_millis(500),
             mcp_limit: Duration::from_millis(300),
-            ..ClaudeAdapter::with_executable(env!("OMGUI_FAKE_CLAUDE"))
+            ..ClaudeAdapter::with_executable(omgui_harness::testing::FAKE_CLAUDE)
         };
         let path = |name| directory.path().join(name);
         let env = [
@@ -86,7 +86,7 @@ async fn reopening_a_confirmed_rewind_keeps_its_native_lineage_on_mcp_timeout() 
         let adapter = ClaudeAdapter {
             boot_limit: Duration::from_millis(500),
             mcp_limit: Duration::from_millis(300),
-            ..ClaudeAdapter::with_executable(env!("OMGUI_FAKE_CLAUDE"))
+            ..ClaudeAdapter::with_executable(omgui_harness::testing::FAKE_CLAUDE)
         };
         let config = SessionConfig {
             session_id: "rewind-reopen-fixture".into(),

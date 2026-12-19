@@ -979,7 +979,7 @@ mod tests {
         let (root, since) = sink.with_dom(|dom| (dom.root().unwrap().id, dom.next_id()));
         writer.set(root, COMMANDS_SINCE, since).unwrap();
         assert_eq!(commands(), None, "a rebound session must advertise again");
-        omp_frame(&sink, &mut impl Transcript::new(root), 3, frame);
+        omp_frame(&sink, &mut omgui_app_node::omp_transcript(root), 3, frame);
         assert_eq!(commands(), Some(json!([{"name":"old"}])));
 
         use omgui_contracts_harness::commands::COMMANDS;

@@ -959,3 +959,27 @@ impl OmpFrames {
         })
     }
 }
+
+#[tokio::test]
+async fn host_call_cancellation_matches_the_wire_id_type() {
+    use rpc::Wire;
+
+    let mut wire = Wire::new(OmpFrames::default());
+    let cancel_string = br#"{"type":"host_tool_cancel","targetId":"1"}"#;
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let (release_numeric, numeric_done) = wire.hold(br#"{"type":"host_tool_call","id":1,"label":"numeric"}"#).await;
+        drop(wire.dispatch(cancel_string).await);
+        let (release_string, string_done) = wire.hold(br#"{"type":"host_tool_call","id":"1","label":"string"}"#).await;
+        drop(wire.dispatch(cancel_string).await);
+        let _ = string_done.await;
+        assert!(release_string.send(()).is_err(), "the matching string call must be cancelled");
+        assert!(matches!(wire.peer.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+
+        release_numeric.send(()).expect("cancelling the string ID must leave the numeric call running");
+        let _ = numeric_done.await;
+        let numeric: Value = serde_json::from_slice(&wire.peer.try_recv().expect("the numeric ID must still reply")).unwrap();
+        assert_eq!(numeric, json!({"type":"host_tool_result","id":1,"result":"numeric"}));
+        assert!(matches!(wire.peer.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+    }).await.expect("the cancelled and surviving wire calls should settle");
+}
