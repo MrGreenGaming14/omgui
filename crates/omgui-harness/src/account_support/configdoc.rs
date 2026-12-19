@@ -2,9 +2,7 @@ use omgui_util_api::error::{Context, Errc, Error, Result};
 use omgui_fs::Snapshot;
 use serde_json::{Map, Value};
 use std::path::Path;
-#[cfg(any(test, feature = "codex"))]
 use std::str::FromStr;
-#[cfg(any(test, feature = "codex"))]
 use toml_edit::{DocumentMut, Item, Table, value};
 
 pub trait ConfigDoc: Sized {
@@ -14,7 +12,7 @@ pub trait ConfigDoc: Sized {
     fn render(&self) -> String;
 }
 
-pub(crate) fn edit_file<D: ConfigDoc>(snapshot: &mut Snapshot, text: &str, edit: impl FnOnce(&mut D) -> Result<()>) -> Result<bool> {
+pub fn edit_file<D: ConfigDoc>(snapshot: &mut Snapshot, text: &str, edit: impl FnOnce(&mut D) -> Result<()>) -> Result<bool> {
     let what = snapshot.path().display().to_string();
     let mut doc = D::parse(text, &what)?;
     let before = doc.render();
@@ -28,7 +26,7 @@ pub(crate) fn edit_file<D: ConfigDoc>(snapshot: &mut Snapshot, text: &str, edit:
     Ok(true)
 }
 
-pub(crate) fn load(path: &Path) -> Result<(Snapshot, String)> {
+pub fn load(path: &Path) -> Result<(Snapshot, String)> {
     let snapshot = Snapshot::load(path).with_context(|| path.display())?;
     let text = snapshot.text()?.to_owned();
     Ok((snapshot, text))
@@ -42,8 +40,8 @@ fn empty_path() -> Error {
     omgui_util_api::error::err(Errc::InvalidArgument, "empty key path")
 }
 
-pub(crate) struct JsonDoc {
-    pub(crate) root: Map<String, Value>,
+pub struct JsonDoc {
+    pub root: Map<String, Value>,
     what: String,
 }
 
@@ -90,13 +88,11 @@ impl ConfigDoc for JsonDoc {
     }
 }
 
-#[cfg(any(test, feature = "codex"))]
-pub(crate) struct TomlDoc {
+pub struct TomlDoc {
     doc: DocumentMut,
     what: String,
 }
 
-#[cfg(any(test, feature = "codex"))]
 impl ConfigDoc for TomlDoc {
     fn parse(text: &str, what: &str) -> Result<Self> {
         let doc = DocumentMut::from_str(text).map_err(|e| omgui_util_api::error::err(Errc::Parse, format!("{what}: {e}")))?;

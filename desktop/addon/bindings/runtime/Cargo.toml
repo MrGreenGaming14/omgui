@@ -8,6 +8,9 @@ publish.workspace = true
 testing = ["dep:omgui-trust", "omgui-node-workspace/testing"]
 
 [dependencies]
+futures.workspace = true
+omgui-mcp = { path = "../../../../crates/omgui-mcp" }
+omgui-updater = { path = "../../../../crates/omgui-updater" }
 async-trait.workspace = true
 napi.workspace = true
 napi-derive.workspace = true
@@ -28,7 +31,6 @@ tokio.workspace = true
 
 [dev-dependencies]
 omgui-core.workspace = true
-futures.workspace = true
 omgui-node-workspace = { path = "../workspace", features = ["testing"] }
 omgui-trust = { path = "../../../../crates/omgui-trust" }
 tempfile.workspace = true

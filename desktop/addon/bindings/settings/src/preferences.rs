@@ -7,11 +7,10 @@ use std::sync::LazyLock;
 use napi::{Error, Result};
 use napi_derive::napi;
 use omgui_contracts_harness::{Adapter, Feature};
-use omgui_harness::{omp::{self, account::{OmpLaunch, OmpSettingsValidator}}, registry::HARNESSES};
 use omgui_settings::{
     app::{BrowserCapture, BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, CHAT_TEXT_SIZE_STEP,
         CURRENT_VERSION, ColorScheme, ComposerGlowPalette, ComposerGlowSettings, ComposerGlowSource, Config, ConfigStore, SessionHook, valid_chat_text_size},
-    models::{config::OmpConfig, files::OmpFilesResolver, selector::{BUILTIN_ROLES, Selector, validate_role_name}},
+    models::{config::OmpConfig, selector::{BUILTIN_ROLES, Selector, validate_role_name}},
 };
 use omgui_util_api::error::Context;
 use omgui_fs::{Snapshot, canonicalize, home, sync_dir};
@@ -45,7 +44,7 @@ fn harness_support(adapter: &dyn Adapter) -> HarnessSupport {
     }
 }
 
-static HARNESS_SUPPORT: LazyLock<BTreeMap<&'static str, HarnessSupport>> = LazyLock::new(|| HARNESSES.iter()
+static HARNESS_SUPPORT: LazyLock<BTreeMap<&'static str, HarnessSupport>> = LazyLock::new(|| omgui_node_runtime::factory().harnesses.entries.iter()
     .map(|h| (h.id, harness_support((h.build)(&Default::default(), None).as_ref()))).collect());
 type Io<T> = io::Result<T>;
 
@@ -374,7 +373,7 @@ fn load(store: &ConfigStore) -> Result<Config> {
 }
 
 fn settings(lease: &Lease, config: &Config) -> Result<String> {
-    let harnesses = HARNESSES.iter().map(|h| {
+    let harnesses = omgui_node_runtime::factory().harnesses.entries.iter().map(|h| {
         let support = lease.app().and_then(|app| app.adapter(h.id))
             .map_or_else(|| HARNESS_SUPPORT[h.id], |adapter| harness_support(adapter.as_ref()));
         HarnessSetting {
@@ -476,7 +475,7 @@ fn edit_setting(store: &ConfigStore, setting: Setting) -> Result<Config> {
     };
     match setting {
         Setting::DefaultHarness { value: id } => {
-            if !HARNESSES.iter().any(|h| h.id == id) { return Err(Error::from_reason("Unknown harness")); }
+            if !omgui_node_runtime::factory().harnesses.entries.iter().any(|h| h.id == id) { return Err(Error::from_reason("Unknown harness")); }
             if config.harness.default != id { edit(&["harness", "default"], Some(value(id.clone())))?; }
             config.harness.default = id;
         }
@@ -649,7 +648,7 @@ pub fn set_browser_capture(data_dir: &Path, capture: BrowserCapture) -> Result<(
 }
 
 pub fn set_harness_executable(data_dir: &Path, id: &str, executable: Option<&Path>) -> Result<()> {
-    if !HARNESSES.iter().any(|h| h.id == id) {
+    if !omgui_node_runtime::factory().harnesses.entries.iter().any(|h| h.id == id) {
         return Err(Error::from_reason("Unknown harness"));
     }
     let _edit = omgui_node_workspace::config_edit();
@@ -791,16 +790,16 @@ struct RoleInventory<'a> { target: String, revision: String, roles: Vec<Role<'a>
 #[serde(deny_unknown_fields)]
 struct RoleEdit { target: String, role: String, before: Selectors, after: Selectors }
 
-pub(crate) fn omp_launch(lease: &Lease) -> Result<OmpLaunch> {
+pub(crate) fn omp_executable(lease: &Lease) -> Result<PathBuf> {
     let config = load(&store(lease.data_dir())?)?;
-    let executable = config.harness.executable(omp::HARNESS).unwrap_or_else(|| Path::new("omp"));
-    Ok(OmpLaunch { executable: executable.to_path_buf().into(), ..OmpLaunch::default() })
+    let executable = config.harness.executable("omp").unwrap_or_else(|| Path::new("omp"));
+    Ok(executable.to_path_buf())
 }
 
 async fn omp_config<T: Send + 'static>(
-    launch: &OmpLaunch, read: impl FnOnce(Snapshot) -> omgui_util_api::error::Result<T> + Send + 'static,
+    executable: &Path, read: impl FnOnce(Snapshot) -> omgui_util_api::error::Result<T> + Send + 'static,
 ) -> Result<T> {
-    let files = launch.resolve().await.map_err(|e| operation_error("Locate omp configs", e))?;
+    let files = (omgui_node_accounts::factory().files)(executable.to_owned()).resolve().await.map_err(|e| operation_error("Locate omp configs", e))?;
     let path = files.config();
     blocking(move || {
         entry(&path, false).map_err(|e| operation_error("Check omp config", e))?;
@@ -822,7 +821,7 @@ fn role_candidates(config: &OmpConfig, role: &str) -> Result<Selectors> {
 #[napi]
 pub(crate) async fn preferences_model_roles(data_dir: String, known: Option<String>) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
-    let inventory = omp_config(&omp_launch(&lease)?, move |snapshot| {
+    let inventory = omp_config(&omp_executable(&lease)?, move |snapshot| {
         let revision = crate::domain_screens::file_revision([&snapshot]);
         if known.as_ref() == Some(&revision) { return Ok(None); }
         Ok(Some((revision, OmpConfig::from_snapshot(snapshot)?)))
@@ -842,8 +841,8 @@ pub(crate) async fn preferences_edit_model_role(data_dir: String, input: String)
     let RoleEdit { target, role, before, after } = decode(&input)?;
     validate_role_name(&role).map_err(|e| operation_error("Validate model role", e))?;
     if role.len() > 64 { return Err(Error::from_reason("Model role must be at most 64 bytes")); }
-    let launch = omp_launch(&lease)?;
-    let mut config = omp_config(&launch, OmpConfig::from_snapshot).await?;
+    let executable = omp_executable(&lease)?;
+    let mut config = omp_config(&executable, OmpConfig::from_snapshot).await?;
     if role_target(config.snapshot().path()) != target || role_candidates(&config, &role)? != before {
         return Err(Error::from_reason("This model role changed on disk. Refresh it before editing."));
     }
@@ -862,7 +861,7 @@ pub(crate) async fn preferences_edit_model_role(data_dir: String, input: String)
         changed.map_err(|e| operation_error("Edit model fallbacks", e))?;
     }
     if !config.is_edited() { return Ok(()); }
-    config.validate(&OmpSettingsValidator::new(launch.executable)).await.map_err(|e| operation_error("Validate omp config", e))?;
+    config.validate((omgui_node_accounts::factory().validator)(executable).as_ref()).await.map_err(|e| operation_error("Validate omp config", e))?;
     blocking(move || {
         let _edit = omgui_node_workspace::config_edit();
         entry(config.snapshot().path(), false).map_err(|e| operation_error("Check omp config", e))?;

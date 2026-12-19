@@ -5,12 +5,7 @@ use std::time::Duration;
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_harness::omp::{
-    HARNESS as OMP_HARNESS, OmpProgram,
-    account::{OmpAccount, OmpLaunch, OmpService, OmpSettingsValidator},
-};
-use omgui_harness::registry::HARNESSES;
-use omgui_models::service::{Backend, FilesSource, Parts};
+use omgui_models::service::Backend;
 use omgui_settings::app::{Config, ConfigStore};
 use omgui_settings::models::login::{
     Auth, Credential, LoginUpdate, ProviderEntry, ProviderKey, Removal, UrlOpener,
@@ -386,35 +381,8 @@ fn load_config(data: &Path) -> Result<Config> {
         .map_err(|e| operation_error("Load account settings", e))
 }
 
-fn build_backend(config: &Config) -> Backend {
-    let omp_path = config
-        .harness
-        .executables
-        .get(OMP_HARNESS)
-        .cloned()
-        .unwrap_or_else(|| PathBuf::from(OMP_HARNESS));
-    let launch = OmpLaunch {
-        executable: OmpProgram::from(omp_path),
-        ..OmpLaunch::default()
-    };
-    let rpc = Arc::new(OmpService::new(launch.clone()));
-    let omp_account = Arc::new(OmpAccount {
-        rpc: rpc.clone(),
-        opener: Arc::new(HostUrlOpener),
-        launch: launch.clone(),
-    });
-    let validator = Arc::new(OmpSettingsValidator::new(launch.executable.clone()));
-    let harnesses: Vec<_> = HARNESSES
-        .iter()
-        .filter_map(|row| (row.account)(config.harness.executables.get(row.id).cloned()))
-        .collect();
-    Backend::new(Parts {
-        rpc,
-        omp_account,
-        files: FilesSource::Resolve(Arc::new(launch)),
-        validator,
-        harnesses,
-    })
+pub(super) fn build_backend(config: &Config) -> Backend {
+    Backend::new((crate::factory().parts)(config, Arc::new(HostUrlOpener)))
 }
 
 async fn workspace_backend(workspace: &WorkspaceAccounts, data_dir: &Path) -> Result<Backend> {
@@ -506,7 +474,7 @@ pub(crate) async fn accounts_login(
     }
 
     let session_id = random_hex(16);
-    let initial = LoginState::new(session_id.clone(), harness == OMP_HARNESS);
+    let initial = LoginState::new(session_id.clone(), harness == "omp");
     let (tx, _) = watch::channel(initial.clone());
     let session = Arc::new(LoginSession {
         key: key.clone(),
@@ -747,18 +715,12 @@ pub async fn with_model_files(run: impl AsyncFnOnce(&str)) {
 
     omgui_node_workspace::test_host::with_workspace(async |dir| {
         let root = Path::new(dir);
-        let launch = OmpLaunch {
-            executable: root.join("uninstalled-omp").into(),
-            ..OmpLaunch::default()
-        };
-        let rpc = Arc::new(OmpService::new(launch.clone()));
-        let backend = Backend::new(Parts {
-            files: FilesSource::Fixed(OmpFiles::new(root)),
-            harnesses: Vec::new(),
-            validator: Arc::new(OmpSettingsValidator::new(launch.executable.clone())),
-            omp_account: Arc::new(OmpAccount { rpc: rpc.clone(), opener: Arc::new(HostUrlOpener), launch }),
-            rpc,
-        });
+        let mut config = Config::default();
+        config.harness.executables.insert("omp".into(), root.join("uninstalled-omp"));
+        let mut parts = (crate::factory().parts)(&config, Arc::new(HostUrlOpener));
+        parts.files = omgui_models::service::FilesSource::Fixed(OmpFiles::new(root));
+        parts.harnesses.clear();
+        let backend = Backend::new(parts);
         *workspace_accounts(root).backend.lock().await = Some(CachedBackend {
             executables: Config::default().harness.executables,
             backend,

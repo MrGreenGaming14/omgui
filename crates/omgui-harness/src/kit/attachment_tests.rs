@@ -14,7 +14,6 @@ async fn bounded_attachment_read_includes_the_prefix_and_stops_at_one_extra_byte
     assert_eq!(oversized_prefix, b"tail");
 }
 
-#[cfg(feature = "claude")]
 #[test]
 fn signatures_distinguish_webp_from_other_riff_files() {
     assert_eq!(sniff_mime(b"RIFF\0\0\0\0WEBP"), Some("image/webp"));
@@ -23,7 +22,6 @@ fn signatures_distinguish_webp_from_other_riff_files() {
     assert_eq!(sniff_mime(b"\x89PNG"), None);
 }
 
-#[cfg(any(feature = "omp", feature = "omp2"))]
 #[tokio::test]
 async fn inline_images_charge_one_prompt_budget_and_keep_declared_types() {
     use omgui_contracts_harness::Attachment;

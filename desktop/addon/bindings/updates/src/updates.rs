@@ -23,7 +23,7 @@ const BUILD: &str = env!("CARGO_PKG_VERSION");
 const MANAGED: &[(&str, &str)] = &[("omp", "omp"), ("claude", "claude-code"), ("codex", "codex"), ("agy", "antigravity")];
 
 fn managed_harness(product: &str) -> Option<&'static str> {
-    MANAGED.iter().find_map(|&(id, harness)| (id == product && omgui_harness::registry::find(harness).is_some()).then_some(harness))
+    MANAGED.iter().find_map(|&(id, harness)| (id == product && omgui_node_runtime::factory().harnesses.find(harness).is_some()).then_some(harness))
 }
 
 #[derive(Default)]
@@ -86,7 +86,7 @@ fn open(data: &Path, settings: Settings) -> Result<Cached> {
     }
     let mut config = UpdaterConfig::new(data.join(STORE), products);
     config.github_token = settings.updater.github_token.as_ref().filter(|token| !token.is_empty()).cloned();
-    config.adapters = Some(omgui_updater::omp::adapters());
+    config.adapters = Some((omgui_node_runtime::factory().update_gates)());
     config.probe_timeout = Duration::from_secs(5);
     let mut warnings = Vec::new();
     for key in &settings.updater.trusted_keys {

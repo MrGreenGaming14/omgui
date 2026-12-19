@@ -42,7 +42,7 @@ const args = process.argv.slice(2);
 const profile = args.includes('--release') || args.some(arg => arg === '--profile' || arg.startsWith('--profile='))
   ? [] : ['--release'];
 const cargo = spawn(process.env.CARGO || 'cargo', [
-  'build', '--locked', '--package', packageName, '--package', 'omgui-mcp',
+  'build', '--locked', '--package', packageName, '--package', 'omgui-app',
   ...(filesHelper ? ['--package', 'omgui-project-files'] : []),
   '--message-format=json-render-diagnostics', ...profile, ...args,
 ], {cwd: workspace, stdio: ['ignore', 'pipe', 'inherit']});

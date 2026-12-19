@@ -357,7 +357,7 @@ impl Application {
             && harness.is_some_and(|h| {
                 self.adapter(h).map_or_else(
                     || {
-                        omgui_harness::registry::find(h).is_some_and(|entry| {
+                        crate::HARNESSES.find(h).is_some_and(|entry| {
                             (entry.build)(&Default::default(), None)
                                 .capabilities()
                                 .has(Feature::SessionExtras)

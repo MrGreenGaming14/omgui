@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{Filter, Manager, Status};
 
-pub(crate) fn image(data: &str, mime: &str) -> Option<OutputBlock> {
+pub fn image(data: &str, mime: &str) -> Option<OutputBlock> {
     Some(OutputBlock::Image { mime: mime.to_owned(), data: STANDARD.decode(data).ok()?.into() })
 }
 

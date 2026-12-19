@@ -1,0 +1,44 @@
+use omgui_harness::kit::NativeCodec;
+use omgui_harness::kit::NativeSession;
+use std::io::Read;
+use std::path::Path;
+
+pub const OMP: &str = "omp";
+pub const CLAUDE: &str = "claude-code";
+pub const CODEX: &str = "codex";
+pub const OPENCODE: &str = "opencode";
+
+pub fn discover(home: &Path) -> Vec<NativeSession> {
+    let mut out: Vec<NativeSession> = Vec::new();
+    out.extend(omgui_harness_omp::OmpNative::discover(home));
+    out.extend(omgui_harness_claude::native::ClaudeNative::discover(home));
+    out.extend(omgui_harness_codex::rollout::CodexNative::discover(home));
+    out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
+    out
+}
+
+pub fn harness_of(path: &Path) -> Option<&'static str> {
+    let text = path.to_string_lossy();
+    if text.contains("/.omp/") {
+        return Some(OMP);
+    }
+    if text.contains("/.claude/") {
+        return Some(CLAUDE);
+    }
+    if path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("rollout-")) {
+        return Some(CODEX);
+    }
+    let mut head = Vec::with_capacity(4096);
+    std::fs::File::open(path).ok()?.take(4096).read_to_end(&mut head).ok()?;
+    let head = String::from_utf8_lossy(&head);
+    if path.extension().is_some_and(|e| e == "json") && head.trim_start().starts_with('{') && head.contains("\"info\"") {
+        return Some(OPENCODE);
+    }
+    let first: serde_json::Value = serde_json::from_str(head.lines().next()?).ok()?;
+    match first.get("type").and_then(serde_json::Value::as_str) {
+        Some("title" | "session") => Some(OMP),
+        Some("session_meta") => Some(CODEX),
+        _ if first.get("sessionId").is_some() => Some(CLAUDE),
+        _ => None,
+    }
+}

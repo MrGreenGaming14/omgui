@@ -10,7 +10,7 @@ pub struct ProcessOutput {
     pub stderr: String,
 }
 
-pub(crate) fn command(spec: &CommandSpec) -> tokio::process::Command {
+pub fn command(spec: &CommandSpec) -> tokio::process::Command {
     omgui_exec::exec::command(&spec.program, &spec.args, &spec.env, spec.current_dir.as_deref())
 }
 

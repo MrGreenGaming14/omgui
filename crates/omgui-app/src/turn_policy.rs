@@ -5,7 +5,7 @@ use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{ContextDelivery, Feature, HarnessSession, Prompt, SessionConfig};
 use omgui_core_api::{Dom, ElementKind, attr};
 use omgui_core_api::NodeId;
-use omgui_harness::omp::mapper::latest_commands;
+use omgui_contracts_harness::commands::{latest_omp_commands, latest_acp_commands};
 use omgui_projects::Summarizers;
 use omgui_session::hooks::{self, Advisor, SMALL_MODEL, TurnHooks};
 use omgui_settings::app::{InteropSettings, SessionHook};
@@ -133,12 +133,12 @@ impl Application {
 fn native_command(dom: &Dom, text: &str) -> bool {
     let Some(name) = text.trim_start().strip_prefix('/').and_then(|text| text.split_whitespace().next()) else { return false; };
     let Some(protocol) = dom.root().and_then(|root| root.str_attr(attr::HARNESS)) else { return false; };
-    if protocol == omgui_harness::acp::HARNESS || protocol == omgui_harness::antigravity::HARNESS {
-        return omgui_harness::acp::latest_commands(dom)
+    if protocol == omgui_harness_acp::BACKEND.id || protocol == omgui_harness_antigravity::HARNESS {
+        return latest_acp_commands(dom)
             .is_some_and(|list| list.iter().any(|command| command.get("name").and_then(serde_json::Value::as_str) == Some(name)));
     }
-    if protocol != omgui_harness::omp::HARNESS { return false; }
-    latest_commands(dom, omgui_core_api::DOCUMENT).is_some_and(|list| {
+    if protocol != omgui_harness_omp::HARNESS { return false; }
+    latest_omp_commands(dom, omgui_core_api::DOCUMENT).is_some_and(|list| {
         list.iter().any(|command| command.get("name").and_then(serde_json::Value::as_str) == Some(name)
             || command.get("aliases").and_then(serde_json::Value::as_array).is_some_and(|aliases| aliases.iter().any(|alias| alias.as_str() == Some(name))))
     })
@@ -148,8 +148,9 @@ fn native_command(dom: &Dom, text: &str) -> bool {
 mod tests {
     use super::*;
     use omgui_core::{DomWriter, MemorySink};
-    use omgui_harness::omp::{HARNESS, mapper::COMMANDS};
-    use omgui_harness::acp;
+    use omgui_harness_omp::HARNESS;
+    use omgui_contracts_harness::commands::COMMANDS;
+    use omgui_harness_acp as acp;
     use serde_json::json;
 
     #[test]
@@ -190,11 +191,11 @@ mod tests {
 
     #[test]
     fn an_advertised_acp_slash_command_keeps_its_leading_slash() {
-        for harness in [acp::HARNESS, omgui_harness::antigravity::HARNESS] {
+        for harness in [acp::BACKEND.id, omgui_harness_antigravity::HARNESS] {
             let (sink, root) = acp_fixture(harness);
             let writer = DomWriter::new(&sink);
             let native = |text| sink.with_dom(|dom| native_command(dom, text));
-            writer.ext(root, acp::HARNESS, COMMANDS, json!({"availableCommands":[
+            writer.ext(root, acp::BACKEND.id, COMMANDS, json!({"availableCommands":[
                 {"name":"modern-web-guidance","description":"Modern web guidance"}
             ]})).unwrap();
             assert!(native("/modern-web-guidance"), "{harness}");
@@ -214,7 +215,7 @@ mod tests {
             assert_eq!(send("/modern-web-guidance"), "/modern-web-guidance", "{harness}");
             assert_eq!(send("/modern"), "[Project rules]\nUse tabs\n\n/modern", "{harness}");
 
-            writer.ext(root, acp::HARNESS, COMMANDS, json!({"availableCommands":[]})).unwrap();
+            writer.ext(root, acp::BACKEND.id, COMMANDS, json!({"availableCommands":[]})).unwrap();
             assert!(!native("/modern-web-guidance"), "{harness}: a removed command is not native");
         }
     }

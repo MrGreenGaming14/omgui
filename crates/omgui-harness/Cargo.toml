@@ -1,67 +1,40 @@
 [package]
 name = "omgui-harness"
-description = "Harnesses on one engine: omp, claude, codex, opencode, acp, antigravity, omp2"
+description = "Shared session engine, transport and harness support"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [features]
-default = ["omp", "claude", "codex", "opencode", "acp", "omp2"]
-omp = ["dep:omgui-id", "dep:omgui-task", "dep:omgui-time", "dep:base64"]
-claude = ["dep:omgui-time", "dep:base64", "dep:regex", "dep:url", "dep:uuid"]
-codex = ["dep:omgui-time"]
-opencode = ["dep:jsonc-parser", "dep:reqwest", "dep:semver", "dep:url"]
-acp = ["dep:omgui-time", "dep:rusqlite"]
-omp2 = ["dep:base64"]
-testing = []
+testing = ["dep:proptest"]
 
 [dependencies]
+proptest = { workspace = true, optional = true }
 omgui-exec.workspace = true
 omgui-fs.workspace = true
-omgui-id = { workspace = true, optional = true }
-omgui-task = { workspace = true, optional = true }
-omgui-time = { workspace = true, optional = true }
 omgui-util-api.workspace = true
 omgui-core.workspace = true
 omgui-core-api.workspace = true
 omgui-contracts-base.workspace = true
 omgui-contracts-account.workspace = true
 omgui-contracts-harness.workspace = true
-omgui-settings = { path = "../omgui-settings" }
 async-trait.workspace = true
-futures.workspace = true
-base64 = { version = "0.23", optional = true }
-jsonc-parser = { version = "0.26", optional = true }
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"], optional = true }
-uuid = { version = "1.29", features = ["v4"], optional = true }
-regex = { version = "1", optional = true }
-rusqlite = { workspace = true, optional = true }
-semver = { version = "1", optional = true }
+base64 = { version = "0.23" }
 serde.workspace = true
 serde_json.workspace = true
-quick-xml = { version = "0.42", features = ["escape-html"] }
 tempfile.workspace = true
 thiserror.workspace = true
 toml_edit = "0.25"
 tokio.workspace = true
 tracing.workspace = true
-url = { version = "2", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 process-wrap = { version = "10", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "creation-flags"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
-proptest.workspace = true
-omgui-bus = { path = "../omgui-bus" }
-omgui-bus-api = { path = "../omgui-bus-api" }
-omgui-session = { path = "../omgui-session" }
-omgui-harness = { path = ".", default-features = false, features = ["testing"] }
-omgui-models = { path = "../omgui-models" }
-base64 = "0.23"
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
-serde_json = { workspace = true, features = ["preserve_order"] }
+omgui-harness-omp.workspace = true
+futures.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

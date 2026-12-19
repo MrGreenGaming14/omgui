@@ -1,3 +1,18 @@
+pub mod accounts;
+pub mod bridge;
+pub mod update_gates;
+pub mod native;
+
+pub static HARNESSES: omgui_contracts_harness::registry::Registry = omgui_contracts_harness::registry::Registry::new(&[
+    omgui_harness_omp::BACKEND,
+    omgui_harness_claude::BACKEND,
+    omgui_harness_codex::BACKEND,
+    omgui_harness_opencode::BACKEND,
+    omgui_harness_acp::BACKEND,
+    omgui_harness_antigravity::BACKEND,
+    omgui_harness_omp2::BACKEND,
+]);
+
 mod api;
 mod capabilities;
 mod configuration;
@@ -148,4 +163,19 @@ impl Application {
     pub(crate) async fn run_close_hooks(&self, id: &str) {
         futures::future::join_all(self.take_close_hooks(id).into_iter().map(|hook| hook())).await;
     }
+}
+
+#[cfg(feature = "testing")]
+pub fn omp_transcript(root: omgui_core_api::NodeId) -> impl omgui_harness::testing::Transcript {
+    use omgui_harness_omp::{mapper::{Input, Mapper}, rpc::Incoming};
+    struct Fixture(Mapper);
+    impl omgui_harness::testing::Transcript for Fixture {
+        fn frame(&mut self, frame: serde_json::Value, writer: &omgui_core::DomWriter) {
+            self.0.apply(Input::Frame(Incoming::from_json(frame)), writer).unwrap();
+        }
+        fn answer(&mut self, id: omgui_core_api::NodeId, reply: &omgui_contracts_harness::Answer, writer: &omgui_core::DomWriter) {
+            self.0.answer(id, reply, writer).unwrap();
+        }
+    }
+    Fixture(Mapper::new(root))
 }

@@ -15,12 +15,12 @@ use std::sync::Arc;
 async fn desktop(dir: &str) -> SessionHandle {
     let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
     app.config().edit(|config| {
-        for entry in HARNESSES.iter().filter(|entry| !entry.traits.server_url) {
+        for entry in omgui_node_runtime::factory().harnesses.entries.iter().filter(|entry| !entry.traits.server_url) {
             config.harness.executables.insert(entry.id.into(), Path::new(dir).join(entry.id));
         }
     }).unwrap();
     app.refresh_harnesses().unwrap();
-    for entry in HARNESSES {
+    for entry in omgui_node_runtime::factory().harnesses.entries {
         app.register_adapter(Arc::new(ScriptedAdapter::new(entry.id)), entry.traits.approval_modes);
     }
     app

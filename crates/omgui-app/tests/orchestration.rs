@@ -123,7 +123,7 @@ async fn native_targets_hide_unqualified_versions_and_require_review_before_laun
         let dir = tempfile::tempdir().unwrap();
         let app = application(dir.path());
         let exe = dir.path().join("cli");
-        let entry = omgui_harness::registry::find(harness).unwrap();
+        let entry = omgui_app::HARNESSES.find(harness).unwrap();
         let install = |version: &str| {
             omgui_exec::exec::write_executable(&exe, format!(
                 "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '{version}'; else touch launched; exit 1; fi\n"
@@ -262,7 +262,7 @@ async fn native_caller_lineage_and_plan_override_the_mode() {
 #[cfg(unix)]
 #[tokio::test]
 async fn unknown_delegation_target_is_probed_again_on_the_next_request() {
-    use omgui_harness::{omp::{OmpAdapter, OmpAdapterConfig}, registry::OMP_APPROVAL_MODES};
+    use omgui_harness_omp::{OmpAdapter, OmpAdapterConfig, OMP_APPROVAL_MODES};
 
     let dir = tempfile::tempdir().unwrap();
     let app = application(dir.path());
@@ -496,14 +496,15 @@ async fn nested_antigravity_worker_keeps_omp_policy_folder_but_not_native_read_p
 
 #[tokio::test]
 async fn antigravity_opt_ins_are_independent_and_keep_read_only_startup_protection() {
-    use omgui_harness::{antigravity::HARNESS, registry, testing::FakeProcess};
+    use omgui_harness_antigravity::HARNESS;
+    use omgui_harness::testing::FakeProcess;
 
     let dir = tempfile::tempdir().unwrap();
     let app = application(dir.path());
     let fake = FakeProcess::install(dir.path(), r#"< initialize init
 > {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentInfo":{"version":"1.5.29"},"authMethods":[{"id":"oauth-personal"}]}}
 "#).unwrap();
-    let registered = registry::find(HARNESS).unwrap();
+    let registered = omgui_app::HARNESSES.find(HARNESS).unwrap();
     let adapter = (registered.build)(&Default::default(), Some(fake.executable().to_owned()));
     app.register_adapter(adapter, registered.traits.approval_modes);
     app.ensure_interop_host().await.unwrap();
@@ -533,14 +534,13 @@ async fn antigravity_opt_ins_are_independent_and_keep_read_only_startup_protecti
 
 #[tokio::test]
 async fn opencode_opt_in_cannot_override_directory_scoped_mcp_restriction() {
-    use omgui_harness::registry;
 
     let directory = tempfile::tempdir().unwrap();
     let app = application(directory.path());
     app.ensure_interop_host().await.unwrap();
     start(&app, directory.path(), "parent").await;
     let harness = "opencode";
-    let registered = registry::find(harness).unwrap();
+    let registered = omgui_app::HARNESSES.find(harness).unwrap();
     let adapter = (registered.build)(&Default::default(), Some(directory.path().join("not-installed")));
     app.register_adapter(adapter, registered.traits.approval_modes);
     app.config().edit(|config| {
@@ -1029,7 +1029,8 @@ to = 'next'
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[tokio::test]
 async fn native_jam_cancellation_revokes_board_mutations_before_the_worker_acknowledges_start() {
-    use omgui_harness::{omp::{OmpAdapter, OmpAdapterConfig}, registry::OMP_APPROVAL_MODES, testing::FakeProcess};
+    use omgui_harness_omp::{OmpAdapter, OmpAdapterConfig, OMP_APPROVAL_MODES};
+    use omgui_harness::testing::FakeProcess;
     use omgui_jam::run::{Control, NodeState, RunStatus};
 
     let directory = tempfile::tempdir().unwrap();

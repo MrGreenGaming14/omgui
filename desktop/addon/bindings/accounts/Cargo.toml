@@ -10,7 +10,8 @@ testing = ["omgui-node-workspace/testing"]
 [dependencies]
 napi.workspace = true
 napi-derive.workspace = true
-omgui-harness = { workspace = true, features = ["omp", "acp", "claude", "codex", "opencode", "omp2"] }
+omgui-contracts-harness.workspace = true
+futures.workspace = true
 omgui-models = { path = "../../../../crates/omgui-models" }
 omgui-node-workspace = { path = "../workspace" }
 omgui-settings = { path = "../../../../crates/omgui-settings" }
@@ -22,5 +23,6 @@ serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+omgui-app-node = { path = "../.." }
 omgui-node-workspace = { path = "../workspace", features = ["testing"] }
 tempfile.workspace = true

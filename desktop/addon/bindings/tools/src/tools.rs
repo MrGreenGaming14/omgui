@@ -11,8 +11,7 @@ use napi::{Error, Result, Status as NapiStatus};
 use napi_derive::napi;
 use omgui_contracts_account::{McpServerSpec, McpTransport};
 use omgui_contracts_base::tools::{CallCtx, ToolSpec};
-use omgui_harness::plugins::{self as harness, Action as PluginAction, ActionKind, Capability, ComponentKind, Details, Installed, Listing, Plugin, Preview};
-use omgui_harness::registry::find;
+use omgui_plugins::{self as harness, Action as PluginAction, ActionKind, Capability, ComponentKind, Details, Installed, Listing, Plugin, Preview};
 use omgui_mcp::import::{self, Found, Outcome as ImportOutcome};
 use omgui_mcp::{HttpHost, Manager, Options, Registry, ServerSpec, Status, ToolServer};
 use omgui_sandbox::{Availability, ProviderStatus, SandboxKind};
@@ -31,7 +30,7 @@ use crate::Tools;
 const ROW_CHARS: usize = 160;
 const AUDIT_ROWS: usize = 200;
 const SURFACE_TOOL: &str = "surface_";
-const OMP: &str = omgui_harness::omp::HARNESS;
+const OMP: &str = "omp";
 const AGY: &str = "antigravity";
 const OPENCODE: &str = "opencode";
 const PLUGIN_HARNESSES: [&str; 5] = ["codex", "claude", OMP, AGY, OPENCODE];
@@ -307,16 +306,16 @@ fn load_config(data_dir: &Path) -> Result<Config> {
 }
 
 fn registry_id(id: &str) -> &str {
-    if id == "claude" { omgui_harness::claude::HARNESS } else { id }
+    if id == "claude" { "claude-code" } else { id }
 }
 
 pub(crate) fn program(config: &Config, id: &str) -> PathBuf {
     let id = registry_id(id);
     config.harness.executable(id).map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from(find(id).map_or(id, |row| row.executable)))
+        .unwrap_or_else(|| PathBuf::from(omgui_node_runtime::factory().harnesses.find(id).map_or(id, |row| row.executable)))
 }
 
-fn harness_label(id: &str) -> &str { find(registry_id(id)).map_or(id, |row| row.label) }
+fn harness_label(id: &str) -> &str { omgui_node_runtime::factory().harnesses.find(registry_id(id)).map_or(id, |row| row.label) }
 
 fn tool_project(lease: &Lease, config: &Config, project: &str) -> Result<String> {
     if !project.is_empty() && !config.projects.contains_key(project) {
@@ -524,7 +523,7 @@ fn load_omp_tools(runtime: &Arc<Runtime>, config: &Config, data_dir: &Path) {
     bridge.program = program(config, OMP);
     let runtime = Arc::clone(runtime);
     tokio::spawn(async move {
-        let listed = omgui_mcp::bridge::list_omp_tools(&bridge).await
+        let listed = (omgui_node_runtime::factory().list_omp_tools)(&bridge).await
             .map(|tools| tools.into_iter().map(|(name, about)| (name, first_line(&about, ROW_CHARS))).collect())
             .map_err(|e| e.to_string());
         *runtime.omp_tools.locked() = OmpTools::Ready(Instant::now(), listed);
@@ -582,7 +581,7 @@ fn issued_grants(data_dir: &Path) -> std::result::Result<Vec<IssuedRecord>, Stri
 
 #[napi]
 pub(crate) async fn tools_snapshot(data_dir: String, project: String, harness: Option<String>) -> Result<String> {
-    if let Some(id) = &harness && find(registry_id(id)).is_none() { return Err(invalid("Unknown harness")); }
+    if let Some(id) = &harness && omgui_node_runtime::factory().harnesses.find(registry_id(id)).is_none() { return Err(invalid("Unknown harness")); }
     let lease = Lease::acquire(data_dir).await?;
     let runtime = lease.tools();
     let registry = runtime.mcp_registry(lease.data_dir()).await;

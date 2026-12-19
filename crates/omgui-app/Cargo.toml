@@ -5,7 +5,12 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+testing = ["omgui-harness/testing"]
+
 [dependencies]
+omgui-contracts-account.workspace = true
+omgui-models = { path = "../omgui-models" }
 async-trait.workspace = true
 omgui-bus = { path = "../omgui-bus" }
 omgui-bus-api = { path = "../omgui-bus-api" }
@@ -13,7 +18,14 @@ omgui-contracts-base.workspace = true
 omgui-contracts-harness.workspace = true
 omgui-core.workspace = true
 omgui-core-api.workspace = true
-omgui-harness = { workspace = true, features = ["omp", "acp", "claude", "codex", "opencode", "omp2"] }
+omgui-harness.workspace = true
+omgui-harness-omp.workspace = true
+omgui-harness-acp.workspace = true
+omgui-harness-claude.workspace = true
+omgui-harness-codex.workspace = true
+omgui-harness-opencode.workspace = true
+omgui-harness-omp2.workspace = true
+omgui-harness-antigravity.workspace = true
 omgui-jam = { path = "../omgui-jam" }
 omgui-mcp = { path = "../omgui-mcp" }
 omgui-p2p = { path = "../omgui-p2p" }
@@ -40,5 +52,6 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+rmcp = { version = "3.11", default-features = false, features = ["client", "server"] }
 omgui-harness = { workspace = true, features = ["testing"] }
 zip = { version = "9.7", default-features = false, features = ["deflate"] }

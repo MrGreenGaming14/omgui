@@ -10,7 +10,7 @@ use omgui_contracts_harness::{Availability, AvailabilityStatus, Feature};
 use omgui_core::MemorySink;
 use omgui_core_api::{Dom, JobKind, attr};
 use omgui_core_api::NodeId;
-use omgui_harness::registry::{HARNESSES, Harness, HarnessEnv, find};
+use omgui_contracts_harness::registry::{Harness, HarnessEnv};
 use omgui_settings::app::ConfigStore;
 use serde::Serialize;
 use serde_json::Value;
@@ -50,7 +50,7 @@ fn validate_btw_record_id(record_id: Option<&str>) -> Result<()> {
 }
 
 fn harness_label(id: &str) -> String {
-    find(id).map_or_else(|| id.to_owned(), |entry| entry.label.to_owned())
+    omgui_node_runtime::factory().harnesses.find(id).map_or_else(|| id.to_owned(), |entry| entry.label.to_owned())
 }
 
 fn sanitize_readonly_transcript(dom: &Dom) -> Value {
@@ -143,7 +143,7 @@ async fn probe_harnesses_overview(lease: &Lease) -> Result<HarnessesOverview> {
             settings.default.clone()
         };
         let env = HarnessEnv::default();
-        let targets: Vec<_> = HARNESSES
+        let targets: Vec<_> = omgui_node_runtime::factory().harnesses.entries
             .iter()
             .map(|entry| {
                 let configured = settings.executables.get(entry.id).cloned();
@@ -517,7 +517,7 @@ pub(crate) async fn harnesses_overview(data_dir: String) -> Result<String> {
 
 #[napi]
 pub(crate) async fn harnesses_set_default(data_dir: String, id: String) -> Result<String> {
-    let entry = find(&id).ok_or_else(|| invalid(format!("Unknown harness {id:?}")))?;
+    let entry = omgui_node_runtime::factory().harnesses.find(&id).ok_or_else(|| invalid(format!("Unknown harness {id:?}")))?;
     let lease = Lease::acquire(data_dir.clone()).await?;
     let data_for_probe = lease.data_dir().to_owned();
     let app_for_probe = lease.app().cloned();
@@ -567,7 +567,7 @@ pub(crate) async fn harnesses_set_executable(
     id: String,
     executable: Option<String>,
 ) -> Result<String> {
-    let entry = find(&id).ok_or_else(|| invalid(format!("Unknown harness {id:?}")))?;
+    let entry = omgui_node_runtime::factory().harnesses.find(&id).ok_or_else(|| invalid(format!("Unknown harness {id:?}")))?;
     if entry.traits.server_url {
         return Err(invalid("Server-based harnesses do not use a local executable path"));
     }
@@ -744,7 +744,7 @@ mod tests {
 
     #[test]
     fn recovery_hint_matches_expected_harnesses() {
-        let codex = find("codex").unwrap();
+        let codex = omgui_node_runtime::factory().harnesses.find("codex").unwrap();
         let missing = Availability::unavailable(AvailabilityStatus::NotInstalled, "`codex` not found");
         assert!(recovery_hint(codex, &missing, true).unwrap().contains("Install the Codex CLI"));
         let failed = Availability::unavailable(AvailabilityStatus::Failed, "bad");

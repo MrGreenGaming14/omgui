@@ -3,8 +3,6 @@ use std::path::PathBuf;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_core_api::{Draft, PatchSink, attr};
-use omgui_harness::native::{OPENCODE, harness_of};
-use omgui_harness::registry::find;
 use omgui_projects::FileSettingsStore;
 use omgui_util_api::error::{Errc, fail};
 
@@ -116,7 +114,7 @@ async fn delete_session(data_dir: String, id: String) -> Result<()> {
 pub(crate) fn export_extension(harness: &str, xml: bool) -> &'static str {
     if xml {
         "xml"
-    } else if harness == OPENCODE {
+    } else if harness == "opencode" {
         "json"
     } else {
         "jsonl"
@@ -124,7 +122,7 @@ pub(crate) fn export_extension(harness: &str, xml: bool) -> &'static str {
 }
 
 fn harness_label(harness: &str) -> &str {
-    find(harness).map_or(harness, |entry| entry.label)
+    omgui_node_runtime::factory().harnesses.find(harness).map_or(harness, |entry| entry.label)
 }
 
 fn parse_transfer_path(raw: &str, message: &str) -> Result<PathBuf> {
@@ -198,7 +196,7 @@ async fn import_session(data_dir: String, native_path: String) -> Result<String>
         if !path.is_file() {
             return Err(Error::from_reason(format!("{} isn't a readable session file", path.display())));
         }
-        let harness = harness_of(&path)
+        let harness = (omgui_node_runtime::factory().native_harness)(&path)
             .ok_or_else(|| Error::from_reason(format!("{} isn't a session file of a known harness", path.display())))?;
         let adapter = app.adapter(harness).filter(|adapter| adapter.capabilities().import)
             .ok_or_else(|| Error::from_reason(format!("This app can't import {} sessions", harness_label(harness))))?;
@@ -287,9 +285,6 @@ mod tests {
 
     #[tokio::test]
     async fn imported_history_exports_native_ids_and_local_xml_without_launching_a_session() {
-        use omgui_harness::omp::{OmpAdapter, OmpAdapterConfig};
-        use std::sync::Arc;
-
         with_workspace(async |dir| {
             let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
             let input = Path::new(dir).join("chat.jsonl");
@@ -299,8 +294,9 @@ mod tests {
             )).unwrap();
             let input = input.to_str().unwrap();
             assert!(import_session(dir.into(), input.into()).await.unwrap_err().reason.contains("can't import"));
-            let config = OmpAdapterConfig::new(app.node(), app.data_dir().join("omp"));
-            app.register_adapter(Arc::new(OmpAdapter::new(config)), &[]);
+            let omp = omgui_node_runtime::factory().harnesses.find("omp").unwrap();
+            let env = omgui_contracts_harness::registry::HarnessEnv { node: app.node().to_owned(), omp_dir: app.data_dir().join("omp"), ..Default::default() };
+            app.register_adapter((omp.build)(&env, None), &[]);
             let id = import_session(dir.into(), input.into()).await.unwrap();
             let rows = response(omgui_node_settings::list_sessions(dir.into()).await);
             assert_ne!(id, "original");

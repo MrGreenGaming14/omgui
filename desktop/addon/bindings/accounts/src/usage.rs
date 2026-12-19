@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_harness::{antigravity::{self, usage::{LiveUsageError, QuotaLimit}}, omp::{HARNESS, account::{OmpLaunch, OmpService}}, registry::{self, HARNESSES}};
-use omgui_models::{service::subscription_accounts, usage as quota};
+use omgui_contracts_harness::quota::{LiveUsageError, QuotaLimit};
+use omgui_models::usage as quota;
 use omgui_settings::app::{Config, ConfigStore, ProfileStore};
 use omgui_util_api::error::Errc;
 use serde::Serialize;
@@ -69,12 +69,12 @@ fn show_summary(data: &Path, config: &Config) -> Result<bool> {
 }
 
 fn program(config: &Config) -> PathBuf {
-    config.harness.executables.get(HARNESS).cloned().unwrap_or_else(|| PathBuf::from(HARNESS))
+    config.harness.executables.get("omp").cloned().unwrap_or_else(|| PathBuf::from("omp"))
 }
 
 fn antigravity_program(config: &Config) -> PathBuf {
-    config.harness.executables.get(antigravity::HARNESS).cloned()
-        .unwrap_or_else(|| PathBuf::from(antigravity::EXECUTABLE))
+    config.harness.executables.get("antigravity").cloned()
+        .unwrap_or_else(|| PathBuf::from("agy"))
 }
 
 #[derive(Clone)]
@@ -139,13 +139,13 @@ async fn antigravity_quota(data_dir: PathBuf, program: PathBuf) -> Option<AgySna
     let mut cache = AGY_QUOTA.lock().await;
     cache.select_source(data_dir, program);
     if !cache.checked_at.is_some_and(|at| at.elapsed() < AGY_QUOTA_TTL) {
-        let result = antigravity::usage::fetch_live(&cache.source.1).await;
+        let result = (crate::factory().quota)(&cache.source.1).await;
         cache.record(result, omgui_util_api::time::now_ms()).await;
     }
     cache.snapshot.clone()
 }
 
-const ANTIGRAVITY_PROVIDERS: &[&str] = &["google-antigravity", antigravity::HARNESS, "native:antigravity"];
+const ANTIGRAVITY_PROVIDERS: &[&str] = &["google-antigravity", "antigravity", "native:antigravity"];
 
 fn merge_limits(existing: &mut Vec<quota::Limit>, incoming: Vec<quota::Limit>) {
     for limit in incoming {
@@ -178,9 +178,9 @@ fn merge_antigravity(usage: &mut quota::Usage, agy: Option<&AgySnapshot>) {
     let provider_index = ANTIGRAVITY_PROVIDERS.iter()
         .find_map(|id| usage.providers.iter().position(|provider| provider.id == *id));
     let Some(provider_index) = provider_index else {
-        let name = registry::find(antigravity::HARNESS).map_or("Antigravity", |h| h.label).to_owned();
+        let name = "Antigravity".to_owned();
         usage.providers.push(quota::Provider {
-            id: antigravity::HARNESS.to_owned(),
+            id: "antigravity".to_owned(),
             name,
             accounts: vec![quota::Account::new(quota::AccountSource::SignedIn, limits)],
             capacity: None,
@@ -271,9 +271,8 @@ pub(crate) async fn usage_report(data_dir: String, mode: String) -> Result<Strin
     });
     let agy = antigravity_quota(lease.data_dir().to_owned(), antigravity_program(&config));
     let (mut usage, agy) = if live {
-        let rpc = OmpService::new(OmpLaunch { executable: path.clone().into(), ..OmpLaunch::default() });
-        let accounts: Vec<_> = HARNESSES.iter().filter_map(|row| (row.account)(config.harness.executables.get(row.id).cloned())).collect();
-        let (report, inventory, agy) = tokio::join!(quota::fetch_live(&path), subscription_accounts(&rpc, &accounts), agy);
+        let backend = crate::accounts::build_backend(&config);
+        let (report, inventory, agy) = tokio::join!(quota::fetch_live(&path), backend.subscription_accounts(), agy);
         let mut usage = read(report);
         quota::merge(&mut usage, inventory);
         (usage, agy)

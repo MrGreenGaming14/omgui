@@ -1,3 +1,6 @@
+#[cfg(test)]
+use omgui_app_node as _;
+
 pub mod updates;
 
 use napi::{Error, Result, Status};

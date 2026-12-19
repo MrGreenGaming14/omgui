@@ -110,7 +110,7 @@ struct Shared<M: 'static> {
     guard: Option<Arc<dyn LaunchGuard>>,
 }
 
-pub(crate) fn publish(state: &watch::Sender<SessionState>, next: SessionState) {
+pub fn publish(state: &watch::Sender<SessionState>, next: SessionState) {
     state.send_if_modified(|current| {
         if *current == SessionState::Closed || *current == next { return false; }
         *current = next;
@@ -236,7 +236,7 @@ impl<M: Send + 'static> Engine<M> {
         Ok(self.request_raw(method, params).await?)
     }
 
-    pub(crate) async fn request_raw(&self, method: &str, params: Json) -> rpc::Result<Json> {
+    pub async fn request_raw(&self, method: &str, params: Json) -> rpc::Result<Json> {
         self.link.request(method, params).await
     }
 

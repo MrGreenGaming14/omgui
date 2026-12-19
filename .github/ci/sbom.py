@@ -52,7 +52,7 @@ PLATFORMS = {
         },
     },
 }
-RUST_ROOTS = ("omgui-app-node", "omgui-mcp", "omgui-sandbox-stub")
+RUST_ROOTS = ("omgui-app-node", "omgui-app", "omgui-sandbox-stub")
 REQUIRED_PAYLOAD = (
     "icudtl.dat",
     "locales/en-US.pak",
@@ -508,7 +508,7 @@ def rust_components(metadata, checksums, platform, artifact_hashes, suffix, refs
 
     artifacts = {
         "omgui-app-node": "resources/app/native/omgui_app.node",
-        "omgui-mcp": f"omgui-bridge{suffix}",
+        "omgui-app": f"omgui-bridge{suffix}",
         "omgui-sandbox-stub": f"omgui-sandbox-stub{suffix}",
     }
     components = []
