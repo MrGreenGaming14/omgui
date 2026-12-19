@@ -181,14 +181,13 @@ pub(super) fn validate_graph(app: &Runtime, root: &str, run: &Run, source: &str)
 pub(super) fn catalog(app: &Runtime, root: &str) -> Result<Value, String> {
     let effective = settings_for_root(app, root)?;
     let roots = effective.config_roots(app)?;
-    // Scan the confined root, but report project files using the session's spelling of its cwd.
-    let project = effective.cwd.zip(roots.project.as_deref()).and_then(|(mut cwd, dir)| {
-        cwd.push(effective.jam.project_dir);
-        (cwd.as_os_str() != dir.as_os_str()).then_some((cwd, dir))
+    let project_remap = effective.cwd.zip(roots.project.as_deref()).and_then(|(mut session_dir, scan_dir)| {
+        session_dir.push(effective.jam.project_dir);
+        (session_dir.as_os_str() != scan_dir.as_os_str()).then_some((session_dir, scan_dir))
     });
     let entries: Vec<_> = graph::list_configs(&roots).into_iter().map(|mut item| {
-        if !item.global && let Some((cwd, dir)) = &project {
-            item.path = cwd.join(item.path.strip_prefix(dir).unwrap());
+        if !item.global && let Some((session_dir, scan_dir)) = &project_remap {
+            item.path = session_dir.join(item.path.strip_prefix(scan_dir).unwrap());
         }
         json!({"name":item.name,"description":item.description,"path":item.path,"global":item.global})
     }).collect();
