@@ -41,5 +41,10 @@
     "input provenance follows workbench helpers, arrays and reassignment, not local names",
     "scenario traversal resolves relative URLs and createRequire helpers outside verification roots",
     "verification calls must use synchronized input, including in nested sources"
+   ],
+   "tooling/lint/platform.test.ts": [
+     "desktop product layers reject platform branches outside their platform modules",
+     "platform lint catches OS names, path flavors, and Node platform access",
+     "platform modules, tooling, packaging, tests and verification scenarios are exempt"
   ]
 }
