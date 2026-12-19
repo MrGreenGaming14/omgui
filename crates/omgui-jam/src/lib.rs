@@ -1,3 +1,5 @@
+pub mod settings;
+pub mod extension;
 mod platform;
 pub mod board;
 pub mod folder;

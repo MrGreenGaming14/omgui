@@ -1,7 +1,7 @@
-use omgui_jam::run::Run;
+use crate::run::Run;
 use omgui_util_api::error::Result;
 
-use crate::delegation::Runtime;
+use super::Runtime;
 
 pub(super) fn migrate(app: &Runtime, root: &str) {
     let Some(entries) = app.report("Can't list legacy jam runs", app.services.boards.legacy_runs(root)) else { return };

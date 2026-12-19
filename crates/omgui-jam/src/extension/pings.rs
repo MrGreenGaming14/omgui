@@ -4,15 +4,14 @@ use std::sync::Arc;
 
 use omgui_bus::SessionId;
 use omgui_harness_api::Prompt;
-use omgui_jam::{USER, board::{Event, Unread}};
+use crate::{USER, board::{Event, Unread}};
 
-use super::{interop, root_of, runner, Runtime, Effects};
-use crate::delegation::sessions;
+use super::{ root_of, runner, Runtime, Effects};
 
 #[derive(Default)]
 pub(super) struct Queue {
     pending: BTreeMap<String, Pending>,
-    steering: HashSet<SessionId>,
+    steering: std::collections::HashMap<SessionId, Pending>,
 }
 
 struct Pending { root: String, pings: Vec<Arc<String>>, urgent: bool, capacity_blocked: bool }
@@ -41,7 +40,7 @@ pub(crate) fn event(app: &mut Runtime, event: Event) -> Effects {
         }
     } else { format!("@{label} added you to {channel}.") };
     let notice = Arc::new(notice);
-    let queue = &mut app.state.jam.pings.pending;
+    let queue = &mut app.state.pings.pending;
     for &id in &targets {
         let pending = queue.entry(id.to_owned()).or_insert_with(|| Pending { root: root.clone(), pings: Vec::new(), urgent: false, capacity_blocked: false });
         if pending.root != root {
@@ -56,49 +55,42 @@ pub(crate) fn event(app: &mut Runtime, event: Event) -> Effects {
     Effects::batch(targets.into_iter().map(|id| release(app, &SessionId::from(id))))
 }
 
-pub(super) fn discard(app: &mut Runtime, member: &str) { app.state.jam.pings.pending.remove(member); }
+pub(super) fn discard(app: &mut Runtime, member: &str) { app.state.pings.pending.remove(member); }
 
 pub(super) fn release(app: &mut Runtime, id: &SessionId) -> Effects {
     let member = id.as_str();
-    let queue = &app.state.jam.pings;
+    let queue = &app.state.pings;
     let Some(pending) = queue.pending.get(member) else { return Effects::none() };
-    if queue.steering.contains(id) { return Effects::none(); }
+    if queue.steering.contains_key(id) { return Effects::none(); }
     if runner::suppress_ping(app, member, None) {
         discard(app, member);
         return Effects::none();
     }
-    let Some(session) = app.sessions().get(member) else { return Effects::none() };
-    if session.live_harness().is_none() { return Effects::none(); }
     if root_of(app, member).as_deref() != Some(pending.root.as_str()) {
         discard(app, member);
         return Effects::none();
     }
-    if session.busy() || session.with_journal(sessions::dom_busy) {
-        if member != pending.root || !pending.urgent || !sessions::steerable(app, Some(id)) || sessions::notice_blocked(app, id) {
-            return Effects::none();
-        }
-        let queue = &mut app.state.jam.pings;
-        let pending = queue.pending.remove(member).expect("pending pings");
-        queue.steering.insert(id.clone());
-        return sessions::steer_notice(id.clone(), pending.prompt(), move |app, id, rejected| {
-            let queue = &mut app.state.jam.pings;
-            queue.steering.remove(id);
-            if rejected { queue.requeue_rejected(id.as_str(), pending); }
-            release(app, id)
-        });
-    }
-    let sender = match sessions::reserve_notice(app, id) {
-        Ok(sender) => sender,
-        Err(wait) => return wait,
-    };
-    let reserved = interop::reserve_turn(app, member).is_ok();
-    let queue = &mut app.state.jam.pings.pending;
-    if !reserved {
-        queue.get_mut(member).expect("pending pings").capacity_blocked = true;
+    let steer = member == pending.root && pending.urgent;
+    let mut prompt = pending.prompt();
+    pings_context(app, member, &mut prompt);
+    if !app.notice(member, prompt, Some("ping"), steer) {
+        app.state.pings.pending.get_mut(member).unwrap().capacity_blocked = true;
         return Effects::none();
     }
-    let pending = queue.remove(member).expect("pending pings");
-    sessions::send_notice(app, id.clone(), pending.prompt(), sender)
+    let queue = &mut app.state.pings;
+    let pending = queue.pending.remove(member).unwrap();
+    queue.steering.insert(id.clone(), pending);
+    Effects::none()
+}
+
+fn pings_context(app: &mut Runtime, member: &str, prompt: &mut Prompt) {
+    if root_of(app, member).as_deref() != Some(member) { attach_context(app, member, prompt); }
+}
+
+pub(super) fn delivered(app: &mut Runtime, id: &SessionId, rejected: bool) -> Effects {
+    let queue = &mut app.state.pings;
+    if let Some(pending) = queue.steering.remove(id) && rejected { queue.requeue_rejected(id.as_str(), pending); }
+    release(app, id)
 }
 
 impl Pending {
@@ -125,7 +117,7 @@ impl Queue {
 }
 
 pub(crate) fn release_blocked(app: &mut Runtime, skip: &SessionId) -> Effects {
-    let blocked: Vec<_> = app.state.jam.pings.pending.iter().filter(|(member, pending)| pending.capacity_blocked && member.as_str() != skip.as_str())
+    let blocked: Vec<_> = app.state.pings.pending.iter().filter(|(member, pending)| pending.capacity_blocked && member.as_str() != skip.as_str())
         .map(|(member, _)| SessionId::from(member.as_str())).collect();
     Effects::batch(blocked.into_iter().map(|id| release(app, &id)))
 }

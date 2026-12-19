@@ -76,17 +76,6 @@ pub(crate) struct Registry {
 }
 
 impl Registry {
-    pub(crate) fn bundled(&mut self, data: &Path, manifest: Manifest, endpoint: super::Endpoint) -> Result<(), String> {
-        let grants = grants(&manifest, Trust::Bundled, "", None)?;
-        self.register(data, Extension { manifest, grants, endpoint }, &[]).map(drop)
-    }
-
-    pub(crate) fn new(data: &Path) -> Self {
-        let mut registry = Self::default();
-        crate::jam::register(&mut registry, data);
-        registry
-    }
-
     pub(crate) fn enabled(&self, id: &str) -> bool {
         self.entries.iter().any(|entry| entry.manifest.id == id && entry.enabled())
     }
@@ -95,7 +84,7 @@ impl Registry {
         self.entries.iter().all(|entry| entry.enabled() || !entry.manifest.contributes.tools.iter().any(|tool| tool.name == name))
     }
 
-    pub(super) fn lookup(&self, id: &str) -> Result<Arc<Installed>, String> {
+    pub(crate) fn lookup(&self, id: &str) -> Result<Arc<Installed>, String> {
         self.entries.iter().find(|entry| entry.manifest.id == id).cloned().ok_or_else(|| format!("unknown extension: {id}"))
     }
 

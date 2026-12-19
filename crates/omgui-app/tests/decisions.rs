@@ -226,7 +226,7 @@ async fn closing_a_binding_leaves_orchestration_decisions_alone() {
         ];
         writer.commit(Draft::insert(root, ElementKind::Decision, attrs, "body")).unwrap().node
     };
-    let incident = card("jam-incident:run:1");
+    let incident = card("extension:fixture:run:1");
     let delegated = card("loa-question");
     let host = card("remote:7");
     let rpc = card("rpc-approval");
@@ -234,7 +234,7 @@ async fn closing_a_binding_leaves_orchestration_decisions_alone() {
     app.close(name, false).await.unwrap();
 
     let dom = app.snapshot(name).unwrap();
-    for (decision, label) in [(incident, "a Jam incident"), (delegated, "a delegated question"), (host, "a host prompt")] {
+    for (decision, label) in [(incident, "an extension incident"), (delegated, "a delegated question"), (host, "a host prompt")] {
         assert!(dom.get(decision).unwrap().is_waiting_decision(), "{label} belongs to another owner");
     }
     let settled = dom.get(rpc).unwrap();

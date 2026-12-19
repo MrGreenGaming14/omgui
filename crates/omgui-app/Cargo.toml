@@ -1,6 +1,6 @@
 [package]
 name = "omgui-app"
-description = "Headless application runtime for harness sessions, delegated work and jams"
+description = "Headless application runtime for harness sessions, delegated work and extensions"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -38,7 +38,6 @@ omgui-harness-codex.workspace = true
 omgui-harness-opencode.workspace = true
 omgui-harness-omp2.workspace = true
 omgui-harness-antigravity.workspace = true
-omgui-jam = { path = "../omgui-jam" }
 omgui-mcp = { path = "../omgui-mcp" }
 omgui-p2p = { path = "../omgui-p2p" }
 omgui-projects = { path = "../omgui-projects" }

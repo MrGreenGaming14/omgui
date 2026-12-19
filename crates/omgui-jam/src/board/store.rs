@@ -3,7 +3,7 @@ use omgui_bus::{Authorize, Journal, JournalOptions, Listing, SessionId, SessionW
 use omgui_bus_api::NodeKey;
 use omgui_core_api::{Dom, Draft, ElementKind as K, Node, Value, attr};
 use omgui_core_api::NodeId;
-use omgui_settings_api::JamOverrides;
+use crate::settings::JamOverrides;
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Context, Errc, Error, Result, fail};
 use omgui_util_api::time::now_ms;
@@ -438,8 +438,8 @@ impl Boards {
     }
 
     pub fn set_settings(&self, root: &str, settings: &JamOverrides) -> Result<()> {
-        omgui_settings_api::jam::validate_jam_overrides(settings)?;
-        let json = if omgui_settings_api::jam::jam_overrides_empty(settings) { None } else { Some(serde_json::to_string(settings)?) };
+        crate::settings::validate_jam_overrides(settings)?;
+        let json = if crate::settings::jam_overrides_empty(settings) { None } else { Some(serde_json::to_string(settings)?) };
         self.change(root, |dom, board| {
             if dom.get(board).expect("board root").str_attr(attr::JAM_SETTINGS) == json.as_deref() { return Ok(Change::unchanged(())); }
             let draft = match json.as_deref() {

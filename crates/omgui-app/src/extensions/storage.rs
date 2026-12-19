@@ -23,6 +23,25 @@ impl Storage {
     pub(super) fn clear(&mut self) { self.watched.clear(); self.pending = None; }
     pub(super) fn take_change(&mut self) -> Option<String> { self.pending.take() }
 
+    pub(super) fn publish(&self, path: String) { let _ = self.changes.send(path); }
+
+    /// Only a preinstalled native manifest can request journal mounts. Validate both
+    /// sides before rename, including a target created by an interrupted activation.
+    pub(super) fn mount(&self, schema: &Value) -> io::Result<Value> {
+        let root = self.path(Path::new(""))?;
+        fs::create_dir_all(&root)?;
+        if let Some(migrations) = schema["x-migrate"].as_object() {
+            for (old, new) in migrations {
+                let old = omgui_fs::confined(&self.data, Path::new(old))?;
+                let new = self.path(Path::new(new.as_str().ok_or(io::ErrorKind::InvalidInput)?))?;
+                migrate(&old, &new)?;
+            }
+        }
+        let global = schema.pointer("/x-library/global").and_then(Value::as_str)
+            .map(|dir| omgui_fs::confined(&self.data, Path::new(dir))).transpose()?;
+        Ok(json!({"root":root,"global":global,"home":omgui_exec::paths::home()}))
+    }
+
     fn path(&self, relative: &Path) -> io::Result<PathBuf> {
         // Check before joining: pushing an absolute path discards its prefix.
         if relative.has_root() || relative.components().any(|part| !matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
@@ -122,4 +141,48 @@ fn confines_files_and_routes_watches_only_to_matching_owners() {
     assert_eq!(one.call(Get { key: "../key".into() }).unwrap(), json!([42]));
     one.call(Delete { key: "../key".into() }).unwrap();
     assert_eq!(one.call(Get { key: "../key".into() }).unwrap(), Value::Null);
+}
+
+fn migrate(source: &Path, target: &Path) -> io::Result<()> {
+    if !source.try_exists()? { return Ok(()); }
+    if !source.is_dir() { return Err(io::ErrorKind::NotADirectory.into()); }
+    if target.try_exists()? {
+        if !target.is_dir() || fs::read_dir(target)?.next().transpose()?.is_some() {
+            tracing::warn!(?source, ?target, "extension migration skipped: destination occupied; retaining both copies");
+            return Ok(());
+        }
+        // remove_dir never removes contents, even if a writer raced the check.
+        fs::remove_dir(target)?;
+    }
+    fs::rename(source, target)
+}
+
+#[test]
+fn native_journal_migration_is_idempotent_and_never_merges() {
+    for target in ["absent", "empty", "partial"] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Storage::new(dir.path(), "fixture");
+        let schema = json!({"x-migrate":{"boards":"boards","fixture-runs":"runs"}});
+        for (from, to) in [("boards", "boards"), ("fixture-runs", "runs")] {
+            let old = dir.path().join(from);
+            let new = dir.path().join("extensions/fixture").join(to);
+            fs::create_dir(&old).unwrap();
+            fs::write(old.join("saved"), "original").unwrap();
+            if target != "absent" { fs::create_dir_all(&new).unwrap(); }
+            if target == "partial" { fs::write(new.join("saved"), "other").unwrap(); }
+        }
+        store.mount(&schema).unwrap();
+        store.mount(&schema).unwrap();
+        for (from, to) in [("boards", "boards"), ("fixture-runs", "runs")] {
+            let old = dir.path().join(from);
+            let new = dir.path().join("extensions/fixture").join(to);
+            if target == "partial" {
+                assert_eq!(fs::read_to_string(old.join("saved")).unwrap(), "original");
+                assert_eq!(fs::read_to_string(new.join("saved")).unwrap(), "other");
+            } else {
+                assert!(!old.exists());
+                assert_eq!(fs::read_to_string(new.join("saved")).unwrap(), "original");
+            }
+        }
+    }
 }

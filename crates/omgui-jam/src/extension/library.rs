@@ -1,9 +1,9 @@
 use std::{collections::BTreeSet, fs, io, path::{Path, PathBuf}};
 
-use omgui_jam::{folder, graph::{self, JAM_EXT}};
+use crate::{folder, graph::{self, JAM_EXT}};
 use serde::{Deserialize, Serialize};
 
-use crate::{Application, delegation};
+use super::Runtime;
 
 use omgui_fs::is_link;
 use super::runner;
@@ -24,20 +24,10 @@ struct ResultData {
     source: Option<String>,
 }
 
-impl Application {
-    pub fn session_jam_library(&self, session: &str, request: &str) -> Result<String, String> {
-        let request = serde_json::from_str(request).map_err(|e| e.to_string())?;
-        if matches!(request, Request::Run { .. }) { self.start_orchestration(); }
-        let result = handle(self, session, request)?;
-        serde_json::to_string(&result).map_err(|e| e.to_string())
-    }
-}
-
-fn handle(application: &Application, session: &str, request: Request) -> Result<ResultData, String> {
-    let (root, effective) = application.try_orchestration(|app| {
-        let root = delegation::ancestors(app, session).map_err(str::to_owned)?.pop().ok_or("No session.")?;
-        runner::settings_for_root(app, &root).map(|effective| (root, effective))
-    })??;
+pub(super) fn handle(app: &mut Runtime, session: &str, request: serde_json::Value) -> omgui_ext_api::RpcResult {
+    let request = serde_json::from_value(request).map_err(|e| e.to_string())?;
+    let root = app.ancestors(session)?.pop().ok_or("No session.")?;
+    let effective = runner::settings_for_root(app, &root)?;
     let cwd = effective.cwd.as_deref().ok_or("The jam's root session has no working directory.")?;
     let dir = project_dir(cwd, &effective.jam.project_dir)?;
     let mut names = list(&dir).map_err(|error| at(&dir, error))?;
@@ -47,7 +37,7 @@ fn handle(application: &Application, session: &str, request: Request) -> Result<
         Request::Save { from, name, source } => {
             check_name(&name)?;
             let origin = find(&dir, &from)?;
-            let mut roots = application.try_orchestration(|app| runner::library_graph_roots(app, &effective))??;
+            let mut roots = runner::library_graph_roots(app, &effective)?;
             roots.project = Some(dir.clone());
             folder::save_source_as(&source, &origin, &dir, &name, |entry| {
                 graph::check_source_at(&source, entry, &roots).map_err(runner::load_errors)
@@ -58,7 +48,7 @@ fn handle(application: &Application, session: &str, request: Request) -> Result<
         Request::Run { name, source } => {
             let entry = find(&dir, &name)?;
             if read(&entry)? != source { return Err(changed()); }
-            application.try_orchestration(|app| {
+            {
                 super::open(app, &root)?;
                 let effective = runner::settings_for_root(app, &root)?;
                 let effects = runner::start_library_config(app, &root, &name, &entry, &source, effective, |effective| {
@@ -68,12 +58,11 @@ fn handle(application: &Application, session: &str, request: Request) -> Result<
                     Ok(())
                 })?;
                 app.launch(effects);
-                Ok::<_, String>(())
-            })??;
+            }
             None
         }
     };
-    Ok(ResultData { names, source })
+    serde_json::to_value(ResultData { names, source }).map_err(|e| e.to_string())
 }
 
 fn changed() -> String { "The saved jam changed on disk. Reopen it before running.".into() }

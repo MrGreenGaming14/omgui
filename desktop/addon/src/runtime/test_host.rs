@@ -21,6 +21,7 @@ pub async fn install_local(dir: &str, identity: &NodeIdentity) -> SessionHandle 
     let lease = Lease::acquire(dir.into()).await.unwrap();
     let key = identity.public_key();
     let app = Arc::new(Application::open_local(lease.data_dir().into(), key.into(), key.to_string()).unwrap());
+    crate::install_extensions(&app).unwrap();
     assert!(lease.state.app.set(app.clone()).is_ok(), "workspace already loaded");
     omgui_node_sessions::attach(lease.state(), app.clone());
     app

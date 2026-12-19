@@ -252,12 +252,12 @@ impl DispatchClaim {
                 }
             }
         };
-        let incident = node.str_attr(attr::REQUEST_ID).is_some_and(|request| request.starts_with("jam-incident:"));
+        let incident = node.str_attr(attr::REQUEST_ID).is_some_and(|request| crate::extensions::card_owner(request).is_some());
         if incident && !matches!(answer.values.as_slice(), [label] if decision.options.contains(label)) {
             return Err(omgui_util_api::error::err(Errc::Rejected, "Choose one of the incident options"));
         }
         if answer.by.is_empty() {
-            answer.by.push_str(if incident { omgui_jam::USER } else { self.app.node() });
+            answer.by.push_str(if incident { "user" } else { self.app.node() });
         }
         entry.phase = Phase::Submitted;
         self.cleanup = Cleanup::Submitted;

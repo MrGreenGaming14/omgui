@@ -1,12 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use omgui_core_api::{Dom, attr};
-use omgui_jam::{MAIN, board::{AutoState, Board}, graph, run::NodeState};
+use crate::{MAIN, board::{AutoState, Board}, graph, run::NodeState};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{Op, interop, runner, Runtime};
+use super::{Op, runner, Runtime};
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -120,7 +119,7 @@ fn graph_text(app: &Runtime, root: &str, board: &Board, id: Option<&str>) -> Res
     let mut visited = HashSet::new();
     for node in &run.nodes {
         let _ = write!(text, "\n- {}: {:?}; visit {}; outcome: {}", node.path, node.state, node.visit, node.outcome.as_deref().unwrap_or("none"));
-        use omgui_jam::run::ExecutionBinding;
+        use crate::run::ExecutionBinding;
         match &node.execution {
             Some(ExecutionBinding::Native { worker_id, .. }) => text.push_str(if worker_id.is_some() {
                 "; native worker started"
@@ -132,7 +131,7 @@ fn graph_text(app: &Runtime, root: &str, board: &Board, id: Option<&str>) -> Res
             Some(ExecutionBinding::Refused { reason }) => { let _ = write!(text, "; launch refused ({reason})"); }
             None => {}
         }
-        if app.state.admission.jam_queued(root, &entry.id, &node.path) { text.push_str("; launch queued"); }
+        if app.state.admission.queued(root, &entry.id, &node.path) { text.push_str("; launch queued"); }
         if node.state == NodeState::Held && let Some(exec) = run.held_exec(&node.path) {
             text.push_str("; waiting for user approval");
             if let Some(argv) = &exec.argv { let _ = write!(text, "; argv: {argv:?}"); }
@@ -193,18 +192,7 @@ pub(super) fn join(app: &mut Runtime, root: &str, caller: &str) -> Result<(), St
 }
 
 fn member_slug(app: &Runtime, caller: &str) -> String {
-    let Some(session) = app.sessions().get(caller) else { return "agent".into() };
-    let Some((parent, title)) = session.with_journal(|dom| dom.root().map(|node| {
-        (node.str_attr(attr::PARENT_SESSION).map(str::to_owned), node.str_attr(attr::TITLE).map(label_slug))
-    })) else { return "agent".into() };
-    let role = parent.and_then(|parent| {
-        let from_parent = |dom: &Dom| interop::task_job(dom, caller).and_then(|job| job.str_attr(attr::AGENT)).map(label_slug);
-        match app.sessions().get(&parent) {
-            Some(session) => session.with_journal(from_parent),
-            None => from_parent(app.handle.library().load(&parent).ok()?.as_ref()),
-        }
-    });
-    role.or(title).unwrap_or_else(|| "agent".into())
+    app.context(caller).ok().and_then(|ctx| ctx["role"].as_str().map(label_slug)).unwrap_or_else(|| "agent".into())
 }
 
 pub fn label_slug(text: &str) -> String {

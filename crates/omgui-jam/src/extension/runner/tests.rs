@@ -14,7 +14,7 @@ fn reports_graph_membership_changes_and_stopped_worker_paths() {
 
 #[test]
 fn opening_keeps_agent_body_and_outcomes() {
-    let definition = agents::parse("---\nname: reviewer\n---\nReview for correctness.\n").unwrap();
+    let definition = AgentDefinition { body: "Review for correctness.".into(), model: None, effort: None };
     let start = Start {
         path: "chip/review".into(), label: "chip/review".into(), agent: Some("reviewer".into()),
         prompt: "Inspect this change.".into(), harness: "omp".into(), model: None, effort: None, access: "read-only".into(),
