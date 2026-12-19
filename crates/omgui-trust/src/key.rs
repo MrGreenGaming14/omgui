@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use biscuit_auth::{Algorithm, KeyPair, PrivateKey};
+use biscuit_auth::{Algorithm, PrivateKey};
 use data_encoding::{BASE32_NOPAD, Encoding, HEXLOWER, HEXLOWER_PERMISSIVE};
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use omgui_util::error::{Context, fail};
@@ -28,9 +28,8 @@ impl NodeIdentity {
     pub(crate) fn secret_bytes(&self) -> &[u8; SEED_LEN] { self.0.as_bytes() }
     pub fn public_key(&self) -> PublicKey { PublicKey(self.0.verifying_key().to_bytes()) }
     pub fn sign(&self, message: &[u8]) -> [u8; 64] { self.0.sign(message).to_bytes() }
-    pub(crate) fn biscuit(&self) -> Result<KeyPair> {
-        let private = PrivateKey::from_bytes(self.secret_bytes(), Algorithm::Ed25519).or_code(Errc::InvalidArgument)?;
-        Ok(KeyPair::from(&private))
+    pub(crate) fn biscuit(&self) -> Result<PrivateKey> {
+        PrivateKey::from_bytes(self.secret_bytes(), Algorithm::Ed25519).or_code(Errc::InvalidArgument)
     }
     pub fn sign_tls13_verify(&self, transcript: &[u8]) -> Result<[u8; 64]> {
         const SPACES: [u8; 64] = [0x20; 64];

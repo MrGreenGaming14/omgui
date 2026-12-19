@@ -6,7 +6,7 @@ use omgui_util::exec::NoWindow;
 use omgui_util::workload::{Owner, track_tokio};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::SystemTime;
 use tokio::io::AsyncWriteExt;
@@ -243,24 +243,54 @@ pub async fn copy_in(client: &StubClient, workspace: &Path) -> Result<Manifest> 
 }
 
 pub async fn copy_out(client: &StubClient, workspace: &Path, base: &Manifest) -> Result<()> {
-    let archive = client.run(ExecRequest { argv: ["tar"].iter().chain(PACK).map(|arg| (*arg).to_owned()).collect(), ..ExecRequest::default() }).await?;
-    unpack(workspace, &archive, base).await
+    copy_out_checked(client, workspace, base, || Ok(())).await
 }
 
+pub(crate) async fn copy_out_checked(
+    client: &StubClient,
+    workspace: &Path,
+    base: &Manifest,
+    before_apply: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let archive = client.run(ExecRequest { argv: ["tar"].iter().chain(PACK).map(|arg| (*arg).to_owned()).collect(), ..ExecRequest::default() }).await?;
+    unpack_checked(workspace, &archive, base, before_apply).await
+}
+
+#[cfg(all(test, unix))]
 async fn unpack(workspace: &Path, archive: &[u8], base: &Manifest) -> Result<()> {
+    unpack_checked(workspace, archive, base, || Ok(())).await
+}
+
+async fn unpack_checked(
+    workspace: &Path,
+    archive: &[u8],
+    base: &Manifest,
+    before_apply: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     check_archive(archive)?;
     let staging = tempfile::Builder::new().prefix(STAGING_PREFIX).tempdir_in(workspace)?;
     tar(staging.path(), &["-xf", "-", "--no-same-owner"], archive).await?;
-    apply(workspace, staging.path(), base)
+    before_apply()?;
+    apply(workspace, staging.path(), base).map_err(|mut error| {
+        let kept = staging.keep();
+        error.message = format!("{}; the sandbox's copy of the workspace is kept in {}", error.message, kept.display());
+        error
+    })
 }
 
-fn check_workspace_parents(root: &Path, relative: &str) -> std::io::Result<()> {
+fn check_workspace_parents(root: &Path, relative: &str, removed_files: &BTreeSet<String>) -> std::io::Result<()> {
     let Some((parents, _)) = relative.rsplit_once('/') else { return Ok(()) };
     let mut dir = root.to_path_buf();
+    let mut rel = String::new();
     for part in parents.split('/') {
+        if !rel.is_empty() {
+            rel.push('/');
+        }
+        rel.push_str(part);
         dir.push(part);
         match std::fs::symlink_metadata(&dir) {
             Ok(meta) if meta.is_dir() && !crate::isolation::is_link(&meta) => {}
+            Ok(_) if removed_files.contains(&rel) => return Ok(()),
             Ok(_) => return Err(std::io::Error::new(std::io::ErrorKind::NotADirectory, "a workspace parent is no longer a directory")),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
@@ -269,74 +299,153 @@ fn check_workspace_parents(root: &Path, relative: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+fn dir_clears(root: &Path, rel: &str, removed_files: &BTreeSet<String>, removed_dirs: &BTreeSet<String>) -> bool {
+    let Ok(entries) = std::fs::read_dir(root.join(rel)) else { return false };
+    for entry in entries {
+        let Ok(entry) = entry else { return false };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let child = format!("{rel}/{name}");
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { return false };
+        if meta.is_dir() && !crate::isolation::is_link(&meta) {
+            if !removed_dirs.contains(&child) || !dir_clears(root, &child, removed_files, removed_dirs) {
+                return false;
+            }
+        } else if !removed_files.contains(&child) {
+            return false;
+        }
+    }
+    true
+}
+
+enum Action {
+    RemoveFile { rel: String, dst: PathBuf },
+    RemoveDir { dst: PathBuf },
+    CreateDir { rel: String, dst: PathBuf },
+    MoveFile { rel: String, src: PathBuf, dst: PathBuf },
+}
+
 fn apply(workspace: &Path, staging: &Path, base: &Manifest) -> Result<()> {
     let returned = manifest(staging, Limits { files: usize::MAX, bytes: u64::MAX })?;
     let mut problems: Vec<String> = Vec::new();
-    for rel in returned.files.keys() {
-        if let Err(error) = check_workspace_parents(workspace, rel) {
-            problems.push(format!("{rel}: {error}"));
-            continue;
-        }
-        let (src, dst) = (staging.join(rel), workspace.join(rel));
-        let now = stamp(&dst);
-        if same(&src, &dst) {
-            continue;
-        }
-        if now != base.files.get(rel).copied() {
-            problems.push(format!("{rel} changed on this machine during the run"));
-            continue;
-        }
-        if let Some(parent) = dst.parent()
-            && !parent.as_os_str().is_empty()
-                && let Err(error) = std::fs::create_dir_all(parent) {
-                    problems.push(format!("{rel}: {error}"));
-                    continue;
-                }
-        if let Err(error) = std::fs::rename(&src, &dst) {
-            problems.push(format!("{rel}: {error}"));
-        }
-    }
+    let mut removed_files: BTreeSet<String> = BTreeSet::new();
+    let mut removed_dirs: BTreeSet<String> = BTreeSet::new();
+    let mut actions: Vec<Action> = Vec::new();
+
     for (rel, was) in &base.files {
         if returned.files.contains_key(rel) {
             continue;
         }
-        if let Err(error) = check_workspace_parents(workspace, rel) {
+        if let Err(error) = check_workspace_parents(workspace, rel, &removed_files) {
             problems.push(format!("{rel}: {error}"));
             continue;
         }
         let dst = workspace.join(rel);
         match stamp(&dst) {
             Some(now) if now == *was => {
-                if let Err(error) = std::fs::remove_file(&dst) {
-                    problems.push(format!("{rel}: {error}"));
-                }
+                removed_files.insert(rel.clone());
+                actions.push(Action::RemoveFile { rel: rel.clone(), dst });
             }
             Some(_) => problems.push(format!("{rel} changed on this machine during the run")),
             None => {}
         }
     }
-    for rel in &returned.dirs {
-        if let Err(error) = check_workspace_parents(workspace, rel) {
+
+    let mut dropped: Vec<&String> = base.dirs.iter().filter(|rel| !returned.dirs.contains(*rel)).collect();
+    dropped.sort_by_key(|rel| std::cmp::Reverse(rel.matches('/').count()));
+    for rel in dropped {
+        if let Err(error) = check_workspace_parents(workspace, rel, &removed_files) {
             problems.push(format!("{rel}: {error}"));
             continue;
         }
         let dst = workspace.join(rel);
-        if !dst.exists()
-            && let Err(error) = std::fs::create_dir_all(&dst) {
-                problems.push(format!("{rel}: {error}"));
+        match std::fs::symlink_metadata(&dst) {
+            Ok(meta) if meta.is_dir() && !crate::isolation::is_link(&meta) => {
+                removed_dirs.insert(rel.clone());
+                if !dir_clears(workspace, rel, &removed_files, &removed_dirs) {
+                    problems.push(format!("{rel} contains files that changed on this machine during the run"));
+                    continue;
+                }
+                actions.push(Action::RemoveDir { dst });
             }
+            Ok(_) => problems.push(format!("{rel} changed on this machine during the run")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => problems.push(format!("{rel}: {error}")),
+        }
     }
-    let mut dropped: Vec<&String> = base.dirs.iter().filter(|rel| !returned.dirs.contains(*rel)).collect();
-    dropped.sort_by_key(|rel| std::cmp::Reverse(rel.matches('/').count()));
-    for rel in dropped {
-        if let Err(error) = check_workspace_parents(workspace, rel) {
+
+    for rel in &returned.dirs {
+        if let Err(error) = check_workspace_parents(workspace, rel, &removed_files) {
             problems.push(format!("{rel}: {error}"));
             continue;
         }
-        let _ = std::fs::remove_dir(workspace.join(rel));
+        let dst = workspace.join(rel);
+        match std::fs::symlink_metadata(&dst) {
+            Ok(meta) if meta.is_dir() && !crate::isolation::is_link(&meta) => {}
+            Ok(_) if removed_files.contains(rel) => actions.push(Action::CreateDir { rel: rel.clone(), dst }),
+            Ok(_) => problems.push(format!("{rel} changed on this machine during the run")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => actions.push(Action::CreateDir { rel: rel.clone(), dst }),
+            Err(error) => problems.push(format!("{rel}: {error}")),
+        }
+    }
+
+    for rel in returned.files.keys() {
+        let (src, dst) = (staging.join(rel), workspace.join(rel));
+        if same(&src, &dst) {
+            continue;
+        }
+        if let Err(error) = check_workspace_parents(workspace, rel, &removed_files) {
+            problems.push(format!("{rel}: {error}"));
+            continue;
+        }
+        let now = stamp(&dst);
+        if now != base.files.get(rel).copied() {
+            problems.push(format!("{rel} changed on this machine during the run"));
+            continue;
+        }
+        if std::fs::symlink_metadata(&dst).is_ok_and(|meta| meta.is_dir() && !crate::isolation::is_link(&meta))
+            && !removed_dirs.contains(rel)
+        {
+            problems.push(format!("{rel} changed on this machine during the run"));
+            continue;
+        }
+        actions.push(Action::MoveFile { rel: rel.clone(), src, dst });
+    }
+
+    if !problems.is_empty() {
+        return Err(omgui_util::error::err(Errc::Conflict, format!("isolation: no sandbox changes were applied, because these conflict with this machine: {}", problems.join("; "))));
+    }
+
+    for action in actions {
+        match action {
+            Action::RemoveFile { rel, dst } => {
+                if let Err(error) = std::fs::remove_file(&dst) {
+                    problems.push(format!("{rel}: {error}"));
+                }
+            }
+            Action::RemoveDir { dst } => {
+                let _ = std::fs::remove_dir(&dst);
+            }
+            Action::CreateDir { rel, dst } => {
+                if let Err(error) = std::fs::create_dir_all(&dst) {
+                    problems.push(format!("{rel}: {error}"));
+                }
+            }
+            Action::MoveFile { rel, src, dst } => {
+                if let Some(parent) = dst.parent()
+                    && !parent.as_os_str().is_empty()
+                    && let Err(error) = std::fs::create_dir_all(parent)
+                {
+                    problems.push(format!("{rel}: {error}"));
+                    continue;
+                }
+                if let Err(error) = std::fs::rename(&src, &dst) {
+                    problems.push(format!("{rel}: {error}"));
+                }
+            }
+        }
     }
     if !problems.is_empty() {
-        return Err(omgui_util::error::err(Errc::Conflict, format!("isolation: these sandbox changes were not applied: {}", problems.join("; "))));
+        return Err(omgui_util::error::err(Errc::Conflict, format!("isolation: the other sandbox changes were applied, but these failed: {}", problems.join("; "))));
     }
     Ok(())
 }

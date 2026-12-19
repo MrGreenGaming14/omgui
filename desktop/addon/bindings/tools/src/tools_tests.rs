@@ -238,7 +238,7 @@ fn peers_see_only_tools_their_live_grants_cover() {
     ];
     let servers = [server(omgui_remote::SERVER_NAME, &[omgui_remote::REMOTE_BASH, omgui_remote::REMOTE_FILE]), server("git", &["status"])];
     let hosts = BTreeMap::from([("build".to_owned(), RemoteHost {
-        host: "build".into(), user: None, port: None, proxy_jump: None, allowed_paths: Vec::new(), read_only: true, commands: false, auto_approve: false,
+        host: "build".into(), user: None, port: None, proxy_jump: None, allowed_paths: vec!["/srv".into()], read_only: true, commands: false, auto_approve: false,
     })]);
     let peers = peers(&issued, &servers, &hosts, 10);
     assert_eq!(peers.len(), 1, "expired and revoked grants don't count");
@@ -248,4 +248,30 @@ fn peers_see_only_tools_their_live_grants_cover() {
         (omgui_remote::SERVER_NAME.to_owned(), omgui_remote::REMOTE_FILE.to_owned()),
         ("git".to_owned(), "status".to_owned()),
     ]);
+}
+
+#[test]
+fn peer_remote_tool_visibility_follows_host_policy() {
+    let servers = [server(omgui_remote::SERVER_NAME, &[omgui_remote::REMOTE_BASH, omgui_remote::REMOTE_FILE])];
+    let check = |paths: &[&str], read_only: bool, commands: bool, actions: &[Right], bash: bool, file: bool| {
+        let host = "build";
+        let drive = Scope::new(Resource::Session { id: "s".into() }, [Right::Drive]).unwrap();
+        let ssh = Scope::new(Resource::Ssh { host: host.into() }, actions.iter().copied()).unwrap();
+        let issued = [record(1, vec![drive, ssh], None, None)];
+        let hosts = BTreeMap::from([(host.to_owned(), RemoteHost {
+            host: "build.invalid".into(), user: None, port: None, proxy_jump: None,
+            allowed_paths: paths.iter().map(|path| (*path).to_owned()).collect(), read_only, commands, auto_approve: false,
+        })]);
+        let rows = peers(&issued, &servers, &hosts, 10);
+        let visible = |tool: &str| rows[0].tools.iter().any(|(server, name)| server == omgui_remote::SERVER_NAME && name == tool);
+        assert_eq!((visible(omgui_remote::REMOTE_BASH), visible(omgui_remote::REMOTE_FILE)), (bash, file),
+            "paths={paths:?} read_only={read_only} commands={commands} actions={actions:?}");
+    };
+    check(&["/srv"], true, true, &[Right::Read], false, true);
+    check(&["/srv"], true, true, &[Right::Exec], false, false);
+    check(&["/srv"], false, false, &[Right::Read, Right::Exec], false, true);
+    check(&["/srv"], false, true, &[Right::Exec], true, false);
+    check(&["/srv"], false, true, &[Right::Read], false, true);
+    check(&[], false, true, &[Right::Read, Right::Write, Right::Exec], true, false);
+    check(&[], true, false, &[Right::Read, Right::Write, Right::Exec], false, false);
 }

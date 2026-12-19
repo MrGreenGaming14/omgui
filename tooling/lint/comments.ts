@@ -26,6 +26,7 @@ const exemptPaths = exemptions.paths.map(pattern => new RegExp(pattern));
 export function rule(path: string) {
   const name = posix.basename(path), ext = posix.extname(path).toLowerCase();
   if (exemptPaths.some(pattern => pattern.test(path))) return;
+  if (path === '.github/CODEOWNERS') return 'hash';
   if (/^\.(?:md|mdx|markdown|rst|adoc|asciidoc)$/.test(ext)) return 'document';
   if (exemptions.binary.includes(ext)) return;
   if (exemptions.licensePrefixes.some(prefix => name.startsWith(prefix)) && (!ext || ext === '.txt')) return;

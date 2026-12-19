@@ -362,7 +362,11 @@ impl Updater {
     async fn verify_staged(&self, id: &str, staged: Staged) -> SignatureStatus {
         let version = staged.manifest.version.clone();
         let keys = self.0.config.trusted_keys.clone();
-        let attesters = self.product(id).map(|p| p.attesters.clone()).unwrap_or_default();
+        let product = match self.product(id) {
+            Ok(product) => product,
+            Err(error) => return SignatureStatus::Rejected(error.to_string()),
+        };
+        let attesters = product.attesters.clone();
         let status = if keys.is_empty() && attesters.is_empty() {
             SignatureStatus::NothingTrusted
         } else {
@@ -536,7 +540,7 @@ impl Updater {
                 if target != expected {
                     return fail(Errc::Conflict, format!("{expected} is no longer the previous desktop build; {target} is"));
                 }
-                let exe = updater.verified_restored(&target)?;
+                let exe = updater.verified_electron(&target)?;
                 let restored = Active { current: target, previous: None, restored_from: Some(running) };
                 write_json_atomic(&updater.active_path(id), &restored)?;
                 updater.edit(|state| state.pending_swap.remove(id))?;
@@ -562,14 +566,6 @@ impl Updater {
         let product = self.product(crate::APP)?;
         self.verified(product, version)?;
         crate::electron::executable(&self.staged(crate::APP, version)?.payload(), version)
-    }
-
-    fn verified_restored(&self, version: &Version) -> Result<PathBuf> {
-        let product = self.product(crate::APP)?;
-        let staged = self.staged(crate::APP, version)?;
-        self.verified(product, version)?;
-        stage::verify_payload(&staged)?;
-        crate::electron::executable(&staged.payload(), version)
     }
 
     fn swap_locked(&self, id: &str, turns: &TurnGate) -> Result<SwapOutcome> {
@@ -631,6 +627,7 @@ impl Updater {
         if !keys.is_empty() || !p.attesters.is_empty() || p.kind == ProductKind::App {
             stage::verify_proof(&staged, keys, &p.attesters)?;
         }
+        stage::verify_payload(&staged)?;
         Ok(())
     }
 

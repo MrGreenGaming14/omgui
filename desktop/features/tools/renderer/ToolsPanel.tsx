@@ -320,8 +320,8 @@ export function SandboxPanel({detached = false}: {detached?: boolean}) {
       <Text as="span" type="inherit" color="inherit">{availabilityLabel(status.availability)} · {status.detail}</Text>
     </li>)}</ul>
     {snapshot.value?.isolationBackend === 'ovnfs'
-      ? <Note>Change isolation will try an ovnfs checkout. If the mount fails, the run stops without editing your original files.</Note>
-      : <Note>Change isolation uses a separate Git checkout. Install ovnfs on Linux or macOS to prefer a copy-on-write checkout.</Note>}
+      ? <Note>Change isolation is a separate Git checkout, not OS containment. It tries ovnfs and stops without editing your original files if the mount fails. Direct workspace writes require isolation: false.</Note>
+      : <Note>Change isolation is a separate Git checkout, not OS containment. Install ovnfs on Linux or macOS to prefer a copy-on-write checkout. Direct workspace writes require isolation: false.</Note>}
     <Text as="span" type="inherit" color="inherit" className="tools-field-label">Runs</Text>
     {snapshot.value?.runs.length
       ? <ul className="tools-list">{snapshot.value.runs.map(run => <li key={run.run}>
@@ -330,7 +330,7 @@ export function SandboxPanel({detached = false}: {detached?: boolean}) {
             <strong>{run.label}</strong>
             <Text as="span" type="inherit" color="inherit" className="tools-tone-muted">{sandboxRunSummary(run)}</Text>
             <Text as="span" type="inherit" color="inherit">{run.task}</Text>
-            <Text as="span" type="inherit" color="inherit" className="tools-tone-muted">{run.isolated ? 'isolated checkout of' : 'directly in'} {run.workspace}</Text>
+            <Text as="span" type="inherit" color="inherit" className="tools-tone-muted">{run.isolated ? 'isolated checkout of' : 'direct writes in'} {run.workspace}</Text>
           </button>
         </li>)}</ul>
       : <Note>{sandboxEmptyText(snapshot.value?.statuses ?? null)}</Note>}

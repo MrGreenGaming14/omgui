@@ -73,6 +73,11 @@ if [[ $suffix ]]; then
 else
   chmod 755 "$payload"/{omgui,omgui-bridge,omgui-netd,omgui-sandbox-stub,chrome-sandbox,chrome_crashpad_handler}
 fi
+payload_exe="$payload/omgui$suffix"
+if [[ $suffix ]]; then
+  payload_exe="$(cygpath -w "$payload_exe")"
+fi
+node desktop/build/production-fuses.mjs stamp "$payload_exe"
 (cd "$payload" && tar -czf "$staging/$archive" -- *)
 tar -xzf "$staging/$archive" -C "$verify"
 for file in "omgui$suffix" "omgui-bridge$suffix" "omgui-netd$suffix" "omgui-sandbox-stub$suffix" \
@@ -86,9 +91,18 @@ if [[ ! $suffix ]]; then
     [[ -x "$verify/$file" && ! -u "$verify/$file" ]]
   done
 fi
-(cd "$verify" && ELECTRON_RUN_AS_NODE=1 "./omgui$suffix" -e 'require("./resources/app/native/omgui_app.node")')
+staged_exe="$verify/omgui$suffix"
 if [[ $suffix ]]; then
-  node desktop/build/windows-version.mjs verify "$(cygpath -w "$verify/omgui$suffix")" --manifest "$(cygpath -w "$verify/resources/app/package.json")"
+  staged_exe="$(cygpath -w "$staged_exe")"
+fi
+node desktop/build/production-fuses.mjs verify "$staged_exe"
+if [[ $suffix ]]; then
+  node desktop/build/windows-version.mjs verify "$staged_exe" --manifest "$(cygpath -w "$verify/resources/app/package.json")"
+fi
+if [[ "$(uname -s)" == Linux* && -z "${DISPLAY:-}" ]]; then
+  xvfb-run -a node desktop/build/packaged-security.mjs "$staged_exe"
+else
+  node desktop/build/packaged-security.mjs "$staged_exe"
 fi
 (cd "$staging" && sha256sum "$archive" > "$archive.sha256")
 mv "$staging/$archive" "$staging/$archive.sha256" "$out/"

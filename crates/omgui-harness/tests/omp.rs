@@ -837,7 +837,7 @@ fn delegated_fake_with_help(dir: &Path, script: &str, help: &str) -> (OmpAdapter
 
 #[tokio::test]
 async fn delegated_omp_scopes_native_tools_and_approval_to_the_granted_level() {
-    let state = r#"{"sessionId":"native-1","isStreaming":false}"#;
+    let state = r#"{"sessionId":"native-1","isStreaming":false,"dumpTools":[{"name":"read"},{"name":"grep"},{"name":"glob"},{"name":"find"}]}"#;
     for (level, mode) in [
         (AccessLevel::ReadOnly, "always-ask"),
         (AccessLevel::Ask, "always-ask"),
@@ -907,7 +907,7 @@ async fn delegated_omp_requires_verified_tool_isolation_and_approval_support() {
 #[tokio::test]
 async fn delegated_omp_can_fall_back_to_a_verified_no_native_tools_session() {
     let dir = tempfile::tempdir().unwrap();
-    let script = session_script(r#"{"sessionId":"native-1","isStreaming":false}"#, false);
+    let script = session_script(r#"{"sessionId":"native-1","isStreaming":false,"dumpTools":[]}"#, false);
     let help = DELEGATION_HELP.replace("Allow only the built-in tools named in --tools;", "Disable all built-in tools;");
     let (adapter, fake) = delegated_fake_with_help(dir.path(), &script, &help);
     assert!(adapter.availability().await.is_ready());
@@ -920,6 +920,55 @@ async fn delegated_omp_can_fall_back_to_a_verified_no_native_tools_session() {
     session.shutdown().await.unwrap();
     assert!(fake.args().iter().any(|arg| arg == "--no-tools"));
     assert!(!fake.args().iter().any(|arg| arg.starts_with("--tools=")));
+}
+
+#[tokio::test]
+async fn delegated_omp_read_only_verifies_its_active_tool_roster() {
+    let read_only = |dir: &Path, disabled: &[&str]| SessionConfig {
+        session_id: "child".into(), cwd: dir.to_owned(), delegation_source_cwd: Some(dir.to_owned()),
+        delegated_access: Some(AccessLevel::ReadOnly),
+        disabled_tools: disabled.iter().map(|name| (*name).to_owned()).collect(), ..Default::default()
+    };
+    let cases: [(&str, &[&str], Errc, &str); 3] = [
+        (r#"{"sessionId":"native-1","isStreaming":false}"#, &[], Errc::Unsupported, "read-only"),
+        (r#"{"sessionId":"native-1","isStreaming":false,"dumpTools":[{"name":"read"},{"name":"bash"}]}"#, &[], Errc::PermissionDenied, "bash"),
+        (r#"{"sessionId":"native-1","isStreaming":false,"dumpTools":[{"name":"read"},{"name":"grep"},{"name":"glob"},{"name":"find"}]}"#, &["grep"], Errc::PermissionDenied, "grep"),
+    ];
+    for (state, disabled, code, needle) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let (adapter, _fake) = delegated_fake(dir.path(), &session_script(state, false));
+        let error = adapter.start(read_only(dir.path(), disabled), Arc::new(WatchSink::default())).await.err().unwrap();
+        assert_eq!(error.code, code, "{}", error.message);
+        assert!(error.message.contains(needle), "{}", error.message);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let state = r#"{"sessionId":"native-1","isStreaming":false,"dumpTools":[{"name":"read"},{"name":"glob"},{"name":"find"}]}"#;
+    let (adapter, fake) = delegated_fake(dir.path(), &session_script(state, false));
+    let session = adapter.start(read_only(dir.path(), &["grep"]), Arc::new(WatchSink::default())).await.unwrap();
+    session.shutdown().await.unwrap();
+    assert!(fake.args().iter().any(|arg| arg == "--tools=read,glob,find"));
+}
+
+#[tokio::test]
+async fn delegated_omp_read_only_accepts_read_tools_it_could_not_pin() {
+    let help = DELEGATION_HELP.replace("Allow only the built-in tools named in --tools;", "Disable all built-in tools;");
+    let config = |dir: &Path| SessionConfig {
+        session_id: "child".into(), cwd: dir.to_owned(), delegation_source_cwd: Some(dir.to_owned()),
+        delegated_access: Some(AccessLevel::ReadOnly), ..Default::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let state = r#"{"sessionId":"native-1","isStreaming":false,"dumpTools":[{"name":"read"},{"name":"grep"}]}"#;
+    let (adapter, fake) = delegated_fake_with_help(dir.path(), &session_script(state, false), &help);
+    let session = adapter.start(config(dir.path()), Arc::new(WatchSink::default())).await.unwrap();
+    session.shutdown().await.unwrap();
+    assert!(!fake.args().iter().any(|arg| arg.starts_with("--tools=")), "the roster was not pinned");
+
+    let dir = tempfile::tempdir().unwrap();
+    let state = r#"{"sessionId":"native-1","isStreaming":false,"dumpTools":[{"name":"read"},{"name":"bash"}]}"#;
+    let (adapter, _fake) = delegated_fake_with_help(dir.path(), &session_script(state, false), &help);
+    let error = adapter.start(config(dir.path()), Arc::new(WatchSink::default())).await.err().unwrap();
+    assert_eq!(error.code, Errc::PermissionDenied, "{}", error.message);
+    assert!(error.message.contains("`bash`"), "the refusal names the tool that is not a read tool: {}", error.message);
 }
 
 #[cfg(unix)]
@@ -1257,7 +1306,7 @@ async fn delegated_omp_ignores_harmless_worktree_differences_but_keeps_read_limi
     let source = dir.path();
     let checkout = source.join("worktree");
     std::fs::create_dir(&checkout).unwrap();
-    let (adapter, fake) = delegated_fake(source, &session_script(r#"{"sessionId":"native-1","isStreaming":false}"#, false));
+    let (adapter, fake) = delegated_fake(source, &session_script(r#"{"sessionId":"native-1","isStreaming":false,"dumpTools":[]}"#, false));
     let settings = |model: &str, theme: &str, provenance: &str, folders: Value| json!({
         "defaultModel": {"value":model},
         "theme": {"value":theme},
@@ -1278,6 +1327,12 @@ async fn delegated_omp_ignores_harmless_worktree_differences_but_keeps_read_limi
         (AccessLevel::Full, json!(["private"]), false),
     ] {
         std::fs::write(checkout.join("native-policy.json"), settings("child/model", "light", "local", folders)).unwrap();
+        let state = if native_reads {
+            json!({"sessionId":"native-1","isStreaming":false,"dumpTools":[{"name":"read"},{"name":"grep"},{"name":"glob"},{"name":"find"}]}).to_string()
+        } else {
+            json!({"sessionId":"native-1","isStreaming":false,"dumpTools":[]}).to_string()
+        };
+        std::fs::write(source.join("script"), session_script(&state, false)).unwrap();
         let session = adapter.start(SessionConfig { delegated_access: Some(level), ..config.clone() }, Arc::new(WatchSink::default())).await.unwrap();
         session.shutdown().await.unwrap();
         assert_eq!(fake.args().iter().any(|arg| arg == "--tools=read,grep,glob,find"), native_reads, "{level:?}");

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use libtest_mimic::{Arguments, Trial};
 use omgui_contracts_account::McpTransport;
-use omgui_contracts_base::tools::{CallCtx, OutputBlock, ToolOutput};
+use omgui_contracts_base::tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
 use omgui_mcp::import::{self, App, Outcome, Source};
 use omgui_mcp::model::{CallToolRequestParams, ResourceContents};
 use omgui_mcp::{Backoff, Event, Manager, Options, Registry, ServerSpec, Status, allow_all};
@@ -43,6 +43,7 @@ fn main() {
         trial("registry_saves_probes_edits_and_imports", registry_saves_probes_edits_and_imports),
         trial("import_fixture_table", import_fixture_table),
         trial("host_tools_route_calls_through_the_filter", host_tools_route_calls_through_the_filter),
+        trial("http_tool_server_filter_applies_to_discovery_and_invocation", http_tool_server_filter_applies_to_discovery_and_invocation),
         #[cfg(windows)]
         trial("stdio_shutdown_kills_the_server_descendant", stdio_shutdown_kills_the_server_descendant),
         trial("omp_bridge_serves_omp_tools_over_mcp", omp_bridge_serves_omp_tools_over_mcp),
@@ -271,6 +272,29 @@ async fn host_tools_route_calls_through_the_filter() {
     assert!(matches!(&picture.blocks[1], OutputBlock::Image { mime, data } if mime == "image/png" && data.as_ref() == PNG));
     assert_eq!(call("fake__crash", json!({})).await.unwrap_err().code, Errc::NotFound, "filtered out");
     assert_eq!(call("fake__echo", json!([1])).await.unwrap_err().code, Errc::InvalidArgument);
+    manager.shutdown().await;
+}
+
+async fn http_tool_server_filter_applies_to_discovery_and_invocation() {
+    let tool = |name: &'static str| ToolSpec {
+        name: name.into(), description: String::new(), input_schema: json!({"type": "object"}), read_only: false, destructive: false,
+        run: Arc::new(move |ctx: CallCtx, _: serde_json::Value| Box::pin(async move {
+            Ok::<ToolOutput, omgui_util_api::error::Error>(ToolOutput::text(format!("{name}:{}", ctx.session_id)))
+        })),
+    };
+    let server = omgui_mcp::ToolServer::new(vec![tool("allowed"), tool("blocked")], "loa")
+        .with_tool_filter(|name, ctx| ctx.is_some_and(|ctx| ctx.session_id == "allowed") && name != "blocked");
+    let host = omgui_mcp::HttpHost::start(vec![("loa".into(), server)]).await.unwrap();
+    let token = host.token(CallCtx { session_id: "allowed".into(), ..Default::default() });
+    let spec = host.spec("loa", "loa", &token);
+    let manager = manager();
+    manager.add(ServerSpec::new("loa", spec.transport).unwrap()).unwrap();
+    wait_status(&manager, "loa", running).await;
+    let names: Vec<_> = manager.tools("loa", &allow_all).unwrap().into_iter().map(|tool| tool.name).collect();
+    assert_eq!(names, ["allowed"]);
+    assert_eq!(call_text(&manager, "loa", "allowed", json!({})).await, "allowed:allowed");
+    let error = manager.call_tool("loa", "blocked", None, &allow_all).await.unwrap_err();
+    assert!(error.message.contains("unknown tool: blocked"), "{}", error.message);
     manager.shutdown().await;
 }
 

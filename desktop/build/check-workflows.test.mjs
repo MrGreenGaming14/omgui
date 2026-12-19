@@ -41,7 +41,7 @@ function checkWorkflow(path, workflow) {
   if (path === checks) {
     assert.deepEqual(events.sort(), ['schedule', 'workflow_dispatch']);
     assert.equal(workflow.jobs.windows.uses, './.github/workflows/ci.yml');
-    assert.equal(workflow.jobs.mutation.if, "github.ref == 'refs/heads/main'");
+    assert.equal(workflow.jobs.mutation.if, "github.repository == 'Security-Society-at-LSU/omgui' && github.ref == 'refs/heads/main'");
     assert.deepEqual(workflow.jobs.mutation.permissions, { contents: 'read', issues: 'write' });
   }
   if (path === release) {
@@ -70,7 +70,7 @@ function checkPins(path, text) {
 }
 
 function checkToolPins(path, tools) {
-  const expected = new Set(['machete', 'mutants', 'nextest'].map(name => `cargo-${name}@${pin(name)}`));
+  const expected = new Set(['audit', 'machete', 'mutants', 'nextest'].map(name => `cargo-${name}@${pin(name)}`));
   for (const tool of tools.split(',')) {
     assert.ok(expected.has(tool.trim()), `${path}: use the matching toolchains output for ${tool}`);
   }
