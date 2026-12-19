@@ -7,7 +7,6 @@ publish.workspace = true
 
 [dependencies]
 omgui-workload.workspace = true
-omgui-models.workspace = true
 omgui-backend.workspace = true
 omgui-engine.workspace = true
 omgui-rpc.workspace = true

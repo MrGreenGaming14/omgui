@@ -3,25 +3,20 @@ use omgui_bus::{SessionId, SessionWriter};
 use omgui_harness_api::{Answer, Prompt};
 use omgui_core_api::Dom;
 use omgui_core_api::NodeId;
-use omgui_trust::Action;
+use omgui_bus_api::trust::Action;
 use omgui_util_api::error::{Errc, Error, Result};
 use tokio::sync::watch;
 use crate::{NodeConfig, NodeId as PeerId, NodeSlot, RemoteSession, RemoteView};
-use std::path::Path;
-use omgui_trust::{GrantStore, KeySource, NodeIdentity};
 
 #[async_trait::async_trait]
 pub trait Peers: Send + Sync {
     fn peer_slot(&self) -> &NodeSlot;
-    async fn start_peer_node(&self, config: NodeConfig, identity: &NodeIdentity, source: KeySource, grants: Arc<GrantStore>) -> Result<()>;
+    async fn start_peer_node(&self, config: NodeConfig) -> Result<()>;
     async fn stop_peer_node(&self);
     fn cached_remote_sessions(&self) -> Vec<RemoteSession>;
     async fn open_remote_session(&self, peer: &str, session: &str) -> Result<RemoteBinding>;
     fn close_remote_session(&self, binding: &RemoteBinding) -> bool;
     async fn fork_remote_session(&self, peer: &str, session: &str) -> Result<String>;
-    fn rust_sharing_status(&self) -> serde_json::Value;
-    fn trust_rust_analyzer(&self, workspace: &Path, executable: &Path, sha256: &str) -> Result<()>;
-    fn revoke_rust_analyzer(&self, workspace: &Path) -> Result<()>;
 }
 
 const PREFIX: &str = "peer:";

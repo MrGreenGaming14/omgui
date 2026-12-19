@@ -1,7 +1,7 @@
 use super::{BrowserConfig, BrowserServer, Tab, cdp};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use omgui_harness_runtime::McpApp;
-use omgui_surface_stream::Surface;
+use crate::stream::Surface;
 use omgui_util_api::error::{Errc, OrCode, Result, fail};
 use serde::Deserialize;
 use serde_json::{Value, json};

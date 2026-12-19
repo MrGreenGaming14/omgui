@@ -2,15 +2,8 @@ use omgui_core_api::schema::{ElementKind, attr};
 use omgui_core_api::{Dom, Op, Patch};
 use omgui_core_api::NodeId;
 
-const DERIVED_TITLE_CHARS: usize = 60;
-
+use omgui_core_api::session::{explicit_title, prompt_line};
 const UNTITLED: &str = "New session";
-
-const ROLE_NOTE: &str = "The active model role is now `";
-
-pub fn role_note(role: &str) -> String {
-    format!("{ROLE_NOTE}{role}`.")
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSummary {
@@ -69,10 +62,6 @@ impl TitleSource {
     }
 }
 
-fn explicit_title(dom: &Dom) -> Option<&str> {
-    dom.root()?.str_attr(attr::TITLE).map(str::trim).filter(|t| !t.is_empty())
-}
-
 fn prompt_title(first: Option<&omgui_core_api::Node>) -> String {
     first.and_then(|prompt| prompt_line(&prompt.text)).unwrap_or_else(|| UNTITLED.to_owned())
 }
@@ -83,20 +72,3 @@ pub fn is_summary_neutral_progress(patch: &Patch) -> bool {
         attr::RUN_DETAILS | attr::INPUT_TOKENS | attr::OUTPUT_TOKENS | attr::CACHE_READ_TOKENS |
         attr::CACHE_WRITE_TOKENS | attr::TOTAL_TOKENS | attr::COST | attr::DURATION_MS))
 }
-
-pub fn title(dom: &Dom) -> Option<String> {
-    explicit_title(dom).map(str::to_owned)
-        .or_else(|| dom.iter().find(|e| e.is_user_message()).and_then(|prompt| prompt_line(&prompt.text)))
-}
-
-pub fn turn_prompt(dom: &Dom, turn: NodeId) -> Option<String> {
-    dom.children_of_kind(turn, ElementKind::Message).find(|m| m.is_user_message()).and_then(|m| prompt_line(&m.text))
-}
-
-pub fn prompt_line(text: &str) -> Option<String> {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with(ROLE_NOTE))?;
-    Some(line.char_indices().nth(DERIVED_TITLE_CHARS).map_or_else(|| line.to_owned(), |(cut, _)| format!("{}…", line[..cut].trim_end())))
-}
-
-#[cfg(test)]
-mod tests;

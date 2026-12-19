@@ -124,6 +124,10 @@ pub fn handshake_v2() -> String {
 
 pub const FAKE_CLAUDE: &str = env!("OMGUI_FAKE_CLAUDE");
 
+pub fn reply(command: &str, data: &str) -> String {
+    format!("< {command} {command}\n> {{\"type\":\"response\",\"id\":\"{{{{{command}}}}}\",\"command\":\"{command}\",\"success\":true,\"data\":{data}}}\n")
+}
+
 pub fn arbitrary_json() -> impl proptest::strategy::Strategy<Value = serde_json::Value> {
     use proptest::prelude::*;
     use serde_json::Value;

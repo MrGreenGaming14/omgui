@@ -99,8 +99,8 @@ impl FolderHarness {
         let guest_identity = NodeIdentity::generate().unwrap();
         let owner_store = Arc::new(GrantStore::open(&base.join("owner_grants.db")).unwrap());
         let guest_store = Arc::new(GrantStore::open(&base.join("guest_grants.db")).unwrap());
-        let owner_grants = Arc::new(GrantService::with_clock(Arc::clone(&owner_store), owner_identity.clone(), 60_000, clock.clock()));
-        let guest_grants = Arc::new(GrantService::with_clock(guest_store, guest_identity.clone(), 60_000, clock.clock()));
+        let owner_grants = Arc::new(GrantService::with_clock(owner_store.authority(&owner_identity), 60_000, clock.clock()));
+        let guest_grants = Arc::new(GrantService::with_clock(guest_store.authority(&guest_identity), 60_000, clock.clock()));
 
         Self {
             _dir: dir,
@@ -759,7 +759,7 @@ async fn node_open_with_clock_respects_injected_clock_for_grants_and_shared_fold
         let lib = Arc::new(Library::new(store, NodeKey(id.public_key().0), Arc::new(Refuse)));
         let grants = Arc::new(GrantStore::open(&root.join("grants.db")).unwrap());
         let cfg = NodeConfig::new(root.join("node"), sub, "0.4.2");
-        Node::open_with_clock(cfg, id, KeySource::Keychain, lib, grants, clock.clock()).unwrap()
+        Node::open_with_clock(cfg, KeySource::Keychain, lib, grants.authority(id), clock.clock()).unwrap()
     };
 
     let owner = open_node("owner", &owner_id);
@@ -770,10 +770,10 @@ async fn node_open_with_clock_respects_injected_clock_for_grants_and_shared_fold
     let scope = Scope::new(Resource::Folder { path: folder.clone() }, [Action::Read]).unwrap();
 
     let id = owner.issue_grant(&guest.key().to_string(), vec![scope], Some(5_000), false).await.unwrap();
-    let issued = owner.grant_store().issued().unwrap();
+    let issued = owner.issued_grants().unwrap();
     assert_eq!(issued[0].created_ms, 1_000);
-    let raw_token = owner.grant_store().renew(&owner_id, &id, &guest.key(), 1_000).unwrap().token;
-    guest.grant_store().receive(&guest.key(), &owner.key(), &raw_token).unwrap();
+    let raw_token = owner.0.grants.store.renew(&id, &guest.key(), 1_000).unwrap().token;
+    guest.0.grants.store.receive(&owner.key(), &raw_token).unwrap();
 
     clock.set(4_999);
     assert_eq!(guest.shared_folders(), [SharedFolder { peer: owner.key(), path: folder, can_write: false }]);
@@ -783,7 +783,7 @@ async fn node_open_with_clock_respects_injected_clock_for_grants_and_shared_fold
 
     clock.advance(500);
     owner.revoke_grant(&id).await.unwrap();
-    assert_eq!(owner.grant_store().issued().unwrap()[0].revoked_ms, Some(5_500));
+    assert_eq!(owner.issued_grants().unwrap()[0].revoked_ms, Some(5_500));
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -873,7 +873,7 @@ async fn per_peer_memory_limit_isolates_unrelated_peers_and_reclaims_on_completi
 
     let guest_b_id = NodeIdentity::generate().unwrap();
     let guest_b_store = Arc::new(GrantStore::open(&h.outside_dir.join("guest_b.db")).unwrap());
-    let guest_b_grants = Arc::new(GrantService::with_clock(guest_b_store, guest_b_id.clone(), 60_000, h.clock.clock()));
+    let guest_b_grants = Arc::new(GrantService::with_clock(guest_b_store.authority(&guest_b_id), 60_000, h.clock.clock()));
     let scope = Scope::new(Resource::Folder { path: h.folder() }, [Action::Read]).unwrap();
     let issued_b = h
         .owner_store
@@ -1053,7 +1053,7 @@ async fn detached_blocking_jobs_are_bounded_per_peer_without_starving_unrelated_
 
     let guest_b_id = NodeIdentity::generate().unwrap();
     let guest_b_store = Arc::new(GrantStore::open(&h.outside_dir.join("guest_b_jobs.db")).unwrap());
-    let guest_b_grants = Arc::new(GrantService::with_clock(guest_b_store, guest_b_id.clone(), 60_000, h.clock.clock()));
+    let guest_b_grants = Arc::new(GrantService::with_clock(guest_b_store.authority(&guest_b_id), 60_000, h.clock.clock()));
     let scope = Scope::new(Resource::Folder { path: h.folder() }, [Action::Read]).unwrap();
     let issued_b = h
         .owner_store

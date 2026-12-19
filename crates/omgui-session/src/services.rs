@@ -2,10 +2,9 @@ use std::path::{Path, PathBuf};
 use futures::future::{BoxFuture, Shared};
 use omgui_bus::SessionWriter;
 use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
-use crate::workspace::{Activity, Delivery, Jam};
+use crate::workspace::{Activity, Delivery};
 use omgui_harness_api::workspace::{AppEvent, CloseHook, Controls, LaunchAdmissionStatus, LaunchChoices, Selection};
 use omgui_core_api::Dom;
-use omgui_settings_api::{ProjectTools, SandboxSettings};
 use omgui_settings_api::OmpFiles;
 use tokio::sync::broadcast;
 use std::sync::Arc;
@@ -17,7 +16,6 @@ pub type CloseGuard = Box<dyn Send + Sync>;
 
 pub trait History: Send + Sync {
     fn library(&self) -> &Arc<Library>;
-    fn tool_settings(&self, project: &str) -> Result<(ProjectTools, SandboxSettings)>;
     fn node(&self) -> &str;
     fn data_dir(&self) -> &Path;
     fn list(&self) -> Result<Vec<SessionRow>>;
@@ -48,5 +46,4 @@ pub trait Sessions: History + Delivery {
     async fn set_session_control(&self, id: &str, selection: Selection) -> Result<Option<String>>;
     fn launch_admission_status(&self) -> LaunchAdmissionStatus;
     fn activity(&self) -> &dyn Activity;
-    fn jam(&self) -> &dyn Jam;
 }

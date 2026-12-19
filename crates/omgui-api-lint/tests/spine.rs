@@ -17,6 +17,7 @@ fn workspace(edges: &[&str]) -> TempDir {
     fs::create_dir_all(&lint).unwrap();
     let content = if edges.is_empty() { String::new() } else { format!("{}\n", edges.join("\n")) };
     fs::write(lint.join("implementation-edges.txt"), content).unwrap();
+    fs::write(lint.join("dev-edges.txt"), "").unwrap();
     root
 }
 
@@ -29,7 +30,7 @@ fn lint(root: &Path, success: bool) -> (String, String) {
 
 #[test]
 fn declarations_and_local_exports_pass_and_only_implementation_edges_are_reported() {
-    let temp = workspace(&["omgui-client -> omgui-store"]);
+    let temp = workspace(&["omgui-app-node -> omgui-core", "omgui-session -> omgui-core"]);
     let root = temp.path();
     package(root, "omgui-util-api", "", "pub struct Id(pub u64);");
     package(root, "omgui-data-api", "[dependencies]\nomgui-util-api = {path='../omgui-util-api'}\nserde = {version='1', features=['derive']}", r#"
@@ -46,32 +47,105 @@ pub use crate::{State as Status, data::Record as Row};
 pub type Rows = Vec<Record>;
 pub trait Reader { type Error; fn read(&self) -> Result<Rows, Self::Error>; }
 "#);
-    package(root, "omgui-store", "", "pub fn run() {}");
-    let deps = "[dependencies]\nomgui-data-api = {path='../omgui-data-api'}\nstore = {package='omgui-store', path='../omgui-store'}";
-    package(root, "omgui-client", deps, "fn open() {}");
+    package(root, "omgui-core", "", "pub fn run() {}");
+    let deps = "[dependencies]\nomgui-data-api = {path='../omgui-data-api'}\nstore = {package='omgui-core', path='../omgui-core'}";
+    package(root, "omgui-session", deps, "fn open() {}");
     package(root, "omgui-app-node", deps, "fn wire() {}");
     let (summary, _) = lint(root, true);
-    assert_eq!(summary, "Implementation edges: 1 (allowed: 1)\nomgui-client -> omgui-store\n");
+    assert_eq!(summary, "Implementation edges: 2 (allowed: 2)\nomgui-app-node -> omgui-core\nomgui-session -> omgui-core\n");
 }
 
 #[test]
 fn normal_edges_must_match_the_explicit_allowlist_and_cannot_swap() {
-    let temp = workspace(&["omgui-client -> omgui-store"]);
+    let temp = workspace(&["omgui-session -> omgui-core"]);
     let root = temp.path();
-    package(root, "omgui-store", "", "");
-    package(root, "omgui-utils", "", "");
-    let deps = "[dev-dependencies]\nomgui-store = {path='../omgui-store'}\n[build-dependencies]\nomgui-utils = {path='../omgui-utils'}";
-    package(root, "omgui-client", deps, "");
+    package(root, "omgui-core", "", "");
+    package(root, "omgui-fs", "", "");
+    let deps = "[dev-dependencies]\nomgui-core = {path='../omgui-core'}\n[build-dependencies]\nomgui-fs = {path='../omgui-fs'}";
+    package(root, "omgui-session", deps, "");
     let (_, errors) = lint(root, false);
-    assert!(errors.contains("stale implementation edge: remove omgui-client -> omgui-store"), "{errors}");
+    assert!(errors.contains("stale implementation edge: remove omgui-session -> omgui-core"), "{errors}");
 
-    package(root, "omgui-client", "[dependencies]\nomgui-store = {path='../omgui-store'}", "");
+    package(root, "omgui-session", "[dependencies]\nomgui-core = {path='../omgui-core'}", "");
     lint(root, true);
 
-    package(root, "omgui-client", "[dependencies]\nomgui-utils = {path='../omgui-utils'}", "");
+    package(root, "omgui-session", "[dependencies]\nomgui-fs = {path='../omgui-fs'}", "");
     let (_, errors) = lint(root, false);
-    assert!(errors.contains("unexpected implementation edge: omgui-client -> omgui-utils"), "{errors}");
-    assert!(errors.contains("stale implementation edge: remove omgui-client -> omgui-store"), "{errors}");
+    assert!(errors.contains("unexpected implementation edge: omgui-session -> omgui-fs"), "{errors}");
+    assert!(errors.contains("stale implementation edge: remove omgui-session -> omgui-core"), "{errors}");
+}
+
+#[test]
+fn isolated_packages_still_need_a_layer() {
+    let temp = workspace(&[]);
+    package(temp.path(), "omgui-unknown", "", "");
+    package(temp.path(), "omgui-binary", "", "fn main() {}");
+    fs::rename(temp.path().join("omgui-binary/src/lib.rs"), temp.path().join("omgui-binary/src/main.rs")).unwrap();
+    let (_, errors) = lint(temp.path(), false);
+    assert!(errors.contains("unclassified workspace package: omgui-unknown"), "{errors}");
+    assert!(errors.contains("unclassified workspace package: omgui-binary"), "{errors}");
+}
+
+#[test]
+fn an_api_suffix_does_not_reclassify_a_binding_as_a_contract() {
+    let temp = workspace(&[]);
+    let root = temp.path();
+    fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = ['desktop/addon/bindings/*']\nresolver = '3'\n").unwrap();
+    package(&root.join("desktop/addon/bindings"), "omgui-unregistered-api", "", "");
+    let (_, errors) = lint(root, false);
+    assert!(errors.contains("unclassified workspace package: omgui-unregistered-api"), "{errors}");
+}
+
+#[test]
+fn foreign_implementations_are_forbidden_even_when_allowlisted() {
+    for from in ["omgui-jam", "omgui-fs", "omgui-node-sessions"] {
+        let edge = format!("{from} -> omgui-updater");
+        let temp = workspace(&[&edge]);
+        package(temp.path(), "omgui-updater", "", "");
+        package(temp.path(), from, "[dependencies]\nupdates = {package='omgui-updater',path='../omgui-updater'}", "");
+        let (_, errors) = lint(temp.path(), false);
+        assert!(errors.contains(&format!("{from}/Cargo.toml:1: forbidden boundary edge: {edge}")), "{errors}");
+    }
+}
+
+#[test]
+fn binding_build_scripts_cannot_link_other_bindings() {
+    let temp = workspace(&["omgui-node-sessions -> omgui-node-files"]);
+    package(temp.path(), "omgui-node-files", "", "");
+    package(temp.path(), "omgui-node-sessions", "[build-dependencies]\nomgui-node-files = {path='../omgui-node-files'}", "");
+    let (_, errors) = lint(temp.path(), false);
+    assert!(errors.contains("omgui-node-sessions/Cargo.toml:1: forbidden boundary edge: omgui-node-sessions -> omgui-node-files"), "{errors}");
+}
+
+#[test]
+fn renamed_dev_dependencies_cannot_hide_the_addon_or_another_domain() {
+    let temp = workspace(&[]);
+    let root = temp.path();
+    package(root, "omgui-app-node", "", "");
+    package(root, "omgui-theme", "", "");
+    package(root, "omgui-node-sessions", "[dev-dependencies]\nroot = {package='omgui-app-node',path='../omgui-app-node'}\nstyles = {package='omgui-theme',path='../omgui-theme'}", "");
+    let (_, errors) = lint(root, false);
+    for target in ["omgui-app-node", "omgui-theme"] {
+        assert!(errors.contains(&format!("forbidden dev-edge: omgui-node-sessions -> {target}")), "{errors}");
+    }
+}
+
+#[test]
+fn foreign_dev_edges_require_a_separate_current_justification() {
+    let temp = workspace(&[]);
+    let root = temp.path();
+    package(root, "omgui-app", "", "");
+    package(root, "omgui-session", "[dev-dependencies]\nomgui-app = {path='../omgui-app'}", "");
+    let (_, errors) = lint(root, false);
+    assert!(errors.contains("forbidden dev-edge: omgui-session -> omgui-app"), "{errors}");
+    fs::write(root.join("crates/omgui-api-lint/dev-edges.txt"), "omgui-session -> omgui-app # \n").unwrap();
+    let (_, errors) = lint(root, false);
+    assert!(errors.contains("dev-edges must be sorted, unique and justified"), "{errors}");
+    fs::write(root.join("crates/omgui-api-lint/dev-edges.txt"), "omgui-session -> omgui-app # integration fixture\n").unwrap();
+    lint(root, true);
+    package(root, "omgui-session", "", "");
+    let (_, errors) = lint(root, false);
+    assert!(errors.contains("stale dev-edge: remove omgui-session -> omgui-app"), "{errors}");
 }
 
 #[test]
@@ -136,15 +210,15 @@ fn manifests_reject_build_scripts_proc_macros_and_forbidden_edges() {
     let temp = workspace(&[]);
     let root = temp.path();
     package(root, "omgui-util-api", "[dependencies]\nomgui-data-api = {path='../omgui-data-api'}", "");
-    package(root, "omgui-store", "", "");
-    package(root, "omgui-data-api", "[lib]\nproc-macro = true\n[dependencies]\nserde_json = '1'\n[dev-dependencies]\nrenamed = {package='omgui-store',path='../omgui-store'}", "");
+    package(root, "omgui-core", "", "");
+    package(root, "omgui-data-api", "[lib]\nproc-macro = true\n[dependencies]\nserde_json = '1'\n[dev-dependencies]\nrenamed = {package='omgui-core',path='../omgui-core'}", "");
     fs::write(root.join("omgui-data-api/build.rs"), "fn main() {}").unwrap();
     let (_, errors) = lint(root, false);
     for expected in [
         "omgui-data-api/build.rs:1: build.rs is forbidden",
         "omgui-data-api/Cargo.toml:1: proc-macro crates",
         "omgui-data-api: forbidden normal dependency serde_json",
-        "omgui-data-api: forbidden dev dependency omgui-store",
+        "omgui-data-api: forbidden dev dependency omgui-core",
         "omgui-util-api: forbidden normal dependency omgui-data-api",
     ] {
         assert!(errors.contains(expected), "missing {expected} in {errors}");

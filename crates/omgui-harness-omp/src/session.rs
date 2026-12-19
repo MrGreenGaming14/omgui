@@ -3,7 +3,7 @@ use super::audio;
 use omgui_journal::commands::COMMANDS_SINCE;
 use super::mapper::{Input, Mapper, RENAME, Reply};
 use super::native::{self, X_SESSION_FILE};
-use omgui_model_config::rpc::ModelInfo;
+use super::rpc::ModelInfo;
 use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, PromoteQueuedResult, PromptAck, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, StartFailure, WeakRpcClient, WordPrediction};
 use super::{GOAL_CONTINUATION, HARNESS, MEMORY_OFF};
 use super::todo::{self, CurrentTodos};

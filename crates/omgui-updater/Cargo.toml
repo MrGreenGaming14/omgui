@@ -37,4 +37,4 @@ omgui-account-api.workspace = true
 omgui-harness-api.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 omgui-core.workspace = true
-omgui-app = { path = "../omgui-app" }
+omgui-harness-claude.workspace = true

@@ -6,7 +6,7 @@ use omgui_util_api::error::{Errc, Result, fail};
 use super::config::{OmpConfig, ScopedEntry, ScopedList};
 use super::models_yml::{APIS, ApiKeySetting, ModelsYml};
 pub use super::models_yml::{AuthMode, is_env_var_name, is_provider_id};
-use super::rpc;
+type RpcModel = omgui_account_api::rpc::ModelInfo<serde_json::Map<String, serde_json::Value>>;
 use omgui_settings_api::selector::ModelRef;
 use super::yaml::{Yaml, ymap, ystr};
 
@@ -94,7 +94,7 @@ fn pattern_matches(pattern: &str, provider: &str, id: &str) -> bool {
     pattern == selector || pattern == id || glob(&selector) || (!pattern.contains('/') && glob(id))
 }
 
-pub fn settings(config: &OmpConfig, models: &ModelsYml, available: &[rpc::ModelInfo], provider_names: &HashMap<String, String>, section: Section) -> ModelSettings {
+pub fn settings(config: &OmpConfig, models: &ModelsYml, available: &[RpcModel], provider_names: &HashMap<String, String>, section: Section) -> ModelSettings {
     let mut settings = ModelSettings::default();
     if matches!(section, Section::All | Section::Models) {
         settings.models = model_toggles(config, available);
@@ -115,10 +115,10 @@ fn everywhere(entries: &[ScopedEntry]) -> Vec<&str> {
     entries.iter().filter_map(|e| if let ScopedEntry::Everywhere(value) = e { Some(value.as_str()) } else { None }).collect()
 }
 
-fn model_toggles(config: &OmpConfig, available: &[rpc::ModelInfo]) -> Vec<ModelToggle> {
+fn model_toggles(config: &OmpConfig, available: &[RpcModel]) -> Vec<ModelToggle> {
     let entries = config.scoped_list(ScopedList::EnabledModels);
     let patterns = everywhere(&entries);
-    let enabled = |m: &rpc::ModelInfo| patterns.is_empty() || patterns.iter().any(|p| pattern_matches(p, &m.provider, &m.id));
+    let enabled = |m: &RpcModel| patterns.is_empty() || patterns.iter().any(|p| pattern_matches(p, &m.provider, &m.id));
     let mut toggles: Vec<ModelToggle> = available.iter().map(|m| ModelToggle { selector: m.selector(), enabled: enabled(m) }).collect();
     for pattern in &patterns {
         if pattern.contains('/') && !pattern.contains(['*', '?']) && !toggles.iter().any(|t| t.selector == *pattern) {
@@ -128,7 +128,7 @@ fn model_toggles(config: &OmpConfig, available: &[rpc::ModelInfo]) -> Vec<ModelT
     toggles
 }
 
-fn provider_toggles(config: &OmpConfig, available: &[rpc::ModelInfo], provider_names: &HashMap<String, String>) -> Vec<ProviderToggle> {
+fn provider_toggles(config: &OmpConfig, available: &[RpcModel], provider_names: &HashMap<String, String>) -> Vec<ProviderToggle> {
     let disabled_entries = config.scoped_list(ScopedList::DisabledProviders);
     let disabled = everywhere(&disabled_entries);
     let mut ids = config.provider_order();

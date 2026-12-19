@@ -1,4 +1,5 @@
 pub mod accounts;
+mod acp;
 pub mod bridge;
 pub mod update_gates;
 pub mod native;
@@ -8,7 +9,7 @@ pub static HARNESSES: omgui_harness_runtime::registry::Registry = omgui_harness_
     omgui_harness_claude::BACKEND,
     omgui_harness_codex::BACKEND,
     omgui_harness_opencode::BACKEND,
-    omgui_harness_acp::BACKEND,
+    acp::BACKEND,
     omgui_harness_antigravity::BACKEND,
     omgui_harness_omp2::BACKEND,
 ]);

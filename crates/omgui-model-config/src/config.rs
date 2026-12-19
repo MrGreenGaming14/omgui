@@ -3,7 +3,7 @@ use std::path::Path;
 use omgui_util_api::error::Result;
 use omgui_fs::Snapshot;
 
-use super::files::SettingsValidator;
+use omgui_settings_api::validation::SettingsValidator;
 use omgui_settings_api::selector::invalid;
 use omgui_settings_api::selector::{Selector, validate_role_name};
 use super::yaml::{Yaml, YamlDocument, load_doc, to_json, ymap, ystr, ystrs};
@@ -61,7 +61,7 @@ impl OmpConfig {
         Ok(())
     }
 
-    pub async fn validate(&self, validator: &dyn SettingsValidator) -> Result<()> {
+    pub async fn validate(&self, validator: &dyn SettingsValidator<serde_json::Value>) -> Result<()> {
         let value = |path: &Vec<String>| self.doc.get(&path.iter().map(String::as_str).collect::<Vec<_>>()).map_or(serde_json::Value::Null, to_json);
         let expected: Vec<(String, serde_json::Value)> = self.touched.iter().map(|path| (path.join("."), value(path))).collect();
         validator.check_config(self.doc.text(), &expected).await

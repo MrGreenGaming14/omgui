@@ -23,7 +23,7 @@ pub struct ProjectSettings {
     pub folder: Option<PathBuf>,
     #[serde(default, rename = "ideas_in_context", skip_serializing_if = "std::ops::Not::not")]
     pub notes_in_context: bool,
-    #[serde(default, skip_serializing_if = "omgui_settings::app::jam_overrides_empty")]
+    #[serde(default, skip_serializing_if = "omgui_settings_api::jam::jam_overrides_empty")]
     pub jam: JamOverrides,
 }
 

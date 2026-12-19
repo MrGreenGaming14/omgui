@@ -1,6 +1,8 @@
 use crate::GrantStore;
-use crate::key::{Challenge, NodeIdentity, Proof, PublicKey, proof_valid};
-use crate::scope::{Action, KINDS, Request, SANDBOX, Scope, Target, folder_ancestors};
+use crate::key::{biscuit_key, proof_valid, public_key};
+use crate::scope::{KINDS, SANDBOX, parts};
+use crate::{Action, Challenge, GrantId, NodeIdentity, Proof, PublicKey, Request, Scope, Target};
+use omgui_bus_api::trust::folder_ancestors;
 use biscuit_auth::builder::{Fact, Term, fact, int, set, string};
 use biscuit_auth::error::{FailedCheck, Logic, Token as BiscuitError};
 use biscuit_auth::{AuthorizerBuilder, AuthorizerLimits, Biscuit, BiscuitBuilder, BlockBuilder};
@@ -9,16 +11,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 use std::time::Duration;
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct GrantId(pub String);
-
-impl GrantId {
-    pub(crate) fn random() -> Self { Self(omgui_id::random_hex(16)) }
-    pub fn as_str(&self) -> &str { &self.0 }
-}
-
-impl std::fmt::Display for GrantId { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) } }
 
 #[derive(Serialize, Deserialize)]
 struct BlockContext {
@@ -51,7 +43,7 @@ impl Chain {
     pub fn expires_ms(&self) -> i64 { self.links.iter().map(|l| l.expires_ms).min().unwrap_or(i64::MIN) }
     pub fn parse(token: &[u8], root: &PublicKey) -> Result<Self> {
         let bad = |e: String| omgui_util_api::error::err(Errc::PermissionDenied, format!("the token doesn't parse or isn't signed by this node: {e}"));
-        let key = biscuit_auth::PublicKey::try_from(*root).map_err(|e| bad(e.message))?;
+        let key = biscuit_key(*root).map_err(|e| bad(e.message))?;
         let biscuit = Biscuit::from(token, key).map_err(|e| bad(e.to_string()))?;
         let mut links: Vec<Link> = Vec::new();
         for (block, (context, signer)) in biscuit.context().iter().zip(biscuit.external_public_keys()).enumerate() {
@@ -61,7 +53,7 @@ impl Chain {
             let issuer = match links.last() {
                 None => *root,
                 Some(previous) => {
-                    let signer = signer.as_ref().and_then(|s| PublicKey::try_from(s).ok()).filter(|s| *s == previous.holder).ok_or_else(broken)?;
+                    let signer = signer.as_ref().and_then(|s| public_key(s).ok()).filter(|s| *s == previous.holder).ok_or_else(broken)?;
                     if !previous.reshare {
                         return crate::denied(format!("block {block} re-shares a grant that may not be re-shared"));
                     }
@@ -82,7 +74,7 @@ fn engine(e: BiscuitError) -> Error { omgui_util_api::error::err(Errc::Internal,
 pub(crate) fn mint(issuer: &NodeIdentity, grant: &GrantId, holder: &PublicKey, scopes: &[Scope], expires_ms: i64, reshare: bool) -> Result<Vec<u8>> {
     let mut builder = BiscuitBuilder::new();
     for scope in scopes {
-        let (kind, values) = scope.resource.parts();
+        let (kind, values) = parts(&scope.resource);
         for action in &scope.actions {
             let terms: Vec<Term> = values.iter().cloned().chain([string(action.as_str())]).collect();
             builder = builder.fact(fact(kind.right, &terms)).map_err(engine)?;
@@ -113,7 +105,7 @@ const GRANT_LIMITS: AuthorizerLimits = AuthorizerLimits {
 };
 
 pub(crate) fn token_scopes(token: &[u8], root: &PublicKey) -> Result<Vec<Scope>> {
-    let biscuit = Biscuit::from(token, biscuit_auth::PublicKey::try_from(*root)?).map_err(engine)?;
+    let biscuit = Biscuit::from(token, biscuit_key(*root)?).map_err(engine)?;
     let mut authorizer = AuthorizerBuilder::new().set_limits(GRANT_LIMITS).build(&biscuit).map_err(engine)?;
     let mut scopes: Vec<Scope> = Vec::new();
     for kind in &KINDS {
@@ -145,7 +137,7 @@ fn narrowing_check(scopes: &[Scope]) -> (String, HashMap<String, Term>) {
     let mut params = HashMap::new();
     let mut bodies = Vec::with_capacity(scopes.len());
     for (i, scope) in scopes.iter().enumerate() {
-        let (kind, values) = scope.resource.parts();
+        let (kind, values) = parts(&scope.resource);
         params.insert(format!("a{i}"), set(scope.actions.iter().map(|a| string(a.as_str())).collect()));
         for (j, value) in values.into_iter().enumerate() {
             params.insert(format!("v{i}x{j}"), value);

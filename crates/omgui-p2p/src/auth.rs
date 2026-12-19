@@ -6,7 +6,8 @@ use omgui_bus_api::NodeKey;
 use omgui_core_api::schema::is_host_only_field;
 use omgui_core_api::{Dom, Draft, ElementKind};
 use omgui_core_api::NodeId as DomNodeId;
-use omgui_trust::{Action, Challenge, GrantId, GrantStore, NodeIdentity, Proof, PublicKey, Request, Resource, Scope, SessionFacts, VerifiedGrant, prove};
+use omgui_bus_api::trust::{Action, Authority, Challenge, GrantId, Proof, Request, Resource, Scope, SessionFacts, VerifiedGrant};
+use omgui_id::PublicKey;
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Result, fail};
 use std::collections::HashMap;
@@ -82,7 +83,6 @@ impl PeerGrantCache {
 }
 
 pub(crate) struct GrantAccess {
-    store: Arc<GrantStore>,
     held: Mutex<PeerGrantCache>,
     clock: Clock,
 }
@@ -101,8 +101,8 @@ impl Drop for GrantLease {
 impl GrantAccess {
     pub fn now_ms(&self) -> i64 { self.clock.now_ms() }
 
-    fn is_live(&self, grant: &VerifiedGrant, now: i64) -> bool {
-        grant.expires_ms() > now && !grant.chain().iter().any(|link| self.store.is_revoked(&link.grant))
+    fn is_live(grant: &VerifiedGrant, now: i64) -> bool {
+        grant.expires_ms() > now && !grant.revoked()
     }
 
     fn record(&self, peer: NodeKey, grants: Vec<VerifiedGrant>, lease: bool, now: i64) {
@@ -143,7 +143,7 @@ impl GrantAccess {
         let seq = cache.next_seq();
         let Some(entry) = cache.entries.get(peer) else { return Vec::new() };
         let active = entry.active;
-        let live: Vec<VerifiedGrant> = entry.grants.iter().filter(|g| self.is_live(g, now)).cloned().collect();
+        let live: Vec<VerifiedGrant> = entry.grants.iter().filter(|g| Self::is_live(g, now)).cloned().collect();
         if live.is_empty() {
             if active == 0 {
                 cache.entries.remove(peer);
@@ -159,7 +159,7 @@ impl GrantAccess {
     }
 
     pub fn allows_grants(&self, grants: &[VerifiedGrant], request: &Request<'_>, now: i64) -> bool {
-        grants.iter().filter(|g| self.is_live(g, now)).any(|grant| grant.authorize(request, now).is_ok())
+        grants.iter().filter(|g| Self::is_live(g, now)).any(|grant| grant.authorize(request, now).is_ok())
     }
 
     pub fn session_actions(&self, peer: &NodeKey, facts: &SessionFacts) -> Vec<Action> {
@@ -257,25 +257,24 @@ pub struct GrantInfo {
 }
 
 pub(crate) struct GrantService {
-    pub store: Arc<GrantStore>,
+    pub store: Arc<dyn Authority<PublicKey>>,
     pub access: Arc<GrantAccess>,
-    pub identity: NodeIdentity,
     pub renew_margin_ms: i64,
     pub undelivered: Mutex<HashMap<GrantId, NodeId>>,
 }
 
 impl GrantService {
     #[cfg(test)]
-    pub(crate) fn with_clock(store: Arc<GrantStore>, identity: NodeIdentity, renew_margin_ms: i64, clock: Clock) -> Self {
-        Self::with_limits(store, identity, renew_margin_ms, clock, DEFAULT_MAX_INACTIVE_PEERS)
+    pub(crate) fn with_clock(store: Arc<dyn Authority<PublicKey>>, renew_margin_ms: i64, clock: Clock) -> Self {
+        Self::with_limits(store, renew_margin_ms, clock, DEFAULT_MAX_INACTIVE_PEERS)
     }
 
-    pub(crate) fn with_limits(store: Arc<GrantStore>, identity: NodeIdentity, renew_margin_ms: i64, clock: Clock, max_inactive_peers: usize) -> Self {
-        let access = Arc::new(GrantAccess { store: Arc::clone(&store), held: Mutex::new(PeerGrantCache::new(max_inactive_peers)), clock });
-        Self { access, store, identity, renew_margin_ms, undelivered: Mutex::default() }
+    pub(crate) fn with_limits(store: Arc<dyn Authority<PublicKey>>, renew_margin_ms: i64, clock: Clock, max_inactive_peers: usize) -> Self {
+        let access = Arc::new(GrantAccess { held: Mutex::new(PeerGrantCache::new(max_inactive_peers)), clock });
+        Self { access, store, renew_margin_ms, undelivered: Mutex::default() }
     }
 
-    pub fn key(&self) -> PublicKey { self.identity.public_key() }
+    pub fn key(&self) -> PublicKey { self.store.public_key().into() }
 
     pub async fn challenge(&self, peer: NodeId, stream: &mut Stream) -> Result<Vec<VerifiedGrant>> {
         let (proven, _) = self.challenge_inner(peer, stream, false).await?;
@@ -288,20 +287,20 @@ impl GrantService {
     }
 
     async fn challenge_inner(&self, peer: NodeId, stream: &mut Stream, lease: bool) -> Result<(Vec<VerifiedGrant>, Option<GrantLease>)> {
-        let challenge = Challenge::random()?;
+        let challenge = self.store.challenge()?;
         let reply: Frame = wire::call(stream, &Frame::from(Body::Challenge(WireChallenge { nonce: challenge.0.to_vec() }))).await?;
         let Some(Body::Present(present)) = reply.body else { return Err(protocol("expected the requester's grants")) };
         if present.grants.len() > MAX_PRESENTED_GRANTS {
             return Err(protocol(format!("presented {} grants, max is {MAX_PRESENTED_GRANTS}", present.grants.len())));
         }
-        let (requester, root, now) = (peer, self.key(), self.access.now_ms());
+        let (requester, now) = (peer, self.access.now_ms());
         let proven: Vec<VerifiedGrant> = present
             .grants
             .iter()
             .filter_map(|grant| {
                 let proof = Proof(grant.proof.as_slice().try_into().ok()?);
                 self.store
-                    .verify(&root, &grant.token, &proof, &requester, &challenge, now)
+                    .verify(&grant.token, &proof, &requester, &challenge, now)
                     .inspect_err(|denied| tracing::debug!(%peer, %denied, "presented grant refused"))
                     .ok()
             })
@@ -322,7 +321,7 @@ impl GrantService {
             .received_all()?
             .into_iter()
             .filter(|g| g.root == root && g.live(now) && !self.store.is_revoked(&g.id));
-        let grants = grants.map(|g| PresentedGrant { proof: prove(&self.identity, &challenge, &g.token).0.to_vec(), token: g.token }).collect();
+        let grants = grants.map(|g| PresentedGrant { proof: self.store.prove(&challenge, &g.token).0.to_vec(), token: g.token }).collect();
         wire::send(&mut stream.send, &Frame::from(Body::Present(Present { grants }))).await
     }
 
@@ -344,7 +343,7 @@ impl GrantService {
             GrantInfo { id: r.id, peer, direction: GrantDirection::Given, scopes, until_ms: r.until_ms, expires_ms: None, renews_at_ms: None, reshare: r.reshare, ended }
         });
         let received = self.store.received_all().unwrap_or_default().into_iter().map(|r| {
-            let (peer, scopes, ended) = (r.issuer, r.scopes().unwrap_or_default(), r.refused_ms.is_some());
+            let (peer, scopes, ended) = (r.issuer, self.store.scopes(&r).unwrap_or_default(), r.refused_ms.is_some());
             let renews_at_ms = (!ended).then(|| r.expires_ms - self.renew_margin_ms);
             GrantInfo { id: r.id, peer, direction: GrantDirection::Received, scopes, until_ms: None, expires_ms: Some(r.expires_ms), renews_at_ms, reshare: r.reshare, ended }
         });
@@ -365,7 +364,7 @@ impl GrantService {
             [] => sender,
             bytes => PublicKey(bytes.try_into().map_err(|_| protocol("root key is not 32 bytes"))?),
         };
-        let received = self.store.receive(&self.key(), &root, token)?;
+        let received = self.store.receive(&root, token)?;
         if received.issuer != sender {
             return Err(refused("only a grant's issuer may deliver it"));
         }
@@ -389,7 +388,7 @@ mod native_write_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omgui_trust::GrantSpec;
+    use omgui_trust::{GrantSpec, GrantStore, NodeIdentity};
     use std::sync::atomic::{AtomicI64, Ordering};
 
     fn duplex_pair() -> (Stream, Stream) {
@@ -411,13 +410,13 @@ mod tests {
         };
         let owner_id = NodeIdentity::generate().unwrap();
         let owner_store = Arc::new(GrantStore::open(&dir.path().join("owner.db")).unwrap());
-        let owner = GrantService::with_limits(Arc::clone(&owner_store), owner_id.clone(), 60_000, clock.clone(), 2);
+        let owner = GrantService::with_limits(owner_store.authority(&owner_id), 60_000, clock.clone(), 2);
 
         let mut guests = Vec::new();
         for i in 0..4 {
             let id = NodeIdentity::generate().unwrap();
             let store = Arc::new(GrantStore::open(&dir.path().join(format!("guest-{i}.db"))).unwrap());
-            let svc = GrantService::with_clock(store, id.clone(), 60_000, clock.clone());
+            let svc = GrantService::with_clock(store.authority(&id), 60_000, clock.clone());
             let scope = Scope::new(Resource::Sandbox, [Action::Exec]).unwrap();
             let issued = owner_store
                 .issue(&owner_id, id.public_key(), GrantSpec { scopes: vec![scope], ttl_ms: 10_000, reshare: false, until_ms: Some(11_000) }, 1_000)
@@ -427,7 +426,7 @@ mod tests {
         }
         let stranger_id = NodeIdentity::generate().unwrap();
         let stranger_store = Arc::new(GrantStore::open(&dir.path().join("stranger.db")).unwrap());
-        let stranger = GrantService::with_clock(stranger_store, stranger_id.clone(), 60_000, clock.clone());
+        let stranger = GrantService::with_clock(stranger_store.authority(&stranger_id), 60_000, clock.clone());
 
         let (mut s0, mut c0) = duplex_pair();
         let (lease0, _) = tokio::try_join!(
@@ -480,7 +479,7 @@ mod tests {
         let owner_key = owner.public_key();
         let owner_store = GrantStore::open(&dir.path().join("owner.db")).unwrap();
         let guest_store = Arc::new(GrantStore::open(&dir.path().join("guest.db")).unwrap());
-        let grants = GrantService::with_clock(Arc::clone(&guest_store), guest.clone(), 60_000, Clock::custom(|| 1_000));
+        let grants = GrantService::with_clock(guest_store.authority(&guest), 60_000, Clock::custom(|| 1_000));
         let spec = GrantSpec {
             scopes: vec![Scope::new(Resource::Sandbox, [Action::Exec]).unwrap()],
             ttl_ms: 10_000,
@@ -508,7 +507,7 @@ mod tests {
         let clock = Clock::custom(|| 1_000);
         let owner_id = NodeIdentity::generate().unwrap();
         let owner_store = Arc::new(GrantStore::open(&dir.path().join("owner.db")).unwrap());
-        let owner = GrantService::with_limits(Arc::clone(&owner_store), owner_id.clone(), 60_000, clock, 4);
+        let owner = GrantService::with_limits(owner_store.authority(&owner_id), 60_000, clock, 4);
         let guest = NodeIdentity::generate().unwrap();
 
         let (mut srv, mut cli) = duplex_pair();

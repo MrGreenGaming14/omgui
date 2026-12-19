@@ -14,7 +14,7 @@ fn load() -> (tempfile::TempDir, OmpConfig, ModelsYml, ModelSettings) {
 }
 
 fn read(config: &OmpConfig, models: &ModelsYml) -> ModelSettings {
-    let model = |provider: &str, id: &str| -> rpc::ModelInfo { serde_json::from_value(serde_json::json!({"id": id, "name": id, "provider": provider})).unwrap() };
+    let model = |provider: &str, id: &str| -> RpcModel { serde_json::from_value(serde_json::json!({"id": id, "name": id, "provider": provider})).unwrap() };
     let available = [model("anthropic", "claude-x"), model("anthropic", "claude-z"), model("openai", "gpt-y")];
     settings(config, models, &available, &HashMap::from([("anthropic".into(), "Anthropic".into())]), Section::All)
 }

@@ -17,7 +17,8 @@ pub use tokens::{Backdrop, ChatSpec, ChromePaint, GroundAlign, GroundAttach, Gro
 pub use icon_names::ICONS;
 pub use user::{MAX_THEMES, SIZING_KINDS, SaveOptions, ThemeCatalog, UserTheme, asset_paths, delete_theme, export_theme, export_theme_named, local_metadata, local_paths, read_local, themes_stamp};
 
-use omgui_settings::app::{Appearance, ThemeRef};
+use omgui_settings_api::theme::ThemeRef;
+pub type Appearance = omgui_settings_api::theme::Appearance<toml::Table>;
 use omgui_util_api::error::{Errc, Error};
 use std::sync::Arc;
 

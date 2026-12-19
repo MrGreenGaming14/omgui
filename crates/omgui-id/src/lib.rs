@@ -1,3 +1,8 @@
+#[cfg(feature = "public-key")]
+mod public_key;
+#[cfg(feature = "public-key")]
+pub use public_key::PublicKey;
+
 pub fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf).expect("OS random source");

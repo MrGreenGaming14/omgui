@@ -1,7 +1,4 @@
-pub mod account;
-#[cfg(feature = "service")]
+pub mod default_model;
 pub mod login;
-#[cfg(feature = "service")]
 pub mod service;
-#[cfg(feature = "service")]
 pub mod usage;

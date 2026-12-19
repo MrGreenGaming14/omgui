@@ -1,6 +1,7 @@
 use super::tokens::{TokenSet, color_value, export_font, flatten, override_value};
 use super::{ColorRole, THEMES, TextRole, Variant, builtin_tokens};
-use omgui_settings::app::{Appearance, ThemeRef};
+use crate::Appearance;
+use omgui_settings_api::theme::{ThemeRef, valid_slug};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -127,7 +128,7 @@ pub fn themes_stamp(dir: &Path) -> Option<SystemTime> {
     Some(stamp)
 }
 
-fn valid_id(id: &str) -> bool { id.len() <= 128 && omgui_settings::app::valid_slug(id) }
+fn valid_id(id: &str) -> bool { id.len() <= 128 && valid_slug(id) }
 
 pub fn local_metadata(path: &Path) -> io::Result<fs::Metadata> {
     reject_links(fs::symlink_metadata(path)?)

@@ -1,29 +1,36 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use omgui_settings::app::Button;
+use omgui_settings_api::ButtonSource;
 use tempfile::tempdir;
 
 use super::{Action, Context, Program, compile};
 
-fn button(id: &str) -> Button {
-    Button {
-        id: id.to_string(),
-        label: id.to_string(),
-        ..Default::default()
-    }
+#[derive(Default)]
+struct Source<'a> {
+    id: &'static str,
+    steps: Vec<String>,
+    script: Option<&'a str>,
+    file: Option<PathBuf>,
 }
 
-fn steps_button(steps: &[&str]) -> Button {
-    Button { steps: steps.iter().map(|s| s.to_string()).collect(), ..button("t") }
+impl ButtonSource for Source<'_> {
+    fn id(&self) -> &str { self.id }
+    fn steps(&self) -> &[String] { &self.steps }
+    fn script(&self) -> Option<&str> { self.script }
+    fn file(&self) -> Option<&Path> { self.file.as_deref() }
 }
 
-fn script_button(src: &str) -> Button {
-    Button { script: Some(src.into()), ..button("script") }
+fn steps_button(steps: &[&str]) -> Source<'static> {
+    Source { id: "t", steps: steps.iter().map(|s| s.to_string()).collect(), ..Default::default() }
 }
 
-fn file_button(file: impl Into<PathBuf>) -> Button {
-    Button { file: Some(file.into()), ..button("f") }
+fn script_button(src: &str) -> Source<'_> {
+    Source { id: "script", script: Some(src), ..Default::default() }
+}
+
+fn file_button(file: impl Into<PathBuf>) -> Source<'static> {
+    Source { id: "f", file: Some(file.into()), ..Default::default() }
 }
 
 fn ctx() -> Context {
@@ -280,14 +287,14 @@ fn compile_requires_exactly_one_source() {
     let profile = tmp.path().join("profile");
     write_script(&profile, "scripts/x.rhai", "prompt(\"hi\")");
 
-    let err = compile(&button("t"), &profile).expect_err("no source must fail");
+    let err = compile(&Source::default(), &profile).expect_err("no source must fail");
     assert!(err.contains("exactly one"), "unexpected error: {err}");
     for b in [script_button(""), script_button("   ")] {
         assert!(compile(&b, &profile).is_err());
     }
 
     let mut b = steps_button(&["x"]);
-    b.script = Some(r#"prompt("hi")"#.into());
+    b.script = Some(r#"prompt("hi")"#);
     let mut c = steps_button(&["x"]);
     c.file = Some("x.rhai".into());
     let mut d = script_button(r#"prompt("hi")"#);
@@ -328,7 +335,7 @@ fn digest_distinguishes_sources() {
     assert_ne!(inline.digest(), steps.digest());
 
     let renamed = compile(
-        &Button { id: "other".into(), ..script_button(src) },
+        &Source { id: "other", ..script_button(src) },
         Path::new("/nowhere"),
     )
     .expect("compiles");

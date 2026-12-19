@@ -1,4 +1,4 @@
-use crate::app::schema::ThemeRef;
+use omgui_settings_api::theme::ThemeRef;
 use super::{Origin, PROFILE_FILE, Profile, ProfileStore, slug_from_name, walk_files};
 use crate::app::invalid;
 use omgui_util_api::error::{Context, Errc, Error, Result, fail};

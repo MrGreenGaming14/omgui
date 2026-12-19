@@ -1,9 +1,9 @@
 use omgui_backend::account_support::cli::CliLogin;
 use omgui_backend::account_support::configdoc::{ConfigDoc, TomlDoc, edit_file, load};
 use omgui_backend::account_support::{process, validate_effort, validate_model_name};
-use async_trait::async_trait;
 use omgui_account_api::{CommandSpec, LoginKind, ModelSettings, SignInMethod, SignInState};
-use omgui_models::account::{HarnessAccount, LoginStrategy};
+use omgui_account_api::ports::{AccountFuture, HarnessAccount};
+use omgui_harness_runtime::registry::Login;
 use omgui_util_api::error::{Errc, Result, fail};
 use std::path::PathBuf;
 
@@ -41,8 +41,7 @@ fn sign_in_state(code: Option<i32>, stdout: &str) -> SignInState {
     }
 }
 
-#[async_trait]
-impl HarnessAccount for Codex {
+impl HarnessAccount<Login> for Codex {
     fn id(&self) -> &'static str {
         super::HARNESS
     }
@@ -51,14 +50,16 @@ impl HarnessAccount for Codex {
         crate::BACKEND.label
     }
 
-    async fn sign_in_state(&self) -> SignInState {
-        match process::output(&self.command(&["login", "status"])).await {
-            Ok(out) => sign_in_state(out.code, &out.stdout),
-            Err(_) => SignInState::Unknown { reason: "codex login status could not run".into() },
-        }
+    fn sign_in_state(&self) -> AccountFuture<'_, SignInState> {
+        Box::pin(async move {
+            match process::output(&self.command(&["login", "status"])).await {
+                Ok(out) => sign_in_state(out.code, &out.stdout),
+                Err(_) => SignInState::Unknown { reason: "codex login status could not run".into() },
+            }
+        })
     }
 
-    fn login(&self, kind: LoginKind) -> Result<Box<dyn LoginStrategy>> {
+    fn login(&self, kind: LoginKind) -> Result<Box<Login>> {
         let args: &[&str] = match kind {
             LoginKind::Browser => &["login"],
             LoginKind::DeviceCode => &["login", "--device-auth"],

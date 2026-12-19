@@ -1,6 +1,6 @@
 use super::process;
 use omgui_account_api::{CommandSpec, LoginControl, LoginUpdate};
-use omgui_models::account::LoginStrategy;
+use omgui_account_api::ports::{AccountFuture, LoginStrategy};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc::{self, UnboundedSender, unbounded_channel};
 
@@ -8,9 +8,14 @@ pub struct CliLogin {
     pub command: CommandSpec,
 }
 
-#[async_trait::async_trait]
-impl LoginStrategy for CliLogin {
-    async fn run(self: Box<Self>, mut controls: mpsc::Receiver<LoginControl>, updates: mpsc::Sender<LoginUpdate>) {
+impl LoginStrategy<mpsc::Receiver<LoginControl>, mpsc::Sender<LoginUpdate>> for CliLogin {
+    fn run(self: Box<Self>, controls: mpsc::Receiver<LoginControl>, updates: mpsc::Sender<LoginUpdate>) -> AccountFuture<'static, ()> {
+        Box::pin(self.execute(controls, updates))
+    }
+}
+
+impl CliLogin {
+    async fn execute(self, mut controls: mpsc::Receiver<LoginControl>, updates: mpsc::Sender<LoginUpdate>) {
         let mut child = match process::spawn(&self.command) {
             Ok(child) => child,
             Err(err) => return drop(updates.send(LoginUpdate::Failed(err.message)).await),

@@ -2,7 +2,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use omgui_session_view::session_activity::{attr_of, job_kind};
-use omgui_session_view::session::{SessionSummary, turn_prompt};
+use omgui_core_api::session::turn_prompt;
+use omgui_session_view::session::SessionSummary;
 use omgui_session_view::session_activity::{ChildSessionState, SessionActivitySnapshot, can_stop_job, job_detached, project_session_activity};
 use omgui_session_view::session_tree::{SessionTreeSnapshot, TreeSessionInfo, TreeTurn, collect_family_ids, project_session_tree};
 use omgui_harness_api::{BtwRecord, Feature, SessionEvent, SessionState};

@@ -22,7 +22,7 @@ base64 = "0.22"
 bytes.workspace = true
 futures.workspace = true
 http = "1"
-omgui-settings = { path = "../omgui-settings" }
+omgui-core-api.workspace = true
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -51,6 +51,7 @@ url = "2"
 xxhash-rust = { version = "0.8", features = ["xxh64"] }
 
 [dev-dependencies]
+omgui-settings = { path = "../omgui-settings" }
 omgui-tools.workspace = true
 libtest-mimic = "0.8"
 

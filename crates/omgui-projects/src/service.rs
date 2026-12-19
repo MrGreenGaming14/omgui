@@ -5,7 +5,7 @@ use crate::settings::FileSettingsStore;
 use omgui_tools_api::ToolSpec;
 use omgui_core_api::{Dom, Draft, ElementKind, attr};
 use crate::model::{DigestState, Notes, ProjectOverview, ProjectSettings, SessionRow};
-use omgui_session::library::ProjectMember;
+use omgui_core_api::projects::ProjectMember;
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Context, Errc, Result, fail};
 use omgui_fs::Snapshot;
@@ -29,7 +29,7 @@ pub struct ProjectSummary {
 
 fn session_row(info: &ProjectMember, dom: &Dom) -> SessionRow {
     let (id, created, last_active) = (info.id.clone(), info.created, info.last_active);
-    let title = omgui_session_view::session::title(dom);
+    let title = omgui_core_api::session::title(dom);
     let harness = dom.root().and_then(|r| r.str_attr(attr::HARNESS)).map(str::to_owned);
     let turns = dom.children_of_kind(info.root, ElementKind::Turn).count();
     let (digest_state, digest_model, digest) = match digest_of(dom) {
@@ -279,7 +279,7 @@ impl ProjectService {
         let mut sessions = Vec::new();
         let mut latest: Option<Arc<ProjectMember>> = None;
         let priority = |m: &ProjectMember| (m.last_active, std::cmp::Reverse(m.created));
-        self.sessions.library.visit_project(project, |member, dom| {
+        self.sessions.library.visit_project(project, &mut |member, dom| {
             if member.cwd.is_some() && latest.as_ref().is_none_or(|old|
                 priority(member).cmp(&priority(old)).then_with(|| member.id.cmp(&old.id)).is_gt())
             {

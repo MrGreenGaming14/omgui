@@ -255,6 +255,13 @@ impl Manager {
         self.shared(name).ok().map(|shared| shared.status.subscribe())
     }
 
+    pub(crate) fn running_names(&self) -> Vec<String> {
+        self.inner.servers.locked().values()
+            .filter(|entry| *entry.shared.status.borrow() == Status::Running)
+            .map(|entry| entry.spec.name.clone())
+            .collect()
+    }
+
     pub fn view(&self, filter: &Filter) -> Vec<ServerView> {
         let servers = self.inner.servers.locked();
         let view = |entry: &Entry| {

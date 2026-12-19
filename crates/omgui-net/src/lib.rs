@@ -2,7 +2,8 @@ mod platform;
 pub use platform::pipe;
 
 use futures::future::BoxFuture;
-use omgui_trust::{NodeIdentity, PublicKey};
+use omgui_bus_api::NodeKey;
+use omgui_bus_api::trust::TlsVerifySigner;
 use omgui_util_api::error::{Errc, Error, Result, fail};
 use omgui_workload::{Owner, track_tokio};
 use omgui_util_api::{LockExt, RwLockExt};
@@ -24,16 +25,6 @@ const EVENT_CAPACITY: usize = 8192;
 
 pub type BoxReader = Box<dyn tokio::io::AsyncRead + Send + Unpin>;
 pub type BoxWriter = Box<dyn tokio::io::AsyncWrite + Send + Unpin>;
-
-pub trait TlsVerifySigner: Send + Sync + 'static {
-    fn public_key(&self) -> PublicKey;
-    fn sign_tls13_verify(&self, transcript: &[u8]) -> Result<[u8; 64]>;
-}
-
-impl TlsVerifySigner for NodeIdentity {
-    fn public_key(&self) -> PublicKey { NodeIdentity::public_key(self) }
-    fn sign_tls13_verify(&self, transcript: &[u8]) -> Result<[u8; 64]> { NodeIdentity::sign_tls13_verify(self, transcript) }
-}
 
 #[derive(Clone, Debug)] pub struct Event { pub name: String, pub data: Value }
 
@@ -94,7 +85,7 @@ struct ClientInner {
     pending: std::sync::Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>,
     events: broadcast::Sender<Event>,
     handlers: RwLock<HashMap<String, Handler>>,
-    pubkey: PublicKey,
+    pubkey: NodeKey,
     child: std::sync::Mutex<Option<Box<dyn process_wrap::tokio::ChildWrapper>>>,
     stdin: std::sync::Mutex<Option<ChildStdin>>,
 }

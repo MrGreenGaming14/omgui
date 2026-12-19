@@ -5,15 +5,15 @@ use crate::protocols::extra::AddedProtocol;
 use crate::protocols::folder::{FolderEntry, SharedFolder};
 use crate::protocols::session::{RemoteSession, RemoteView};
 use crate::protocols::{OverloadReply, PROTOCOLS, ProtocolState, ResourceLimits, control, extra, folder, handler, session};
-use crate::sessions::Sessions;
+use crate::sessions::{Library, Sessions};
 use crate::transport::{BindOptions, Connection, Discovery, Net, OnDiscovery, Router, Stream, TransportKind};
 use crate::wire::{self, Control, GrantDelivery, GrantRevocation, Hello, ProtocolVersion};
 use crate::{NetdSlot, NodeId};
 use futures::FutureExt;
 use omgui_bus::SessionWriter;
-use omgui_session::library::Library;
+use omgui_id::PublicKey;
 use omgui_settings_api::{DEFAULT_PORT, TailscaleMode, TailscaleSettings};
-use omgui_trust::{Action, GrantId, GrantSpec, GrantStore, KeySource, NodeIdentity, PublicKey, Resource, Scope};
+use omgui_bus_api::trust::{Action, Authority, GrantId, GrantSpec, IssuedRecord, KeySource, Resource, Scope};
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Context, Errc, Error, Result, fail};
 use omgui_exec::program::which;
@@ -169,25 +169,25 @@ fn web_mode(mode: TailscaleMode, builtin: &BuiltinTailscaleState, system_install
 }
 
 impl Node {
-    pub fn open(config: NodeConfig, identity: &NodeIdentity, key_source: KeySource, library: Arc<Library>, grants: Arc<GrantStore>) -> Result<Self> {
-        Self::open_with_clock_inner(config, identity, key_source, library, grants, Clock::system())
+    pub fn open(config: NodeConfig, key_source: KeySource, library: Arc<Library>, grants: Arc<dyn Authority<PublicKey>>) -> Result<Self> {
+        Self::open_with_clock_inner(config, key_source, library, grants, Clock::system())
     }
 
     #[cfg(test)]
-    pub(crate) fn open_with_clock(config: NodeConfig, identity: &NodeIdentity, key_source: KeySource, library: Arc<Library>, grants: Arc<GrantStore>, clock: Clock) -> Result<Self> {
-        Self::open_with_clock_inner(config, identity, key_source, library, grants, clock)
+    pub(crate) fn open_with_clock(config: NodeConfig, key_source: KeySource, library: Arc<Library>, grants: Arc<dyn Authority<PublicKey>>, clock: Clock) -> Result<Self> {
+        Self::open_with_clock_inner(config, key_source, library, grants, clock)
     }
 
-    fn open_with_clock_inner(config: NodeConfig, identity: &NodeIdentity, key_source: KeySource, library: Arc<Library>, grants: Arc<GrantStore>, clock: Clock) -> Result<Self> {
+    fn open_with_clock_inner(config: NodeConfig, key_source: KeySource, library: Arc<Library>, grants: Arc<dyn Authority<PublicKey>>, clock: Clock) -> Result<Self> {
         std::fs::create_dir_all(&config.data_dir).with_context(|| config.data_dir.display())?;
-        let key = identity.public_key();
+        let key = PublicKey::from(grants.public_key());
         let tailscale = system_tailscale(config.tailscale.mode);
         let mdns = Availability::Off(if config.mdns { "starts with the endpoint" } else { "turned off" }.into());
         let status = NodeStatus { key, name: config.name.clone(), app_version: config.app_version.clone(), key_source, endpoint: Endpoint::Stopped, mdns, tailscale, builtin_tailscale: BuiltinTailscaleState::Stopped };
         let protocols = ProtocolState::new(&config.limits);
         Ok(Self(Arc::new(Inner {
             peers: PeerDirectory::open(&config.data_dir.join("peers.sqlite"))?,
-            grants: GrantService::with_limits(grants, identity.clone(), config.renew_margin_ms, clock, config.limits.max_inactive_grant_peers),
+            grants: GrantService::with_limits(grants, config.renew_margin_ms, clock, config.limits.max_inactive_grant_peers),
             protocols,
             sessions: Sessions::new(library),
             remote: Mutex::default(),
@@ -206,7 +206,7 @@ impl Node {
     pub fn config(&self) -> &NodeConfig { &self.0.config }
     pub fn status(&self) -> NodeStatus { self.0.state.locked().status.clone() }
     pub fn authorizer(&self) -> Arc<dyn omgui_bus::Authorize> { self.0.grants.access.clone() }
-    pub fn grant_store(&self) -> &Arc<GrantStore> { &self.0.grants.store }
+    pub fn issued_grants(&self) -> Result<Vec<IssuedRecord<PublicKey>>> { self.0.grants.store.issued() }
     pub fn events(&self) -> broadcast::Receiver<NodeEvent> { self.0.events.subscribe() }
     pub(crate) fn emit(&self, event: NodeEvent) { let _ = self.0.events.send(event); }
     pub(crate) fn changed(&self) { self.emit(NodeEvent::Changed) }
@@ -240,8 +240,8 @@ impl Node {
             router.0.insert(protocol.label(), serve);
         }
         let config = &self.0.config;
-        let identity = self.0.grants.identity.clone();
-        let netd = match self.0.config.netd.get_or_spawn(Arc::new(identity.clone())).await {
+        let identity = &self.0.grants.store;
+        let netd = match self.0.config.netd.get_or_spawn(identity.clone()).await {
             Ok(client) => client,
             Err(error) => return self.fail_start(error),
         };
@@ -271,7 +271,7 @@ impl Node {
             name: &config.name,
             limits: &config.limits,
         };
-        let (net, bound) = match Net::bind(netd, &identity, options, router, on_discovery).await {
+        let (net, bound) = match Net::bind(netd, identity.as_ref(), options, router, on_discovery).await {
             Ok(bound) => bound,
             Err(error) => return self.fail_start(error),
         };
@@ -505,16 +505,16 @@ impl Node {
 
     pub async fn issue_grant(&self, holder: &str, scopes: Vec<Scope>, until_ms: Option<i64>, reshare: bool) -> Result<GrantId> {
         let (holder, now) = (Self::parse_key(holder)?, self.now_ms());
-        let ttl_ms = until_ms.map_or(omgui_trust::DEFAULT_TTL_MS, |until| (until - now).min(omgui_trust::DEFAULT_TTL_MS));
+        let ttl_ms = until_ms.map_or(omgui_bus_api::trust::DEFAULT_TTL_MS, |until| (until - now).min(omgui_bus_api::trust::DEFAULT_TTL_MS));
         let grants = &self.0.grants;
-        let issued = grants.store.issue(&grants.identity, holder, GrantSpec { scopes, ttl_ms, reshare, until_ms }, now)?;
+        let issued = grants.store.issue(holder, GrantSpec { scopes, ttl_ms, reshare, until_ms }, now)?;
         self.changed();
         self.deliver(holder, &issued.id, issued.token).await;
         Ok(issued.id)
     }
 
     pub async fn renew_grant(&self, id: &GrantId, until_ms: Option<i64>) -> Result<()> {
-        let issued = self.0.grants.store.extend(&self.0.grants.identity, id, until_ms, self.now_ms())?;
+        let issued = self.0.grants.store.extend(id, until_ms, self.now_ms())?;
         self.0.grants.undelivered.locked().remove(id);
         self.changed();
         self.deliver(issued.holder, id, issued.token).await;
@@ -523,7 +523,7 @@ impl Node {
 
     pub async fn revoke_grant(&self, id: &GrantId) -> Result<()> {
         let grants = &self.0.grants;
-        grants.store.revoke(&grants.key(), id, self.now_ms())?;
+        grants.store.revoke(id, self.now_ms())?;
         grants.undelivered.locked().remove(id);
         self.changed();
         let holder = grants.store.issued()?.into_iter().find(|g| &g.id == id).map(|g| g.holder);
@@ -549,7 +549,7 @@ impl Node {
         let peer = conn.remote();
         let waiting: Vec<_> = grants.undelivered.locked().extract_if(|_, holder| *holder == peer).collect();
         for (id, holder) in waiting {
-            let fresh = match grants.store.renew(&grants.identity, &id, &holder, self.now_ms()) {
+            let fresh = match grants.store.renew(&id, &holder, self.now_ms()) {
                 Ok(fresh) => fresh,
                 Err(error) => {
                     tracing::debug!(%id, %error, "waiting grant can no longer be delivered");
@@ -566,8 +566,9 @@ impl Node {
 
     pub async fn renew_due(&self) -> Vec<(GrantId, Result<i64>)> {
         let grants = &self.0.grants;
-        let key = grants.key();
-        let renew = grants.store.renew_due(&key, grants.renew_margin_ms, self.now_ms(), |issuer, id| control::renew(self.clone(), issuer, id));
+        let renew = grants.store.renew_due(grants.renew_margin_ms, self.now_ms(), Box::new(|issuer, id| {
+            Box::pin(control::renew(self.clone(), issuer, id))
+        }));
         let outcomes = renew.await.unwrap_or_default();
         if !outcomes.is_empty() {
             self.changed();
@@ -622,8 +623,8 @@ impl Node {
     fn live_received(&self) -> impl Iterator<Item = (NodeId, Vec<Scope>)> {
         let now = self.now_ms();
         let grants = self.0.grants.store.received_all().unwrap_or_default();
-        let store = Arc::clone(&self.0.grants.store);
-        grants.into_iter().filter(move |g| g.live(now) && !store.is_revoked(&g.id)).map(|g| (g.root, g.scopes().unwrap_or_default()))
+        let store = &self.0.grants.store;
+        grants.into_iter().filter(move |g| g.live(now) && !store.is_revoked(&g.id)).map(move |g| (g.root, store.scopes(&g).unwrap_or_default()))
     }
 
     pub fn granting_peers(&self, (resource, action): &(Resource, Action)) -> Vec<NodeId> {

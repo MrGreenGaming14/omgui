@@ -1,6 +1,6 @@
 use crate::transport::{RecvHalf, SendHalf, Stream};
 use crate::{protocol, refused};
-use omgui_trust::Action;
+use omgui_bus_api::trust::Action;
 use omgui_util_api::error::{Errc, Error, Result};
 use prost::{Message, Oneof};
 use std::future::poll_fn;

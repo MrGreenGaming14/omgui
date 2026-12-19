@@ -2,7 +2,8 @@ use crate::node::Node;
 use crate::transport::{Connection, Stream};
 use crate::wire::{self, Control, ControlFrame, Envelope, GrantRenewal, GrantRenewalResult, Presence};
 use crate::{protocol, refused};
-use omgui_trust::{GrantId, PublicKey};
+use omgui_bus_api::trust::GrantId;
+use omgui_id::PublicKey;
 use omgui_util_api::error::{Errc, Result};
 use omgui_util_api::time::now_ms;
 
@@ -50,7 +51,7 @@ async fn serve_inner(node: &Node, conn: &Connection, stream: &mut Stream) -> Res
         Control::GrantDelivery(delivery) => grants.receive(peer, &delivery.token, &delivery.root),
         Control::GrantRevocation(revocation) => grants.revoked_by(peer, &id(revocation.grant_id)),
         Control::GrantRenewal(renewal) => {
-            let (token, refusal) = match grants.store.renew(&grants.identity, &id(renewal.grant_id), &peer, grants.access.now_ms()) {
+            let (token, refusal) = match grants.store.renew(&id(renewal.grant_id), &peer, grants.access.now_ms()) {
                 Ok(issued) => (Some(issued.token), String::new()),
                 Err(error) if matches!(error.code, Errc::NotFound | Errc::PermissionDenied) => (None, error.message),
                 Err(error) => return Err(error),

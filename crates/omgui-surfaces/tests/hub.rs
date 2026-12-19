@@ -1,5 +1,5 @@
 use omgui_base_api::surface::{Encoding, Input, InputEvent, Modifiers, MouseButton};
-use omgui_surface_stream::Frame;
+use omgui_surfaces::stream::Frame;
 use omgui_core_api::SurfaceMode;
 use omgui_tools_api::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
 use omgui_tools::call;
@@ -144,7 +144,7 @@ async fn the_mcp_endpoint_declares_surfaces_and_a_second_hub_opens_them() {
     let vm = hub.open_vm(&address, None, None).await.unwrap();
     update.send(()).unwrap();
 
-    let endpoint = McpEndpoint::start(hub.clone()).await.unwrap();
+    let endpoint = McpEndpoint::start(hub.clone(), omgui_mcp::HttpServer).await.unwrap();
     let names: Vec<_> = endpoint.specs(None).into_iter().map(|s| s.name).collect();
     assert_eq!(names, ["surface-browser", "surface-docs", "surface-vm"]);
     let manager = Manager::new(omgui_mcp::Options::default()).unwrap();
@@ -225,7 +225,7 @@ async fn surface_ownership_filters_list_and_rejects_other_sessions() {
     call(&tools, CallCtx { session_id: "s2".into(), ..Default::default() }, "surface_screenshot", json!({ "uri": vm.info.uri.as_str() })).await.unwrap();
     assert_eq!(hub.opened(&vm.info.uri).unwrap().owner.as_deref(), Some("s2"));
 
-    let endpoint = McpEndpoint::start(hub.clone()).await.unwrap();
+    let endpoint = McpEndpoint::start(hub.clone(), omgui_mcp::HttpServer).await.unwrap();
     let token_of = |owner| match &endpoint.specs(owner)[0].transport {
         omgui_account_api::McpTransport::Http { headers, .. } => headers["Authorization"].strip_prefix("Bearer ").unwrap().to_owned(),
         _ => panic!("expected http transport"),

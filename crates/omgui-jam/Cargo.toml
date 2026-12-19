@@ -6,7 +6,6 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-omgui-model-config.workspace = true
 omgui-exec = { workspace = true, features = ["paths"] }
 omgui-base-api.workspace = true
 omgui-fs.workspace = true
@@ -14,7 +13,6 @@ omgui-util-api.workspace = true
 omgui-core-api.workspace = true
 omgui-bus = { path = "../omgui-bus" }
 omgui-bus-api = { path = "../omgui-bus-api" }
-omgui-settings = { path = "../omgui-settings" }
 omgui-settings-api = { path = "../omgui-settings-api" }
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true

@@ -6,7 +6,10 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use omgui_util_api::error::{Context, Errc, Result, fail};
-use omgui_settings::app::{Appearance, ColorScheme, Config, ConfigStore, Profile, ProfileStore, ThemeRef, valid_slug};
+use crate::Appearance;
+use omgui_settings_api::theme::{ColorScheme, DEFAULT_PROFILE, ThemeCodec, ThemeConfig, ThemeRef, valid_slug};
+
+type Config = ThemeConfig<toml::Table>;
 use crate::{THEMES, ThemeCatalog, Variant, local_metadata, read_local, wire};
 use serde::{Deserialize, Serialize};
 use toml::Value;
@@ -18,23 +21,24 @@ const PROFILE_BYTES: u64 = 2 * 1024 * 1024;
 const DIAGNOSTICS: usize = 128;
 pub const SCHEMA_VERSION: u32 = 1;
 
-pub struct ThemeService<'a> {
+pub struct ThemeService<'a, C> {
     data: &'a Path,
+    codec: &'a C,
 }
 
-impl<'a> ThemeService<'a> {
-    pub fn new(data: &'a Path) -> Self { Self { data } }
+impl<'a, C: ThemeCodec<toml::Table>> ThemeService<'a, C> {
+    pub fn new(data: &'a Path, codec: &'a C) -> Self { Self { data, codec } }
 
     pub fn catalog(&self) -> (ThemeCatalog, Vec<String>) {
         ThemeCatalog::scan(&self.data.join("themes"))
     }
 
     pub fn read(&self, dark: bool, known: Option<&str>) -> Option<ThemeSnapshot> {
-        read(self.data, dark, known)
+        read(self.data, self.codec, dark, known)
     }
 
     pub fn edit(&self, dark: bool, command: ThemeCommand) -> Result<()> {
-        edit(self.data, dark, command)
+        edit(self.data, self.codec, dark, command)
     }
 }
 
@@ -73,32 +77,33 @@ pub enum ThemeCommand {
     Delete { id: String },
 }
 
-struct ProfileSource {
+struct ProfileSource<'a, C: ThemeCodec<toml::Table>> {
+    codec: &'a C,
     path: PathBuf,
     bytes: Option<Vec<u8>>,
-    default: Option<Profile>,
+    default: Option<C::Profile>,
 }
 
-impl ProfileSource {
-    fn read(data: &Path, config: &Config) -> io::Result<Self> {
+impl<'a, C: ThemeCodec<toml::Table>> ProfileSource<'a, C> {
+    fn read(data: &Path, codec: &'a C, config: &Config) -> io::Result<Self> {
         if !valid_slug(&config.profile) || config.profile.len() > 128 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid active profile id"));
         }
         let root = data.join("profiles");
         let fresh = !optional_dir(&root)?;
-        let store = ProfileStore::new(root);
-        let path = store.path(&config.profile);
-        let bytes = if !fresh && optional_dir(&store.dir(&config.profile))? { optional_document(&path)? } else { None };
-        let default = (bytes.is_none() && config.profile == "default").then(|| Profile::new(config.legacy_theme.clone().unwrap_or_default(), fresh));
+        let path = codec.profile_path(root, &config.profile);
+        let parent = path.parent().expect("profile file in profile directory");
+        let bytes = if !fresh && optional_dir(parent)? { optional_document(&path)? } else { None };
+        let default = (bytes.is_none() && config.profile == DEFAULT_PROFILE).then(|| codec.seed(config.legacy_theme.clone().unwrap_or_default(), fresh));
         if bytes.is_none() && default.is_none() {
             return Err(io::Error::new(io::ErrorKind::NotFound, format!("active profile `{}` not found", config.profile)));
         }
-        Ok(Self { path, bytes, default })
+        Ok(Self { codec, path, bytes, default })
     }
 
-    fn profile(&self) -> Result<(Profile, Vec<String>)> {
+    fn profile(&self) -> Result<(C::Profile, Vec<String>)> {
         match &self.bytes {
-            Some(bytes) => ProfileStore::decode(bytes).context("Load active profile"),
+            Some(bytes) => self.codec.decode(bytes).context("Load active profile"),
             None => Ok((self.default.clone().expect("a missing profile has a seed"), Vec::new())),
         }
     }
@@ -146,14 +151,14 @@ fn write_document(path: &Path, original: Option<&[u8]>, doc: DocumentMut) -> io:
     omgui_fs::sync_dir(parent)
 }
 
-fn clear_legacy_color_scheme(data: &Path, original: &[u8]) -> Result<()> {
+fn clear_legacy_color_scheme(path: &Path, original: &[u8]) -> Result<()> {
     let mut doc = parse_document(original).context("Read app config")?;
     if let Some(prefix) = doc.as_table().key("color_scheme").and_then(|k| k.leaf_decor().prefix())
         .and_then(|raw| raw.as_str()).filter(|s| s.contains('#')) {
         doc.set_trailing(format!("{}{prefix}", doc.trailing().as_str().unwrap_or("")));
     }
     doc.remove("color_scheme");
-    write_document(ConfigStore::in_dir(data).path(), Some(original), doc).context("Save app config")
+    write_document(path, Some(original), doc).context("Save app config")
 }
 
 fn optional_dir(path: &Path) -> io::Result<bool> {
@@ -173,15 +178,6 @@ fn optional_document(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-fn read_config(data: &Path) -> io::Result<Option<Vec<u8>>> {
-    optional_document(ConfigStore::in_dir(data).path())
-}
-
-fn config(raw: Option<&[u8]>) -> Result<Config> {
-    raw.map(ConfigStore::decode).transpose().map(|c| c.unwrap_or_default())
-        .context("Read appearance preferences")
-}
-
 fn preferred(config: &Config, dark: bool) -> Variant {
     match config.color_scheme {
         Some(ColorScheme::Dark) => Variant::Dark,
@@ -191,7 +187,7 @@ fn preferred(config: &Config, dark: bool) -> Variant {
     }
 }
 
-fn revision(data: &Path, dark: bool, cfg: &io::Result<Option<Vec<u8>>>, profile: &io::Result<ProfileSource>, themes: &Path) -> String {
+fn revision<C: ThemeCodec<toml::Table>>(data: &Path, dark: bool, cfg: &io::Result<Option<Vec<u8>>>, profile: &io::Result<ProfileSource<'_, C>>, themes: &Path) -> String {
     let mut hash = DefaultHasher::new();
     SCHEMA_VERSION.hash(&mut hash);
     data.hash(&mut hash);
@@ -241,24 +237,24 @@ fn stamp_tree(path: &Path, depth: usize, remaining: &mut usize, hash: &mut Defau
     }
 }
 
-fn read(data: &Path, dark: bool, known: Option<&str>) -> Option<ThemeSnapshot> {
-    let raw = read_config(data);
-    let settings = raw.as_ref().ok().and_then(|c| config(c.as_deref()).ok());
-    let fallback = Config::default();
-    let config = settings.as_ref().unwrap_or(&fallback);
-    let source = ProfileSource::read(data, config);
+fn read(data: &Path, codec: &impl ThemeCodec<toml::Table>, dark: bool, known: Option<&str>) -> Option<ThemeSnapshot> {
+    let raw = optional_document(&codec.config_path(data));
+    let settings = raw.as_ref().ok().and_then(|c| codec.config(c.as_deref()).ok());
+    let valid = settings.is_some();
+    let config = settings.unwrap_or_default();
+    let source = ProfileSource::read(data, codec, &config);
     let themes = data.join("themes");
     let revision = revision(data, dark, &raw, &source, &themes);
     if known == Some(revision.as_str()) { return None; }
-    let preferred = preferred(config, dark);
+    let preferred = preferred(&config, dark);
     let mut notices = Vec::new();
-    if settings.is_none() { notices.push("Appearance preferences could not be read; using defaults".into()); }
+    if !valid { notices.push("Appearance preferences could not be read; using defaults".into()); }
     let profile = source.as_ref().map_err(|e| omgui_util_api::error::err(Errc::Io, format!("Read active profile: {e}"))).and_then(ProfileSource::profile);
     let (appearance, profile_name) = match profile {
         Ok((profile, warnings)) => {
             notices.extend(warnings);
-            let name = (settings.is_some() && !profile.name.trim().is_empty()).then_some(profile.name);
-            (profile.appearance, name)
+            let (name, appearance) = codec.appearance(profile);
+            (appearance, (valid && !name.trim().is_empty()).then_some(name))
         }
         Err(e) => { notices.push(e.to_string()); (Appearance::default(), None) }
     };
@@ -319,12 +315,13 @@ fn validate_name(name: &str) -> Result<&str> {
     else { fail(Errc::InvalidArgument, "A theme name must be nonempty and at most 256 bytes") }
 }
 
-fn edit(data: &Path, dark: bool, command: ThemeCommand) -> Result<()> {
-    let raw = read_config(data).context("Read appearance preferences")?;
-    let config = config(raw.as_deref())?;
+fn edit(data: &Path, codec: &impl ThemeCodec<toml::Table>, dark: bool, command: ThemeCommand) -> Result<()> {
+    let path = codec.config_path(data);
+    let raw = optional_document(&path).context("Read appearance preferences")?;
+    let config = codec.config(raw.as_deref()).context("Read appearance preferences")?;
     let preferred = preferred(&config, dark);
-    let source = ProfileSource::read(data, &config).context("Read active profile")?;
-    let before = source.profile()?.0.appearance;
+    let source = ProfileSource::read(data, codec, &config).context("Read active profile")?;
+    let (_, before) = codec.appearance(source.profile()?.0);
     let mut appearance = before.clone();
     let dir = data.join("themes");
     match command {
@@ -335,7 +332,7 @@ fn edit(data: &Path, dark: bool, command: ThemeCommand) -> Result<()> {
             }
             appearance.theme = ThemeRef(id);
             if appearance.theme.as_str() == ThemeRef::SYSTEM && config.color_scheme.is_some() && let Some(original) = raw.as_deref() {
-                clear_legacy_color_scheme(data, original)?;
+                clear_legacy_color_scheme(&path, original)?;
             }
         }
         ThemeCommand::Override { key, value } => {

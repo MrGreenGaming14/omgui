@@ -11,7 +11,7 @@ use bytes::Bytes;
 use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
 use chromiumoxide::cdp::browser_protocol::page::{CaptureScreenshotFormat, CaptureScreenshotParams};
-use omgui_surface_stream::{Document, Frame, Surface};
+use crate::stream::{Document, Frame, Surface};
 use omgui_base_api::surface::{Input, InputEvent, SurfaceInfo, SurfaceUri};
 use omgui_core_api::SurfaceMode;
 use omgui_util_api::LockExt;

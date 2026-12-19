@@ -7,11 +7,9 @@ publish.workspace = true
 
 [dependencies]
 omgui-workload.workspace = true
-omgui-models = { workspace = true, features = ["service"] }
 omgui-backend.workspace = true
 omgui-codec.workspace = true
 omgui-journal.workspace = true
-omgui-model-config.workspace = true
 omgui-rpc.workspace = true
 omgui-settings-api = { path = "../omgui-settings-api" }
 omgui-tools-api.workspace = true

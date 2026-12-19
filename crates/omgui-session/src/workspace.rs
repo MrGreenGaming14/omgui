@@ -1,12 +1,12 @@
 use omgui_core_api::{NodeId, SessionMode};
 use omgui_harness_api::{Answer, BtwRecord, DeliveryError, Prompt};
-use omgui_harness_api::workspace::{BtwSnapshot, JamAction, PromptMode, QueuedDelivery, RewindResult};
+use omgui_harness_api::workspace::{BtwSnapshot, PromptMode, QueuedDelivery, RewindResult};
 use omgui_harness_runtime::HarnessSession;
 use omgui_session_view::session_activity::SessionActivitySnapshot;
 use omgui_session_view::session_tree::SessionTreeSnapshot;
 use omgui_util_api::error::Result;
 use std::sync::Arc;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::oneshot;
 
 #[derive(Debug)]
 pub enum PromptDelivery {
@@ -25,15 +25,6 @@ pub trait Activity: Send + Sync {
     fn btw_snapshot(&self, id: &str) -> Result<BtwSnapshot>;
     async fn btw_ask(&self, id: &str, question: String, record: Option<String>) -> Result<BtwRecord>;
     async fn btw_cancel(&self, id: &str, record: Option<String>) -> Result<bool>;
-}
-
-pub trait Jam: Send + Sync {
-    fn open_jam(&self, session: &str) -> Result<String, String>;
-    fn jam_changes(&self) -> Result<(watch::Receiver<u64>, watch::Receiver<u64>), String>;
-    fn session_jam_reviews_since(&self, session: &str, known: Option<&str>) -> Result<Option<String>, String>;
-    fn jam_json(&self, session: &str, known: Option<&str>, detail: Option<&str>) -> Result<Option<String>, String>;
-    fn session_jam_library(&self, session: &str, request: &str) -> Result<String, String>;
-    fn session_jam_action(&self, session: &str, action: JamAction) -> Result<(), String>;
 }
 
 #[async_trait::async_trait]

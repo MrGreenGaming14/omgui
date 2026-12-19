@@ -1,6 +1,7 @@
 use crate::Adapter;
-use omgui_models::account::HarnessAccount;
-use omgui_account_api::HarnessTraits;
+use omgui_account_api::ports::{HarnessAccount, LoginStrategy};
+use omgui_account_api::{HarnessTraits, LoginControl, LoginUpdate};
+use tokio::sync::mpsc;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,6 +12,8 @@ pub struct HarnessEnv {
     pub agy_rate_dir: PathBuf,
 }
 
+pub type Login = dyn LoginStrategy<mpsc::Receiver<LoginControl>, mpsc::Sender<LoginUpdate>>;
+
 pub struct Harness {
     pub id: &'static str,
     pub label: &'static str,
@@ -19,7 +22,7 @@ pub struct Harness {
     pub executable: &'static str,
     pub traits: HarnessTraits,
     pub build: fn(&HarnessEnv, Option<PathBuf>) -> Arc<dyn Adapter>,
-    pub account: fn(Option<PathBuf>) -> Option<Arc<dyn HarnessAccount>>,
+    pub account: fn(Option<PathBuf>) -> Option<Arc<dyn HarnessAccount<Login>>>,
 }
 
 pub struct Registry {

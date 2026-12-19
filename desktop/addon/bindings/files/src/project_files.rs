@@ -21,7 +21,7 @@ async fn search_project_files(root: String, query: String) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omgui_node_workspace::test_host::response;
+    use omgui_napi::test_host::response;
     use serde_json::json;
     #[cfg(any(target_os = "linux", windows))]
     use std::fs;

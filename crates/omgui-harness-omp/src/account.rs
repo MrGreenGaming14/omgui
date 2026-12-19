@@ -2,16 +2,15 @@ use super::OmpProgram;
 use super::rpc::{self as wire, Command, RpcClient, SpawnOptions};
 use omgui_backend::account_support::process;
 use omgui_rpc::rpc::RpcError;
-use async_trait::async_trait;
 use omgui_account_api::{CommandSpec, LoginControl, LoginKind, LoginUpdate, ModelSettings, SignInMethod, SignInState, UrlOpener};
-use omgui_models::account::{HarnessAccount, LoginStrategy};
+use omgui_account_api::ports::{AccountFuture, HarnessAccount, LoginStrategy, OmpModelConfig, OmpProviderAccount};
+use omgui_harness_runtime::registry::Login;
 use omgui_harness_api::unsupported;
-use omgui_model_config::config::OmpConfig;
 use omgui_settings_api::OmpFiles;
-use omgui_model_config::files::{OmpFilesResolver, SettingsValidator};
-use omgui_models::login::OmpProviderAccount;
-use omgui_model_config::rpc::{LoginProvider, LogoutAccount, ModelInfo, OmpRpc};
-use omgui_settings_api::selector::{Selector, THINKING_LEVELS};
+use omgui_settings_api::validation::{OmpFilesResolver, SettingsValidator, ValidationFuture};
+use omgui_account_api::rpc::{LoginProvider, LogoutAccount, OmpRpc};
+use crate::rpc::ModelInfo;
+use omgui_settings_api::selector::THINKING_LEVELS;
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Context, Errc, Error, Result, fail};
 use omgui_workload::process::NoWindow;
@@ -60,11 +59,12 @@ impl OmpLaunch {
     }
 }
 
-#[async_trait]
 impl OmpFilesResolver for OmpLaunch {
-    async fn resolve(&self) -> Result<OmpFiles> {
-        let launch = self.clone();
-        tokio::task::spawn_blocking(move || launch.files()).await.map_err(omgui_task::join_error)?
+    fn resolve(&self) -> ValidationFuture<'_, OmpFiles> {
+        Box::pin(async move {
+            let launch = self.clone();
+            tokio::task::spawn_blocking(move || launch.files()).await.map_err(omgui_task::join_error)?
+        })
     }
 }
 
@@ -164,45 +164,56 @@ impl OmpService {
     }
 }
 
-#[async_trait]
-impl OmpRpc for OmpService {
-    async fn invalidate_catalog(&self) {
-        self.client.lock().await.take();
+impl OmpRpc<serde_json::Map<String, Json>> for OmpService {
+    fn invalidate_catalog(&self) -> AccountFuture<'_, ()> {
+        Box::pin(async move {
+            self.client.lock().await.take();
+        })
     }
 
-    async fn get_login_providers(&self) -> Result<Vec<LoginProvider>> {
-        #[derive(Deserialize)]
-        struct Providers {
-            providers: Vec<LoginProvider>,
-        }
-        Ok(self.request::<Providers>(Command::GetLoginProviders).await?.providers)
+    fn get_login_providers(&self) -> AccountFuture<'_, Result<Vec<LoginProvider>>> {
+        Box::pin(async move {
+            #[derive(Deserialize)]
+            struct Providers {
+                providers: Vec<LoginProvider>,
+            }
+            Ok(self.request::<Providers>(Command::GetLoginProviders).await?.providers)
+        })
     }
 
-    async fn get_available_models(&self) -> Result<Vec<ModelInfo>> {
-        Ok(self.request::<wire::Models>(Command::GetAvailableModels).await?.models)
+    fn get_available_models(&self) -> AccountFuture<'_, Result<Vec<ModelInfo>>> {
+        Box::pin(async move {
+            Ok(self.request::<wire::Models>(Command::GetAvailableModels).await?.models)
+        })
     }
 
-    async fn model_efforts(&self) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
-        let picker = self.request::<wire::RpcModelPickerResult>(Command::GetModelPicker { query: None, limit: Some(10_000) }).await?;
-        Ok(picker.rows.into_iter().map(|row| (format!("{}/{}", row.provider, row.id), row.thinking)).collect())
+    fn model_efforts(&self) -> AccountFuture<'_, Result<std::collections::BTreeMap<String, Vec<String>>>> {
+        Box::pin(async move {
+            let picker = self.request::<wire::RpcModelPickerResult>(Command::GetModelPicker { query: None, limit: Some(10_000) }).await?;
+            Ok(picker.rows.into_iter().map(|row| (format!("{}/{}", row.provider, row.id), row.thinking)).collect())
+        })
     }
 
-    async fn get_logout_accounts(&self, provider_id: &str) -> Result<Vec<LogoutAccount>> {
-        #[derive(Deserialize)]
-        struct Accounts {
-            accounts: Vec<LogoutAccount>,
-        }
-        Ok(self.request::<Accounts>(Command::GetLogoutAccounts { provider_id: provider_id.to_owned() }).await?.accounts)
+    fn get_logout_accounts<'a>(&'a self, provider_id: &'a str) -> AccountFuture<'a, Result<Vec<LogoutAccount>>> {
+        Box::pin(async move {
+            #[derive(Deserialize)]
+            struct Accounts {
+                accounts: Vec<LogoutAccount>,
+            }
+            Ok(self.request::<Accounts>(Command::GetLogoutAccounts { provider_id: provider_id.to_owned() }).await?.accounts)
+        })
     }
 
-    async fn logout(&self, provider_id: &str, credential_id: i64) -> Result<Option<String>> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Logout {
-            #[serde(default)]
-            remaining_source: Option<String>,
-        }
-        Ok(self.request::<Logout>(Command::Logout { provider_id: provider_id.to_owned(), credential_id }).await?.remaining_source)
+    fn logout<'a>(&'a self, provider_id: &'a str, credential_id: i64) -> AccountFuture<'a, Result<Option<String>>> {
+        Box::pin(async move {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Logout {
+                #[serde(default)]
+                remaining_source: Option<String>,
+            }
+            Ok(self.request::<Logout>(Command::Logout { provider_id: provider_id.to_owned(), credential_id }).await?.remaining_source)
+        })
     }
 }
 
@@ -210,16 +221,10 @@ pub struct OmpAccount {
     pub rpc: Arc<OmpService>,
     pub opener: Arc<dyn UrlOpener>,
     pub launch: OmpLaunch,
+    pub config: &'static dyn OmpModelConfig,
 }
 
-impl OmpAccount {
-    fn config(&self) -> Result<OmpConfig> {
-        OmpConfig::load(&self.launch.files()?.config())
-    }
-}
-
-#[async_trait]
-impl HarnessAccount for OmpAccount {
+impl HarnessAccount<Login> for OmpAccount {
     fn id(&self) -> &'static str {
         super::HARNESS
     }
@@ -228,15 +233,17 @@ impl HarnessAccount for OmpAccount {
         crate::BACKEND.label
     }
 
-    async fn sign_in_state(&self) -> SignInState {
-        match self.rpc.get_login_providers().await {
-            Ok(providers) if providers.iter().any(|provider| provider.authenticated) => SignInState::SignedIn { method: SignInMethod::OAuthToken, account: None },
-            Ok(_) => SignInState::SignedOut,
-            Err(error) => SignInState::Unknown { reason: error.to_string() },
-        }
+    fn sign_in_state(&self) -> AccountFuture<'_, SignInState> {
+        Box::pin(async move {
+            match self.rpc.get_login_providers().await {
+                Ok(providers) if providers.iter().any(|provider| provider.authenticated) => SignInState::SignedIn { method: SignInMethod::OAuthToken, account: None },
+                Ok(_) => SignInState::SignedOut,
+                Err(error) => SignInState::Unknown { reason: error.to_string() },
+            }
+        })
     }
 
-    fn login(&self, _: LoginKind) -> Result<Box<dyn LoginStrategy>> {
+    fn login(&self, _: LoginKind) -> Result<Box<Login>> {
         Err(unsupported("omp", "login without a provider"))
     }
 
@@ -253,39 +260,16 @@ impl HarnessAccount for OmpAccount {
     }
 
     fn read_model(&self) -> Result<ModelSettings> {
-        let Some(selector) = self.config()?.model_role("default")?.and_then(|role| role.candidates.into_iter().next()) else {
-            return Ok(ModelSettings::default());
-        };
-        let effort = selector.thinking().map(str::to_owned);
-        let model = match selector {
-            Selector::Model { model, .. } => model,
-            Selector::Role { role, .. } => format!("@{role}"),
-        };
-        Ok(ModelSettings { model: Some(model), effort })
+        self.config.read(&self.launch.files()?.config())
     }
 
     fn write_model(&self, settings: &ModelSettings) -> Result<()> {
-        let mut config = self.config()?;
-        if let Some(model) = &settings.model {
-            let mut selector = Selector::parse(model)?;
-            match &mut selector {
-                Selector::Model { thinking, .. } | Selector::Role { thinking, .. } => *thinking = settings.effort.clone(),
-            }
-            let mut candidates = config.model_role("default")?.map(|role| role.candidates).unwrap_or_default();
-            match candidates.first_mut() {
-                Some(first) => *first = selector,
-                None => candidates.push(selector),
-            }
-            config.set_model_role("default", &candidates)?;
-        } else {
-            config.clear_model_role("default")?;
-        }
-        config.save()
+        self.config.write(&self.launch.files()?.config(), settings)
     }
 }
 
-impl OmpProviderAccount for OmpAccount {
-    fn login_provider(&self, provider: LoginProvider) -> Result<Box<dyn LoginStrategy>> {
+impl OmpProviderAccount<Login> for OmpAccount {
+    fn login_provider(&self, provider: LoginProvider) -> Result<Box<Login>> {
         Ok(Box::new(OmpOAuthLogin { rpc: self.rpc.clone(), opener: self.opener.clone(), provider }))
     }
 }
@@ -296,9 +280,14 @@ struct OmpOAuthLogin {
     provider: LoginProvider,
 }
 
-#[async_trait]
-impl LoginStrategy for OmpOAuthLogin {
-    async fn run(self: Box<Self>, mut controls: mpsc::Receiver<LoginControl>, updates: mpsc::Sender<LoginUpdate>) {
+impl LoginStrategy<mpsc::Receiver<LoginControl>, mpsc::Sender<LoginUpdate>> for OmpOAuthLogin {
+    fn run(self: Box<Self>, controls: mpsc::Receiver<LoginControl>, updates: mpsc::Sender<LoginUpdate>) -> AccountFuture<'static, ()> {
+        Box::pin(self.execute(controls, updates))
+    }
+}
+
+impl OmpOAuthLogin {
+    async fn execute(self, mut controls: mpsc::Receiver<LoginControl>, updates: mpsc::Sender<LoginUpdate>) {
         if !self.provider.available {
             let _ = updates.send(LoginUpdate::Failed(format!("omp offers no login for {} now", self.provider.name))).await;
             return;
@@ -417,19 +406,22 @@ impl OmpSettingsValidator {
     }
 }
 
-#[async_trait]
-impl SettingsValidator for OmpSettingsValidator {
-    async fn check_config(&self, text: &str, expected: &[(String, Json)]) -> Result<()> {
-        let stdout = self.command(text, "config.yml", &["config", "list", "--scope", "global", "--json"]).await?;
-        let values: Json = serde_json::from_str(&stdout).context("omp config list --json")?;
-        match expected.iter().find(|(key, value)| values[key.as_str()]["value"] != *value) {
-            Some((key, _)) => fail(Errc::Rejected, format!("omp rejected config.yml: omp did not accept setting {key}")),
-            None => Ok(()),
-        }
+impl SettingsValidator<Json> for OmpSettingsValidator {
+    fn check_config<'a>(&'a self, text: &'a str, expected: &'a [(String, Json)]) -> ValidationFuture<'a, ()> {
+        Box::pin(async move {
+            let stdout = self.command(text, "config.yml", &["config", "list", "--scope", "global", "--json"]).await?;
+            let values: Json = serde_json::from_str(&stdout).context("omp config list --json")?;
+            match expected.iter().find(|(key, value)| values[key.as_str()]["value"] != *value) {
+                Some((key, _)) => fail(Errc::Rejected, format!("omp rejected config.yml: omp did not accept setting {key}")),
+                None => Ok(()),
+            }
+        })
     }
 
-    async fn check_models(&self, text: &str) -> Result<()> {
-        self.command(text, "models.yml", &["models", "ls", "--json", "--no-extensions"]).await.map(drop)
+    fn check_models<'a>(&'a self, text: &'a str) -> ValidationFuture<'a, ()> {
+        Box::pin(async move {
+            self.command(text, "models.yml", &["models", "ls", "--json", "--no-extensions"]).await.map(drop)
+        })
     }
 }
 

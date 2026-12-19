@@ -179,7 +179,7 @@ async fn status(url: &str, authorization: &str) -> u16 {
 #[tokio::test]
 async fn http_serves_a_session_only_while_its_token_is_valid() {
     let rig = Rig::new(open(), None, false, Vec::new()).await;
-    let http = RemoteHttp::start(rig.tools.clone()).await.unwrap();
+    let http = RemoteHttp::start(rig.tools.clone(), omgui_mcp::HttpServer).await.unwrap();
     let McpTransport::Http { url, headers } = http.session_spec("claude-session").transport else { panic!("an HTTP spec") };
     let token = &headers["Authorization"];
     assert_ne!(status(&url, token).await, 401);

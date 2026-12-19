@@ -134,7 +134,7 @@ impl Board {
         let settings = match root.str_attr(attr::JAM_SETTINGS) {
             Some(json) => {
                 let settings: JamOverrides = serde_json::from_str(json).with_context(|| "Read jam session settings")?;
-                omgui_settings::app::validate_jam_overrides(&settings)?;
+                omgui_settings_api::jam::validate_jam_overrides(&settings)?;
                 settings
             }
             None => JamOverrides::default(),

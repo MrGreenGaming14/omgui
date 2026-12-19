@@ -1,5 +1,5 @@
 use omgui_base_api::delegation::AccessLevel;
-use omgui_settings::app::{JAM_MAX_DEPTH, JamSettings};
+use omgui_settings_api::jam::{JAM_MAX_DEPTH, JamSettings};
 use omgui_settings_api::selector::{Selector, THINKING_LEVELS};
 use serde::{Deserialize, Serialize};
 
@@ -60,12 +60,6 @@ impl Graph {
 
 fn folder_at(path: &Path) -> Option<&Path> {
     path.parent().filter(|_| path.extension().is_some_and(|ext| ext == JAM_EXT))
-}
-
-pub fn bundled_agent(folder: &Path, name: &str) -> Option<omgui_model_config::agents::AgentDefinition> {
-    if !valid_name(name) { return None; }
-    let text = std::fs::read_to_string(folder.join("agents").join(format!("{name}.md"))).ok()?;
-    omgui_model_config::agents::parse(&text).ok()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -227,6 +221,7 @@ pub struct Roots {
     pub extra: Vec<PathBuf>,
     pub global: PathBuf,
     pub agents: Vec<String>,
+    pub bundled_agent: Option<fn(&Path, &str) -> bool>,
     pub roles: Option<Vec<String>>,
     pub max_depth: usize,
 }
@@ -238,6 +233,7 @@ impl Default for Roots {
             extra: Vec::new(),
             global: PathBuf::new(),
             agents: Vec::new(),
+            bundled_agent: None,
             roles: None,
             max_depth: JamSettings::DEFAULT_MAX_DEPTH,
         }
@@ -979,7 +975,7 @@ impl Loader<'_> {
             let NodeKind::Graph { graph: child_name, args } = &node.kind else {
                 if first && let NodeKind::Agent(agent) = &node.kind
                     && let Some(name) = &agent.agent && !self.roots.agents.contains(name)
-                    && folder.and_then(|folder| bundled_agent(folder, name)).is_none()
+                    && !folder.zip(self.roots.bundled_agent).is_some_and(|(folder, exists)| exists(folder, name))
                 {
                     self.errors.push(load_error(path, site.target, format!("unknown agent {name:?}")).at_node(&node.id));
                 }

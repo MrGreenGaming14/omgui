@@ -37,7 +37,7 @@ pub(crate) async fn peer_with(name: &str, configure: impl FnOnce(&mut NodeConfig
     let (store, late) = (Store::new(dir.path().join("sessions"), JournalOptions::default()).unwrap(), Arc::new(Late::default()));
     let library = Arc::new(Library::new(store, omgui_bus_api::NodeKey(identity.public_key().0), Arc::clone(&late) as _));
     let grants = Arc::new(GrantStore::open(&dir.path().join("grants.db")).unwrap());
-    let node = Node::open(config, &identity, KeySource::Keychain, Arc::clone(&library), Arc::clone(&grants)).unwrap();
+    let node = Node::open(config, KeySource::Keychain, library.clone(), grants.authority(&identity)).unwrap();
     assert!(late.0.set(node.authorizer()).is_ok());
     node.start().await.unwrap();
     Peer { node, library, grants, _dir: dir }

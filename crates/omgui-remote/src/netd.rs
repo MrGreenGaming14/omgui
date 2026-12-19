@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
-use omgui_mcp::CancellationToken;
-use omgui_net::{BoxReader, BoxWriter, NetdClient, NetdSlot, TlsVerifySigner};
-use omgui_trust::NodeIdentity;
+use tokio_util::sync::CancellationToken;
+use omgui_net::{BoxReader, BoxWriter, NetdClient, NetdSlot};
+use omgui_bus_api::trust::TlsVerifySigner;
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Error, Result};
 use serde::de::DeserializeOwned;
@@ -62,12 +62,17 @@ impl Drop for PendingConnection<'_> {
     }
 }
 
+pub(crate) enum Signer {
+    Shared(Arc<dyn TlsVerifySigner>),
+    Standalone(LazyLock<Result<Arc<dyn TlsVerifySigner>>>),
+}
+
 pub(crate) struct Connector {
     config: RemoteServiceConfig,
     prompts: Weak<PromptQueue>,
     slot: NetdSlot,
     connections: Arc<Connections>,
-    signer: OnceLock<Result<Arc<dyn TlsVerifySigner>>>,
+    signer: Signer,
 }
 
 impl Connector {
@@ -75,11 +80,8 @@ impl Connector {
         config: RemoteServiceConfig,
         prompts: &Arc<PromptQueue>,
         slot: NetdSlot,
-        identity: Option<NodeIdentity>,
+        signer: Signer,
     ) -> Self {
-        let signer = identity.map_or_else(OnceLock::new, |identity| {
-            OnceLock::from(Ok(Arc::new(identity) as Arc<dyn TlsVerifySigner>))
-        });
         Self {
             config,
             prompts: Arc::downgrade(prompts),
@@ -90,12 +92,10 @@ impl Connector {
     }
 
     async fn client(&self) -> Result<Arc<NetdClient>> {
-        let signer = self
-            .signer
-            .get_or_init(|| {
-                NodeIdentity::generate().map(|id| Arc::new(id) as Arc<dyn TlsVerifySigner>)
-            })
-            .clone()?;
+        let signer = match &self.signer {
+            Signer::Shared(signer) => signer.clone(),
+            Signer::Standalone(signer) => LazyLock::force(signer).clone()?,
+        };
         let client = self.slot.get_or_spawn(signer).await?;
         let prompts = self.prompts.clone();
         let connections = Arc::downgrade(&self.connections);

@@ -1,0 +1,28 @@
+omgui-acp -> omgui-harness # Simulate ACP protocol exchanges using FakeProcess and WatchSink.
+omgui-harness -> omgui-session-view # Check session timeline and activity projections against harness contract fixtures.
+omgui-harness-antigravity -> omgui-harness # Replay Antigravity startup using FakeProcess and WatchSink.
+omgui-harness-claude -> omgui-harness # Exercise the driver against FAKE_CLAUDE and arbitrary JSON.
+omgui-harness-claude -> omgui-session # Verify Claude transcript fork and rewind in a real session library.
+omgui-harness-codex -> omgui-harness # Replay Codex protocol exchanges and fuzz mapper inputs.
+omgui-harness-codex -> omgui-session-view # Assert timeline projection of imported Codex rollouts.
+omgui-harness-omp -> omgui-harness # Drive OMP protocol handshakes against a fake subprocess.
+omgui-harness-omp -> omgui-harness-omp2 # Compare the OMP and OMP2 adapters against the same wrapper.
+omgui-harness-omp -> omgui-session # Check mapped approval decisions and session library persistence.
+omgui-harness-omp2 -> omgui-harness # Replay OMP2 subprocess frames with FakeProcess and WatchSink.
+omgui-mcp -> omgui-settings # Exercise server registry persistence against ConfigStore.
+omgui-net -> omgui-trust # Verify the production IPC signer accepts CertificateVerify but rejects grant proofs.
+omgui-node-accounts -> omgui-app-node # Exercise the installed account factory against workspace profiles and executable settings.
+omgui-node-peers -> omgui-app-node # Run offline peer operations with real node IDs and the addon peer host.
+omgui-node-sessions -> omgui-app-node # Exercise local session history, change feeds and OMP transcript projection with addon fixtures.
+omgui-node-sessions -> omgui-harness # Drive decision and transcript fixtures with ScriptedAdapter and Transcript.
+omgui-node-surfaces -> omgui-app-node # Exercise the addon session-document and capture host in surface tests.
+omgui-p2p -> omgui-harness-opencode # Check peer projection of native OpenCode history.
+omgui-p2p -> omgui-session # Interoperate with a persisted session library in paired-node tests.
+omgui-p2p -> omgui-trust # Exercise signed grants and node identity across real peer connections.
+omgui-projects -> omgui-session # Exercise deferred close and journal reopen against a persisted session library.
+omgui-remote -> omgui-mcp # Test remote tool forwarding against a live in-process MCP HTTP server.
+omgui-remote -> omgui-trust # Use real node credentials for SSH signer interoperability tests.
+omgui-sandbox -> omgui-settings # Exercise provider fixtures with the shipped default sandbox configuration.
+omgui-surfaces -> omgui-mcp # Exercise surface hub interoperability with an MCP manager.
+omgui-theme -> omgui-settings # Check theme preferences round trips through the production settings codec.
+omgui-updater -> omgui-harness-claude # Verify activation waits for Claude startup recovery and child cleanup, without linking the app.

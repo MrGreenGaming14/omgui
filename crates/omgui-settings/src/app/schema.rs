@@ -1,7 +1,9 @@
 use super::UnknownKey;
-use omgui_account_api::McpTransport;
+use omgui_settings_api::jam::JamSettings;
+use omgui_settings_api::mcp::McpServer;
+use omgui_settings_api::theme::ColorScheme;
 use omgui_core_api::DecisionKind;
-use omgui_settings_api::{DEFAULT_PORT, DEFAULT_TAILSCALE, JamOverrides, ProjectTools, RemoteHost, SandboxSettings, TailscaleMode, TailscaleSettings};
+use omgui_settings_api::{DEFAULT_PORT, DEFAULT_TAILSCALE, ProjectTools, RemoteHost, SandboxSettings, TailscaleMode, TailscaleSettings};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -20,14 +22,6 @@ pub fn valid_chat_text_size(size: u16) -> bool {
     (CHAT_TEXT_SIZE_MIN..=CHAT_TEXT_SIZE_MAX).contains(&size) && size.is_multiple_of(CHAT_TEXT_SIZE_STEP)
 }
 
-pub const JAM_MAX_DEPTH: usize = 8;
-
-const JAM_PROJECT_DIR: &str = ".omp/jams";
-const JAM_PERMISSIONS: &str = "ask";
-const JAM_DIGEST_ITEMS: usize = 10;
-const JAM_DIGEST_INTERVAL_SECS: u64 = 600;
-const JAM_FIRST_PROMPT_TITLES: usize = 20;
-
 macro_rules! serde_default {
     ($($ty:ty),*) => {$(
         impl Default for $ty {
@@ -40,12 +34,10 @@ serde_default!(SurfaceSettings, HarnessSettings, NetworkSettings, Discovery, Upd
 pub(super) fn yes() -> bool { true }
 fn omp() -> String { "omp".to_owned() }
 fn port() -> u16 { DEFAULT_PORT }
-fn default_profile() -> String { "default".to_owned() }
+fn default_profile() -> String { omgui_settings_api::theme::DEFAULT_PROFILE.to_owned() }
 fn six_hours() -> u64 { 6 * 60 * 60 }
 fn chat_text_size() -> u16 { CHAT_TEXT_SIZE_DEFAULT }
 fn is_default_chat_text_size(size: &u16) -> bool { *size == CHAT_TEXT_SIZE_DEFAULT }
-
-pub fn jam_overrides_empty(value: &JamOverrides) -> bool { *value == JamOverrides::default() }
 
 pub fn default_sandbox() -> SandboxSettings {
     SandboxSettings {
@@ -119,10 +111,6 @@ fn remote_hosts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<Strin
     }
     d.deserialize_map(Hosts)
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ColorScheme { Light, Dark }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -248,77 +236,6 @@ impl Default for Config {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct JamSettings {
-    pub permissions: String,
-    pub project_dir: PathBuf,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub graph_dirs: Vec<PathBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
-    pub program_timeout_secs: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub concurrency: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_live: Option<usize>,
-    pub max_depth: usize,
-    pub digest_items: usize,
-    pub digest_interval_secs: u64,
-    pub first_prompt_titles: usize,
-}
-
-impl Default for JamSettings {
-    fn default() -> Self {
-        Self {
-            permissions: JAM_PERMISSIONS.into(),
-            project_dir: JAM_PROJECT_DIR.into(),
-            graph_dirs: Vec::new(),
-            model: None,
-            effort: None,
-            program_timeout_secs: Self::DEFAULT_PROGRAM_TIMEOUT_SECS,
-            concurrency: None,
-            max_live: None,
-            max_depth: Self::DEFAULT_MAX_DEPTH,
-            digest_items: JAM_DIGEST_ITEMS,
-            digest_interval_secs: JAM_DIGEST_INTERVAL_SECS,
-            first_prompt_titles: JAM_FIRST_PROMPT_TITLES,
-        }
-    }
-}
-
-impl JamSettings {
-    pub const DEFAULT_MAX_DEPTH: usize = 4;
-    pub const DEFAULT_PROGRAM_TIMEOUT_SECS: u64 = 600;
-
-    fn is_default(&self) -> bool {
-        self.permissions == JAM_PERMISSIONS && self.project_dir == Path::new(JAM_PROJECT_DIR)
-            && self.graph_dirs.is_empty() && self.model.is_none() && self.effort.is_none()
-            && self.program_timeout_secs == Self::DEFAULT_PROGRAM_TIMEOUT_SECS && self.concurrency.is_none() && self.max_live.is_none()
-            && self.max_depth == Self::DEFAULT_MAX_DEPTH && self.digest_items == JAM_DIGEST_ITEMS && self.first_prompt_titles == JAM_FIRST_PROMPT_TITLES
-            && self.digest_interval_secs == JAM_DIGEST_INTERVAL_SECS
-    }
-
-    pub fn with(&self, overrides: &JamOverrides) -> Self {
-        Self {
-            permissions: self.permissions.clone(),
-            project_dir: overrides.project_dir.as_ref().unwrap_or(&self.project_dir).clone(),
-            graph_dirs: overrides.graph_dirs.as_ref().unwrap_or(&self.graph_dirs).clone(),
-            model: overrides.model.as_ref().or(self.model.as_ref()).cloned(),
-            effort: overrides.effort.as_ref().or(self.effort.as_ref()).cloned(),
-            program_timeout_secs: overrides.program_timeout_secs.unwrap_or(self.program_timeout_secs),
-            concurrency: overrides.concurrency.or(self.concurrency),
-            max_live: overrides.max_live.or(self.max_live),
-            max_depth: overrides.max_depth.unwrap_or(self.max_depth),
-            digest_items: overrides.digest_items.unwrap_or(self.digest_items),
-            digest_interval_secs: overrides.digest_interval_secs.unwrap_or(self.digest_interval_secs),
-            first_prompt_titles: overrides.first_prompt_titles.unwrap_or(self.first_prompt_titles),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InteropSettings {
     #[serde(default = "yes", skip_serializing_if = "yes_value")]
     pub enabled: bool,
@@ -433,53 +350,7 @@ pub struct ActiveProject {
     pub cwd: PathBuf,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct ThemeRef(pub String);
-
-impl ThemeRef {
-    pub const SYSTEM: &str = "system";
-    pub const AURORA_GLASS: &str = "omgui-aurora-glass";
-    pub fn as_str(&self) -> &str { &self.0 }
-}
-
-impl Default for ThemeRef {
-    fn default() -> Self { Self(Self::SYSTEM.to_owned()) }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(from = "AppearanceRepr", into = "AppearanceRepr")]
-pub struct Appearance {
-    pub theme: ThemeRef,
-    pub overrides: Table,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(untagged)]
-enum AppearanceRepr {
-    Name(ThemeRef),
-    Table {
-        #[serde(default)]
-        name: ThemeRef,
-        #[serde(flatten)]
-        overrides: Table,
-    },
-}
-
-impl From<AppearanceRepr> for Appearance {
-    fn from(repr: AppearanceRepr) -> Self {
-        match repr {
-            AppearanceRepr::Name(theme) => Self { theme, overrides: Table::new() },
-            AppearanceRepr::Table { name, overrides } => Self { theme: name, overrides },
-        }
-    }
-}
-
-impl From<Appearance> for AppearanceRepr {
-    fn from(a: Appearance) -> Self {
-        if a.overrides.is_empty() { Self::Name(a.theme) } else { Self::Table { name: a.theme, overrides: a.overrides } }
-    }
-}
+pub type Appearance = omgui_settings_api::theme::Appearance<Table>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SurfaceSettings {
@@ -596,49 +467,6 @@ pub struct DecisionDefault {
     pub timeout_secs: u64,
     pub answer: String,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub reason: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "McpServerRepr", into = "McpServerRepr")]
-pub struct McpServer {
-    pub transport: McpTransport,
-    pub enabled: bool,
-}
-
-#[derive(Default, Serialize, Deserialize)]
-#[serde(default)]
-struct McpServerRepr {
-    #[serde(default = "yes")] enabled: bool,
-    #[serde(skip_serializing_if = "Option::is_none")] command: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")] args: Vec<String>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")] env: BTreeMap<String, String>,
-    #[serde(skip_serializing_if = "Option::is_none")] url: Option<String>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")] headers: BTreeMap<String, String>,
-}
-
-impl TryFrom<McpServerRepr> for McpServer {
-    type Error = &'static str;
-
-    fn try_from(r: McpServerRepr) -> Result<Self, Self::Error> {
-        let transport = match (r.command, r.url) {
-            (Some(command), None) if r.headers.is_empty() => McpTransport::Stdio { command, args: r.args, env: r.env },
-            (None, Some(url)) if r.args.is_empty() && r.env.is_empty() => McpTransport::Http { url, headers: r.headers },
-            (Some(_), Some(_)) => return Err("set `command` or `url`, not both"),
-            (None, None) => return Err("set `command` (stdio) or `url` (HTTP)"),
-            _ => return Err("`args` and `env` only apply to `command` servers, `headers` only to `url` ones"),
-        };
-        Ok(Self { transport, enabled: r.enabled })
-    }
-}
-
-impl From<McpServer> for McpServerRepr {
-    fn from(s: McpServer) -> Self {
-        let enabled = s.enabled;
-        match s.transport {
-            McpTransport::Stdio { command, args, env } => Self { enabled, command: Some(command), args, env, ..Self::default() },
-            McpTransport::Http { url, headers } => Self { enabled, url: Some(url), headers, ..Self::default() },
-        }
-    }
 }
 
 impl Config {

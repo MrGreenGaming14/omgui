@@ -1,13 +1,15 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use omgui_base_api::delegation::AccessLevel;
-use omgui_session_view::session::role_note;
+use omgui_core_api::session::role_note;
 use omgui_harness_api::{Feature, HarnessModel, ModelSelection, ModelSwitch, SessionState};
 use omgui_harness_runtime::{HarnessSession, SessionConfig};
 use omgui_core_api::{Dom, Draft, Node, PatchSink, SessionMode, Value, attr};
 use omgui_harness_omp::{HARNESS as OMP, account::{OmpLaunch, OmpService}};
 use omgui_settings::app::ApprovalPreference;
-use omgui_model_config::{config::{OmpConfig, RoleAssignment}, files::OmpFilesResolver as _, rpc::OmpRpc as _};
+use omgui_model_config::config::{OmpConfig, RoleAssignment};
+use omgui_settings_api::validation::OmpFilesResolver as _;
+use omgui_account_api::rpc::OmpRpc as _;
 use omgui_settings_api::OmpFiles;
 use omgui_util_api::LockExt as _;
 use omgui_util_api::error::{Errc, Result, fail};

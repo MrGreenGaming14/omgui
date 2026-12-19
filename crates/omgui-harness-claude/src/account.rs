@@ -1,9 +1,9 @@
 use omgui_backend::account_support::cli::CliLogin;
 use omgui_backend::account_support::configdoc::{ConfigDoc, JsonDoc, edit_file, load};
 use omgui_backend::account_support::{process, validate_effort, validate_model_name};
-use async_trait::async_trait;
 use omgui_account_api::{CommandSpec, LoginKind, ModelSettings, SignInMethod, SignInState};
-use omgui_models::account::{HarnessAccount, LoginStrategy};
+use omgui_account_api::ports::{AccountFuture, HarnessAccount};
+use omgui_harness_runtime::registry::Login;
 use omgui_util_api::error::{Errc, Result, fail};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
@@ -72,8 +72,7 @@ fn parse_auth_status(code: Option<i32>, stdout: &str) -> SignInState {
     SignInState::SignedIn { method, account: status.email.filter(|email| !email.trim().is_empty()) }
 }
 
-#[async_trait]
-impl HarnessAccount for ClaudeCode {
+impl HarnessAccount<Login> for ClaudeCode {
     fn id(&self) -> &'static str {
         super::HARNESS
     }
@@ -82,15 +81,17 @@ impl HarnessAccount for ClaudeCode {
         crate::BACKEND.label
     }
 
-    async fn sign_in_state(&self) -> SignInState {
-        let spec = self.command(&["auth", "status"]);
-        match process::output(&spec).await {
-            Ok(out) => parse_auth_status(out.code, &out.stdout),
-            Err(err) => SignInState::Unknown { reason: format!("cannot run {}: {err}", spec.program_name()) },
-        }
+    fn sign_in_state(&self) -> AccountFuture<'_, SignInState> {
+        Box::pin(async move {
+            let spec = self.command(&["auth", "status"]);
+            match process::output(&spec).await {
+                Ok(out) => parse_auth_status(out.code, &out.stdout),
+                Err(err) => SignInState::Unknown { reason: format!("cannot run {}: {err}", spec.program_name()) },
+            }
+        })
     }
 
-    fn login(&self, kind: LoginKind) -> Result<Box<dyn LoginStrategy>> {
+    fn login(&self, kind: LoginKind) -> Result<Box<Login>> {
         let flag = match kind {
             LoginKind::Browser => None,
             LoginKind::Console => Some("--console"),

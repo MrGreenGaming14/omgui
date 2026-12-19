@@ -15,7 +15,7 @@ mod test_peers;
 
 pub use auth::{GrantDirection, GrantInfo};
 pub use discovery::{Availability, NearbyPeer, NearbySource};
-pub use omgui_trust::KeySource;
+pub use omgui_bus_api::trust::KeySource;
 pub use node::{BuiltinTailscaleState, Endpoint, Node, NodeConfig, NodeEvent, NodeStatus, data_dir, local_protocols, resource_label};
 pub use peers_db::{DiscoverySource, PeerInfo};
 pub use protocols::ResourceLimits;
@@ -26,7 +26,7 @@ pub use sessions::{LocalSession, LocalTurn};
 pub use transport::{Stream, TransportKind};
 
 pub use omgui_net::NetdSlot;
-pub type NodeId = omgui_trust::PublicKey;
+pub type NodeId = omgui_id::PublicKey;
 
 use omgui_util_api::error::{Errc, Error};
 

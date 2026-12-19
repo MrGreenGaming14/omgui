@@ -17,7 +17,8 @@ use omgui_jam::board::{Board, CONTENT_MAX, RunEntry};
 use omgui_jam::graph::{self, Execution, Graph, Loaded, LoadError, NodeKind, Roots};
 use omgui_jam::run::{Action, AgentSettings, Control, Defaults, FaultKind, NodeState, Resolve, ResolvedInvocation, Run, RunStatus, Start};
 use omgui_projects::FileSettingsStore;
-use omgui_settings::app::{InteropSettings, JamSettings, jam_overrides_empty};
+use omgui_settings::app::InteropSettings;
+use omgui_settings_api::jam::{JamSettings, jam_overrides_empty};
 use omgui_model_config::agents::{self, AgentDefinition, AgentSource, ModelSpec};
 use omgui_model_config::config::OmpConfig;
 use omgui_settings_api::OmpFiles;
@@ -317,6 +318,7 @@ impl Effective {
         }).collect::<Result<_, _>>()?;
         Ok(Roots {
             project: self.project_graph_dir(), extra, global: app.handle.data_dir().join("jams").clone(),
+            bundled_agent: Some(|folder, name| bundled_agent(folder, name).is_some()),
             max_depth: self.jam.max_depth, ..Roots::default()
         })
     }
@@ -353,6 +355,12 @@ fn model_roles(agent_dir: &Path, cwd: Option<&Path>) -> (Vec<String>, bool) {
         }
     }
     (roles.into_iter().collect(), complete)
+}
+
+fn bundled_agent(folder: &Path, name: &str) -> Option<AgentDefinition> {
+    if !graph::valid_name(name) { return None; }
+    let text = std::fs::read_to_string(folder.join("agents").join(format!("{name}.md"))).ok()?;
+    agents::parse(&text).ok()
 }
 
 pub fn configs(app: &Runtime, root: &str) -> Result<Vec<graph::ConfigInfo>, String> {
@@ -639,7 +647,7 @@ impl Agents {
         }
         self.folders = names_by_folder.into_iter().filter_map(|(folder, names)| {
             let definitions = names.into_iter().filter_map(|name| {
-                Some((name.to_owned(), graph::bundled_agent(folder, name)?))
+                Some((name.to_owned(), bundled_agent(folder, name)?))
             }).collect::<Definitions>();
             (!definitions.is_empty()).then(|| (folder.to_owned(), definitions))
         }).collect();

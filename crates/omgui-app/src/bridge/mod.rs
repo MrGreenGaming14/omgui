@@ -10,7 +10,8 @@ use omgui_util_api::error::fail;
 use omgui_util_api::error::{Errc, Error, Result};
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
-use omgui_mcp::{CancellationToken, ToolServer, detached};
+use omgui_mcp::{CancellationToken, ToolServer};
+use omgui_task::detached;
 use omgui_mcp::bridge::provider::{ScriptedProvider, call_prompt};
 
 const MUTATING_TOOLS: &[&str] = &["edit", "ast_edit", "debug", "write", "bash"];

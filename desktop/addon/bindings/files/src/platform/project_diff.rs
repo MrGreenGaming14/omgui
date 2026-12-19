@@ -84,7 +84,7 @@ impl DiffProjectRoot {
     pub async fn read(&self, segments: Vec<String>, limit: u32) -> Result<Option<napi::bindgen_prelude::Buffer>> {
         use std::io::Read;
         let Some(file) = confined(self.root()?.open_relative(&segments, false))? else { return Ok(None) };
-        omgui_node_workspace::blocking(move || {
+        omgui_napi::blocking(move || {
             let mut bytes = Vec::new();
             file.take(u64::from(limit) + 1).read_to_end(&mut bytes)?;
             if bytes.len() > limit as usize {
@@ -98,7 +98,7 @@ impl DiffProjectRoot {
     pub async fn snapshot(&self, segments: Vec<String>, target: String, remaining: u32) -> Result<u32> {
         use std::io::{Read, copy};
         let Some(file) = confined(self.root()?.open_relative(&segments, false))? else { return Ok(0) };
-        omgui_node_workspace::blocking(move || {
+        omgui_napi::blocking(move || {
             let limit = u64::from(remaining);
             let too_large = || Error::from_reason("This repository exceeds the diff snapshot copy limit.");
             if file.metadata()?.len() > limit {

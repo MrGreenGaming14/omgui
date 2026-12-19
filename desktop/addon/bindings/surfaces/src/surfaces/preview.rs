@@ -1,6 +1,5 @@
 use super::*;
 use std::sync::LazyLock;
-use crate::local_image::{session_document, session_path};
 use omgui_surfaces::Origin;
 use omgui_surfaces::docs::{DocPreview, Fonts, preview_bytes, preview_page};
 use sha2::{Digest, Sha256};
@@ -130,11 +129,11 @@ pub(crate) async fn surfaces_preview(data_dir: String, session: String, kind: St
         ("file", _) if shown.is_some() => shown,
         ("file", _) if is_html(Path::new(&value)) => {
             let Some(surfaces) = &surfaces else { return Ok(None) };
-            let Some(path) = session_path(data_dir, session.clone(), value).await? else { return Ok(None) };
+            let Some(path) = (host().session_path)(data_dir, session.clone(), value).await? else { return Ok(None) };
             surfaces.visible_file(&path, &session)
         }
         ("file", _) => {
-            let Some((path, bytes)) = session_document(data_dir, session.clone(), value).await? else { return Ok(None) };
+            let Some((path, bytes)) = (host().session_document)(data_dir, session.clone(), value).await? else { return Ok(None) };
             let (file, bytes) = snapshot_file(path, bytes).await?;
             let uri = surfaces.as_ref()
                 .and_then(|s| s.visible_file(&file.path, &session).or_else(|| s.visible_snapshot(&file, &session)))
@@ -159,7 +158,7 @@ pub(crate) async fn surfaces_open_session_file(data_dir: String, session: String
     if Path::new(&target).is_absolute() && let Some(opened) = surfaces.visible_file(Path::new(&target), &session) {
         return surfaces.entry_json(&opened);
     }
-    let (path, bytes) = session_document(data_dir, session.clone(), target).await?.ok_or_else(missing)?;
+    let (path, bytes) = (host().session_document)(data_dir, session.clone(), target).await?.ok_or_else(missing)?;
     let _opening = surfaces.snapshot_open.lock().await;
     surfaces.ensure_running()?;
     if let Some(opened) = surfaces.visible_file(&path, &session) { return surfaces.entry_json(&opened); }

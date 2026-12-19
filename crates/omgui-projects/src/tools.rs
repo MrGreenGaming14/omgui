@@ -114,7 +114,7 @@ fn search(sessions: &LiveSessions, caller: &str, args: SearchArgs) -> Result<Too
                 let mut path: Vec<String> = dom.ancestors(node.id).map(label).collect();
                 path.reverse();
                 let path = path.join(" > ");
-                let title = title.get_or_insert_with(|| omgui_session_view::session::title(&dom));
+                let title = title.get_or_insert_with(|| omgui_core_api::session::title(&dom));
                 hits.push(json!({"session": info.id, "session_title": title, "node": node.id.0, "element": node.kind.as_str(), "snippet": snippet, "path": path}));
             }
         }

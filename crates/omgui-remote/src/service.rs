@@ -8,10 +8,12 @@ use std::sync::{Arc, Mutex};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use omgui_tools_api::{CallCtx, ToolOutput, ToolSpec};
-use omgui_mcp::{CancellationToken, detached};
+use omgui_task::detached;
+use tokio_util::sync::CancellationToken;
 use serde::{Deserialize, Serialize};
 use omgui_net::NetdSlot;
-use omgui_trust::{Action as SshAction, NodeIdentity};
+use omgui_bus_api::trust::{Action as SshAction, TlsVerifySigner};
+use crate::netd::Signer;
 
 use crate::audit::{Action, Audit, AuditRecord, Outcome};
 use crate::hosts::{Host, HostRegistry, Limits, normalize, refused, split, within};
@@ -155,16 +157,20 @@ pub struct RemoteService {
 }
 
 impl RemoteService {
-    pub fn new(audit: Audit, prompts: Arc<PromptQueue>, config: RemoteServiceConfig) -> Self {
-        Self::with_netd(audit, prompts, config, NetdSlot::default(), None)
+    pub fn new(audit: Audit, prompts: Arc<PromptQueue>, config: RemoteServiceConfig, generate: fn() -> Result<Arc<dyn TlsVerifySigner>>) -> Self {
+        Self::connect(audit, prompts, config, NetdSlot::default(), Signer::Standalone(std::sync::LazyLock::new(generate)))
     }
 
-    pub fn with_netd(audit: Audit, prompts: Arc<PromptQueue>, config: RemoteServiceConfig, slot: NetdSlot, identity: Option<NodeIdentity>) -> Self {
-        let connector = Connector::new(config, &prompts, slot, identity);
+    pub fn with_netd(audit: Audit, prompts: Arc<PromptQueue>, config: RemoteServiceConfig, slot: NetdSlot, signer: Arc<dyn TlsVerifySigner>) -> Self {
+        Self::connect(audit, prompts, config, slot, Signer::Shared(signer))
+    }
+
+    fn connect(audit: Audit, prompts: Arc<PromptQueue>, config: RemoteServiceConfig, slot: NetdSlot, signer: Signer) -> Self {
+        let connector = Connector::new(config, &prompts, slot, signer);
         Self { hosts: HostRegistry::default(), connector, audit: Arc::new(audit), prompts, grants: Mutex::default(), peer_authority: Mutex::default() }
     }
 
-    pub fn set_peer_authority(&self, check: impl Fn(&str, &str, omgui_trust::Action) -> bool + Send + Sync + 'static) {
+    pub fn set_peer_authority(&self, check: impl Fn(&str, &str, SshAction) -> bool + Send + Sync + 'static) {
         *self.peer_authority.locked() = Some(Arc::new(check));
     }
 
@@ -510,6 +516,7 @@ mod tests {
             Audit::memory(),
             prompts,
             RemoteServiceConfig { known_hosts: Vec::new(), known_hosts_write: std::path::PathBuf::from("known_hosts"), agent: None },
+            || omgui_trust::NodeIdentity::generate().map(|id| Arc::new(id) as _),
         ))
     }
 
@@ -569,7 +576,7 @@ mod tests {
         let task = tokio::spawn({
             let service = Arc::clone(&service);
             let args = bash("build");
-            let cancel = omgui_mcp::CancellationToken::new();
+            let cancel = CancellationToken::new();
             async move { service.bash("s", &args, &cancel).await }
         });
         let id = approval_id(&prompts).await;
@@ -621,7 +628,7 @@ mod tests {
         let task = tokio::spawn({
             let service = Arc::clone(&service);
             let args = bash("build");
-            let cancel = omgui_mcp::CancellationToken::new();
+            let cancel = CancellationToken::new();
             async move { service.bash("s", &args, &cancel).await }
         });
         let id = approval_id(&prompts).await;
@@ -641,7 +648,7 @@ mod tests {
         let task = tokio::spawn({
             let service = Arc::clone(&service);
             let args = bash("build");
-            let cancel = omgui_mcp::CancellationToken::new();
+            let cancel = CancellationToken::new();
             async move { service.bash("s", &args, &cancel).await }
         });
         let id = approval_id(&prompts).await;
@@ -672,7 +679,7 @@ mod tests {
         service.set_peer_authority(move |_, _, _| permit.load(Ordering::SeqCst));
         service.hosts().replace_all([host(entry())]);
         let args = bash("build");
-        let error = service.bash("s", &args, &omgui_mcp::CancellationToken::new()).await.expect_err("no live grant");
+        let error = service.bash("s", &args, &CancellationToken::new()).await.expect_err("no live grant");
         assert_eq!(error.code, Errc::PermissionDenied);
         assert!(prompts.pending().is_empty(), "no approval is asked without a grant");
 
@@ -680,7 +687,7 @@ mod tests {
         let task = tokio::spawn({
             let service = Arc::clone(&service);
             let args = bash("build");
-            async move { service.bash("s", &args, &omgui_mcp::CancellationToken::new()).await }
+            async move { service.bash("s", &args, &CancellationToken::new()).await }
         });
         let id = approval_id(&prompts).await;
         allowed.store(false, Ordering::SeqCst);
