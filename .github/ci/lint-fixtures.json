@@ -58,8 +58,11 @@
   "crates/omgui-api-lint/tests/spine.rs": [
     "declarations_and_local_exports_pass_and_only_implementation_edges_are_reported",
     "forbidden_items_report_source_lines_even_in_nested_and_conditional_modules",
+    "helpers_constructors_and_extension_traits_need_no_dependencies",
     "manifests_reject_build_scripts_proc_macros_and_forbidden_edges",
+    "normal_edges_must_match_the_ratcheted_budget",
     "pure_vocabulary_impls_can_convert_and_format_declared_types",
-    "rejects_impure_methods_and_undeclared_types"
+    "rejects_impure_methods_and_undeclared_types",
+    "vocabulary_macros_can_generate_types_used_by_inherent_methods"
   ]
 }

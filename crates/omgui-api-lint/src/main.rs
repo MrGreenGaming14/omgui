@@ -1,6 +1,5 @@
 mod declarations;
 mod names;
-mod purity;
 
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -34,6 +33,8 @@ struct Target {
     kind: Vec<String>,
     src_path: PathBuf,
 }
+
+const EDGE_BUDGET: &str = "crates/omgui-api-lint/implementation-edges.txt";
 
 fn api(name: &str) -> bool {
     name.starts_with("omgui-") && name.ends_with("-api")
@@ -116,13 +117,21 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             pkg.check(&workspace.packages, &mut problems);
         } else if implementations.contains(pkg.name.as_str()) {
             for dep in &pkg.dependencies {
-                if pkg.name != dep.name && implementations.contains(dep.name.as_str()) {
+                if dep.kind.is_none() && pkg.name != dep.name && implementations.contains(dep.name.as_str()) {
                     edges.insert((&pkg.name, &dep.name));
                 }
             }
         }
     }
-    println!("Implementation edges (report only): {}", edges.len());
+    let path = problems.root.join(EDGE_BUDGET);
+    let budget: usize = std::fs::read_to_string(&path)?.trim().parse()?;
+    let count = edges.len();
+    println!("Implementation edges: {count} (budget: {budget})");
+    if count > budget {
+        problems.report(&path, 1, format!("{count} normal implementation edges exceed budget {budget}; remove {} edge(s)", count - budget));
+    } else if count < budget {
+        problems.report(&path, 1, format!("lower the implementation edge budget from {budget} to {count}"));
+    }
     for (from, to) in edges {
         println!("{from} -> {to}");
     }

@@ -1,4 +1,4 @@
-use crate::{Package, Problems, names::Names, purity};
+use crate::{Package, Problems, names::Names};
 use proc_macro2::Span;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,13 +7,12 @@ use syn::visit::{self, Visit};
 use syn::{Expr, Item, Lit, Meta, TraitItem, UseTree, Visibility};
 
 pub fn check(package: &Package, path: &Path, problems: &mut Problems) {
-    Checker { package, problems, scopes: Vec::new(), sources: Vec::new(), generics: Vec::new(), method_body: false }
+    Checker { package, problems, scopes: Vec::new(), sources: Vec::new(), generics: Vec::new() }
         .file(path, path.parent().unwrap());
 }
 
 struct Checker<'a> {
     package: &'a Package,
-    method_body: bool,
     problems: &'a mut Problems,
     scopes: Vec<Names>,
     generics: Vec<syn::Ident>,
@@ -114,14 +113,12 @@ impl<'ast> Visit<'ast> for Checker<'_> {
             Item::Use(i) if !matches!(i.vis, Visibility::Public(_)) => return,
             Item::Use(i) if i.leading_colon.is_none() && self.local(&i.tree, self.scopes.len() - 1) => return,
             Item::Use(_) => "pub use must re-export a declaration from this crate",
-            Item::Fn(_) => "free functions are forbidden",
-            Item::Impl(block) => match purity::check(block, self.scopes.last().unwrap()) {
-                Err(message) => message,
-                Ok(()) => return visit::visit_item_impl(self, block),
-            },
+            Item::Impl(block) if block.unsafety.is_some() => "unsafe impls are forbidden",
+            Item::Fn(_) | Item::Impl(_) => return visit::visit_item(self, item),
             Item::Static(_) => "static items are forbidden",
             Item::ForeignMod(_) | Item::ExternCrate(_) => "extern items are forbidden",
-            Item::Macro(_) => "macro_rules! and macro invocations are forbidden",
+            Item::Macro(item) if item.mac.path.is_ident("include") => "include! is forbidden",
+            Item::Macro(_) => return,
             _ => "only API declarations are allowed",
         };
         self.reject(item.span(), message);
@@ -129,8 +126,6 @@ impl<'ast> Visit<'ast> for Checker<'_> {
 
     fn visit_trait_item(&mut self, item: &'ast TraitItem) {
         match item {
-            TraitItem::Fn(method) if method.default.is_some() => self.reject(method.sig.span(), "trait methods cannot have default bodies"),
-            TraitItem::Fn(method) if method.sig.unsafety.is_some() => self.reject(method.sig.span(), "unsafe methods are forbidden"),
             TraitItem::Fn(_) | TraitItem::Const(_) | TraitItem::Type(_) => visit::visit_trait_item(self, item),
             _ => self.reject(item.span(), "only trait declarations are allowed"),
         }
@@ -153,13 +148,11 @@ impl<'ast> Visit<'ast> for Checker<'_> {
         visit::visit_trait_bound(self, bound);
     }
 
-    fn visit_impl_item_fn(&mut self, method: &'ast syn::ImplItemFn) {
-        let count = self.generics.len();
-        self.visit_signature(&method.sig);
-        self.method_body = true;
-        self.visit_block(&method.block);
-        self.method_body = false;
-        self.generics.truncate(count);
+    fn visit_signature(&mut self, sig: &'ast syn::Signature) {
+        if let Some(token) = sig.unsafety {
+            self.reject(token.span, "unsafe functions and methods are forbidden");
+        }
+        visit::visit_signature(self, sig);
     }
 
     fn visit_abi(&mut self, abi: &'ast syn::Abi) {
@@ -173,30 +166,7 @@ impl<'ast> Visit<'ast> for Checker<'_> {
         visit::visit_type_bare_fn(self, ty);
     }
 
-    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        self.reject(mac.span(), "macro invocations are forbidden");
-    }
-
-    fn visit_expr(&mut self, expr: &'ast Expr) {
-        match expr {
-            Expr::Struct(e) => self.check_path(&e.path),
-            Expr::Path(e) if e.path.segments.len() > 1 => self.check_path(&e.path),
-            _ => (),
-        }
-        if self.method_body {
-            if !matches!(expr, Expr::Macro(_)) {
-                visit::visit_expr(self, expr);
-            }
-            return;
-        }
-        match expr {
-            Expr::Lit(_) | Expr::Path(_) | Expr::Struct(_) | Expr::Array(_) | Expr::Tuple(_)
-            | Expr::Repeat(_) | Expr::Reference(_) | Expr::Paren(_) => (),
-            Expr::Unary(e) if matches!(e.op, syn::UnOp::Neg(_)) => (),
-            Expr::Call(e) if matches!(*e.func, Expr::Path(_)) => (),
-            Expr::Unsafe(_) => return self.reject(expr.span(), "unsafe blocks are forbidden"),
-            _ => return self.reject(expr.span(), "expected a literal or const constructor"),
-        }
-        visit::visit_expr(self, expr);
+    fn visit_expr_unsafe(&mut self, expr: &'ast syn::ExprUnsafe) {
+        self.reject(expr.span(), "unsafe blocks are forbidden");
     }
 }
