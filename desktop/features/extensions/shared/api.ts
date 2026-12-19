@@ -144,11 +144,12 @@ export const extensionRegistry = new ExtensionRegistry();
 type NoParams = Record<string, never>;
 type Session = {session: string};
 type SessionMessage = Session & {text: string; context?: string | null; by: string; request?: string | null; steer?: boolean};
+type BoardJoin = {root: string; label: string};
 type SessionEvent = Session & (
   | {kind: 'loaded' | 'closed' | 'turnStarted' | 'decisionAnswered' | 'ready'}
   | {kind: 'turnEnded'; turn: number; status: string}
   | {kind: 'decisionWaiting'; decision: number}
-  | {kind: 'launchSettled'; started: boolean}
+  | {kind: 'launchSettled'; started: boolean; by: string; boardJoin: BoardJoin | null}
   | {kind: 'delivered'; request: string; outcome: 'sent' | 'queued' | 'blocked' | 'rejected' | 'uncertain'}
   | {kind: 'nativeWorker'; attempt: string; status: unknown}
 );
@@ -172,7 +173,7 @@ export interface HostRpcParams {
   'sessions.access': Session;
   'sessions.targets': Session & {probe?: string | null};
   'sessions.capacity': Session & {harness: string};
-  'sessions.spawn': Session & {args: unknown; by: string; boardJoin?: {root: string; label: string} | null; native?: boolean};
+  'sessions.spawn': Session & {args: unknown; by: string; boardJoin?: BoardJoin | null; native?: boolean};
   'sessions.recover': Session;
   'sessions.send': SessionMessage;
   'sessions.interrupt': Session & {close?: boolean};
