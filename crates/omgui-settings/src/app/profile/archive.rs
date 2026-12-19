@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 const MAX_ENTRIES: usize = 500;
 const MAX_BYTES: u64 = 50 * 1024 * 1024;
-const SCRIPT_EXT: &str = "rhai";
+const SCRIPT_EXTENSIONS: &[&str] = &["ts", "js", "rhai"];
 const FONT_EXTS: &[&str] = &["ttf", "otf", "ttc"];
 const THEME_EXT: &str = "toml";
 const BUILTIN_THEMES: &[&str] = &[ThemeRef::SYSTEM, "dark", "light", ThemeRef::AURORA_GLASS];
@@ -124,10 +124,10 @@ impl Bundle {
     }
 
     fn profile_files(&mut self, root: &Path, prefix: &str, kind: &str, extensions: &[&str],
-        mut included: impl FnMut(PathBuf, PathBuf)) -> Result<()>
+        include: impl Fn(&Path) -> bool, mut included: impl FnMut(PathBuf, PathBuf)) -> Result<()>
     {
         let root = root.join(prefix);
-        for rel in collect(&root, extensions) {
+        for rel in collect(&root, extensions).into_iter().filter(|rel| include(rel)) {
             let path = root.join(&rel);
             if self.read(&path, kind, &rel, format_args!("`{}`", rel.display())) {
                 self.write(format!("{prefix}/{}", zip_path(&rel)))?;
@@ -154,19 +154,15 @@ pub(super) fn export(store: &ProfileStore, slug: &str, profile: &Profile, dest: 
     };
     bundle.write(PROFILE_FILE.to_owned())?;
     let mut scripts = HashSet::new();
-    bundle.profile_files(&dir, "scripts", "Script", &[SCRIPT_EXT], |rel, _| { scripts.insert(rel); })?;
+    let tiles: HashSet<_> = profile.tiles.iter().map(|tile| tile.file.as_path()).collect();
+    bundle.profile_files(&dir, "scripts", "Script", SCRIPT_EXTENSIONS, |rel| tiles.contains(rel), |rel, _| { scripts.insert(rel); })?;
     let theme_id = profile.appearance.theme.0.as_str();
     let custom = !BUILTIN_THEMES.contains(&theme_id);
     let mut fonts = HashMap::new();
-    bundle.profile_files(&dir, "fonts", "Font", FONT_EXTS, |rel, path| {
+    bundle.profile_files(&dir, "fonts", "Font", FONT_EXTS, |_| true, |rel, path| {
         if custom { fonts.insert(zip_path(&rel).to_ascii_lowercase(), path); }
     })?;
 
-    for button in &profile.buttons {
-        if let Some(file) = &button.file && !scripts.contains(file) {
-            bundle.notices.push(format!("Script `{}` referenced by button `{}` is not bundled", file.display(), button.id));
-        }
-    }
     for tile in &profile.tiles {
         if !scripts.contains(&tile.file) {
             bundle.notices.push(format!("Script `{}` referenced by tile `{}` is not bundled", tile.file.display(), tile.id));
@@ -441,7 +437,7 @@ fn classify(rel: &Path) -> Kind {
         return Kind::Profile;
     }
     if let Ok(rest) = rel.strip_prefix("scripts") {
-        return if ext_is(rest, SCRIPT_EXT) { Kind::Asset } else { Kind::Ignored };
+        return if SCRIPT_EXTENSIONS.iter().any(|ext| ext_is(rest, ext)) { Kind::Asset } else { Kind::Ignored };
     }
     if let Ok(rest) = rel.strip_prefix("fonts") {
         return if FONT_EXTS.iter().any(|ext| ext_is(rest, ext)) { Kind::Asset } else { Kind::Ignored };
@@ -570,7 +566,16 @@ pub(super) fn import(store: &ProfileStore, src: &Path) -> Result<(String, Vec<St
     let Some(bytes) = profile_bytes else {
         return fail(Errc::Parse, "the archive has no profile.toml entry");
     };
-    let (mut profile, skipped_controls) = ProfileStore::decode(&bytes)?;
+    let mut budget = MAX_BYTES as usize;
+    let (mut profile, skipped_controls) = ProfileStore::decode_with(&bytes, |file| {
+        let path = Path::new("scripts").join(file);
+        let (_, bytes) = assets.iter().find(|(rel, _)| *rel == path)?;
+        if bytes.len() > 64 * 1024 { return None; }
+        budget = budget.checked_sub(bytes.len())?;
+        std::str::from_utf8(bytes).ok().map(str::to_owned)
+    })?;
+    let tiles: HashSet<_> = profile.tiles.iter().map(|tile| tile.file.as_path()).collect();
+    assets.retain(|(rel, _)| rel.strip_prefix("scripts").map_or(true, |file| tiles.contains(file)));
     notices.extend(skipped_controls);
     profile.origin = Origin::Imported;
     let slug = store.free_slug(&slug_from_name(&profile.name));

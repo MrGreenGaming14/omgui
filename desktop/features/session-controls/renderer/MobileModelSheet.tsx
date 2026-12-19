@@ -15,6 +15,7 @@ import {modelMark} from './ModelMarks';
 import type {ModelPickerOptionPlan} from './modelIdentity';
 
 interface MobileModelSheetProps {
+  isDefaultOpen: boolean;
   modelLabel: string | null;
   effortLabel: string | null;
   models: readonly ModelPickerOptionPlan[];
@@ -31,6 +32,7 @@ interface MobileModelSheetProps {
 }
 
 export function MobileModelSheet({
+  isDefaultOpen,
   modelLabel,
   effortLabel,
   models,
@@ -46,7 +48,7 @@ export function MobileModelSheet({
   isEffortDisabled,
 }: MobileModelSheetProps) {
   const {SheetTitle} = useSlots();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(isDefaultOpen);
   const [query, setQuery] = useState('');
   const modelHeadingId = useId();
   const effortHeadingId = useId();

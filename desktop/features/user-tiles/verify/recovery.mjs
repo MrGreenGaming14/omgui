@@ -11,7 +11,7 @@ const tileCheckpoint = root => join(root, 'user-tile-smoke.json');
 function restartTileScript(env, scriptPath) {
   return {
     original: join(appData(env), 'profiles', 'default', scriptPath),
-    backup: join(env.OMGUI_SMOKE_ROOT, 'held-user-tile.rhai'),
+    backup: join(env.OMGUI_SMOKE_ROOT, 'held-user-tile.ts'),
   };
 }
 

@@ -1,0 +1,43 @@
+function init(params: {mode?: string}) {
+  return {mode: params.mode ?? 'ok'}
+}
+
+function view(state) {
+  switch (state.mode) {
+    case 'unknown_node': return ui.node('blink', null, {}, [])
+    case 'unknown_prop': return ui.column([ui.text('a'), ui.text('b'), ui.button('add', 'Add', {colour:'red'})])
+    case 'missing_label': return ui.node('button', 'go', {}, [])
+    case 'missing_id': return ui.node('button', null, {label:'Go'}, [])
+    case 'duplicate_id': return ui.row([ui.button('a', 'A'), ui.button('a', 'B')])
+    case 'card_label': return ui.node('card', 'c', {}, [ui.text('x')])
+    case 'wrong_type': return ui.column([ui.text(42)])
+    case 'bad_enum': return ui.text('x', {tone:'loud'})
+    case 'scroll_children': return ui.node('scroll', null, {}, [ui.text('a'), ui.text('b')])
+    case 'too_many_nodes': return ui.column(Array(2000).fill(ui.divider()))
+    default: return ui.text('ok')
+  }
+}
+
+function update(state, event) {
+  switch (event.id) {
+    case 'effects': return {state, effects: Array(65).fill(fx.notify('hi'))}
+    case 'capability': return {state, effects: [fx.shell('ls')]}
+    case 'unknown_effect': return {state, effects: [{effect:'launch', what:'rocket'}]}
+    case 'extra_field': return {state, effects: [{effect:'notify', text:'hi', level:3}]}
+    case 'spin': while (true) {}
+    case 'nap': return sleep(1)
+    case 'big': return {blob: Array(6).fill('x'.repeat(50000))}
+    case 'function': return init
+    case 'both': return {state, effects: [], extra: 1}
+    default: return state
+  }
+}
+
+function subscriptions(state) {
+  switch (state.mode) {
+    case 'fast': return [sub.timer('t', 100)]
+    case 'dup': return [sub.timer('t', 1000), sub.timer('t', 2000)]
+    case 'watch': return [sub.watch('w', '../secret')]
+    default: return [sub.timer('t', 250)]
+  }
+}

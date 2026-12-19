@@ -7,12 +7,13 @@ use napi_derive::napi;
 use omgui_session::services::History;
 #[cfg(test)]
 use omgui_node_sessions::SessionHandle;
-use omgui_button_script::{Action, Context as ScriptContext, is_nested_button};
+use omgui_harness_api::SessionState;
+use sha2::{Digest, Sha256};
 use omgui_core_api::schema::native_attr;
 use omgui_core_api::{ElementKind, Op, Value, attr};
 use omgui_projects::FileSettingsStore;
 use omgui_settings::app::{
-    Axis, Bar, Button, Config, ConfigStore, HiddenStack, Layout, Origin, Place, Profile, ProfileStore, Tile, WindowTab,
+    ActionKind, Axis, Bar, Button, ButtonAction, ButtonCondition, Config, ConfigStore, HiddenStack, Layout, Origin, Place, Profile, ProfileStore, Tile, WindowTab,
 };
 use omgui_settings_api::theme::{valid_control_id, valid_slug};
 use omgui_util_api::error::Errc;
@@ -38,17 +39,9 @@ impl omgui_napi::Resource for ButtonPlans {
 
 const MAX_INPUT_BYTES: usize = 256 * 1024;
 const MAX_PLAN_ID: usize = 32;
-const MAX_CONTEXT_PATH_BYTES: usize = 4096;
-const MAX_COMMAND_BYTES: usize = 64 * 1024;
-const MAX_ACTION_TEXT_BYTES: usize = 16 * 1024;
-const MAX_SET_KEY_BYTES: usize = 512;
-const MAX_PLAN_BYTES: usize = 256 * 1024;
 const MAX_CONTROL_ID: usize = 128;
 const MAX_NAME_BYTES: usize = 256;
 const MAX_TOOLTIP_BYTES: usize = 512;
-const MAX_STEPS: usize = 64;
-const MAX_STEP_BYTES: usize = 4096;
-const MAX_SCRIPT_BYTES: usize = 64 * 1024;
 const MAX_LAYOUT_DEPTH: usize = 64;
 const MAX_LAYOUT_TILES: usize = 64;
 
@@ -122,9 +115,8 @@ struct ButtonDto {
     tooltip: Option<String>,
     keys: Option<String>,
     icon_only: bool,
-    steps: Vec<String>,
-    script: Option<String>,
-    file: Option<String>,
+    actions: Vec<ButtonAction>,
+    legacy: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -158,7 +150,7 @@ enum BarEditInput {
 struct PreparedButton {
     id: String,
     origin: Origin,
-    actions: Vec<Action>,
+    actions: Vec<ButtonAction>,
     shell_cwd: Option<String>,
 }
 
@@ -211,13 +203,6 @@ fn encode_json<T: Serialize>(value: &T, what: &str) -> Result<String> {
     serde_json::to_string(value).map_err(|e| operation_error(what, e))
 }
 
-fn slash_display(path: &Path) -> String {
-    path.components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
 impl From<&Button> for ButtonDto {
     fn from(button: &Button) -> Self {
         Self {
@@ -227,9 +212,8 @@ impl From<&Button> for ButtonDto {
             tooltip: button.tooltip.clone(),
             keys: button.keys.clone(),
             icon_only: button.icon_only,
-            steps: button.steps.clone(),
-            script: button.script.clone(),
-            file: button.file.as_deref().map(slash_display),
+            actions: button.actions.clone(),
+            legacy: button.legacy.clone(),
         }
     }
 }
@@ -591,29 +575,9 @@ fn validate_button_input(dto: ButtonDto) -> Result<Button> {
         .filter(|s| !s.is_empty())
         .map(|s| check_text(&s, MAX_CONTROL_ID, "Shortcut keys", false).map(str::to_owned))
         .transpose()?;
-    if dto.steps.len() > MAX_STEPS {
-        return Err(invalid_arg(format!("A button may have at most {MAX_STEPS} steps")));
+    if dto.legacy.is_some() {
+        return Err(invalid_arg("Legacy buttons must be recreated as actions"));
     }
-    let mut steps = Vec::with_capacity(dto.steps.len());
-    for step in dto.steps {
-        let trimmed = step.trim();
-        if trimmed.is_empty() {
-            return Err(invalid_arg("Button steps must not be empty"));
-        }
-        check_text(trimmed, MAX_STEP_BYTES, "Button step", false)?;
-        steps.push(trimmed.to_owned());
-    }
-    let script = dto
-        .script
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| check_text(&s, MAX_SCRIPT_BYTES, "Button script", true).map(str::to_owned))
-        .transpose()?;
-    let file = dto
-        .file
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .map(|s| check_text(&s, MAX_TOOLTIP_BYTES, "Button script file", false).map(PathBuf::from))
-        .transpose()?;
     let button = Button {
         id: dto.id,
         label,
@@ -621,9 +585,8 @@ fn validate_button_input(dto: ButtonDto) -> Result<Button> {
         tooltip,
         keys,
         icon_only: dto.icon_only,
-        steps,
-        script,
-        file,
+        actions: dto.actions,
+        legacy: None,
     };
     omgui_settings::app::validate_button(&button).map_err(invalid_arg)?;
     Ok(button)
@@ -753,7 +716,14 @@ fn check_plan_id(plan: &str) -> Result<()> {
     }
 }
 
-fn check_script_context(context: &ScriptContext) -> Result<()> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ButtonContext {
+    session: Option<String>,
+    project: Option<String>,
+}
+
+fn check_button_context(context: &ButtonContext) -> Result<()> {
     if let Some(session) = &context.session {
         omgui_napi::validate_session_id(session)?;
     }
@@ -762,16 +732,6 @@ fn check_script_context(context: &ScriptContext) -> Result<()> {
     {
         return Err(invalid_arg("Invalid project name"));
     }
-    check_text(&context.cwd, MAX_CONTEXT_PATH_BYTES, "Working directory", true)?;
-    check_text(&context.profile, MAX_CONTROL_ID, "Profile slug", false)?;
-    check_text(&context.theme, MAX_NAME_BYTES, "Theme", false)?;
-    if context.tiles.len() > MAX_LAYOUT_TILES {
-        return Err(invalid_arg("Too many visible tiles"));
-    }
-    for tile in &context.tiles {
-        check_text(tile, MAX_NAME_BYTES, "Tile ID", false)?;
-    }
-    check_text(&context.draft, MAX_INPUT_BYTES, "Composer draft", true)?;
     Ok(())
 }
 
@@ -860,7 +820,7 @@ fn session_workspace(data_dir: &Path, app: Option<&dyn History>, session: &str) 
 fn trusted_context(
     data_dir: &Path,
     app: Option<&dyn History>,
-    context: &ScriptContext,
+    context: &ButtonContext,
 ) -> Result<TrustedContext> {
     if let Some(session) = context.session.as_deref() {
         let workspace = session_workspace(data_dir, app, session);
@@ -885,62 +845,38 @@ fn trusted_context(
     Ok(TrustedContext { workspace, project: Some(project.to_owned()) })
 }
 
-fn profile_for_plan(data_dir: &Path, slug: &str) -> Result<(Profile, PathBuf)> {
+fn profile_for_plan(data_dir: &Path, slug: &str) -> Result<Profile> {
     let config = load_config(data_dir)?;
     if config.profile != slug {
         return Err(Error::from_reason(format!("Profile `{slug}` is not active")));
     }
     let store = ProfileStore::new(data_dir.join("profiles"));
     let (profile, _, _) = load_profile_or_seed(&store, data_dir, &config, slug)?;
-    Ok((profile, store.dir(slug)))
+    Ok(profile)
 }
 
-fn check_action_text(value: &str, max: usize, label: &str, allow_newlines: bool) -> Result<usize> {
-    check_text(value, max, label, allow_newlines)?;
-    Ok(value.len())
+fn button_digest(button: &Button) -> [u8; 32] {
+    let bytes = serde_json::to_vec(button).expect("buttons serialize as JSON");
+    Sha256::digest(bytes).into()
 }
 
-fn prepared_commands(actions: &[Action]) -> Result<Vec<Option<String>>> {
-    let mut commands = vec![None; actions.len()];
-    let mut total = 0usize;
-    for (index, action) in actions.iter().enumerate() {
-        match action {
-            Action::Command(command) => {
-                if is_nested_button(command) {
-                    return Err(invalid_arg("Nested button commands are not allowed"));
-                }
-                if command.trim().is_empty() {
-                    return Err(invalid_arg("A button step has an empty command"));
-                }
-                total += check_action_text(command, MAX_ACTION_TEXT_BYTES, "Command", false)?;
-            }
-            Action::Shell(command) => {
-                total += check_action_text(command, MAX_COMMAND_BYTES, "Shell command", true)?;
-                commands[index] = Some(command.clone());
-            }
-            Action::Prompt(text) | Action::Insert(text) | Action::Notify(text) | Action::Copy(text) => {
-                total += check_action_text(text, MAX_ACTION_TEXT_BYTES, "Button text", true)?;
-            }
-            Action::Open(tile) | Action::Close(tile) | Action::Focus(tile) => {
-                total += check_action_text(tile, MAX_NAME_BYTES, "Tile ID", false)?;
-            }
-            Action::Theme(theme) => {
-                total += check_action_text(theme, MAX_NAME_BYTES, "Theme", false)?;
-            }
-            Action::Profile(slug) => {
-                check_slug(slug)?;
-                total += slug.len();
-            }
-            Action::Set(key, value) => {
-                total += check_action_text(key, MAX_SET_KEY_BYTES, "Theme override key", false)?;
-                total += check_action_text(value, MAX_ACTION_TEXT_BYTES, "Theme override value", true)?;
-            }
-        }
-        if total > MAX_PLAN_BYTES {
-            return Err(invalid_arg("The button's actions are too large to run"));
+struct Conditions {
+    session: bool,
+    project: bool,
+    busy: bool,
+}
+
+impl Conditions {
+    fn matches(&self, condition: ButtonCondition) -> bool {
+        match condition {
+            ButtonCondition::Session => self.session,
+            ButtonCondition::NoSession => !self.session,
+            ButtonCondition::Project => self.project,
+            ButtonCondition::NoProject => !self.project,
+            ButtonCondition::Busy => self.busy,
+            ButtonCondition::Idle => !self.busy,
         }
     }
-    Ok(commands)
 }
 
 fn prepare_button(
@@ -949,27 +885,33 @@ fn prepare_button(
     plans: &ButtonPlans,
     slug: &str,
     id: &str,
-    context: &ScriptContext,
+    context: &ButtonContext,
 ) -> Result<PreparedButton> {
-    let (profile, dir) = profile_for_plan(data_dir, slug)?;
+    let profile = profile_for_plan(data_dir, slug)?;
+    let button = profile.buttons.into_iter().find(|button| button.id == id)
+        .ok_or_else(|| Error::from_reason(format!("Button `{id}` does not exist")))?;
+    if button.legacy.is_some() {
+        return Err(invalid_arg("Legacy buttons cannot run. Recreate this button as actions."));
+    }
     let trusted = trusted_context(data_dir, app, context)?;
-    let mut evaluation = context.clone();
-    evaluation.profile = slug.to_owned();
-    evaluation.cwd = trusted.workspace.as_ref()
-        .map_or_else(String::new, |workspace| native_display(&workspace.cwd));
-    evaluation.project = trusted.project.clone();
-    evaluation.session = trusted.workspace.as_ref().and_then(|workspace| match &workspace.source {
-        Workspace::Session { id } => Some(id.clone()),
+    let workspace = trusted.workspace;
+    let session = workspace.as_ref().and_then(|workspace| match &workspace.source {
+        Workspace::Session { id } => Some(id),
         Workspace::Project { .. } => None,
     });
-    let button = profile.buttons.iter().find(|button| button.id == id)
-        .ok_or_else(|| Error::from_reason(format!("Button `{id}` does not exist")))?;
-    let program = omgui_button_script::compile(button, &dir)
-        .map_err(|error| invalid_arg(format!("Button `{}`: {error}", button.label)))?;
-    let actions = program.actions(evaluation)
-        .map_err(|error| invalid_arg(format!("Button `{}`: {error}", button.label)))?;
-    let commands = prepared_commands(&actions)?;
-    let workspace = trusted.workspace;
+    let conditions = Conditions {
+        session: session.is_some(),
+        project: trusted.project.is_some(),
+        busy: session.and_then(|id| app?.binding(id)).is_some_and(|binding| {
+            matches!(binding.state(), SessionState::Running | SessionState::Waiting)
+        }),
+    };
+    let digest = button_digest(&button);
+    let mut actions = button.actions;
+    actions.retain_mut(|action| action.when.take().is_none_or(|when| conditions.matches(when)));
+    let commands: Vec<_> = actions.iter().map(|action| {
+        (action.kind == ActionKind::Shell).then(|| action.value.clone())
+    }).collect();
     if commands.iter().any(Option::is_some) && workspace.is_none() {
         return Err(Error::from_reason(
             "Running a button shell needs an active local session or a project folder",
@@ -979,8 +921,8 @@ fn prepare_button(
     let origin = profile.origin;
     let (plan_id, _) = plans.insert(PlanSpec {
         profile: slug.to_owned(),
-        button: button.id.clone(),
-        digest: program.digest().to_owned(),
+        button: button.id,
+        digest,
         origin: origin.clone(),
         cwd: workspace.as_ref().map(|workspace| workspace.cwd.clone()),
         workspace: workspace.map(|workspace| workspace.source),
@@ -1004,9 +946,7 @@ fn validate_plan(data_dir: &Path, app: Option<&dyn History>, plan: &Plan) -> Res
     }
     let button = profile.buttons.iter().find(|button| button.id == plan.button)
         .ok_or_else(revoked)?;
-    let program = omgui_button_script::compile(button, &store.dir(&plan.profile))
-        .map_err(|_| revoked())?;
-    if program.digest() != plan.digest {
+    if button_digest(button) != plan.digest {
         return Err(revoked());
     }
     let Some(expected) = &plan.cwd else {
@@ -1038,8 +978,8 @@ pub(crate) async fn profiles_prepare_button(
 ) -> Result<String> {
     check_slug(&slug)?;
     check_control_id(&id, "button")?;
-    let context: ScriptContext = decode_json(&context_json, "button context")?;
-    check_script_context(&context)?;
+    let context: ButtonContext = decode_json(&context_json, "button context")?;
+    check_button_context(&context)?;
     let lease = Lease::acquire(data_dir).await?;
     let plans = lease.state().resource::<ButtonPlans>();
     let dir = lease.data_dir().to_owned();
@@ -1079,7 +1019,7 @@ pub(crate) async fn profiles_run_button_shell(
         plans.finish(&plan_id);
         return Err(Error::from_reason("This button run has stopped; run the button again"));
     }
-    match omgui_button_script::run_cancellable(cwd, command, plan.cancel_receiver()).await {
+    match super::process::run_cancellable(cwd, command, plan.cancel_receiver()).await {
         Ok(line) => {
             plan.release();
             Ok(line)
@@ -1189,10 +1129,11 @@ mod tests {
         assert!(canonical_workspace(Path::new(r"\\?\C:\Windows")).is_none());
     }
 
-    fn steps_button(id: &str) -> Button {
+    fn open_button(id: &str) -> Button {
         Button {
             id: id.to_owned(), label: id.to_owned(), icon: None, tooltip: None, keys: None,
-            icon_only: false, steps: vec!["open: files".to_owned()], script: None, file: None,
+            icon_only: false, legacy: None,
+            actions: vec![ButtonAction { kind: ActionKind::Open, value: "files".into(), key: None, when: None }],
         }
     }
 
@@ -1203,12 +1144,12 @@ mod tests {
     #[test]
     fn renaming_a_button_keeps_its_bar_slots_and_sets_membership() {
         let mut profile = Profile {
-            buttons: vec![steps_button("a"), steps_button("b")],
+            buttons: vec![open_button("a"), open_button("b")],
             bars: vec![bar("top", &["a", "b"]), bar("side", &["a"]), bar("empty", &[])],
             ..Default::default()
         };
 
-        apply_button(&mut profile, Some("a"), steps_button("c"), &["top".to_owned(), "empty".to_owned()]).unwrap();
+        apply_button(&mut profile, Some("a"), open_button("c"), &["top".to_owned(), "empty".to_owned()]).unwrap();
 
         let ids: Vec<_> = profile.buttons.iter().map(|b| b.id.as_str()).collect();
         assert_eq!(ids, ["c", "b"]);
@@ -1220,28 +1161,28 @@ mod tests {
     #[test]
     fn button_edits_reject_duplicates_and_unknown_bars_without_changes() {
         let mut profile = Profile {
-            buttons: vec![steps_button("a"), steps_button("b")],
+            buttons: vec![open_button("a"), open_button("b")],
             bars: vec![bar("top", &["a"])],
             ..Default::default()
         };
         let before = profile.clone();
 
-        assert!(apply_button(&mut profile, None, steps_button("a"), &[]).is_err());
-        assert!(apply_button(&mut profile, Some("b"), steps_button("a"), &[]).is_err());
-        assert!(apply_button(&mut profile, None, steps_button("c"), &["missing".to_owned()]).is_err());
-        assert!(apply_button(&mut profile, Some("gone"), steps_button("c"), &[]).is_err());
+        assert!(apply_button(&mut profile, None, open_button("a"), &[]).is_err());
+        assert!(apply_button(&mut profile, Some("b"), open_button("a"), &[]).is_err());
+        assert!(apply_button(&mut profile, None, open_button("c"), &["missing".to_owned()]).is_err());
+        assert!(apply_button(&mut profile, Some("gone"), open_button("c"), &[]).is_err());
         assert_eq!(profile, before);
     }
 
     #[test]
     fn removing_a_button_clears_it_from_every_bar() {
         let mut profile = Profile {
-            buttons: vec![steps_button("a"), steps_button("b")],
+            buttons: vec![open_button("a"), open_button("b")],
             bars: vec![bar("top", &["a", "b", "a"]), bar("side", &["a"])],
             ..Default::default()
         };
         remove_button(&mut profile, "a");
-        assert_eq!(profile.buttons, [steps_button("b")]);
+        assert_eq!(profile.buttons, [open_button("b")]);
         assert_eq!(profile.bars[0].buttons, ["b"]);
         assert!(profile.bars[1].buttons.is_empty());
     }
@@ -1255,7 +1196,7 @@ mod tests {
             assert!(duplicate.reason.contains("already exists"));
 
             let mut edit = json!({
-                "button": {"id": "browse", "label": " Files ", "iconOnly": false, "steps": [" open: files "]},
+                "button": {"id": "browse", "label": " Files ", "iconOnly": false, "actions": [{"kind": "open", "value": "files"}]},
                 "bars": ["pinned"]
             });
             let saved = response(profiles_save_button(dir.into(), edit.to_string()).await);
@@ -1279,17 +1220,65 @@ mod tests {
     }
 
     #[test]
-    fn button_input_needs_exactly_one_portable_action() {
-        let dto = |steps: Vec<&str>, script: Option<&str>, file: Option<&str>| ButtonDto {
-            id: "run".into(), label: " Run ".into(), icon: Some(" ".into()), tooltip: None, keys: None, icon_only: false,
-            steps: steps.into_iter().map(str::to_owned).collect(), script: script.map(str::to_owned), file: file.map(str::to_owned),
-        };
-        let button = validate_button_input(dto(vec![" open: files "], None, None)).unwrap();
-        assert_eq!((button.label.as_str(), button.icon, button.steps), ("Run", None, vec!["open: files".to_owned()]));
-        assert!(validate_button_input(dto(vec![], None, None)).is_err());
-        assert!(validate_button_input(dto(vec!["open: files"], Some("prompt(\"x\")"), None)).is_err());
-        assert!(validate_button_input(dto(vec![], None, Some("../escape.rhai"))).is_err());
-        assert!(validate_button_input(dto(vec![], None, Some("ok.rhai"))).is_ok());
+    fn button_input_accepts_only_actions() {
+        let mut dto = ButtonDto::from(&open_button("run"));
+        dto.label = " Run ".into();
+        dto.icon = Some(" ".into());
+        let button = validate_button_input(dto.clone()).unwrap();
+        assert_eq!((button.label.as_str(), button.icon, button.actions), ("Run", None, open_button("run").actions));
+        dto.actions.clear();
+        assert!(validate_button_input(dto.clone()).is_err());
+        dto.legacy = Some("print(1)".into());
+        assert!(validate_button_input(dto).is_err());
+    }
+
+    #[test]
+    fn digest_binds_the_whole_button_including_guards() {
+        let mut button = open_button("a");
+        let digest = button_digest(&button);
+        assert_eq!(digest, button_digest(&open_button("a")));
+        assert_ne!(digest, button_digest(&open_button("b")));
+        button.actions[0].when = Some(ButtonCondition::Busy);
+        assert_ne!(digest, button_digest(&button));
+        let guarded = button_digest(&button);
+        button.actions[0].value.push('x');
+        assert_ne!(guarded, button_digest(&button));
+    }
+
+    #[test]
+    fn guards_use_independent_host_conditions() {
+        use ButtonCondition::*;
+        for session in [false, true] {
+            for project in [false, true] {
+                for busy in [false, true] {
+                    let state = Conditions { session, project, busy };
+                    assert_eq!([Session, NoSession, Project, NoProject, Busy, Idle].map(|c| state.matches(c)),
+                        [session, !session, project, !project, busy, !busy]);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn imported_guards_filter_before_planning_and_legacy_never_runs() {
+        with_workspace(async |dir| {
+            let store = ProfileStore::new(Path::new(dir).join("profiles"));
+            let mut button = open_button("run");
+            button.actions = serde_json::from_value(json!([
+                {"kind":"shell", "value":"echo no", "when":"session"},
+                {"kind":"notify", "value":"offline", "when":"no-session"},
+                {"kind":"notify", "value":"unknown", "when":"project"},
+                {"kind":"copy", "value":"ok", "when":"no-project"}
+            ])).unwrap();
+            let legacy = Button { id: "old".into(), label: "Old".into(), legacy: Some("shell()".into()), ..Default::default() };
+            store.save("default", &Profile { origin: Origin::Imported, buttons: vec![button, legacy], ..Default::default() }).unwrap();
+            let prepare = |id: &str| profiles_prepare_button(dir.into(), "default".into(), id.into(),
+                json!({"session":"missing", "project":"fake"}).to_string());
+            let prepared = response(prepare("run").await);
+            assert_eq!(prepared["origin"], "imported");
+            assert_eq!(prepared["actions"], json!([{"kind":"notify","value":"offline"},{"kind":"copy","value":"ok"}]));
+            assert!(prepare("old").await.unwrap_err().reason.contains("Legacy"));
+        }).await;
     }
 
     #[test]
@@ -1361,22 +1350,25 @@ mod tests {
             fs::create_dir(&cwd).unwrap();
             insert_session(app.as_ref(), "local", root_attrs("local", app.node(), &cwd));
             let mut edit = json!({
-                "button": {"id": "inspect", "label": "Inspect", "iconOnly": false, "steps": [],
-                           "script": r#"notify(ctx.profile); copy(ctx.cwd); shell("echo approved");"#},
+                "button": {"id": "inspect", "label": "Inspect", "iconOnly": false, "actions": [
+                    {"kind":"notify", "value":"local", "when":"session"},
+                    {"kind":"copy", "value":"idle", "when":"idle"},
+                    {"kind":"notify", "value":"busy", "when":"busy"},
+                    {"kind":"shell", "value":"echo approved"}
+                ]},
                 "bars": []
             });
             profiles_save_button(dir.into(), edit.to_string()).await.unwrap();
             let prepare = |session: &str| {
-                let context = json!({"session": session, "busy": false, "cwd": dir, "profile": "fake",
-                                     "theme": "dark", "tiles": ["chat"], "draft": ""});
+                let context = json!({"session": session, "project": null});
                 profiles_prepare_button(dir.into(), "default".into(), "inspect".into(), context.to_string())
             };
             let missing = prepare("missing").await.unwrap_err();
-            assert!(missing.reason.contains("needs an active local session"), "renderer cwd cannot authorize a shell");
+            assert!(missing.reason.contains("needs an active local session"), "unknown sessions cannot authorize a shell");
             let prepared = response(prepare("local").await);
             assert_eq!(prepared["shellCwd"], native_display(&cwd));
             assert_eq!(prepared["actions"], json!([
-                {"kind": "notify", "value": "default"}, {"kind": "copy", "value": cwd},
+                {"kind": "notify", "value": "local"}, {"kind": "copy", "value": "idle"},
                 {"kind": "shell", "value": "echo approved"}
             ]));
             let id = prepared["id"].as_str().unwrap();
@@ -1389,7 +1381,7 @@ mod tests {
             let pending = response(prepare("local").await);
             let pending_id = pending["id"].as_str().unwrap();
             edit["previousId"] = json!("inspect");
-            edit["button"]["script"] = json!(r#"notify("changed");"#);
+            edit["button"]["actions"] = json!([{"kind":"notify", "value":"changed"}]);
             profiles_save_button(dir.into(), edit.to_string()).await.unwrap();
             let revoked = profiles_run_button_shell(dir.into(), pending_id.into(), 2).await.unwrap_err();
             assert!(revoked.reason.contains("no longer current"));

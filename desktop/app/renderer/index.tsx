@@ -72,12 +72,12 @@ import {
   ProfilesPanel, placedButtons, activateProfile, editProfile, refreshProfiles, useProfiles, useProfileEditor,
 } from '../../features/profiles/renderer/wiring';
 import {
-  ButtonsPanel, ProfileButtonBar, useButtonRunner, buttonShortcuts, type RendererActionHost, buildButtonContext, createActionSession, provideButtons,
+  ButtonsPanel, ProfileButtonBar, useButtonRunner, buttonShortcuts, type RendererActionHost, createActionSession, provideButtons,
 } from '../../features/buttons/renderer/wiring';
 import {ModelsScreen, AgentDefinitionsScreen, WorkflowsScreen, provideDomainScreens} from '../../features/domain-screens/renderer/wiring';
 import {UserTileBody, UserTileAuthor, useTileCatalog, provideUserTiles, UnavailableTile} from '../../features/user-tiles/renderer/wiring';
 import './workspace.css';
-import {ThemeAppearance, activeThemeId, editTheme, refreshTheme, attachTheme, useThoughtStream} from '../../features/theme/renderer/wiring';
+import {ThemeAppearance, editTheme, refreshTheme, attachTheme, useThoughtStream} from '../../features/theme/renderer/wiring';
 
 import {AccountsPanel} from '../../features/accounts/renderer/wiring';
 import {DecisionCards, provideDecisions} from '../../features/decisions/renderer/wiring';
@@ -476,15 +476,10 @@ function WorkspaceContent() {
   const actionHost = useRef(createActionHost);
   actionHost.current = createActionHost;
   const getActionHost = useCallback(() => actionHost.current(), []);
-  const buttonContext = useCallback((): ProfileButtonContext => buildButtonContext({
+  const buttonContext = useCallback((): ProfileButtonContext => ({
     session: id,
-    busy: Boolean(operations.get(id)?.send || operations.get(id)?.interrupt),
     project: selectedProject ?? null,
-    profile: activeProfile?.slug ?? '',
-    theme: activeThemeId(),
-    tiles: workbench.current ? Array.from(workbench.current.visible) : [],
-    draft: drafts.getSnapshot(id).draft.text,
-  }), [activeProfile, drafts, id, operations, selectedProject]);
+  }), [id, selectedProject]);
   const {run: runButton, dialog: buttonDialog} = useButtonRunner(getActionHost, activeProfile?.slug ?? null, buttonContext);
   const buttonShortcutState = useMemo(
     () => buttonShortcuts(activeProfile?.buttons ?? [], navigator.platform, activeProfile?.origin),

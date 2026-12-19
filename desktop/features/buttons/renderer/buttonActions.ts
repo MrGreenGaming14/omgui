@@ -1,5 +1,5 @@
 import {
-  previewButtonStep,
+  importedPolicyViolation,
   isValidControlId, isValidProfileSlug, type ButtonAction, type PreparedButton, type ProfileButton, type ProfileOrigin,
 } from '../../profiles/shared/api';
 import {builtinShortcutFor, isPaneShortcut, parseShortcut, sameShortcut, type KeyChord, type LayoutShortcutId} from '../../../ui/keymap';
@@ -16,7 +16,6 @@ const emptyStep: Step = {run: () => {}, shell: false};
 
 interface ButtonEligibility {
   runnable: boolean;
-  checkedOnRun: boolean;
   summary: string;
   reasons: string[];
 }
@@ -170,12 +169,12 @@ function mapAction(action: ButtonAction, index: number): Effect | string {
   }
 }
 
-export function mapButtonStep(step: string | ButtonAction, index: number, origin: ProfileOrigin): Step {
-  const action = typeof step === 'string' ? previewButtonStep(step, origin) : step;
-  if (typeof action === 'string') return {reason: action};
-  if (action.kind === 'prompt' && !action.value.trim()) {
-    return typeof step === 'string' ? {reason: 'Prompt step text is empty.'} : emptyStep;
+export function mapButtonStep(action: ButtonAction, index: number, origin: ProfileOrigin): Step {
+  if (origin === 'imported') {
+    const reason = importedPolicyViolation(action);
+    if (reason) return {reason};
   }
+  if (action.kind === 'prompt' && !action.value.trim()) return emptyStep;
   const shell = action.kind === 'shell';
   if (shell && !action.value.trim()) return emptyStep;
   const run = mapAction(action, index);
@@ -183,14 +182,13 @@ export function mapButtonStep(step: string | ButtonAction, index: number, origin
   return {run, shell};
 }
 
-function checkSteps(steps: readonly (string | ButtonAction)[], origin: ProfileOrigin, actions?: Effect[]) {
+function checkSteps(steps: readonly ButtonAction[], origin: ProfileOrigin, actions?: Effect[]) {
   const reasons: string[] = [];
   let hasShell = false;
   steps.forEach((step, index) => {
     const result = mapButtonStep(step, index, origin);
     if ('reason' in result) {
-      if (typeof step === 'string') reasons.push(result.reason);
-      else reasons.push(`${step.kind === 'set' ? step.key : step.value}: ${result.reason}`);
+      reasons.push(`${step.kind === 'set' ? step.key : step.value}: ${result.reason}`);
     } else {
       actions?.push(result.run);
       if (result.shell) hasShell = true;
@@ -216,31 +214,20 @@ export function analyzePreparedButton(prepared: PreparedButton): PreparedButtonA
 }
 
 export function buttonEligibility(
-  button: Pick<ProfileButton, 'steps' | 'script' | 'file'>,
+  button: Pick<ProfileButton, 'actions' | 'legacy'>,
   origin: ProfileOrigin = 'local',
 ): ButtonEligibility {
-  const imported = origin === 'imported';
-  if (button.script !== null || button.file !== null) {
-    const source = button.script !== null ? 'script' : `file ${button.file}`;
-    const review = imported ? 'reviewed before it runs; ' : '';
-    return {
-      runnable: true, checkedOnRun: true,
-      summary: `Rhai ${source} · ${review}the native compiler checks it on each run`,
-      reasons: [],
-    };
+  if (button.legacy !== null) {
+    return {runnable: false, summary: 'Legacy · disabled', reasons: ['Recreate this legacy button as actions.']};
   }
-  if (button.steps.length === 0) {
-    return {runnable: false, checkedOnRun: false, summary: 'No steps or script', reasons: ['The button has no steps.']};
-  }
-  const {reasons, hasShell} = checkSteps(button.steps, origin);
-  const count = `${button.steps.length} step${button.steps.length === 1 ? '' : 's'}`;
-  const confirmation = imported ? ' · asks before running' : hasShell
-    ? ' · shell steps ask before running'
+  const {reasons, hasShell} = checkSteps(button.actions.filter(action => !action.when), origin);
+  const count = `${button.actions.length} action${button.actions.length === 1 ? '' : 's'}`;
+  const confirmation = origin === 'imported' ? ' · asks before running' : hasShell
+    ? ' · shell actions ask before running'
     : '';
   return {
     runnable: reasons.length === 0,
-    checkedOnRun: false,
-    summary: reasons.length === 0 ? `${count}${confirmation}` : `${count} · some steps cannot run here`,
+    summary: reasons.length === 0 ? `${count}${confirmation}` : `${count} · some actions cannot run here`,
     reasons,
   };
 }
@@ -269,7 +256,7 @@ export function buttonShortcuts(
   const bindings: ButtonShortcut[] = [];
   const notices: string[] = [];
   for (const button of buttons) {
-    if (!button.keys) continue;
+    if (!button.keys || button.legacy !== null) continue;
     const keys = parseShortcut(button.keys);
     if (!keys) {
       notices.push(`Button \`${button.id}\`: ${button.keys} is not a valid shortcut`);

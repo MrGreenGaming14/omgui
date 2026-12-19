@@ -7,7 +7,7 @@ pub mod validation;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OmpFiles { pub agent_dir: PathBuf }
@@ -106,13 +106,6 @@ pub struct RemoteHost {
     pub read_only: bool,
     pub commands: bool,
     pub auto_approve: bool,
-}
-
-pub trait ButtonSource {
-    fn id(&self) -> &str;
-    fn steps(&self) -> &[String];
-    fn script(&self) -> Option<&str>;
-    fn file(&self) -> Option<&Path>;
 }
 
 pub trait TileDefinition: Serialize + std::fmt::Debug {

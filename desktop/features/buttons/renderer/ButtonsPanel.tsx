@@ -6,23 +6,23 @@ import {Card} from '@astryxdesign/core/Card';
 import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
-import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {Selector} from '@astryxdesign/core/Selector';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Switch} from '@astryxdesign/core/Switch';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import {isValidControlId, type ProfileBar, type ProfileButton, type ProfilePlace} from '../../profiles/shared/api';
+import {buttonActionKinds, buttonConditions, isValidControlId, type GuardedAction, type ProfileBar, type ProfileButton, type ProfilePlace} from '../../profiles/shared/api';
 import {buttonEligibility, buttonShortcuts, mapButtonStep} from './buttonActions';
 import {parseShortcut} from '../../../ui/keymap';
 import {ProfileButtonBar} from './ProfileButtons';
 import {
-  BAR_PLACE_LABELS, buttonBarIds, buttonSourceKind, deriveControlId, PINNED_COMPOSER_BAR, unassignedButtons,
+  BAR_PLACE_LABELS, buttonBarIds, deriveControlId, PINNED_COMPOSER_BAR, unassignedButtons,
 } from '../../profiles/shared/api';
 import {useSlots} from './slots';
 
-type SourceKind = 'steps' | 'script' | 'file';
+const actionOptions = buttonActionKinds.map(value => ({value, label: value}));
+const conditionOptions = [{value: '', label: 'Always'}, ...buttonConditions.map(value => ({value, label: value}))];
 
 interface ButtonDraft {
   previousId: string | null;
@@ -33,11 +33,9 @@ interface ButtonDraft {
   keys: string;
   iconOnly: boolean;
   icon: string | null;
-  sourceKind: SourceKind;
-  steps: string[];
-  stepInput: string;
-  script: string;
-  file: string;
+  actions: GuardedAction[];
+  legacy: string | null;
+  recreating: boolean;
   bars: string[];
 }
 
@@ -68,11 +66,9 @@ function createDraft(button: ProfileButton | null, bars: readonly ProfileBar[]):
     keys: button?.keys ?? '',
     iconOnly: button?.iconOnly ?? false,
     icon: button?.icon ?? null,
-    sourceKind: button ? buttonSourceKind(button) : 'steps',
-    steps: button?.steps.slice() ?? [],
-    stepInput: '',
-    script: button?.script ?? '',
-    file: button?.file ?? '',
+    actions: button?.actions ?? [],
+    legacy: button?.legacy ?? null,
+    recreating: false,
     bars: button ? buttonBarIds(bars, button.id) : [],
   };
 }
@@ -81,9 +77,7 @@ function draftError(draft: ButtonDraft): string | undefined {
   if (!draft.label.trim()) return 'Enter a label.';
   if (!isValidControlId(draft.id.trim())) return 'Use only lowercase letters, digits and hyphens in the ID.';
   if (draft.keys.trim() && !parseShortcut(draft.keys.trim())) return 'Invalid shortcut. Try ctrl+shift+r or alt+f5.';
-  if (draft.sourceKind === 'steps' && !draft.steps.length) return 'Add at least one step.';
-  if (draft.sourceKind === 'script' && !draft.script.trim()) return 'Enter a Rhai script.';
-  if (draft.sourceKind === 'file' && !draft.file.trim()) return 'Enter a script file relative to scripts/.';
+  if (!draft.actions.length) return 'Add at least one action.';
 }
 
 interface ButtonsPanelProps {
@@ -132,9 +126,8 @@ export function ButtonsPanel({run}: ButtonsPanelProps) {
       tooltip: draft.tooltip.trim() || null,
       keys: draft.keys.trim() || null,
       iconOnly: draft.iconOnly,
-      steps: draft.sourceKind === 'steps' ? draft.steps : [],
-      script: draft.sourceKind === 'script' ? draft.script : null,
-      file: draft.sourceKind === 'file' ? draft.file.trim() : null,
+      actions: draft.actions,
+      legacy: null,
     };
     void saveButton({previousId: draft.previousId, button, bars: draft.bars}, (saved, bars) => setDraft(createDraft(saved, bars)));
   };
@@ -162,15 +155,11 @@ export function ButtonsPanel({run}: ButtonsPanelProps) {
   });
 
   const edit = (change: Partial<ButtonDraft>) => setDraft(current => ({...current, ...change}));
-  const addStep = () => {
-    const step = draft?.stepInput.trim();
-    if (draft && step) edit({steps: [...draft.steps, step], stepInput: ''});
-  };
-  const moveStep = (from: number, to: number) => {
-    if (!draft || to < 0 || to >= draft.steps.length) return;
-    const steps = draft.steps.slice();
-    steps.splice(to, 0, ...steps.splice(from, 1));
-    edit({steps});
+  const moveAction = (from: number, to: number) => {
+    if (!draft) return;
+    const actions = draft.actions.slice();
+    actions.splice(to, 0, ...actions.splice(from, 1));
+    edit({actions});
   };
 
   return (
@@ -244,7 +233,7 @@ export function ButtonsPanel({run}: ButtonsPanelProps) {
                       </HStack>}
                       description={`${kind}${bars.length ? ` · Bars: ${bars.join(', ')}` : ''}`}
                       endContent={<HStack gap={1} vAlign="center">
-                        <Button label="Run" size="sm" variant="secondary" isDisabled={busy} onClick={() => run(button)} />
+                        <Button label="Run" size="sm" variant="secondary" isDisabled={busy || !eligibility.runnable} onClick={() => run(button)} />
                         <Button label="Edit" size="sm" variant="ghost" isDisabled={busy}
                           onClick={() => setDraft(createDraft(button, active.bars))} />
                       </HStack>} />
@@ -275,53 +264,59 @@ export function ButtonsPanel({run}: ButtonsPanelProps) {
                   <TextInput label="Keys" placeholder="ctrl+shift+r" size="sm" value={draft.keys} isDisabled={busy}
                     onChange={keys => edit({keys})} />
                 </HStack>
-                <SegmentedControl label="Action" size="sm" value={draft.sourceKind}
-                  onChange={value => edit({sourceKind: value as SourceKind})}>
-                  <SegmentedControlItem value="steps" label="Steps" />
-                  <SegmentedControlItem value="script" label="Script" />
-                  <SegmentedControlItem value="file" label="File" />
-                </SegmentedControl>
-                {draft.sourceKind === 'steps' && (
+                {draft.legacy !== null && (
                   <VStack gap={2}>
-                    <Text type="supporting" color="secondary">
-                      Steps such as open: files, insert: text, prompt: text, shell: echo hi, theme: dark, profile: work, set: key=value, notify: text, copy: text, or a command such as session.new. Shell steps ask before they run.
-                    </Text>
-                    {draft.steps.length > 0 && (
-                      <List aria-label="Button steps" edge="flush" density="compact" hasDividers>
-                        {draft.steps.map((step, index) => {
-                          const result = mapButtonStep(step, index, active.origin);
-                          return (
-                            <ListItem key={`${index}:${step}`}
-                              label={<Text type="code" className="buttons-step-code">{step}</Text>}
-                              description={'reason' in result
-                                ? `Can't run here: ${result.reason}`
-                                : result.shell ? 'Runs after confirmation in the host shell.' : undefined}
-                              endContent={<HStack gap={1} vAlign="center">
-                                <Button label="Up" size="sm" variant="ghost" isDisabled={busy || index === 0}
-                                  onClick={() => moveStep(index, index - 1)} />
-                                <Button label="Down" size="sm" variant="ghost" isDisabled={busy || index + 1 >= draft.steps.length}
-                                  onClick={() => moveStep(index, index + 1)} />
-                                <Button label="Remove" size="sm" variant="ghost" isDisabled={busy}
-                                  onClick={() => edit({steps: draft.steps.filter((_, i) => i !== index)})} />
-                              </HStack>} />
-                          );
-                        })}
-                      </List>
-                    )}
-                    <HStack gap={2} vAlign="end" wrap="wrap">
-                      <TextInput label="Add step" placeholder="open: files" size="sm" value={draft.stepInput} isDisabled={busy}
-                        onChange={stepInput => edit({stepInput})} onEnter={addStep} />
-                      <Button label="Add step" size="sm" variant="secondary" isDisabled={busy || !draft.stepInput.trim()} onClick={addStep} />
-                    </HStack>
+                    <TextArea label="Legacy source" description="Disabled. Use this source as a reference; saving actions replaces it."
+                      rows={6} value={draft.legacy} isReadOnly hasSpellCheck={false} />
+                    {!draft.recreating && <Button label="Recreate as actions" size="sm" variant="secondary" isDisabled={busy}
+                      onClick={() => edit({recreating: true})} />}
                   </VStack>
                 )}
-                {draft.sourceKind === 'script' && (
-                  <TextArea label="Rhai script" description="Saved with the profile; it runs through the local Rhai compiler." rows={6}
-                    value={draft.script} isDisabled={busy} hasSpellCheck={false} onChange={script => edit({script})} />
-                )}
-                {draft.sourceKind === 'file' && (
-                  <TextInput label="File" description="Relative to the profile's scripts/ folder; it runs through the local Rhai compiler." size="sm"
-                    value={draft.file} isDisabled={busy} onChange={file => edit({file})} />
+                {(draft.legacy === null || draft.recreating) && (
+                  <VStack gap={2}>
+                    <Heading level={4}>Actions</Heading>
+                    <Text type="supporting" color="secondary">
+                      Actions run in order. Conditions are checked when the button starts. Shell commands require confirmation.
+                    </Text>
+                    {draft.actions.map((action, index) => {
+                      const update = (next: GuardedAction) => edit({actions: draft.actions.map((item, i) => i === index ? next : item)});
+                      const result = mapButtonStep(action, index, active.origin);
+                      return (
+                        <VStack key={index} gap={1}>
+                          <HStack gap={2} wrap="wrap">
+                            <Selector label="Action" size="sm" options={actionOptions} value={action.kind} isDisabled={busy}
+                              onChange={value => {
+                                const kind = value as GuardedAction['kind'];
+                                const fields = action.when ? {value: action.value, when: action.when} : {value: action.value};
+                                update(kind === 'set' ? {...fields, kind, key: ''} : {...fields, kind});
+                              }} />
+                            <Selector label="When" size="sm" options={conditionOptions} value={action.when ?? ''} isDisabled={busy}
+                              onChange={value => {
+                                const next = {...action};
+                                if (value) next.when = value as GuardedAction['when'];
+                                else delete next.when;
+                                update(next);
+                              }} />
+                          </HStack>
+                          {action.kind === 'set' && <TextInput label="Key" placeholder="color.accent" size="sm" value={action.key}
+                            isDisabled={busy} onChange={key => update({...action, key})} />}
+                          <TextArea label="Value" rows={2} value={action.value} isDisabled={busy} hasSpellCheck={false}
+                            onChange={value => update({...action, value})} />
+                          {'reason' in result && <Text type="supporting" color="secondary">{result.reason}</Text>}
+                          <HStack gap={1}>
+                            <Button label="Up" size="sm" variant="ghost" isDisabled={busy || index === 0}
+                              onClick={() => moveAction(index, index - 1)} />
+                            <Button label="Down" size="sm" variant="ghost" isDisabled={busy || index + 1 >= draft.actions.length}
+                              onClick={() => moveAction(index, index + 1)} />
+                            <Button label="Remove" size="sm" variant="ghost" isDisabled={busy}
+                              onClick={() => edit({actions: draft.actions.filter((_, i) => i !== index)})} />
+                          </HStack>
+                        </VStack>
+                      );
+                    })}
+                    <Button label="Add action" size="sm" variant="secondary" isDisabled={busy || draft.actions.length >= 64}
+                      onClick={() => edit({actions: [...draft.actions, {kind: 'notify', value: ''}]})} />
+                  </VStack>
                 )}
                 <VStack gap={1}>
                   <Heading level={4}>Bar membership</Heading>
@@ -334,8 +329,8 @@ export function ButtonsPanel({run}: ButtonsPanelProps) {
                     ))}
                 </VStack>
                 <HStack gap={2} wrap="wrap">
-                  <Button label="Save button" size="sm" variant="primary" isDisabled={busy} onClick={saveDraft} />
-                  {draft.previousId && (
+                  <Button label="Save button" size="sm" variant="primary" isDisabled={busy || !draft.actions.length} onClick={saveDraft} />
+                  {draft.previousId && draft.legacy === null && (
                     <Button label="Test run" size="sm" variant="secondary" isDisabled={busy} onClick={() => {
                       const saved = active.buttons.find(button => button.id === draft.previousId);
                       if (saved) run(saved);

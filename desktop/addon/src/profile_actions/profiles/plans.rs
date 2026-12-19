@@ -21,7 +21,7 @@ pub(crate) enum Workspace {
 pub(crate) struct PlanSpec {
     pub profile: String,
     pub button: String,
-    pub digest: String,
+    pub digest: [u8; 32],
     pub origin: Origin,
     pub cwd: Option<PathBuf>,
     pub workspace: Option<Workspace>,
@@ -32,7 +32,7 @@ pub(crate) struct PlanSpec {
 pub(crate) struct Plan {
     pub profile: String,
     pub button: String,
-    pub digest: String,
+    pub digest: [u8; 32],
     pub origin: Origin,
     pub cwd: Option<PathBuf>,
     pub workspace: Option<Workspace>,
@@ -173,7 +173,7 @@ mod tests {
         PlanSpec {
             profile: "default".into(),
             button: "run".into(),
-            digest: "digest".into(),
+            digest: [0; 32],
             origin: Origin::Local,
             cwd: Some(PathBuf::from("/work")),
             workspace: Some(Workspace::Project { name: "work".into() }),

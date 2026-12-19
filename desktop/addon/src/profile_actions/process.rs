@@ -1,17 +1,12 @@
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
-use omgui_workload::{Owner, track_tokio};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::watch;
 
-pub const TIMEOUT: Duration = Duration::from_secs(600);
-
-pub async fn run(cwd: PathBuf, script: String) -> Result<Option<String>, String> {
-    run_with_timeout(cwd, script, TIMEOUT, std::future::pending()).await
-}
+const TIMEOUT: Duration = Duration::from_secs(600);
 
 pub async fn run_cancellable(
     cwd: PathBuf,
@@ -35,17 +30,6 @@ fn stopped(script: &str) -> String {
     format!("`{script}` was stopped")
 }
 
-pub fn shell(cwd: &Path, script: &str) -> Result<Box<dyn process_wrap::tokio::ChildWrapper>, String> {
-    let mut command = crate::platform::shell_command(script);
-    command.current_dir(cwd).stdin(Stdio::null())
-        .stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let command = track_tokio(command, Owner::Job("Button script".into())).map_err(|error| format!("`{script}` could not start: {error}"))?;
-    let mut command = command.wrapped();
-    omgui_workload::process::tree(&mut command);
-    command.wrap(process_wrap::tokio::KillOnDrop);
-    command.spawn().map_err(|error| format!("`{script}` could not start: {error}"))
-}
-
 enum Outcome<T> {
     Finished(T),
     TimedOut,
@@ -58,7 +42,11 @@ async fn run_with_timeout(
     timeout: Duration,
     cancel: impl Future<Output = ()>,
 ) -> Result<Option<String>, String> {
-    let mut child = shell(&cwd, &script)?;
+    let mut command = crate::platform::profile_actions::shell_command(&script);
+    command.current_dir(cwd).stdin(Stdio::null())
+        .stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    let mut child = omgui_exec::exec::spawn_job_tree(command, "Button shell".into())
+        .map_err(|error| format!("`{script}` could not start: {error}"))?;
     let mut stdout = child.stdout().take().expect("piped stdout");
     let mut stderr = child.stderr().take().expect("piped stderr");
     let (mut out, mut err) = (Tail::default(), Tail::default());

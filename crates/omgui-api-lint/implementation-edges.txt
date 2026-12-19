@@ -40,7 +40,6 @@ omgui-app -> omgui-updater
 omgui-app -> omgui-workload
 omgui-app-node -> omgui-app
 omgui-app-node -> omgui-bus
-omgui-app-node -> omgui-button-script
 omgui-app-node -> omgui-core
 omgui-app-node -> omgui-exec
 omgui-app-node -> omgui-fs
@@ -69,7 +68,6 @@ omgui-app-node -> omgui-settings
 omgui-app-node -> omgui-surfaces
 omgui-app-node -> omgui-task
 omgui-app-node -> omgui-theme
-omgui-app-node -> omgui-tile-runtime
 omgui-app-node -> omgui-trust
 omgui-app-node -> omgui-updater
 omgui-backend -> omgui-exec
@@ -79,7 +77,6 @@ omgui-backend -> omgui-rpc
 omgui-backend -> omgui-workload
 omgui-bus -> omgui-core
 omgui-bus -> omgui-fs
-omgui-button-script -> omgui-workload
 omgui-codec -> omgui-journal
 omgui-engine -> omgui-codec
 omgui-engine -> omgui-core

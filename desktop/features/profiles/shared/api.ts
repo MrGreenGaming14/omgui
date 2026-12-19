@@ -8,9 +8,8 @@ export interface ProfileButton {
   tooltip: string | null;
   keys: string | null;
   iconOnly: boolean;
-  steps: string[];
-  script: string | null;
-  file: string | null;
+  actions: GuardedAction[];
+  legacy: string | null;
 }
 
 export interface ProfileBar {
@@ -105,35 +104,12 @@ export type ButtonAction =
   | {kind: 'command' | 'prompt' | 'insert' | 'shell' | 'open' | 'close' | 'focus' | 'theme' | 'profile' | 'notify' | 'copy'; value: string}
   | {kind: 'set'; key: string; value: string};
 
-const UNARY_STEP_KINDS = [
-  'prompt', 'insert', 'shell', 'open', 'close', 'focus', 'theme', 'profile', 'notify', 'copy',
-] as const satisfies readonly Exclude<ButtonAction['kind'], 'command' | 'set'>[];
+export const buttonActionKinds = [
+  'command', 'prompt', 'insert', 'shell', 'open', 'close', 'focus', 'theme', 'profile', 'notify', 'copy', 'set',
+] as const satisfies readonly ButtonAction['kind'][];
 
-function parseButtonStep(rawStep: string): ButtonAction | string {
-  const trimmed = rawStep.trim();
-  if (!trimmed) return 'Step is empty.';
-  const colon = trimmed.indexOf(':');
-  if (colon >= 0) {
-    const prefix = trimmed.slice(0, colon).trim();
-    const rest = trimmed.slice(colon + 1).trim();
-    const kind = UNARY_STEP_KINDS.find(name => name === prefix);
-    if (kind) return {kind, value: rest};
-    if (prefix === 'set') {
-      const eq = rest.indexOf('=');
-      const key = eq >= 0 ? rest.slice(0, eq).trim() : '';
-      if (eq >= 0 && key) return {kind: 'set', key, value: rest.slice(eq + 1).trim()};
-      return 'Malformed `set:` step (expected `set: key=value`).';
-    }
-  }
-  if (trimmed.startsWith('button.')) return 'Nested `button.*` references are not allowed.';
-  return {kind: 'command', value: trimmed};
-}
-
-export function previewButtonStep(step: string, origin: ProfileOrigin): ButtonAction | string {
-  const action = parseButtonStep(step);
-  if (typeof action === 'string' || origin === 'local') return action;
-  return importedPolicyViolation(action) ?? action;
-}
+export const buttonConditions = ['session', 'no-session', 'project', 'no-project', 'busy', 'idle'] as const;
+export type GuardedAction = ButtonAction & {when?: typeof buttonConditions[number]};
 
 export function importedPolicyViolation(action: ButtonAction): string | null {
   let command: string;
@@ -149,13 +125,7 @@ export function importedPolicyViolation(action: ButtonAction): string | null {
 
 export interface ProfileButtonContext {
   session: string | null;
-  busy: boolean;
   project: string | null;
-  cwd: string;
-  profile: string;
-  theme: string;
-  tiles: readonly string[];
-  draft: string;
 }
 
 export interface PreparedButton {
@@ -215,12 +185,6 @@ export function deriveControlId(label: string): string {
     .split(/[^a-z0-9]+/)
     .filter(Boolean)
     .join('-');
-}
-
-export function buttonSourceKind(button: Pick<ProfileButton, 'steps' | 'script' | 'file'>): 'steps' | 'script' | 'file' {
-  if (button.script !== null) return 'script';
-  if (button.file !== null) return 'file';
-  return 'steps';
 }
 
 export function buttonBarIds(bars: readonly ProfileBar[], buttonId: string): string[] {

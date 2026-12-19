@@ -19,7 +19,7 @@ const layout: ProfileLayout = {
 
 const button: ProfileButton = {
   id: 'run', label: 'Run', icon: null, tooltip: null, keys: null, iconOnly: false,
-  steps: ['open: files'], script: null, file: null,
+  actions: [{kind: 'open', value: 'files'}], legacy: null,
 };
 
 const snapshot: ProfilesSnapshot = {
@@ -61,16 +61,35 @@ test('stored labels pass through, while a new button label must be single-line t
   assert.throws(() => profilesRequests.profilesSaveButton.parse([edited]), /Invalid profile name/);
 });
 
-test('a button edit needs exactly one action and all size limits hold', () => {
-  const save = (change: Partial<ProfileButton>) =>
+test('button edits accept only bounded, guarded actions and never legacy code', () => {
+  const save = (change: object) =>
     profilesRequests.profilesSaveButton.parse([{previousId: null, button: {...button, ...change}, bars: []}]);
-  assert.deepEqual(save({})[0].button.steps, ['open: files']);
-  assert.throws(() => save({steps: [], script: null, file: null}), /exactly one/);
-  assert.throws(() => save({steps: ['open: files'], script: 'print("hi")'}), /exactly one/);
-  assert.throws(() => save({steps: Array.from({length: 65}, () => 'open: files')}), /Invalid button steps/);
+  assert.deepEqual(save({})[0].button.actions, [{kind: 'open', value: 'files'}]);
+  for (const when of ['session', 'no-session', 'project', 'no-project', 'busy', 'idle']) {
+    const actions = [{kind: 'set', key: 'color.accent', value: 'blue', when}];
+    assert.deepEqual(save({actions})[0].button.actions, actions);
+  }
+  const actions = Array.from({length: 64}, () => ({kind: 'notify', value: 'hi'}));
+  assert.deepEqual(save({actions})[0].button.actions, actions);
+  assert.throws(() => save({actions: [...actions, actions[0]]}), /Invalid button actions/);
+  const large = Array.from({length: 5}, () => ({kind: 'shell', value: 'é'.repeat(32 * 1024)}));
+  assert.throws(() => save({actions: large}), /256 KiB/);
+  assert.throws(() => save({actions: []}), /actions only/);
+  assert.throws(() => save({actions: [], legacy: 'print(1)'}), /Legacy/);
+  for (const field of ['steps', 'script', 'file']) assert.throws(() => save({[field]: 'code'}), /Invalid profile button/);
+  for (const bad of [
+    {kind: 'command', value: '  button.other'}, {kind: 'command', value: ''},
+    {kind: 'open', value: 'files', when: 'busy || project'}, {kind: 'prompt', value: 'hi', when: null},
+    {kind: 'set', value: 'x'}, {kind: 'notify', value: 'x', key: 'extra'},
+    {kind: 'script', value: 'print(1)'}, {kind: 'shell', value: 'x'.repeat(65537)},
+  ]) assert.throws(() => save({actions: [bad]}), TypeError);
   assert.throws(() => save({id: 'Run'}), /Invalid button ID/);
-  assert.throws(() => save({steps: ['  ']}), /must not be empty/);
   assert.deepEqual(profilesRequests.profilesDeleteButton.parse(['run']), ['run']);
+  const stored = clone(snapshot);
+  stored.active!.buttons = [{...button, actions: [], legacy: 'print(1)'}];
+  assert.deepEqual(parseProfilesSnapshot(stored), stored);
+  stored.active!.buttons[0].actions = button.actions;
+  assert.throws(() => parseProfilesSnapshot(stored), /actions only/);
 });
 
 test('profile layouts are bounded and ratios are clamped to the Electron limits', () => {
@@ -118,22 +137,15 @@ test('create results wrap a parsed snapshot and reject malformed nests', () => {
     /Invalid profile notices/);
 });
 
-test('button context is bounded, exact and serialized for the native compiler', () => {
-  const context = {
-    session: 'local-session', busy: false, project: 'Work', cwd: '', profile: 'work',
-    theme: 'dark', tiles: ['chat', 'files'], draft: 'hello',
-  };
+test('button context only accepts bounded session and project identifiers, never workspace authority', () => {
+  const context = {session: 'local-session', project: 'Work'};
   assert.deepEqual(parseProfileButtonContext(context), context);
-  assert.deepEqual(profilesRequests.profilesPrepareButton.parse(['work', 'run', context]), [
-    'work', 'run', context,
-  ]);
-  assert.throws(() => parseProfileButtonContext({...context, extra: true}), /Invalid button context/);
-  assert.throws(() => parseProfileButtonContext({...context, busy: 'no'}), /Invalid button context/);
-  assert.throws(() => parseProfileButtonContext({...context, profile: 'Work'}), /Invalid profile slug/);
-  assert.throws(() => parseProfileButtonContext({...context, cwd: 'line\nfolder'}), /Invalid button context folder/);
-  assert.throws(() => parseProfileButtonContext({...context, tiles: Array.from({length: 65}, () => 'chat')}),
-    /Invalid button context tiles/);
-  assert.throws(() => parseProfileButtonContext({...context, draft: '\uD800'}), /Invalid button context draft/);
+  assert.deepEqual(profilesRequests.profilesPrepareButton.parse(['work', 'run', context]), ['work', 'run', context]);
+  for (const field of ['busy', 'cwd', 'profile', 'tiles', 'draft', 'theme']) {
+    assert.throws(() => parseProfileButtonContext({...context, [field]: true}), /Invalid button context/);
+  }
+  assert.throws(() => parseProfileButtonContext({...context, session: 'x'.repeat(257)}), /Invalid button context session/);
+  assert.throws(() => parseProfileButtonContext({...context, project: 'a\nb'}), /Invalid button context project/);
 });
 
 test('prepared buttons parse native actions and reject unknown kinds', () => {
@@ -148,6 +160,8 @@ test('prepared buttons parse native actions and reject unknown kinds', () => {
     shellCwd: '/tmp/work',
   };
   assert.deepEqual(parsePreparedButton(prepared), prepared);
+  assert.throws(() => parsePreparedButton({...prepared, actions: [{kind: 'shell', value: 'echo hi', when: 'busy'}]}),
+    /Invalid button action/);
   assert.throws(() => parsePreparedButton({...prepared, id: '../plan'}), /Invalid button run ID/);
   assert.throws(() => parsePreparedButton({...prepared, origin: 'other'}), /Invalid prepared button/);
   assert.throws(() => parsePreparedButton({...prepared, actions: [{kind: 'mystery', value: 'x'}]}),

@@ -77,10 +77,17 @@
   }
 }
 
+.session-feedback-slot {
+  color: var(--color-text-secondary);
+  padding-inline: var(--spacing-1);
+}
+
+.session-controls-error,
 .session-controls-message {
   overflow-wrap: anywhere;
 }
 
+.session-feedback-slot:not(:has(.session-controls-error, .session-controls-message:not(:empty))),
 .session-controls-message:empty {
   display: none;
 }
@@ -132,14 +139,7 @@
   display: none;
 }
 
-.session-controls-fields:empty {
-  display: none;
-}
-
-.session-controls:not(:has(
-  > .session-controls-fields:not(:empty),
-  > .session-controls-message:not(:empty),
-  > :not(.session-controls-fields, .session-controls-message)
-)) {
+.session-controls-fields:empty,
+.session-controls:not(:has(> .session-controls-fields:not(:empty))) {
   display: none;
 }

@@ -5,7 +5,6 @@
     "features/buttons/renderer/ProfileButtons.tsx",
     "features/buttons/renderer/actionSession.ts",
     "features/buttons/renderer/buttonActions.ts",
-    "features/buttons/renderer/buttonContext.ts",
     "features/buttons/renderer/client.ts",
     "features/buttons/renderer/slots.ts",
     "features/buttons/renderer/wiring.ts"

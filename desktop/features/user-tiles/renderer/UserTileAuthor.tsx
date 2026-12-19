@@ -1,4 +1,5 @@
 import {client} from './client';
+import {preview} from './workerHost';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog} from '@astryxdesign/core/Dialog';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
@@ -32,9 +33,9 @@ function validate({title, source}: UserTileInput): string | null {
   if (utf8.encode(title).length > MAX_USER_TILE_TITLE_BYTES) {
     return `Title must be ${MAX_USER_TILE_TITLE_BYTES} UTF-8 bytes or fewer.`;
   }
-  if (!source.trim()) return 'Enter Rhai source.';
+  if (!source.trim()) return 'Enter TypeScript or JavaScript source.';
   if (utf8.encode(source).length > MAX_USER_TILE_SOURCE_BYTES) {
-    return `Rhai source must be ${MAX_USER_TILE_SOURCE_BYTES.toLocaleString()} UTF-8 bytes or fewer.`;
+    return `TypeScript or JavaScript source must be ${MAX_USER_TILE_SOURCE_BYTES.toLocaleString()} UTF-8 bytes or fewer.`;
   }
   return null;
 }
@@ -53,6 +54,7 @@ export function UserTileAuthor({definitions, unavailable, catalogNotices, initia
   const [notice, setNotice] = useState<string | null>(null);
   const draft = screen.mode === 'edit' ? screen.draft : null;
   const saved = draft && definitions.find(tile => tile.id === draft.id);
+  const legacy = saved?.outdated && saved.source === draft?.source;
   const isExisting = screen.mode === 'edit' && !screen.isNew;
   const isUnavailable = isExisting && !saved;
   const missing = isUnavailable && draft && unavailable.find(tile => tile.id === draft.id);
@@ -96,7 +98,7 @@ export function UserTileAuthor({definitions, unavailable, catalogNotices, initia
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!draft || isUnavailable || pending) return;
+    if (!draft || isUnavailable || legacy || pending) return;
     const input = {...draft, title: draft.title.trim()};
     const problem = validate(input);
     if (problem) {
@@ -104,7 +106,10 @@ export function UserTileAuthor({definitions, unavailable, catalogNotices, initia
       setError(problem);
       return;
     }
-    void refreshCatalog({run: () => client().saveUserTile(input), failure: 'Could not save tile', success: 'Tile saved.'});
+    void refreshCatalog({run: async () => {
+      await preview(input.source, input.sessionRead);
+      await client().saveUserTile(input);
+    }, failure: 'Could not save tile', success: 'Tile saved.'});
   }
 
   function grant() {
@@ -126,7 +131,7 @@ export function UserTileAuthor({definitions, unavailable, catalogNotices, initia
         {screen.mode === 'manage' ? (
           <>
             <h2>User tiles</h2>
-            <p>Write tiles in Rhai. To open a copy of a saved tile, choose it from Add tile.</p>
+            <p>Write tiles in TypeScript or JavaScript. To open a copy of a saved tile, choose it from Add tile.</p>
             {error && <p className="user-tile-error" role="alert">{error}</p>}
             {definitions.length === 0 && unavailable.length === 0 ? <p>No user tiles yet.</p> : (
               <ul className="user-tile-author-list">
@@ -155,6 +160,7 @@ export function UserTileAuthor({definitions, unavailable, catalogNotices, initia
         ) : draft ? (
           <>
             <h2>{isExisting ? 'Edit tile' : 'New tile'}</h2>
+            {saved?.outdated && <p role="status">Outdated tile. Replace the old source with TypeScript or JavaScript to recreate it.</p>}
             {isUnavailable && <p role="status">
               Your edits are still here. {missing ? <>
                 Script missing. Restore <code style={{whiteSpace: 'pre-wrap'}}>{missing.scriptPath}</code> in this profile, then choose Reload tile catalog.
@@ -166,7 +172,7 @@ export function UserTileAuthor({definitions, unavailable, catalogNotices, initia
                   <input autoFocus autoComplete="off" value={draft.title} disabled={pending}
                     onChange={event => update({title: event.currentTarget.value})} />
                 </label>
-                <label className="user-tile-field">Rhai source
+                <label className="user-tile-field">TypeScript or JavaScript source
                   <textarea className="user-tile-source" spellCheck={false} value={draft.source} disabled={pending}
                     onChange={event => update({source: event.currentTarget.value})} />
                 </label>
@@ -180,13 +186,13 @@ export function UserTileAuthor({definitions, unavailable, catalogNotices, initia
                 {error && <p className="user-tile-error" role="alert">{error}</p>}
                 {notice && <p role="status">{notice}</p>}
                 <HStack wrap="wrap" gap={2}>
-                  <Button type="submit" label="Save tile" variant="primary" isDisabled={pending || isUnavailable} />
+                  <Button type="submit" label="Save tile" variant="primary" isDisabled={pending || isUnavailable || legacy} />
                   {isExisting && <Button label="Reload tile catalog" isDisabled={pending} onClick={() => void refreshCatalog()} />}
                   <Button label="Back to user tiles" isDisabled={pending} onClick={() => go({mode: 'manage'})} />
                   <Button label="Close" variant="ghost" isDisabled={pending} onClick={onClose} />
                 </HStack>
               </form>
-              <UserTilePreview source={draft.source} sessionRead={draft.sessionRead} />
+              {!legacy && <UserTilePreview source={draft.source} sessionRead={draft.sessionRead} />}
             </div>
             {saved?.sessionRead && (
               <VStack className="user-tile-permission" gap={2} align="start" paddingBlockStart={3}>
@@ -200,7 +206,7 @@ export function UserTileAuthor({definitions, unavailable, catalogNotices, initia
         ) : (
           <>
             <h2>Create tile</h2>
-            <p>Choose a starter, then edit its title and Rhai source.</p>
+            <p>Choose a starter, then edit its title and TypeScript or JavaScript source.</p>
             <ul className="user-tile-author-list user-tile-starters">
               {userTileStarters.map(({description, ...starter}) => (
                 <li key={starter.title}>

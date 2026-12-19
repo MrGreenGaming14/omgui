@@ -447,6 +447,11 @@ async function start(): Promise<void> {
   rendererSession.setDevicePermissionHandler(() => false);
   rendererSession.on("will-download", (event) => event.preventDefault());
   const detachedDocumentPolicy = {url: DETACHED_DOCUMENT_URL, allowsResource: isDetachedDocumentResourceType};
+  rendererSession.webRequest.onHeadersReceived((details, callback) => {
+    if (details.url !== new URL('tile-host.worker.js', expectedURL).href) return callback({});
+    callback({responseHeaders: {...details.responseHeaders,
+      'Content-Security-Policy': ["default-src 'none'; script-src 'unsafe-eval'"]}});
+  });
   rendererSession.webRequest.onBeforeRequest((request, callback) => {
     callback({cancel: !allowRendererRequest(request, rendererContents.role(request.webContentsId), expectedURL, rendererDir, detachedDocumentPolicy, devHost)});
   });

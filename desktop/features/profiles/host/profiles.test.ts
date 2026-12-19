@@ -9,7 +9,7 @@ type Handler = (window: BrowserWindow, ...args: unknown[]) => Promise<unknown>;
 
 const button: ProfileButton = {
   id: 'run', label: 'Run', icon: null, tooltip: null, keys: null, iconOnly: false,
-  steps: ['open: files'], script: null, file: null,
+  actions: [{kind: 'open', value: 'files'}], legacy: null,
 };
 
 const snapshot = {
@@ -160,16 +160,7 @@ test('a window that closes during the dialog gets no import or export', async ()
   assert.equal(await call('profilesImport'), null, 'the default dialog cancels');
 });
 
-const context = {
-  session: 'local-session',
-  busy: false,
-  project: 'Work',
-  cwd: '',
-  profile: 'work',
-  theme: 'dark',
-  tiles: ['chat', 'files'],
-  draft: 'hello',
-};
+const context = {session: 'local-session', project: 'Work'};
 
 function prepared(actions: unknown[], shellCwd: string | null = null, origin = 'local') {
   return JSON.stringify({id: 'plan-1', origin, actions, shellCwd});

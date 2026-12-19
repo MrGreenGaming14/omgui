@@ -1,0 +1,21 @@
+function init() {
+  return {session: null, busy: false, status: 'idle', events: 0}
+}
+function view(state: ReturnType<typeof init>) {
+  return ui.column([
+    ui.text('Session: ' + (state.session ?? 'none')),
+    ui.row([ui.badge(state.status, {tone: state.busy ? 'warn' : 'ok'}), ui.text(state.events + ' events', {tone: 'muted'})]),
+    ui.button('nudge', 'Continue', {disabled: state.busy}),
+  ])
+}
+function update(state, event) {
+  if (event.kind === 'session') {
+    const {session, busy, status} = event.value
+    return {...state, session, busy, status, events: state.events + 1}
+  }
+  if (event.kind === 'press' && event.id === 'nudge' && !state.busy) return {state, effects: [fx.prompt('continue')]}
+  return state
+}
+function subscriptions() {
+  return [sub.session_events('session')]
+}

@@ -36,7 +36,6 @@ fn layer(name: &str) -> Option<Layer> {
         "omgui-mcp" => Domain("mcp"),
         "omgui-models" | "omgui-model-config" => Domain("models"),
         "omgui-p2p" => Domain("p2p"),
-        "omgui-button-script" | "omgui-tile-runtime" => Domain("profiles"),
         "omgui-projects" | "omgui-project-files" => Domain("projects"),
         "omgui-remote" => Domain("remote"),
         "omgui-sandbox" | "omgui-sandbox-stub" => Domain("sandbox"),

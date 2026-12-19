@@ -17,12 +17,17 @@ export function parseUserTileInstance(value: unknown): { definitionId: string } 
   return { definitionId };
 }
 
+export interface TileState {
+  saved: unknown;
+  snapshot: {session: string; busy: boolean; status: string; messages: {role: string; text: string}[]} | null;
+}
+
 export interface UserTilesApi {
   userTiles(revision: string | null): Promise<UserTileCatalog | null>;
-  userTilePreview(source: string, sessionRead: boolean): Promise<TileNode>;
   saveUserTile(definition: UserTileInput): Promise<void>;
   grantUserTile(id: string, allow: boolean): Promise<void>;
-  runUserTile(instance: string, session: string | null, event: TileEvent | null, revision: string): Promise<TileNode>;
+  userTileState(instance: string, revision: string, session: string | null): Promise<TileState>;
+  persistUserTile(instance: string, revision: string, value: string): Promise<void>;
 }
 
 export const MAX_USER_TILE_TITLE_BYTES = 128;
@@ -36,6 +41,7 @@ export interface UserTileInput {
 }
 
 export interface UserTileDef extends UserTileInput {
+  outdated: boolean;
   multiple: boolean;
   granted: boolean;
   revision: string;

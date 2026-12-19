@@ -8,11 +8,12 @@ publish.workspace = true
 [features]
 default = ["paths", "process"]
 paths = ["dep:dunce"]
-process = ["dep:omgui-util-api", "dep:omgui-workload", "dep:tokio"]
+process = ["dep:omgui-util-api", "dep:omgui-workload", "dep:process-wrap", "dep:tokio"]
 
 [dependencies]
 omgui-util-api = { workspace = true, optional = true }
 omgui-workload = { workspace = true, optional = true }
+process-wrap = { version = "10", default-features = false, features = ["tokio1", "kill-on-drop"], optional = true }
 tokio = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]

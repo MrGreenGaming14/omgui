@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {ProfileBar, ProfileButton, ProfileSummary} from '../shared/api';
 import {
-  BAR_PLACE_LABELS, buttonBarIds, buttonSourceKind, deriveControlId, PINNED_COMPOSER_BAR,
+  BAR_PLACE_LABELS, buttonBarIds, deriveControlId, PINNED_COMPOSER_BAR,
   unassignedButtons,
 } from '../shared/api';
 import {placedButtons, copyProfileName} from './profilesModel';
@@ -10,7 +10,7 @@ import {placedButtons, copyProfileName} from './profilesModel';
 function button(id: string): ProfileButton {
   return {
     id, label: id, icon: null, tooltip: null, keys: null, iconOnly: false,
-    steps: [`notify: ${id}`], script: null, file: null,
+    actions: [{kind: 'notify', value: id}], legacy: null,
   };
 }
 
@@ -25,13 +25,10 @@ test('control IDs derive from lowercase words', () => {
   assert.equal(deriveControlId('???'), '');
 });
 
-test('profile labels, button sources and bar membership come from the snapshot', () => {
+test('profile labels and bar membership come from the snapshot', () => {
   const profiles: ProfileSummary[] = [{slug: 'work', name: 'Deep work', isActive: true}];
   assert.equal(copyProfileName(profiles, 'work'), 'Deep work copy');
   assert.equal(copyProfileName(profiles, 'gone'), 'gone copy');
-  assert.equal(buttonSourceKind({steps: [], script: 'print(1)', file: null}), 'script');
-  assert.equal(buttonSourceKind({steps: [], script: null, file: 'a.rhai'}), 'file');
-  assert.equal(buttonSourceKind({steps: ['open: files'], script: null, file: null}), 'steps');
   const bars = [bar('top', 'topbar', ['a', 'b']), bar('side', 'tile', ['a'])];
   assert.deepEqual(buttonBarIds(bars, 'a'), ['top', 'side']);
   assert.deepEqual(buttonBarIds(bars, 'b'), ['top']);

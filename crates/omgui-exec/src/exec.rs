@@ -68,6 +68,14 @@ pub fn parse_version(text: &str) -> Option<String> {
         })
 }
 
+/// Track the job and stop its process tree when the handle is killed or dropped.
+pub fn spawn_job_tree(command: Command, label: String) -> io::Result<Box<dyn process_wrap::tokio::ChildWrapper>> {
+    let mut command = omgui_workload::track_tokio(command, omgui_workload::Owner::Job(label))?.wrapped();
+    omgui_workload::process::tree(&mut command);
+    command.wrap(process_wrap::tokio::KillOnDrop);
+    command.spawn()
+}
+
 pub async fn probe_cli(exe: &Path, args: &[&str], timeout: Duration) -> io::Result<String> {
     let shown = exe.display();
     let mut command = Command::new(exe);

@@ -1,4 +1,4 @@
-use crate::app::schema::{Appearance, CURRENT_VERSION};
+use crate::app::schema::Appearance;
 use omgui_settings_api::theme::{valid_control_id, valid_slug};
 use super::{Button, Stamp, TileDef, invalid};
 use omgui_util_api::error::{Context, Errc, Error, Result, fail};
@@ -12,6 +12,9 @@ use std::time::SystemTime;
 use toml::{Table, Value};
 
 mod archive;
+mod buttons;
+
+pub const PROFILE_VERSION: u32 = 2;
 mod tiles;
 
 pub use tiles::{TileInstance, next_tile_tab, parse_tile_tab, tile_tab};
@@ -127,7 +130,7 @@ impl Profile {
 
     pub fn new(appearance: Appearance, chat_first: bool) -> Self {
         Self {
-            version: CURRENT_VERSION,
+            version: PROFILE_VERSION,
             name: "Default".to_owned(),
             origin: Origin::Local,
             chat_first,
@@ -153,7 +156,7 @@ impl Default for Profile {
     fn default() -> Self { Self::new(Appearance::default(), false) }
 }
 
-fn current_version() -> u32 { CURRENT_VERSION }
+fn current_version() -> u32 { PROFILE_VERSION }
 
 fn slug_from_name(name: &str) -> String {
     let slug: String = name.chars().filter_map(|c| {
@@ -230,23 +233,39 @@ impl ProfileStore {
         let Some(bytes) = omgui_fs::read_optional(&path).with_context(|| format!("can't read {}", path.display()))? else {
             return fail(Errc::NotFound, format!("no profile `{slug}`"));
         };
-        Self::decode(&bytes)
+        Self::decode_with(&bytes, |file| buttons::local_source(&self.dir(slug), file))
     }
 
     pub fn decode(bytes: &[u8]) -> Result<(Profile, Vec<String>)> {
+        Self::decode_with(bytes, |_| None)
+    }
+
+    fn decode_with(bytes: &[u8], mut source: impl FnMut(&Path) -> Option<String>) -> Result<(Profile, Vec<String>)> {
         let text = std::str::from_utf8(bytes).map_err(|e| omgui_util_api::error::err(Errc::Parse, format!("the profile isn't UTF-8: {e}")))?;
         let mut doc: Table = text.parse().map_err(|e| omgui_util_api::error::err(Errc::Parse, format!("the profile isn't valid TOML: {e}")))?;
         if let Some(value) = doc.get("version") {
             match value.as_integer().and_then(|v| u32::try_from(v).ok()) {
                 None => return Err(invalid("version", format!("must be a non-negative integer, found {value}"))),
-                Some(found) if found > CURRENT_VERSION => {
-                    return fail(Errc::Unsupported, format!("the profile is schema version {found} but this app understands up to version {CURRENT_VERSION}; update the app to use it"));
+                Some(found) if found > PROFILE_VERSION => {
+                    return fail(Errc::Unsupported, format!("the profile is schema version {found} but this app understands up to version {PROFILE_VERSION}; update the app to use it"));
                 }
                 Some(_) => {}
             }
         }
         let mut warnings = Vec::new();
-        let buttons = decode_controls::<Button>(&mut doc, "buttons", "Button", &mut warnings)?;
+        let mut buttons = if doc.get("version").and_then(Value::as_integer) == Some(PROFILE_VERSION.into()) {
+            decode_controls::<Button>(&mut doc, "buttons", "Button", &mut warnings)?
+        } else {
+            decode_controls::<buttons::OldButton>(&mut doc, "buttons", "Button", &mut warnings)?
+                .into_iter().filter_map(|old| match old.migrate(&mut source) {
+                    Ok(button) => Some(button),
+                    Err(reason) => { warnings.push(format!("Button skipped: {reason}")); None }
+                }).collect()
+        };
+        buttons.retain(|button| match super::validate_button(button) {
+            Ok(()) => true,
+            Err(reason) => { warnings.push(format!("Button `{}` skipped: {reason}", button.id)); false }
+        });
         let bars = decode_controls::<Bar>(&mut doc, "bars", "Bar", &mut warnings)?;
         let mut tiles = decode_controls::<TileDef>(&mut doc, "tiles", "Tile", &mut warnings)?;
         warnings.extend(super::button_validation::retain_valid_tiles(&mut tiles));
@@ -254,6 +273,7 @@ impl ProfileStore {
             let key = e.path().to_string();
             invalid(if key == "." { "(top level)".to_owned() } else { key }, e.into_inner().message().to_owned())
         })?;
+        profile.version = PROFILE_VERSION;
         profile.buttons = buttons;
         profile.bars = bars;
         profile.tiles = tiles;
@@ -262,11 +282,11 @@ impl ProfileStore {
 
     fn encode(profile: &Profile) -> Result<String> {
         let mut current;
-        let profile = if profile.version == CURRENT_VERSION {
+        let profile = if profile.version == PROFILE_VERSION {
             profile
         } else {
             current = profile.clone();
-            current.version = CURRENT_VERSION;
+            current.version = PROFILE_VERSION;
             &current
         };
         toml::to_string(profile).map_err(|e| omgui_util_api::error::err(Errc::Internal, format!("can't serialize the profile: {e}")))

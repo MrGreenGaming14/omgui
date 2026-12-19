@@ -10,8 +10,14 @@
     "features/user-tiles/renderer/useTileCatalog.ts",
     "features/user-tiles/renderer/userTileTemplates.ts",
     "features/user-tiles/renderer/wiring.ts",
+    "features/user-tiles/renderer/workerHost.ts",
+    "features/user-tiles/shared/contract.ts",
+    "features/user-tiles/shared/protocol.ts",
     "features/user-tiles/shared/tileEvent.ts",
-    "features/user-tiles/shared/wiring.ts"
+    "features/user-tiles/shared/wiring.ts",
+    "features/user-tiles/worker/runtime.ts",
+    "features/user-tiles/worker/tile-host.worker.ts",
+    "features/user-tiles/worker/transform.ts"
   ],
   "references": [
     {

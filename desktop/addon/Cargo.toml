@@ -24,10 +24,9 @@ omgui-account-api.workspace = true
 omgui-app = { path = "../../crates/omgui-app" }
 omgui-bus = { path = "../../crates/omgui-bus" }
 omgui-bus-api = { path = "../../crates/omgui-bus-api" }
-omgui-button-script = { path = "../../crates/omgui-button-script" }
 omgui-core-api.workspace = true
 omgui-core.workspace = true
-omgui-exec = { workspace = true, features = ["paths"] }
+omgui-exec = { workspace = true, features = ["paths", "process"] }
 omgui-fs.workspace = true
 omgui-harness = { workspace = true, optional = true, features = ["testing"] }
 omgui-harness-api.workspace = true
@@ -56,7 +55,6 @@ omgui-settings-api = { path = "../../crates/omgui-settings-api" }
 omgui-surfaces = { path = "../../crates/omgui-surfaces" }
 omgui-task.workspace = true
 omgui-theme = { path = "../../crates/omgui-theme" }
-omgui-tile-runtime = { path = "../../crates/omgui-tile-runtime" }
 omgui-tools-api.workspace = true
 omgui-trust = { path = "../../crates/omgui-trust" }
 omgui-updater = { path = "../../crates/omgui-updater" }

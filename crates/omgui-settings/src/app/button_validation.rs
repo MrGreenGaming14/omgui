@@ -1,10 +1,10 @@
 use std::path::{Component, Path};
 
-use super::{Button, ParamType, Profile, TileDef};
+use super::{ActionKind, Button, ParamType, Profile, TileDef};
 
-use omgui_settings_api::theme::valid_control_id;
+use omgui_settings_api::theme::{valid_control_id, valid_slug};
 
-fn portable_script_path(file: &Path) -> bool {
+pub(super) fn portable_script_path(file: &Path) -> bool {
     if file.as_os_str().is_empty() {
         return false;
     }
@@ -22,18 +22,44 @@ pub fn validate_button(button: &Button) -> std::result::Result<(), String> {
     if !valid_control_id(&button.id) {
         return Err(format!("invalid id `{}`: must match [a-z0-9-]+", button.id));
     }
-    let actions = usize::from(!button.steps.is_empty())
-        + usize::from(button.script.as_deref().is_some_and(|s| !s.trim().is_empty()))
-        + usize::from(button.file.is_some());
-    match actions {
-        0 => return Err("exactly one of steps, script, or file must be set".into()),
-        1 => {}
-        _ => return Err("only one of steps, script, or file may be set".into()),
-    }
-    if let Some(file) = &button.file
-        && !portable_script_path(file) {
-            return Err(format!("script file must be a relative path inside scripts/, found {}", file.display()));
+    if let Some(source) = &button.legacy {
+        if !button.actions.is_empty() || source.len() > 64 * 1024 {
+            return Err("legacy buttons must contain only source text up to 64 KiB".into());
         }
+        return Ok(());
+    }
+    if !(1..=64).contains(&button.actions.len()) {
+        return Err("a button needs 1 to 64 actions".into());
+    }
+    let mut total = 0;
+    for action in &button.actions {
+        let text = &action.value;
+        match (action.kind, &action.key) {
+            (ActionKind::Set, Some(key)) if !key.trim().is_empty() && key.len() <= 512 && !key.chars().any(char::is_control) => total += key.len(),
+            (ActionKind::Set, _) => return Err("set needs a non-empty key up to 512 bytes".into()),
+            (_, Some(_)) => return Err("only set accepts a key".into()),
+            _ => {}
+        }
+        let (max, multiline) = match action.kind {
+            ActionKind::Command => {
+                if text.trim().is_empty() || text.trim_start().starts_with("button.") {
+                    return Err("empty or nested button commands are not allowed".into());
+                }
+                (16 * 1024, false)
+            }
+            ActionKind::Shell => (64 * 1024, true),
+            ActionKind::Open | ActionKind::Close | ActionKind::Focus | ActionKind::Theme => (256, false),
+            ActionKind::Profile => {
+                if !valid_slug(text) { return Err("invalid profile slug".into()); }
+                (128, false)
+            }
+            _ => (16 * 1024, true),
+        };
+        total += text.len();
+        if total > 256 * 1024 || text.len() > max || text.chars().any(|c| c.is_control() && !(multiline && matches!(c, '\n' | '\r' | '\t'))) {
+            return Err("invalid or oversized button action".into());
+        }
+    }
     Ok(())
 }
 

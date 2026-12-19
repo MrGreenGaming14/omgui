@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {ready, tileUI, click, clickButton, expectPage, hover, press, type, screenshot, selectSession, typeMessage, viewport} from '../../../../tooling/driver/ui.mjs';
+import {ready, tileUI, click, clickButton, expectPage, focusButtonByKeyboard, hover, press, screenshot, selectSession, typeMessage, viewport} from '../../../../tooling/driver/ui.mjs';
 import {protocolFrames} from '../../../../tooling/driver/fixtures/journal.mjs';
 import {exerciseTiling} from '../../tiling/verify/api.ts';
 import {exerciseUserTiles, recover, restore} from '../../user-tiles/verify/api.ts';
@@ -17,21 +17,6 @@ async function exercise(window, BrowserWindow, consent) {
   await viewport(window, 1280, 800, false);
   await expectPage(contents, 'the saved model named in the composer without an inline ID field', ({button, main, ready, visible}) =>
     ready(button('Model: Offline Smoke', main)) && !visible(document.querySelector('input[name="model"]')) && !button('Set model'));
-  const modelInput = () => document.querySelector('input[name="model"]');
-  const modelFocused = () => document.activeElement.matches('input[name="model"]');
-  await clickButton(contents, 'Model: Offline Smoke', 'main', {until: modelFocused});
-  await press(contents, 'Escape', {in: modelInput, until: ({button, main, visible}) =>
-    document.activeElement === button('Model: Offline Smoke', main) && !visible(document.querySelector('input[name="model"]'))});
-  await press(contents, 'Enter', {in: ({button, main}) => button('Model: Offline Smoke', main), until: modelFocused});
-  await type(contents, 'model ID', modelInput, 'offline-alternate');
-  await press(contents, 'Enter', {in: modelInput,
-    until: ({button, main, ready, visible}) =>
-      ready(button('Model: Offline Alternate', main)) && !visible(document.querySelector('input[name="model"]')),
-  });
-  await clickButton(contents, 'Model: Offline Alternate', 'main');
-  await clickButton(contents, 'Undo change', undefined, {
-    until: ({button, main, ready}) => ready(button('Model: Offline Smoke', main)),
-  });
   async function clickStationAction(action, result) {
     const row = await expectPage(contents, 'the station session row', ({button, nav, point}, title) => {
       const toggle = button(`Session actions: ${title}`, nav);
@@ -80,7 +65,15 @@ async function exercise(window, BrowserWindow, consent) {
   }
   await selectSession(contents, station, orchard);
   assert.deepEqual(await protocolFrames(), [], 'Reading stored transcripts must not launch a harness');
+  await focusButtonByKeyboard(contents, 'Model: Offline Smoke', 'main');
+  await press(contents, 'Enter', {in: ({button, main}) => button('Model: Offline Smoke', main), until: ({sessionPicker, visible}) =>
+    sessionPicker('Model')?.getAttribute('aria-expanded') === 'true' &&
+    [...document.querySelectorAll('[role="option"]')].some(row => visible(row) && row.innerText.includes('Alternate smoke model'))});
+  await press(contents, 'Escape', {in: ({sessionPicker}) => sessionPicker('Model'),
+    until: ({sessionPicker}) => document.activeElement === sessionPicker('Model') && sessionPicker('Model').getAttribute('aria-expanded') === 'false'});
 
+  await click(contents, 'the message composer after closing the model picker', ({composer}) => composer,
+    {until: ({composer}) => document.activeElement === composer});
   await typeMessage(contents, interruptTurn.prompt, {
     until: ({button, main, ready}) => ready(button('Send', main)),
   });

@@ -1,0 +1,43 @@
+function init(params: {interval?: number}) {
+  return { files: [], sort: {column: 'path', desc: false}, loading: false, interval: params.interval ?? 5000 }
+}
+function view(state) {
+  const {column, desc} = state.sort
+  const files = state.files.slice().sort((a, b) => {
+    const order = a[column] < b[column] ? -1 : a[column] > b[column] ? 1 : 0
+    return desc ? -order : order
+  })
+  return ui.column({spacing: 's'}, [
+    ui.row({align: 'center'}, [
+      ui.text('Changes', {role: 'heading'}),
+      state.loading ? ui.spinner({label: 'Refreshing'}) : ui.badge(String(files.length), {tone: 'accent'}),
+      ui.spacer({width: 'fill'}),
+      ui.button('refresh', 'Refresh', {tone: 'ghost', icon: 'refresh'}),
+    ]),
+    ui.table('files', 'Changed files', {
+      columns: [{id: 'status', title: 'St', sortable: true}, {id: 'path', title: 'Path', sortable: true}],
+      rows: files.map(f => ({id: f.path, cells: [f.status, f.path]})), sort: state.sort,
+    }),
+  ])
+}
+function update(state, event) {
+  if (event.kind === 'timer' || (event.kind === 'press' && event.id === 'refresh')) {
+    state.loading = true
+    return {state, effects: [fx.task('status', 'git status --porcelain')]}
+  }
+  if (event.kind === 'effect_result' && event.id === 'status') {
+    state.loading = false
+    state.files = []
+    if (event.value.ok) {
+      for (const line of event.value.stdout.split('\n')) {
+        if (line.length > 3) state.files.push({status: line.slice(0, 2).trim(), path: line.slice(3)})
+      }
+    }
+  }
+  if (event.kind === 'sort') state.sort = event.value
+  if (event.kind === 'select' && event.id === 'files') return {state, effects: [fx.copy(event.value), fx.open('tile.diff')]}
+  return state
+}
+function subscriptions(state) {
+  return [sub.timer('poll', state.interval)]
+}

@@ -61,6 +61,7 @@ export interface SessionControlsProps {
   resuming: boolean;
   sending: boolean;
   settingsHost: HTMLElement;
+  feedbackHost: HTMLElement;
 }
 
 export function modelErrorText(error: unknown): string {
