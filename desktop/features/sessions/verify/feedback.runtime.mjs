@@ -130,7 +130,8 @@ export async function verify({fixture, journal, open, env, root}) {
   await native.profilesSaveButton(data, JSON.stringify({
     previousId: null, bars: ['delivery'],
     button: {id: 'follow', label: 'Follow up', icon: null, tooltip: null, keys: null, iconOnly: false,
-      steps: [`prompt: ${station.prompt}`, 'sidebar.pin', 'sidebar.pin', 'insert: Sent'], script: null, file: null},
+      actions: [{kind: 'prompt', value: station.prompt}, {kind: 'command', value: 'sidebar.pin'},
+        {kind: 'command', value: 'sidebar.pin'}, {kind: 'insert', value: 'Sent'}], legacy: null},
   }));
   await native.shutdown(data);
   await open();

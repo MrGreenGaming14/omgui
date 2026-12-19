@@ -23,10 +23,7 @@ fn portable_profile(name: &str) -> Profile {
         name: name.to_owned(),
         appearance: Appearance { theme: ThemeRef("nord".to_owned()), overrides: toml::Table::new() },
         bars: vec![Bar { id: "main".to_owned(), place: Place::Topbar, buttons: vec!["run".to_owned()] }],
-        buttons: vec![
-            button("run", "Run", &[], Some("play.rhai")),
-            button("deep", "Deep", &[], Some("sub/helper.rhai")),
-        ],
+        buttons: vec![button("run", "Run")],
         ..Profile::default()
     }
 }
@@ -48,22 +45,62 @@ fn write_archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
     }
     buf.into_inner()
 }
-fn button(id: &str, label: &str, steps: &[&str], file: Option<&str>) -> Button {
+fn button(id: &str, label: &str) -> Button {
     Button {
-        id: id.to_owned(),
-        label: label.to_owned(),
-        icon: None,
-        tooltip: None,
-        keys: None,
-        icon_only: false,
-        steps: steps.iter().map(|s| s.to_string()).collect(),
-        script: None,
-        file: file.map(PathBuf::from),
+        id: id.into(), label: label.into(),
+        actions: serde_json::from_str(r#"[{"kind":"notify","value":"hi","when":"project"}]"#).unwrap(),
+        ..Default::default()
     }
 }
 
 #[test]
-fn export_import_round_trips_profile_fonts_and_scripts() {
+fn import_migrates_v1_buttons_without_installing_executable_files() {
+    let (dir, store) = store();
+    let path = dir.path().join("old.omgui-profile");
+    let profile = br#"version = 1
+name = "Old"
+origin = "local"
+[[buttons]]
+id = "run"
+label = "Run"
+steps = ["open: diff", "shell: echo hi"]
+[[buttons]]
+id = "inline"
+label = "Inline"
+script = 'print(1)'
+[[buttons]]
+id = "file"
+label = "File"
+file = 'sub/helper.rhai'
+[[buttons]]
+id = "missing"
+label = "Missing"
+file = 'absent.rhai'
+"#;
+    fs::write(&path, write_archive(&[("profile.toml", profile), ("scripts/sub/helper.rhai", b"print(2)")])).unwrap();
+    let (slug, notices) = store.import(&path).unwrap();
+    assert!(notices.is_empty(), "{notices:?}");
+    let migrated = store.load(&slug).unwrap();
+    assert_eq!(migrated.origin, Origin::Imported);
+    assert_eq!(migrated.version, 2);
+    assert_eq!(serde_json::to_value(&migrated.buttons[0].actions).unwrap(), serde_json::json!([
+        {"kind":"open", "value":"diff"}, {"kind":"shell", "value":"echo hi"}
+    ]));
+    assert_eq!(migrated.buttons[1].legacy.as_deref(), Some("print(1)"));
+    assert_eq!(migrated.buttons[2].legacy.as_deref(), Some("print(2)"));
+    assert_eq!(migrated.buttons[3].legacy.as_deref(), Some("Source unavailable: scripts/absent.rhai"));
+    assert!(migrated.buttons[1..].iter().all(|b| b.actions.is_empty()));
+    assert!(!store.dir(&slug).join("scripts").exists());
+    store.export(&slug, &path).unwrap();
+    let mut zip = zip::ZipArchive::new(fs::File::open(&path).unwrap()).unwrap();
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("profile.toml").unwrap(), &mut text).unwrap();
+    assert_eq!(text.parse::<toml::Table>().unwrap()["version"].as_integer(), Some(2));
+    assert_eq!(ProfileStore::decode(text.as_bytes()).unwrap().0, migrated);
+}
+
+#[test]
+fn export_import_round_trips_profile_fonts_without_unreferenced_scripts() {
     let (tmp_a, store_a) = store();
     let slug = store_a.create("Portable", &portable_profile("Portable")).unwrap();
     let dir = store_a.dir(&slug);
@@ -91,8 +128,7 @@ fn export_import_round_trips_profile_fonts_and_scripts() {
     assert_eq!(store_b.load(&imported_slug).unwrap(), expected);
 
     let imported_dir = store_b.dir(&imported_slug);
-    assert_eq!(fs::read(imported_dir.join("scripts/play.rhai")).unwrap(), b"notify(\"play\");");
-    assert_eq!(fs::read(imported_dir.join("scripts/sub/helper.rhai")).unwrap(), b"fn helper() {}");
+    assert!(!imported_dir.join("scripts").exists());
     assert_eq!(fs::read(imported_dir.join("fonts/code.ttf")).unwrap(), b"font-bytes");
     assert_eq!(fs::read(imported_dir.join("fonts/sub/heading.otf")).unwrap(), b"heading-bytes");
     assert_eq!(fs::read(themes_dir(&tmp_b).join("nord.toml")).unwrap(), b"theme = \"nord\"");
@@ -249,11 +285,11 @@ fn export_charges_only_written_entries_across_the_profile_and_theme() {
     p.buttons.clear();
     p.bars.clear();
     let slug = store.create("Budget", &p).unwrap();
-    let scripts = store.dir(&slug).join("scripts");
-    fs::create_dir_all(&scripts).unwrap();
-    fs::File::create(scripts.join("000.rhai")).unwrap().set_len(50 * 1024 * 1024).unwrap();
+    let fonts = store.dir(&slug).join("fonts");
+    fs::create_dir_all(&fonts).unwrap();
+    fs::File::create(fonts.join("000.ttf")).unwrap().set_len(50 * 1024 * 1024).unwrap();
     for n in 1..=497 {
-        fs::write(scripts.join(format!("{n:03}.rhai")), []).unwrap();
+        fs::write(fonts.join(format!("{n:03}.ttf")), []).unwrap();
     }
     folder_theme(&tmp, "nord", b"name='Nord'", &[("tail.ttf", b"font")]);
     let theme = themes_dir(&tmp).join("nord");
@@ -264,7 +300,7 @@ fn export_charges_only_written_entries_across_the_profile_and_theme() {
     let dest = tmp.path().join("budget.omgui-profile");
     let notices = store.export(&slug, &dest).unwrap();
     assert_eq!(notices.len(), 3);
-    for (notice, asset) in notices.iter().zip(["Script `000.rhai`", "Icon `last.png`", "Font `tail.ttf`"]) {
+    for (notice, asset) in notices.iter().zip(["Font `000.ttf`", "Icon `last.png`", "Font `tail.ttf`"]) {
         assert!(notice.starts_with(asset) && notice.contains("limits"), "{notice}");
     }
     let mut zip = zip::ZipArchive::new(fs::File::open(dest).unwrap()).unwrap();
@@ -312,10 +348,10 @@ fn import_requires_a_valid_profile_toml_before_writing() {
 fn export_skips_missing_or_unreadable_assets_with_warnings() {
     let (tmp_a, store_a) = store();
     let mut p = portable_profile("Warny");
-    p.buttons = vec![
-        button("present", "Present", &[], Some("present.rhai")),
-        button("gone", "Gone", &[], Some("gone.rhai")),
-    ];
+    p.tiles = ["present", "gone"].map(|id| TileDef {
+        id: id.into(), api: 1, title: id.into(), file: format!("{id}.rhai").into(), icon: None,
+        instances: Default::default(), params: Default::default(), capabilities: vec![],
+    }).into();
     let slug = store_a.create("Warny", &p).unwrap();
     fs::create_dir_all(store_a.dir(&slug).join("scripts")).unwrap();
     fs::write(store_a.dir(&slug).join("scripts/present.rhai"), b"print(1);").unwrap();
@@ -341,7 +377,8 @@ fn export_skips_missing_or_unreadable_assets_with_warnings() {
         }
     }
     let (tmp_a, store_a) = store();
-    let slug = store_a.create("Linked", &portable_profile("Linked")).unwrap();
+    p.tiles[0].file = "play.rhai".into();
+    let slug = store_a.create("Linked", &p).unwrap();
     let dir = store_a.dir(&slug);
     fs::create_dir_all(dir.join("real-scripts")).unwrap();
     fs::write(dir.join("real-scripts/play.rhai"), b"print(1);").unwrap();
@@ -364,7 +401,7 @@ fn export_snapshot_archives_the_live_profile() {
     let (tmp_a, store_a) = store();
     let slug = store_a.create("Disk", &portable_profile("Disk")).unwrap();
     let live = Profile {
-        version: 1,
+        version: 2,
         name: "Live".to_owned(),
         origin: Origin::Local,
         chat_first: true,
@@ -380,7 +417,7 @@ fn export_snapshot_archives_the_live_profile() {
         appearance: Appearance { theme: ThemeRef(ThemeRef::SYSTEM.to_owned()), overrides: toml::Table::new() },
         layout: Layout::chat_first(),
         bars: vec![],
-        buttons: vec![button("hi", "Hi", &["notify(\"hi\")"], None)],
+        buttons: vec![button("hi", "Hi")],
         tiles: vec![],
     };
     let zip_path = tmp_a.path().join("live.omgui-profile");

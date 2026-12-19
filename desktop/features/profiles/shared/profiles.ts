@@ -1,5 +1,5 @@
 import {requestsFor} from '../../../app/shared/request';
-import {exactRecord as hasExactKeys, fitsUtf8, record, utf8Text} from '../../../app/shared/validation';
+import {exactRecord as hasExactKeys, fitsUtf8, record, utf8Length, utf8Text} from '../../../app/shared/validation';
 
 export type ProfilePlace = 'topbar' | 'composer' | 'tile';
 export type ProfileOrigin = 'local' | 'imported';
@@ -11,9 +11,8 @@ export interface ProfileButton {
   tooltip: string | null;
   keys: string | null;
   iconOnly: boolean;
-  steps: string[];
-  script: string | null;
-  file: string | null;
+  actions: GuardedAction[];
+  legacy: string | null;
 }
 
 export interface ProfileBar {
@@ -108,35 +107,8 @@ export type ButtonAction =
   | {kind: 'command' | 'prompt' | 'insert' | 'shell' | 'open' | 'close' | 'focus' | 'theme' | 'profile' | 'notify' | 'copy'; value: string}
   | {kind: 'set'; key: string; value: string};
 
-const UNARY_STEP_KINDS = [
-  'prompt', 'insert', 'shell', 'open', 'close', 'focus', 'theme', 'profile', 'notify', 'copy',
-] as const satisfies readonly Exclude<ButtonAction['kind'], 'command' | 'set'>[];
-
-function parseButtonStep(rawStep: string): ButtonAction | string {
-  const trimmed = rawStep.trim();
-  if (!trimmed) return 'Step is empty.';
-  const colon = trimmed.indexOf(':');
-  if (colon >= 0) {
-    const prefix = trimmed.slice(0, colon).trim();
-    const rest = trimmed.slice(colon + 1).trim();
-    const kind = UNARY_STEP_KINDS.find(name => name === prefix);
-    if (kind) return {kind, value: rest};
-    if (prefix === 'set') {
-      const eq = rest.indexOf('=');
-      const key = eq >= 0 ? rest.slice(0, eq).trim() : '';
-      if (eq >= 0 && key) return {kind: 'set', key, value: rest.slice(eq + 1).trim()};
-      return 'Malformed `set:` step (expected `set: key=value`).';
-    }
-  }
-  if (trimmed.startsWith('button.')) return 'Nested `button.*` references are not allowed.';
-  return {kind: 'command', value: trimmed};
-}
-
-export function previewButtonStep(step: string, origin: ProfileOrigin): ButtonAction | string {
-  const action = parseButtonStep(step);
-  if (typeof action === 'string' || origin === 'local') return action;
-  return importedPolicyViolation(action) ?? action;
-}
+export const buttonConditions = ['session', 'no-session', 'project', 'no-project', 'busy', 'idle'] as const;
+export type GuardedAction = ButtonAction & {when?: typeof buttonConditions[number]};
 
 export function importedPolicyViolation(action: ButtonAction): string | null {
   let command: string;
@@ -156,13 +128,7 @@ export function isShellStep(action: ButtonAction): boolean {
 
 export interface ProfileButtonContext {
   session: string | null;
-  busy: boolean;
   project: string | null;
-  cwd: string;
-  profile: string;
-  theme: string;
-  tiles: readonly string[];
-  draft: string;
 }
 
 export interface PreparedButton {
@@ -200,9 +166,6 @@ const RESERVED_SLUGS = new Set([
 const MAX_CONTROL_ID = 128;
 const MAX_NAME_BYTES = 256;
 const MAX_TOOLTIP_BYTES = 512;
-const MAX_STEPS = 64;
-const MAX_STEP_BYTES = 4096;
-const MAX_SCRIPT_BYTES = 64 * 1024;
 const MAX_LAYOUT_DEPTH = 64;
 const MAX_LAYOUT_TILES = 64;
 const MAX_ACTIONS = 64;
@@ -210,13 +173,10 @@ const MAX_ACTION_BYTES = 64 * 1024;
 const MAX_PLAN_PATH_BYTES = 4096;
 const MAX_CONTEXT_TEXT_BYTES = 512;
 const MAX_CONTEXT_SESSION_BYTES = 256;
-const MAX_DRAFT_BYTES = 256 * 1024;
-const MAX_CONTEXT_TILES = 64;
 const PLAN_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
-const BUTTON_ACTION_KINDS: Readonly<Record<string, true>> = {
-  command: true, prompt: true, insert: true, shell: true, open: true, close: true,
-  focus: true, theme: true, profile: true, notify: true, copy: true,
-};
+export const buttonActionKinds = [
+  'command', 'prompt', 'insert', 'shell', 'open', 'close', 'focus', 'theme', 'profile', 'notify', 'copy', 'set',
+] as const satisfies readonly ButtonAction['kind'][];
 const request = requestsFor<ProfilesApi>();
 
 export function isValidControlId(value: unknown): value is string {
@@ -366,7 +326,7 @@ export function parseProfileLayout(value: unknown): ProfileLayout {
 function parseButton(value: unknown, stored: boolean): ProfileButton {
   const raw = hasExactKeys(
     value,
-    ['id', 'label', 'icon', 'tooltip', 'keys', 'iconOnly', 'steps', 'script', 'file'],
+    ['id', 'label', 'icon', 'tooltip', 'keys', 'iconOnly', 'actions', 'legacy'],
     'Invalid profile button',
   );
   const id = parseControlId(raw.id, 'button');
@@ -377,25 +337,16 @@ function parseButton(value: unknown, stored: boolean): ProfileButton {
   const tooltip = parseOptionalSingleLine(raw.tooltip, MAX_TOOLTIP_BYTES, 'button tooltip');
   const keys = parseOptionalSingleLine(raw.keys, MAX_CONTROL_ID, 'button shortcut');
   if (typeof raw.iconOnly !== 'boolean') throw new TypeError('Invalid button iconOnly flag');
-  if (!Array.isArray(raw.steps) || raw.steps.length > MAX_STEPS) throw new TypeError('Invalid button steps');
-  const steps = stored
-    ? raw.steps.map(item => parseStoredText(item, MAX_STEP_BYTES, 'button step'))
-    : raw.steps.map(item => {
-      const step = parseSingleLineText(item, MAX_STEP_BYTES, 'button step').trim();
-      if (!step) throw new TypeError('Button steps must not be empty');
-      return step;
-    });
-  let script: string | null = null;
-  if (raw.script !== null) {
-    const text = utf8Text(raw.script, MAX_SCRIPT_BYTES, 'button script');
-    script = text.trim() ? text : null;
+  if (!Array.isArray(raw.actions) || raw.actions.length > MAX_ACTIONS) throw new TypeError('Invalid button actions');
+  const legacy = raw.legacy === null ? null : parseStoredText(raw.legacy, MAX_ACTION_BYTES, 'legacy source');
+  if (legacy !== null ? !stored || raw.actions.length !== 0 : !raw.actions.length) {
+    throw new TypeError('Buttons must contain actions only. Legacy buttons cannot be saved.');
   }
-  const file = parseOptionalSingleLine(raw.file, MAX_TOOLTIP_BYTES, 'button script file');
-  const modes = Number(steps.length > 0) + Number(script !== null) + Number(file !== null);
-  if (!stored && modes !== 1) {
-    throw new TypeError('Button must set exactly one of steps, script, or file');
-  }
-  return {id, label, icon, tooltip, keys, iconOnly: raw.iconOnly, steps, script, file};
+  const actions = raw.actions.map(item => parseButtonAction(item, true));
+  const bytes = actions.reduce((sum, action) => sum + utf8Length(action.value) +
+    (action.kind === 'set' ? utf8Length(action.key) : 0), 0);
+  if (bytes > 256 * 1024) throw new TypeError('Button actions exceed 256 KiB');
+  return {id, label, icon, tooltip, keys, iconOnly: raw.iconOnly, actions, legacy};
 }
 
 function parseCreateProfileInput(value: unknown): CreateProfileInput {
@@ -510,52 +461,40 @@ export function parseProfileImportResult(raw: unknown): ProfileImportResult {
 }
 
 export function parseProfileButtonContext(value: unknown): ProfileButtonContext {
-  const obj = hasExactKeys(
-    value,
-    ['session', 'busy', 'project', 'cwd', 'profile', 'theme', 'tiles', 'draft'],
-    'Invalid button context',
-  );
-  if (obj.busy !== true && obj.busy !== false) throw new TypeError('Invalid button context');
+  const obj = hasExactKeys(value, ['session', 'project'], 'Invalid button context');
   const session = obj.session === null
     ? null
     : parseSingleLineText(obj.session, MAX_CONTEXT_SESSION_BYTES, 'button context session');
   const project = obj.project === null
     ? null
     : parseSingleLineText(obj.project, MAX_CONTEXT_TEXT_BYTES, 'button context project');
-  const theme = parseSingleLineText(obj.theme, MAX_CONTEXT_TEXT_BYTES, 'button context theme');
-  if (!Array.isArray(obj.tiles) || obj.tiles.length > MAX_CONTEXT_TILES) {
-    throw new TypeError('Invalid button context tiles');
-  }
-  const tiles = obj.tiles.map(tile => parseSingleLineText(tile, MAX_CONTEXT_TEXT_BYTES, 'button context tile'));
-  const draft = utf8Text(obj.draft, MAX_DRAFT_BYTES, 'button context draft');
-  return {
-    session,
-    busy: obj.busy,
-    project,
-    cwd: parseSingleLineText(obj.cwd, MAX_PLAN_PATH_BYTES, 'button context folder'),
-    profile: parseProfileSlug(obj.profile),
-    theme,
-    tiles,
-    draft,
-  };
+  return {session, project};
 }
 
-function parseButtonAction(value: unknown, index: number): ButtonAction {
-  const kind = record(value, 'button action').kind;
-  if (kind === 'set') {
-    const {key, value: text} = hasExactKeys(value, ['kind', 'key', 'value'], 'Invalid button action');
-    return {
-      kind: 'set',
-      key: utf8Text(key, MAX_ACTION_BYTES, `button action ${index}`),
-      value: utf8Text(text, MAX_ACTION_BYTES, `button action ${index}`),
-    };
+function parseButtonAction(value: unknown, guarded: boolean): GuardedAction {
+  const rawKind = record(value, 'button action').kind;
+  const kind = buttonActionKinds.find(candidate => candidate === rawKind);
+  if (!kind) throw new TypeError('Invalid button action');
+  const fields = kind === 'set' ? ['kind', 'key', 'value'] : ['kind', 'value'];
+  const raw = hasExactKeys(value, fields, 'Invalid button action', guarded ? 'when' : undefined);
+  const multiline = kind === 'prompt' || kind === 'insert' || kind === 'shell' || kind === 'copy' || kind === 'notify' || kind === 'set';
+  const text = multiline ? utf8Text(raw.value, kind === 'shell' ? MAX_ACTION_BYTES : 16 * 1024, 'button action')
+    : parseSingleLineText(raw.value, kind === 'command' ? 16 * 1024 : MAX_NAME_BYTES, 'button action');
+  if (multiline && /[\x01-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text)) throw new TypeError('Invalid button action');
+  if (kind === 'command' && (!text.trim() || text.trimStart().startsWith('button.'))) {
+    throw new TypeError('Empty and nested button commands are not allowed');
   }
-  if (typeof kind !== 'string' || !Object.hasOwn(BUTTON_ACTION_KINDS, kind)) throw new TypeError('Invalid button action');
-  const {value: text} = hasExactKeys(value, ['kind', 'value'], 'Invalid button action');
-  return {
-    kind: kind as Exclude<ButtonAction['kind'], 'set'>,
-    value: utf8Text(text, MAX_ACTION_BYTES, `button action ${index}`),
-  };
+  if (kind === 'profile') parseProfileSlug(text);
+  const action: GuardedAction = kind === 'set'
+    ? {kind, key: parseSingleLineText(raw.key, 512, 'button action key'), value: text}
+    : {kind, value: text};
+  if (action.kind === 'set' && !action.key.trim()) throw new TypeError('Invalid button action key');
+  if (Object.hasOwn(raw, 'when')) {
+    const when = buttonConditions.find(condition => condition === raw.when);
+    if (!when) throw new TypeError('Invalid button action condition');
+    action.when = when;
+  }
+  return action;
 }
 
 export function parsePreparedButton(raw: unknown): PreparedButton {
@@ -574,7 +513,7 @@ export function parsePreparedButton(raw: unknown): PreparedButton {
   return {
     id: parsePlanId(obj.id),
     origin: obj.origin,
-    actions: obj.actions.map(parseButtonAction),
+    actions: obj.actions.map(item => parseButtonAction(item, false)),
     shellCwd,
   };
 }

@@ -5,11 +5,11 @@ mod schema;
 mod validate;
 
 pub use button_validation::{valid_control_id, validate_button, validate_tile};
-pub use controls::{Button, Instances, ParamSpec, ParamType, TileDef};
+pub use controls::{ActionKind, Button, ButtonAction, ButtonCondition, Instances, ParamSpec, ParamType, TileDef};
 pub use validate::validate_jam_overrides;
 
 pub use profile::{
-    ActivityBarPlacement, Axis, Bar, HiddenStack, Layout, Origin, PINNED_COMPOSER_BAR, Place, Profile, ProfileStamp,
+    ActivityBarPlacement, Axis, Bar, HiddenStack, Layout, Origin, PINNED_COMPOSER_BAR, PROFILE_VERSION, Place, Profile, ProfileStamp,
     ProfileStamps, ProfileStore, Tile, TileInstance, TilePresentation, WindowTab, next_tile_tab, parse_tile_tab, tile_tab, valid_slug,
 };
 pub use schema::{

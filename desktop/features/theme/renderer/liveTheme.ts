@@ -74,10 +74,6 @@ export function refreshTheme() {
   void store.refresh(true);
 }
 
-export function activeThemeId(): string {
-  return store.getSnapshot().snapshot?.active ?? '';
-}
-
 export const editTheme = store.edit;
 
 const readThoughtStream = () => thoughtStreams[thoughtStreamMode(store.getSnapshot().snapshot?.values)];

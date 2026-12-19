@@ -1,4 +1,4 @@
-export {isValidControlId, isValidProfileSlug, previewButtonStep} from './profiles';
+export {isValidControlId, isValidProfileSlug, buttonActionKinds, buttonConditions, importedPolicyViolation} from './profiles';
 export type {
-  ButtonAction, PreparedButton, ProfileBar, ProfileButton, ProfileButtonContext, ProfileHiddenStack, ProfileLayout, ProfileLayoutTile, ProfileOrigin, ProfilePlace,
+  ButtonAction, GuardedAction, PreparedButton, ProfileBar, ProfileButton, ProfileButtonContext, ProfileHiddenStack, ProfileLayout, ProfileLayoutTile, ProfileOrigin, ProfilePlace,
 } from './profiles';

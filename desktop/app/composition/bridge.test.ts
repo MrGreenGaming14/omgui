@@ -494,10 +494,7 @@ test('a failing detached gesture lookup rejects instead of reaching privileged I
 });
 
 test('preparing a profile button requires a user gesture, including the Buttons tile gesture', async () => {
-  const context = {
-    session: null, busy: false, project: null, cwd: '', profile: 'work',
-    theme: 'dark', tiles: ['chat'], draft: '',
-  };
+  const context = {session: null, project: null};
   let active = false;
   let detachedAllowed = false;
   let detached = false;

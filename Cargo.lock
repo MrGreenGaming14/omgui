@@ -3022,23 +3022,6 @@ name = "omgui-bus-api"
 version = "0.1.0"
 
 [[package]]
-name = "omgui-button-script"
-version = "0.1.0"
-dependencies = [
- "omgui-settings",
- "omgui-settings-api",
- "omgui-util",
- "process-wrap",
- "rhai",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "toml",
-]
-
-[[package]]
 name = "omgui-ci-features"
 version = "0.1.0"
 dependencies = [
@@ -3390,7 +3373,7 @@ dependencies = [
  "omgui-util-api",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "tempfile",
  "tokio",
 ]
@@ -3405,7 +3388,6 @@ dependencies = [
  "omgui-app",
  "omgui-bus",
  "omgui-bus-api",
- "omgui-button-script",
  "omgui-contracts-harness",
  "omgui-core",
  "omgui-core-api",
@@ -3419,8 +3401,10 @@ dependencies = [
  "omgui-trust",
  "omgui-util",
  "omgui-util-api",
+ "process-wrap",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
 ]
@@ -3504,7 +3488,7 @@ dependencies = [
  "omgui-util-api",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "tempfile",
  "tokio",
  "toml_edit",
@@ -3539,7 +3523,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "tempfile",
  "tokio",
 ]
@@ -3653,7 +3637,7 @@ dependencies = [
  "omgui-settings",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "tempfile",
  "tokio",
  "toml_edit",

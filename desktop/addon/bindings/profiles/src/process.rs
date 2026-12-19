@@ -7,11 +7,7 @@ use omgui_util::workload::{Owner, track_tokio};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::watch;
 
-pub const TIMEOUT: Duration = Duration::from_secs(600);
-
-pub async fn run(cwd: PathBuf, script: String) -> Result<Option<String>, String> {
-    run_with_timeout(cwd, script, TIMEOUT, std::future::pending()).await
-}
+const TIMEOUT: Duration = Duration::from_secs(600);
 
 pub async fn run_cancellable(
     cwd: PathBuf,
@@ -35,11 +31,11 @@ fn stopped(script: &str) -> String {
     format!("`{script}` was stopped")
 }
 
-pub fn shell(cwd: &Path, script: &str) -> Result<Box<dyn process_wrap::tokio::ChildWrapper>, String> {
+fn shell(cwd: &Path, script: &str) -> Result<Box<dyn process_wrap::tokio::ChildWrapper>, String> {
     let mut command = crate::platform::shell_command(script);
     command.current_dir(cwd).stdin(Stdio::null())
         .stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let command = track_tokio(command, Owner::Job("Button script".into())).map_err(|error| format!("`{script}` could not start: {error}"))?;
+    let command = track_tokio(command, Owner::Job("Button shell".into())).map_err(|error| format!("`{script}` could not start: {error}"))?;
     let mut command = command.wrapped();
     omgui_util::exec::tree(&mut command);
     command.wrap(process_wrap::tokio::KillOnDrop);

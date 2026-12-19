@@ -3,7 +3,7 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use omgui_settings::app::{CURRENT_VERSION, ConfigStore, Instances, Profile, TileDef, valid_control_id, valid_slug};
+use omgui_settings::app::{PROFILE_VERSION, ConfigStore, Instances, Profile, TileDef, valid_control_id, valid_slug};
 use serde::{Deserialize, Serialize, de::IntoDeserializer};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -298,7 +298,7 @@ impl ActiveProfile {
             return Err(malformed("The active profile needs a name"));
         }
         if let Some(version) = doc.get("version")
-            && version.as_integer().and_then(|version| u32::try_from(version).ok()).is_none_or(|version| version > CURRENT_VERSION)
+            && version.as_integer().and_then(|version| u32::try_from(version).ok()).is_none_or(|version| version > PROFILE_VERSION)
         {
             return Err(malformed("Unsupported tile profile schema version"));
         }
@@ -897,6 +897,8 @@ tiles = [
         save_tile(&data, "counter", "Counter", SOURCE, false).unwrap();
         let profiles = ProfileStore::new(data.join("profiles"));
         let profile = profiles.load("default").unwrap();
+        assert_eq!(profile.version, 2);
+        assert_eq!(list(&data).unwrap().len(), 1);
         let def = &profile.tiles[0];
         assert_eq!(def.id, "counter");
         assert_eq!(def.api, 1);
