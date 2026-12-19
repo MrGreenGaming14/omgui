@@ -4006,7 +4006,6 @@ dependencies = [
  "omgui-fs",
  "omgui-journal",
  "omgui-session",
- "omgui-settings-api",
  "omgui-task",
  "omgui-tools",
  "omgui-tools-api",
