@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import {syncExtensionBridge} from '../../features/extensions/shared/wiring';
 import {bridgeRequests, HARNESSES_CHANGED_CHANNEL, SOURCE_RENDERER_ARG, SOURCE_RENDERER_CHANNEL} from '../composition/ipc';
 import type {OmguiApi} from '../composition/api';
 import type {WebAccessApi, WebState} from '../../features/web/shared/api';
@@ -17,6 +18,7 @@ if (authorized) {
     hasUserActivation,
     action => ipcRenderer.sendSync(detachedGesture.channel, ...detachedGesture.parse([action])) === true,
   );
+  syncExtensionBridge(ipcRenderer, bridge);
   const webAccess: WebAccessApi = {
     state: () => ipcRenderer.invoke('web:state') as Promise<WebState>,
     setEnabled: value => ipcRenderer.invoke('web:enable', value) as Promise<WebState>,

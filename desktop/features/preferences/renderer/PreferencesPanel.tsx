@@ -367,7 +367,7 @@ function Tools() {
 }
 
 const settingsGroups = [
-  {label: 'Application', items: ['General', 'Appearance']},
+  {label: 'Application', items: ['General', 'Appearance', 'Extensions']},
   {label: 'Connections', items: ['Accounts', 'Web app', 'Interop']},
 ] as const;
 type SettingsTab = typeof settingsGroups[number]['items'][number];
@@ -867,7 +867,8 @@ function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance'
 }
 
 function Settings({tab, appearanceGuard}: {tab: SettingsTab; appearanceGuard: RefObject<SettingsLeaveGuard | null>}) {
-  const {AccountsPanel, WebAppPanel} = useSlots();
+  const {AccountsPanel, WebAppPanel, ExtensionSettings} = useSlots();
+  if (tab === 'Extensions') return <ExtensionSettings />;
   if (tab === 'Appearance') return <AppearanceSettings leaveGuard={appearanceGuard} />;
   if (tab === 'Accounts') return <AccountsPanel />;
   if (tab === 'Web app') return <WebAppPanel />;

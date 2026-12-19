@@ -22,7 +22,7 @@ import {ProjectFileLink, FilesPanel} from '../../features/files/renderer/wiring'
 import {TerminalView, TerminalPanel} from '../../features/terminal/renderer/wiring';
 import {DiffPanel} from '../../features/diff/renderer/wiring';
 import '../composition/extensions';
-import {extensionRenderers} from '../../features/extensions/renderer/wiring';
+import {ExtensionSettings, GrantPrompt, extensionRenderers, useExtensionSettings} from '../../features/extensions/renderer/wiring';
 import {jamExtension} from '../../features/jam/renderer/wiring';
 import {
   BackgroundJobsPanel, LiveAgentsPanel, SideQuestionsPanel, HarnessesPanel, SessionTreePanel, SessionActivityPanel, useDelegatedChildren, provideSessionActivity,
@@ -101,6 +101,7 @@ const {ExtensionSlot, useExtensionTiles} = extensionRenderers(bundledExtensions)
 
 const slots = {
   UnavailableTile,
+  ExtensionSettings, GrantPrompt,
   useVoiceHistory, voiceAnchors,
   useSelectedTranscript, useLiveTranscript, useDelegatedTranscript, copyTranscriptMath,
   filePreviewLineCounts,
@@ -169,6 +170,7 @@ function WorkspaceContent() {
   const tabletSidebar = useTabletSidebar();
   const phone = mobileWeb && !tabletSidebar;
   const busyMessageMode = useDesktopPreferences();
+  useExtensionSettings();
   const notesCloseRequest = useRef<((id: number) => void) | null>(null);
   useLayoutEffect(() => client().onNotesCloseRequested(id => {
     if (notesCloseRequest.current) notesCloseRequest.current(id);

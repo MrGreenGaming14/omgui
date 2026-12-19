@@ -32,6 +32,7 @@ export function webActions(native: VoiceNative, dataDir: string, window: () => B
     requests.preferencesEditModelRole, requests.profilesSnapshot, requests.themeEdit, requests.accountsList,
     requests.modelsCatalog, requests.modelsSettings, requests.modelsSettingsStamp,
     requests.agentDefinitions, requests.agentDefinitionChoices, requests.workflowDefinitions,
+    requests.extensionList,
     ...hosts.webRequests,
     requests.surfacesSnapshot, requests.surfacesOpenUrl, requests.surfacesConnect,
     requests.surfacesOpenAvailable, requests.surfacesClose, requests.surfacesSetCapture, requests.surfacesFrame,

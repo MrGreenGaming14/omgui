@@ -27,6 +27,7 @@ omgui-bus-api = { path = "../../crates/omgui-bus-api" }
 omgui-core-api.workspace = true
 omgui-core.workspace = true
 omgui-exec = { workspace = true, features = ["paths", "process"] }
+omgui-ext-api.workspace = true
 omgui-fs.workspace = true
 omgui-harness = { workspace = true, optional = true, features = ["testing"] }
 omgui-harness-api.workspace = true
