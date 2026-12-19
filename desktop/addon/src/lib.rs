@@ -19,15 +19,19 @@ fn services(app: Application) -> Services {
     Services { sessions: app.clone(), peers: app.clone(), hosts: app }
 }
 
+pub fn account_services() -> omgui_node_accounts::Factory {
+    omgui_node_accounts::Factory {
+        parts: omgui_app::accounts::parts,
+        files: omgui_app::accounts::files,
+        validator: omgui_app::accounts::validator,
+        quota: |path| Box::pin(omgui_app::accounts::quota(path)),
+    }
+}
+
 ctor::declarative::ctor! {
     #[ctor(unsafe)]
     fn install_services() {
-        omgui_node_accounts::install(omgui_node_accounts::Factory {
-            parts: omgui_app::accounts::parts,
-            files: omgui_app::accounts::files,
-            validator: omgui_app::accounts::validator,
-            quota: |path| Box::pin(omgui_app::accounts::quota(path)),
-        });
+        omgui_node_accounts::install(account_services());
         omgui_node_runtime::install(Factory {
             harnesses: &omgui_app::HARNESSES,
             native_harness: omgui_app::native::harness_of,

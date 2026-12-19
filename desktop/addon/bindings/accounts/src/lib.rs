@@ -1,6 +1,3 @@
-#[cfg(test)]
-use omgui_app_node as _;
-
 pub mod accounts;
 mod usage;
 
@@ -27,5 +24,12 @@ pub fn install(factory: Factory) {
 }
 
 pub fn factory() -> &'static Factory {
+    // The addon constructor installs the library's static, not the unit-test binary's copy.
+    #[cfg(test)]
+    return FACTORY.get_or_init(|| {
+        let services = omgui_app_node::account_services();
+        Factory { parts: services.parts, files: services.files, validator: services.validator, quota: services.quota }
+    });
+    #[cfg(not(test))]
     FACTORY.get().expect("addon must install account services before use")
 }
