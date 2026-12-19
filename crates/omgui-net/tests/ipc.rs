@@ -67,16 +67,17 @@ fn wait_dir_gone(dir: &Path, timeout: Duration) {
 #[cfg(unix)]
 #[tokio::test]
 async fn connects_when_the_socket_exists_before_the_daemon_listens() {
-    use tokio::net::UnixListener;
+    use tokio::net::UnixSocket;
 
     let endpoint = pipe::new_endpoint();
     let dir = Path::new(&endpoint).parent().unwrap();
     std::fs::create_dir(dir).unwrap();
-    drop(UnixListener::bind(&endpoint).unwrap());
+    let socket = UnixSocket::new_stream().unwrap();
+    socket.bind(&endpoint).unwrap();
+    let mut socket = Some(socket);
     let mut listener = None;
     let mut client = pipe::connect_retry(&endpoint, Duration::from_secs(5), || {
-        std::fs::remove_file(&endpoint).unwrap();
-        listener = Some(UnixListener::bind(&endpoint).unwrap());
+        listener = Some(socket.take().unwrap().listen(1).unwrap());
         None
     }).await.unwrap();
     std::fs::remove_file(&endpoint).unwrap();

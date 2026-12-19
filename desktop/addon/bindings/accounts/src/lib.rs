@@ -24,7 +24,6 @@ pub fn install(factory: Factory) {
 }
 
 pub fn factory() -> &'static Factory {
-    // The addon constructor installs the library's static, not the unit-test binary's copy.
     #[cfg(test)]
     return FACTORY.get_or_init(|| {
         let services = omgui_app_node::account_services();

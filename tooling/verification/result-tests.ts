@@ -16,7 +16,7 @@ interface FileResult {
 }
 
 const [tier, verbosity, ...paths] = process.argv.slice(2);
-if (tier === 'unit') delete process.env.TSX_TSCONFIG_PATH;
+if (tier === 'unit') process.env.TSX_TSCONFIG_PATH = resolve('tsconfig.base.json');
 if (tier === 'native') process.env.OMGUI_NODE_KEY_STORE = 'file';
 if (tier === 'tooling') {
   process.env.TSX_TSCONFIG_PATH = resolve('../tooling/tsconfig.json');
