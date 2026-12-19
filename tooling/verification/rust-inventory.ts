@@ -137,6 +137,7 @@ export function rustInventory(root: string, files: Set<string>): RustInventory {
   const unsupported: string[] = [];
   const invalid = new Set<string>();
   const manualOnly = new Set<string>();
+  const manualRoots = new Set<string>();
   const repo = (path: string) => relative(root, path).split(sep).join('/');
   for (const path of files) {
     if (!path.endsWith('.rs')) continue;
@@ -153,6 +154,7 @@ export function rustInventory(root: string, files: Set<string>): RustInventory {
     source.set(path, {contents, code, strings, supported, automatic});
     if (!/\btest\b/.test(code)) continue;
     let found = false;
+    const priorManual = manual.length;
     const scopes = [supported];
     for (const [token, attrs, module, name] of code.matchAll(/((?:#\s*\[[^\]]+\]\s*)+)(?:pub(?:\([^)]*\))?\s+)?(?:(mod\s+\w+\s*\{)|(?:async\s+)?fn\s+(\w+))|[{}]/g)) {
       const parent = scopes[scopes.length - 1];
@@ -185,7 +187,10 @@ export function rustInventory(root: string, files: Set<string>): RustInventory {
       }
     }
     if (/#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/.test(code)) tests.add(path);
-    if (found && !automatic.size && supported.length && !invalid.has(path) && !/\bmod\s+\w+\s*;|\binclude\s*!/.test(code)) manualOnly.add(path);
+    if (found && !automatic.size && supported.length && !invalid.has(path)) {
+      if (!/\bmod\s+\w+\s*;|\binclude\s*!/.test(code)) manualOnly.add(path);
+      else if (manual.length > priorManual) manualRoots.add(path);
+    }
   }
   if (files.has('Cargo.toml')) {
     const metadata: Metadata = JSON.parse(execFileSync('cargo', ['metadata', '--format-version=1', '--no-deps', '--offline', '--locked'], {cwd: root, encoding: 'utf8'}));
@@ -220,6 +225,7 @@ export function rustInventory(root: string, files: Set<string>): RustInventory {
     if (/^(?:(?:src|tests|fixtures|examples|benches)\/|[^/]+\.rs$)/.test(path)) return directories.get('');
   }
   const modules = new Map<string, Set<string>>();
+  const unresolved = new Set<string>();
   const references = new Map<string, Set<string>>();
   const helpers: [string, string][] = [];
   const daemon = new Set<string>();
@@ -243,12 +249,18 @@ export function rustInventory(root: string, files: Set<string>): RustInventory {
     const crate = byPackage.get(pkg)!;
     const imports = new Set<string>();
     const refs = new Set<string>();
+    if (/\binclude\s*!/.test(code)) unresolved.add(path);
     for (const [, index, name] of code.matchAll(/(?:#\[path\s*=\s*"(\d+)"\]\s*)?(?:pub(?:\([^)]*\))?\s+)?\bmod\s+(\w+)\s*;/g)) {
       const override = index === undefined ? undefined : stringValue(strings[Number(index)]);
       const base = /\/(?:lib|main|mod)\.rs$/.test(path) || owners.has(path) ? dir : path.slice(0, -3);
+      let resolved = false;
       for (const candidate of override ? [posix.join(dir, override)] : [posix.join(base, `${name}.rs`), posix.join(base, name, 'mod.rs')]) {
-        if (source.has(candidate)) imports.add(candidate);
+        if (source.has(candidate)) {
+          imports.add(candidate);
+          resolved = true;
+        }
       }
+      if (!resolved) unresolved.add(path);
     }
     for (const [, include, , raw, quoted] of contents.matchAll(literal)) {
       const value = (raw ?? quoted)?.replaceAll('\\\\', '/');
@@ -272,19 +284,31 @@ export function rustInventory(root: string, files: Set<string>): RustInventory {
     references.set(path, refs);
   }
   const claims = new Map<string, string>();
-  for (const target of targets) {
+  const manualModules = new Set<string>();
+  const active = targets.filter(target => {
     const id = `cargo:${target.pkg}:${target.stage}`;
     const reachable = new Set([target.path]);
     const automatic = new Set<string>();
+    let manualTree = target.stage === 'integrations' && manualRoots.has(target.path);
     for (const path of reachable) {
-      claims.set(path, id);
+      if (manualTree && (unresolved.has(path) || invalid.has(path))) manualTree = false;
       if (target.stage === 'integrations') for (const platform of source.get(path)?.automatic ?? []) automatic.add(platform);
       if (target.binary) for (const child of modules.get(path) ?? []) reachable.add(child);
+    }
+    // An ignored integration can import fixtures, or more tests. Only excuse a fully resolved tree.
+    if (manualTree && !automatic.size) {
+      for (const path of reachable) manualModules.add(path);
+      return false;
+    }
+    for (const path of reachable) {
+      claims.set(path, id);
       for (const input of references.get(path) ?? []) {
         if (!input.endsWith('.rs')) claims.set(input, id);
       }
     }
     if (automatic.size) target.platforms = target.platforms.filter(platform => automatic.has(platform));
-  }
-  return {directories, dependencies, owner, helpers, daemon, references, tests, targets, claims, invalid, manual, unsupported, manualOnly};
+    return true;
+  });
+  for (const path of manualModules) if (!claims.has(path)) manualOnly.add(path);
+  return {directories, dependencies, owner, helpers, daemon, references, tests, targets: active, claims, invalid, manual, unsupported, manualOnly};
 }
