@@ -196,21 +196,24 @@ export async function exerciseComposer(window, {chooseByKeyboard, chooseFromPick
       if (innerWidth !== width) return false;
       const composer = main.querySelector('.conversation-composer');
       const fields = composer?.querySelector('.session-controls-fields');
-      const resume = button('Resume session', composer);
       const voice = button('Live voice', composer);
-      if (!visible(fields) || !fields.innerText.includes('Plain') || !ready(resume) || !visible(voice)) return false;
+      if (!visible(fields) || !fields.innerText.includes('Plain') || !ready(fields.querySelector('button')) || !visible(voice)) return false;
       const model = fields.getBoundingClientRect();
       const mic = voice.getBoundingClientRect();
-      return resume.getBoundingClientRect().bottom <= model.top &&
+      return !button('Resume session', composer) &&
         Math.abs(model.top + model.bottom - mic.top - mic.bottom) <= 2 && fields.scrollWidth <= fields.clientWidth;
     };
     for (const width of [420, 1280]) {
       window.setContentSize(width, 800);
-      await expectPage(contents, `aligned model and voice controls below Resume session at ${width}`, resumeLayout, width);
+      await expectPage(contents, `aligned model and voice controls at ${width}`, resumeLayout, width);
       await capture(`composer-resume-${width}`);
     }
-    await clickButton(contents, 'Resume session', 'main', {until: ({button, main, ready, sessionPicker}) =>
-      !button('Resume session', main) && ready(sessionPicker('Chat mode'))});
+    await click(contents, 'the saved model', ({main}) => main.querySelector('.conversation-composer .session-controls-fields button'),
+      {until: ({ready, sessionPicker, visible}) => ready(sessionPicker('Chat mode')) &&
+        [...document.querySelectorAll('[role="option"]')].some(row => visible(row) && row.innerText.includes('Fixture Reasoner'))});
+    await capture('composer-models');
+    await press(contents, 'Escape', {in: () => document.activeElement,
+      until: ({sessionPicker}) => sessionPicker('Model')?.getAttribute('aria-expanded') === 'false'});
     await compactToolbar();
     await capture('composer-reopened');
     return;
