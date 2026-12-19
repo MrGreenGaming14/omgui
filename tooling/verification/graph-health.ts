@@ -1,6 +1,6 @@
 import {globSync, readFileSync} from 'node:fs';
 import {join, posix} from 'node:path';
-import policy from '../lint/imports.json';
+import policy from '../lint/imports.json' with {type: 'json'};
 import {importRules} from '../lint/imports.ts';
 import {cargoWorkspace} from './discovery-cargo.ts';
 import {featureOf, parseSource, product} from './graph.ts';
@@ -17,19 +17,25 @@ function closure(reverse: Reverse, name: string) {
 
 function blastRadius<T extends {name: string; revTrans: number}>(ranking: T[]) {
   ranking.sort((a, b) => b.revTrans - a.revTrans || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return {...summary(ranking), ranking};
+}
+
+function summary(ranking: {revTrans: number}[]) {
   const mid = Math.floor(ranking.length / 2);
   const median = ranking.length ? (ranking[mid].revTrans + ranking[ranking.length - 1 - mid].revTrans) / 2 : 0;
-  return {max: ranking[0]?.revTrans ?? 0, median, ranking};
+  return {max: ranking[0]?.revTrans ?? 0, median};
 }
 
 function rustHealth(root: string) {
   const {packages, directories} = cargoWorkspace(root, []);
   const libraries = ['lib', 'rlib', 'dylib', 'cdylib', 'staticlib', 'proc-macro'];
   const implementations = new Set<string>();
+  const apis = new Set<string>();
   const reverse: Reverse = new Map();
   for (const {name, targets} of packages.values()) {
     reverse.set(name, new Set());
-    if (!/^omgui-.*-api$/.test(name) && name !== 'omgui-app-node' && name !== 'omgui-ci-features' &&
+    if (/^omgui-.*-api$/.test(name)) apis.add(name);
+    else if (name !== 'omgui-app-node' && name !== 'omgui-ci-features' &&
         targets.some(target => target.kind.some(kind => libraries.includes(kind)))) implementations.add(name);
   }
   let implementationEdges = 0;
@@ -47,7 +53,12 @@ function rustHealth(root: string) {
     name, revTrans: closure(reverse, name).size - 1,
   })));
   const crates = ranking.map(row => ({...row, estimatedCratesRebuiltOnPrivateEdit: row.revTrans + 1}));
-  return {implementationEdges, max, median, crates};
+  return {
+    implementationEdges, max, median,
+    implementations: summary(ranking.filter(row => implementations.has(row.name))),
+    apis: summary(ranking.filter(row => apis.has(row.name))),
+    crates,
+  };
 }
 
 function featureCycles(reverse: Reverse) {

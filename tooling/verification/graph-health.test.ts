@@ -5,6 +5,25 @@ import {dirname, join} from 'node:path';
 import {test} from 'node:test';
 import {graphHealth} from './graph-health.ts';
 
+test('implementation edits and high fan-in API edits have separate Rust rebuild bounds', t => {
+  const root = mkdtempSync(join(tmpdir(), 'omgui-graph-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  mkdirSync(join(root, 'desktop'));
+  writeFileSync(join(root, 'desktop/tsconfig.json'), '{"files":[],"references":[]}');
+  writeFileSync(join(root, 'Cargo.toml'), '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n');
+  for (const [name, dependency] of [['omgui-core-api', ''], ['omgui-core', 'omgui-core-api'], ['omgui-client', 'omgui-core']]) {
+    const dir = join(root, 'crates', name);
+    mkdirSync(join(dir, 'src'), {recursive: true});
+    writeFileSync(join(dir, 'src/lib.rs'), '');
+    writeFileSync(join(dir, 'Cargo.toml'), `[package]\nname = "${name}"\nversion = "0.1.0"\n` +
+      (dependency ? `[dependencies]\n${dependency} = { path = "../${dependency}" }\n` : ''));
+  }
+  const {rust} = graphHealth(root);
+  assert.deepEqual(rust.implementations, {max: 1, median: 0.5});
+  assert.deepEqual(rust.apis, {max: 2, median: 2});
+  assert.equal(rust.implementationEdges, 1);
+});
+
 test('feature cycles collapse layers, but rebuilds follow project references through distinct consumers', t => {
   const root = mkdtempSync(join(tmpdir(), 'omgui-graph-'));
   t.after(() => rmSync(root, {recursive: true, force: true}));
