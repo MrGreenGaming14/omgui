@@ -79,3 +79,5 @@ export interface WindowSettingsApi {
   quitApp(): Promise<void>;
   readonly fastRefresh?: {enabled: boolean; toggle(): Promise<void>};
 }
+
+export type ModelRolesProps = {settingsStamp?: string};

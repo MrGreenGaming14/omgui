@@ -36,9 +36,9 @@ export interface AgentDraft {
   name: string; description: string; model: string[]; thinking: string; tools: string[]; spawns: string[]; body: string;
 }
 export interface AgentRef {id: string; revision: string}
-interface AgentDefinition extends AgentRef {name: string; scope: 'user' | 'project'; enabled: boolean}
-interface AgentDefinitions {agents: AgentDefinition[]; problems: string[]}
-interface AgentChoices {tools: string[]; thinking: string[]; toolNotice: string | null}
+type AgentDefinition = AgentRef & {name: string; scope: 'user' | 'project'; enabled: boolean};
+type AgentDefinitions = {agents: AgentDefinition[]; problems: string[]};
+type AgentChoices = {tools: string[]; thinking: string[]; toolNotice: string | null};
 export interface AgentTarget {session: string | null; projectToken: string | null}
 export type AgentChange =
   | {kind: 'save'; base: AgentRef | null; template: AgentRef | null; replace: AgentRef | null; draft: AgentDraft}
@@ -51,7 +51,7 @@ export interface ManagedRules {
 }
 export type WorkflowRules = ManagedRules | {kind: 'none'} | {kind: 'external' | 'handWritten'; text: string};
 export interface Workflow {role: string; models: string[]; rules: WorkflowRules}
-interface Workflows {workflows: Workflow[]; revision: string}
+type Workflows = {workflows: Workflow[]; revision: string};
 export type WorkflowChange = {kind: 'save'; previousRole: string | null; workflow: Workflow} | {kind: 'delete'; role: string};
 
 export interface DomainScreensApi extends ModelCatalogApi {

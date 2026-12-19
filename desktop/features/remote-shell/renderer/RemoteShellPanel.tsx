@@ -1,5 +1,5 @@
 import {client} from './client';
-import {useSlots} from '../../../app/shared/slots';
+import {useSlots} from '../../../ui/slots';
 import {useEffect, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';

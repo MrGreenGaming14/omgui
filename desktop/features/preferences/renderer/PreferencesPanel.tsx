@@ -1,6 +1,5 @@
 import {client} from './client';
-import type {ModelRolesProps} from './api';
-import {useSlots} from '../../../app/shared/slots';
+import {useSlots} from '../../../ui/slots';
 import {useDomainResource} from '../../../ui/useDomainResource';
 import {useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject} from 'react';
 import {Button} from '@astryxdesign/core/Button';
@@ -10,7 +9,7 @@ import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/Segment
 import {Switch} from '@astryxdesign/core/Switch';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {
-  splitSelectors, type BusySendMode, type ComposerGlowSettings, type DocumentKey, type DocumentRow,
+  splitSelectors, type ModelRolesProps, type BusySendMode, type ComposerGlowSettings, type DocumentKey, type DocumentRow,
   type DocumentTab, type InteropLimits, type RoleInventory, type PreferencesDocument, type PreferencesProject,
   type PreferencesSettings, type Selectors, type SettingEdit,
 } from '../shared/api';

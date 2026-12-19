@@ -1,8 +1,8 @@
 import type {BrowserWindow} from 'electron';
-import type {IpcRegistry} from '../../../app/shared/features';
-import type {Request} from '../../../app/shared/request';
-import {parseVoiceStatus} from '../../voice/shared/api';
-import type {VoiceNative} from '../../voice/host/api';
+import type {IpcRegistry} from '../shared/features';
+import type {Request} from '../shared/request';
+import {parseVoiceStatus} from '../../features/voice/shared/api';
+import type {VoiceNative} from '../../features/voice/host/api';
 
 export function webActions(native: VoiceNative, dataDir: string, window: () => BrowserWindow,
   {requests, bridgeRequests}: IpcRegistry) {

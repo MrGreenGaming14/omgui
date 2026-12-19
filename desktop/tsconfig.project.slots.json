@@ -1,0 +1,65 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "ui/slots.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.accounts.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.composer.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.diff.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.domain-screens.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.files.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.images.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.mermaid.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.notes.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.preferences.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.projects.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.session-controls.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.sessions.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.surfaces.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.terminal.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.tools.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.transcript.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.updates.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.usage.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    }
+  ]
+}

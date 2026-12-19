@@ -1,4 +1,4 @@
-import {useSlots} from '../../../app/shared/slots';
+import {useSlots} from '../../../ui/slots';
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import {useId, useState} from 'react';

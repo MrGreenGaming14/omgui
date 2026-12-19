@@ -59,7 +59,8 @@ import {PEERS_NATIVE_EXPORTS, registerPeers, type PeersNative} from '../../featu
 import {REMOTE_SHELL_NATIVE_EXPORTS, registerRemoteShell, type RemoteShellNative} from '../../features/remote-shell/host/wiring';
 import {registerDomainScreens, type DomainScreensNative} from '../../features/domain-screens/host/wiring';
 import {registerTools, TOOLS_NATIVE_EXPORTS, type ToolsNative} from '../../features/tools/host/wiring';
-import {webActions, WebServer, type WebNative, WebServing} from '../../features/web/host/wiring';
+import {webActions} from './webActions';
+import {WebServer, type WebNative, WebServing} from '../../features/web/host/wiring';
 import {
   createWindowPlacement, DETACHED_WINDOW_MIN_SIZE, MAIN_WINDOW_MIN_SIZE,
   stableProfileSlug, type WindowPlacementController,

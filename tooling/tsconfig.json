@@ -1,6 +1,7 @@
 {
-  "extends": "../desktop/tsconfig.json",
+  "extends": "../desktop/tsconfig.base.json",
   "compilerOptions": {
+    "noEmit": true,
     "allowImportingTsExtensions": true,
     "allowJs": true,
     "resolveJsonModule": true,

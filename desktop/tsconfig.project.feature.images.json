@@ -1,0 +1,22 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/images/renderer/ImageInspector.tsx",
+    "features/images/renderer/client.ts",
+    "features/images/renderer/wiring.ts",
+    "features/images/shared/platform.ts",
+    "features/images/shared/png.ts",
+    "features/images/shared/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.images.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

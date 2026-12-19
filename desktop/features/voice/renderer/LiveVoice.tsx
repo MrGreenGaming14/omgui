@@ -1,12 +1,12 @@
 import {client} from './client';
-import {useSlots} from '../../../app/shared/slots';
+import {useSlots} from '../../../ui/slots';
 import {createContext, useCallback, useContext, useSyncExternalStore, type ReactNode, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import {HStack} from '@astryxdesign/core/Layout';
 import {ComposerIcon} from '../../../ui/ComposerIcons';
-import type {VoiceSignal} from '../../composer/renderer/api';
+import type {VoiceSignal} from '../../composer/shared/api';
 import {useGlowSettings} from '../../preferences/renderer/api';
 import {Text} from '@astryxdesign/core/Text';
 import type {VoicePhase, VoiceStatus} from '../shared/api';

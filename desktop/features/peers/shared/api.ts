@@ -72,8 +72,6 @@ export interface PeersSnapshot {
   screen: PeersScreen;
 }
 
-interface PickedFolder {token: string; folder: string}
-
 export interface GrantRequest {
   peer: string;
   resource: string;
@@ -93,7 +91,7 @@ export interface PeersApi {
   peersRenamePeer(key: string, name: string): Promise<PeersSnapshot>;
   peersRemovePeer(key: string): Promise<PeersSnapshot>;
   peersCopyKey(key: string): Promise<void>;
-  peersChooseFolder(): Promise<PickedFolder | null>;
+  peersChooseFolder(): Promise<{token: string; folder: string} | null>;
   peersIssueGrant(grant: GrantRequest): Promise<PeersSnapshot>;
   peersRenewGrant(id: string): Promise<PeersSnapshot>;
   peersRevokeGrant(id: string): Promise<PeersSnapshot>;

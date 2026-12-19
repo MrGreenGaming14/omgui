@@ -1,0 +1,43 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/transcript/renderer/ConversationContent.tsx",
+    "features/transcript/renderer/api.ts",
+    "features/transcript/renderer/client.ts",
+    "features/transcript/renderer/previewGalleryModel.ts",
+    "features/transcript/renderer/transcriptFootnoteModel.ts",
+    "features/transcript/renderer/transcriptMathCopy.ts",
+    "features/transcript/renderer/transcriptModel.ts",
+    "features/transcript/renderer/useTranscript.ts",
+    "features/transcript/renderer/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.files.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.images.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.sessions.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.surfaces.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.tools.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.transcript.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.slots.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

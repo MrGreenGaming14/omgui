@@ -1,0 +1,22 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/accounts/host/accounts.ts",
+    "features/accounts/host/wiring.ts",
+    "features/accounts/renderer/AccountsPanel.tsx",
+    "features/accounts/renderer/accountsModel.ts",
+    "features/accounts/renderer/client.ts",
+    "features/accounts/renderer/wiring.ts",
+    "features/accounts/shared/accounts.ts",
+    "features/accounts/shared/api.ts",
+    "features/accounts/shared/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

@@ -219,3 +219,12 @@ export function parseTranscript(json: string): Transcript {
 export interface TranscriptApi {
   transcript(id: string): Promise<Transcript>;
 }
+
+export interface TranscriptRead {
+  id: string | null;
+  data?: Transcript;
+  error?: string;
+  startedAt?: number;
+  revalidating?: true;
+  streamingId?: string;
+}

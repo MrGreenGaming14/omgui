@@ -1,4 +1,4 @@
-import type {TranscriptRead} from './api';
+import type {TranscriptRead} from '../shared/api';
 import type {SessionChanges, Transcript, TranscriptDelta} from '../../../app/shared/api';
 import {utf8Length} from '../../../app/shared/validation';
 

@@ -2,7 +2,7 @@ import {client} from './client';
 import {createContext, createElement, useContext, useLayoutEffect, useState, useSyncExternalStore, type ReactNode} from 'react';
 import {useTranscriptChanges} from '../../sessions/renderer/api';
 import {createTranscriptStore, type TranscriptStore} from './transcriptModel';
-import type {TranscriptRead} from './api';
+import type {TranscriptRead} from '../shared/api';
 
 const Selection = createContext<TranscriptStore | null>(null);
 

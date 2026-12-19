@@ -1,0 +1,31 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/peers/host/peers.ts",
+    "features/peers/host/wiring.ts",
+    "features/peers/renderer/PeersPanel.tsx",
+    "features/peers/renderer/client.ts",
+    "features/peers/renderer/peersModel.ts",
+    "features/peers/renderer/wiring.ts",
+    "features/peers/shared/api.ts",
+    "features/peers/shared/peers.ts",
+    "features/peers/shared/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.transcript.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.transcript.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.slots.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

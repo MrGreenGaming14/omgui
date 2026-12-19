@@ -1,0 +1,28 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/navigation/renderer/MobileNav.tsx",
+    "features/navigation/renderer/Sidebar.tsx",
+    "features/navigation/renderer/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.projects.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.sessions.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.usage.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.slots.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

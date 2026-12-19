@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/session-controls/shared/api.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.sessions.contracts.json"
+    }
+  ]
+}

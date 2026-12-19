@@ -6,13 +6,9 @@ export interface SessionImportResult {
   id: string;
 }
 
-interface SessionExportResult {
-  path: string;
-}
-
 export interface SessionsApi {
   importSession(): Promise<SessionImportResult | null>;
-  exportSession(id: string, format: SessionExportFormat): Promise<SessionExportResult | null>;
+  exportSession(id: string, format: SessionExportFormat): Promise<{path: string} | null>;
 }
 
 export type SessionChatMode = 'normal' | 'plan';

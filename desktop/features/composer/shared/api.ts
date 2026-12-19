@@ -1,5 +1,5 @@
 import type {PromptFile, DeliveryOutcome, SendOutcome} from '../../../app/shared/api';
-import type {BusySendMode} from '../../preferences/shared/api';
+import type {BusySendMode, ComposerGlowSettings} from '../../preferences/shared/api';
 
 export function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -13,4 +13,9 @@ export interface ComposerApi {
   withdrawQueuedMessage(id: string, receipt: string): Promise<void>;
   interrupt(id: string): Promise<void>;
   reconnectSession(id: string): Promise<void>;
+}
+
+export type Spectrum = {level: number; low: number; mid: number; high: number};
+export interface VoiceSignal {
+  sample(source: ComposerGlowSettings['source']): Spectrum;
 }

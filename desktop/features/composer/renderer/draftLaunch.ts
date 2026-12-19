@@ -32,11 +32,11 @@ interface DraftReadinessInput {
   harnessCheck?: DraftHarnessCheck;
 }
 
-interface DraftReadiness {
+type DraftReadiness = {
   cliReady: boolean;
   ready: boolean;
   block?: string;
-}
+};
 
 export function draftLaunchReadiness({harness, harnesses, loadFailed, starting, modelReady, harnessCheck}: DraftReadinessInput): DraftReadiness {
   const row = harness ? harnesses?.find(entry => entry.id === harness) : undefined;

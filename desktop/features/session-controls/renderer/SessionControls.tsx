@@ -1,5 +1,4 @@
 import {client} from './client';
-import type {ComposerControlAccess, ControlKind, SessionControlsProps} from './api';
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import {Button} from '@astryxdesign/core/Button';
@@ -11,7 +10,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps} from 'react';
 import {createPortal} from 'react-dom';
-import type {SessionControlSelection, SessionControlState} from '../shared/api';
+import type {ComposerControlAccess, ControlKind, SessionControlsProps, SessionControlSelection, SessionControlState} from '../shared/api';
 import type {SessionChatMode, SessionLaunchChoices} from '../../sessions/shared/api';
 import {ComposerIcon} from '../../../ui/ComposerIcons';
 import {isOmpModelId, ompDraftReadiness} from './draftModel';

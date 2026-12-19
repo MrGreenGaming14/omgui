@@ -1,0 +1,62 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/composer/renderer/AttachImages.tsx",
+    "features/composer/renderer/Composer.tsx",
+    "features/composer/renderer/ComposerGlow.tsx",
+    "features/composer/renderer/ComposerStatus.tsx",
+    "features/composer/renderer/ComposerSuggestions.tsx",
+    "features/composer/renderer/ComposerTextarea.tsx",
+    "features/composer/renderer/NewSessionControls.tsx",
+    "features/composer/renderer/PastedImage.tsx",
+    "features/composer/renderer/PendingMessage.tsx",
+    "features/composer/renderer/api.ts",
+    "features/composer/renderer/client.ts",
+    "features/composer/renderer/composerCompletion.ts",
+    "features/composer/renderer/composerContext.ts",
+    "features/composer/renderer/composerGlow.worker.ts",
+    "features/composer/renderer/composerMentions.ts",
+    "features/composer/renderer/draftLaunch.ts",
+    "features/composer/renderer/draftStore.ts",
+    "features/composer/renderer/glowPainter.ts",
+    "features/composer/renderer/harnessRecovery.ts",
+    "features/composer/renderer/outgoing.ts",
+    "features/composer/renderer/platform.ts",
+    "features/composer/renderer/promptDraft.ts",
+    "features/composer/renderer/sessionOperations.ts",
+    "features/composer/renderer/useDraftLaunch.ts",
+    "features/composer/renderer/wiring.ts",
+    "features/composer/shared/promptFiles.ts",
+    "features/composer/shared/wiring.ts",
+    "features/composer/verify/api.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.composer.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.files.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.preferences.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.preferences.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.session-controls.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.sessions.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.slots.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

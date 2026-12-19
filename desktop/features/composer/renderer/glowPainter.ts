@@ -1,4 +1,4 @@
-import type {VoiceSignal} from './api';
+import type {VoiceSignal} from '../shared/api';
 import type {ComposerGlowSettings} from '../../preferences/shared/api';
 
 export type GlowState = 'working' | 'waiting' | 'voice';

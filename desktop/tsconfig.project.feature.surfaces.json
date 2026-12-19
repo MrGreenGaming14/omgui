@@ -1,0 +1,29 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/surfaces/host/surfaces.ts",
+    "features/surfaces/host/wiring.ts",
+    "features/surfaces/renderer/SurfacePreviewCard.tsx",
+    "features/surfaces/renderer/SurfacePreviews.tsx",
+    "features/surfaces/renderer/SurfacesTile.tsx",
+    "features/surfaces/renderer/client.ts",
+    "features/surfaces/renderer/surfacesModel.ts",
+    "features/surfaces/renderer/wiring.ts",
+    "features/surfaces/shared/surfaces.ts",
+    "features/surfaces/shared/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.surfaces.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.tiling.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

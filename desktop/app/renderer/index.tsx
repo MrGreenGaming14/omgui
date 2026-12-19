@@ -28,13 +28,13 @@ import {
   ConversationTile, ConversationTilesProvider, type ActivityChatJump,
 } from '../../features/chat/renderer/wiring';
 import {ComposerIcon} from '../../ui/ComposerIcons';
-import type {SessionActionResult, VoiceSignal} from '../../features/composer/renderer/api';
+import type {SessionActionResult} from '../../features/composer/renderer/api';
 import {
   Composer, ComposerContext, Elapsed, NewSessionControls, PendingMessage, changeDraftText, type Draft,
   createDraftStore, createSessionOperations, emptyDraft, useDraftLaunch,
 } from '../../features/composer/renderer/wiring';
 import {MessageContent, createTranscriptStore, SelectedTranscript} from '../../features/transcript/renderer/wiring';
-import {sessionTitle, type HistoryState, type SessionActionDialogProps} from '../../features/sessions/renderer/api';
+import {sessionTitle, type HistoryState} from '../../features/sessions/renderer/api';
 import {
   SessionActionDialog, createSessionHistoryLoader, groupSessions, sessionSections, showSession, createSessionChangeFeed, SessionFeed, sessionDestination, SessionsScreen,
 } from '../../features/sessions/renderer/wiring';
@@ -46,9 +46,9 @@ import {
   type SettingsLeaveGuard,
 } from '../../features/preferences/renderer/wiring';
 import {ToolPreview, SandboxPanel, ToolsPanel} from '../../features/tools/renderer/wiring';
-import type {ComposerControlAccess, SessionControlsProps} from '../../features/session-controls/renderer/api';
+import type {ComposerControlAccess} from '../../features/session-controls/shared/api';
 import {SessionControls, sessionLaunchChoices, clearSessionLaunchChoices, effortLabel} from '../../features/session-controls/renderer/wiring';
-import type {UsageSelection, UsageSummaryProps} from '../../features/usage/renderer/api';
+import type {UsageSelection} from '../../features/usage/renderer/api';
 import {UsageSummary, UsagePanel} from '../../features/usage/renderer/wiring';
 import {UpdatesButton, UpdatesPanel} from '../../features/updates/renderer/wiring';
 import {ProcessManagerTile} from '../../features/process-manager/renderer/wiring';
@@ -80,53 +80,11 @@ import {ImageInspector, ChatImage} from '../../features/images/renderer/wiring';
 import {MermaidPreview} from '../../features/mermaid/renderer/wiring';
 import {LiveVoice, VoiceHistory} from '../../features/voice/renderer/wiring';
 import {WebAppPanel} from '../../features/web/renderer/wiring';
-import type {RendererSlots, SidebarPage} from '../shared/slots';
-import {registerSlots} from '../composition/slots';
-
-import type {AccountsPanelProps} from '../../features/accounts/renderer/api';
-import type {AgentDefinitionsScreenProps} from '../../features/domain-screens/renderer/api';
-import type {ChatImageProps, ImageInspectorProps} from '../../features/images/renderer/api';
-import type {MermaidPreviewProps} from '../../features/mermaid/renderer/api';
-import type {SurfaceGalleryProps, SurfaceReferenceProps} from '../../features/surfaces/renderer/api';
-import type {ToolPreviewProps, ToolsPanelProps} from '../../features/tools/renderer/api';
-import type {ProjectActionDialogProps} from '../../features/projects/renderer/api';
-import type {NotesPanelProps} from '../../features/notes/renderer/api';
-import type {DiffPanelProps} from '../../features/diff/renderer/api';
-import type {TerminalViewProps} from '../../features/terminal/renderer/api';
-import type {ProjectFileLinkProps} from '../../features/files/renderer/api';
-import type {UpdatesButtonProps} from '../../features/updates/renderer/api';
-import type {ModelRolesProps} from '../../features/preferences/renderer/api';
-import type {TranscriptRead} from '../../features/transcript/renderer/api';
+import {registerSlots, type RendererSlots, type SidebarPage} from '../../ui/slots';
 
 const client = rendererClient<HostApi & WorkspaceApi & ComposerApi & TranscriptApi &
   Pick<ProjectsApi, 'projectWorkspace'> & Pick<UserTilesApi, 'userTiles'> &
   Pick<NotesApi, 'onNotesCloseRequested' | 'answerNotesClose' | 'listNoteProjects'>>;
-
-declare module '../shared/slots' {
-  interface SlotTypes {
-    AccountsPanel: AccountsPanelProps;
-    AgentDefinitionsScreen: AgentDefinitionsScreenProps;
-    ChatImage: ChatImageProps;
-    DiffPanel: DiffPanelProps;
-    ImageInspector: ImageInspectorProps;
-    MermaidPreview: MermaidPreviewProps;
-    ModelRoles: ModelRolesProps;
-    NotesPanel: NotesPanelProps;
-    ProjectActionDialog: ProjectActionDialogProps;
-    ProjectFileLink: ProjectFileLinkProps;
-    SessionActionDialog: SessionActionDialogProps;
-    SessionControls: SessionControlsProps;
-    SurfaceGallery: SurfaceGalleryProps;
-    SurfaceReference: SurfaceReferenceProps;
-    TerminalView: TerminalViewProps;
-    ToolPreview: ToolPreviewProps;
-    ToolsPanel: ToolsPanelProps;
-    UpdatesButton: UpdatesButtonProps;
-    UsageSummary: UsageSummaryProps;
-    TranscriptRead: TranscriptRead;
-    VoiceSignal: VoiceSignal;
-  }
-}
 
 const slots = {
   AccountsPanel, AgentDefinitionsScreen, ChatImage, Composer, DecisionCards, DiffPanel, Elapsed, NewSessionControls, PendingMessage,
