@@ -98,6 +98,14 @@ test('an import-reachable unit missing on one platform fails selection', t => {
   check(root, certificate(inventory(root), analysis, schedule(analysis.plan)), /Not selected: windows desktop\/app\/panel.test.ts/);
 });
 
+test('lint-only policy changes certify without Rust or desktop execution', t => {
+  const {root, base, commit} = repository(t, {...cargo, ...desktop});
+  commit({'tooling/lint/comments.ts': '', '.github/ci/lint-exceptions.json': '{}'});
+  const cert = certify(root, base);
+  assert.deepEqual(cert.obligations.filter(o => o.selected).map(o => o.job), ['lint']);
+  check(root, cert);
+});
+
 test('a full run requires Windows Rust even without changed paths', t => {
   const {root} = repository(t, cargo);
   const analysis = analyze(root, '', 'HEAD', pr);
@@ -140,6 +148,32 @@ test('dropping the Rust plan does not erase independent package ownership', t =>
   analysis.plan.rust = {};
   const cert = certificate(inventory(root), analysis, schedule(analysis.plan));
   check(root, cert, /Not selected: linux cargo:omgui-util:units/);
+  check(root, cert, /Not selected: linux clippy/);
+});
+
+test('addon helper package changes independently require native checks', t => {
+  const native = 'desktop/features/demo/native/binding.test.mjs';
+  const helpers = ['omgui-mcp', 'omgui-project-files'];
+  const {root, base, commit} = repository(t, {
+    'Cargo.toml': '[workspace]\nmembers = ["crates/*", "desktop/addon"]\nresolver = "2"\n',
+    'desktop/addon/Cargo.toml': '[package]\nname = "addon"\nversion = "0.1.0"\n',
+    'desktop/addon/src/lib.rs': '',
+    [native]: "export const platforms = ['linux'];",
+    ...Object.fromEntries(helpers.flatMap(name => [
+      [`crates/${name}/Cargo.toml`, `[package]\nname = "${name}"\nversion = "0.1.0"\n`],
+      [`crates/${name}/src/lib.rs`, ''],
+    ])),
+  });
+  let previous = base;
+  for (const name of helpers) {
+    const head = commit({[`crates/${name}/src/lib.rs`]: 'pub const EDIT: bool = true;'});
+    const analysis = analyze(root, previous, head, pr);
+    const raw = inventory(root);
+    check(root, certificate(raw, analysis, schedule(analysis.plan)));
+    analysis.plan.desktop = [];
+    check(root, certificate(raw, analysis, schedule(analysis.plan)), /Not selected: linux desktop\/features\/demo\/native\/binding.test.mjs/);
+    previous = head;
+  }
 });
 
 test('portable changes certify on Linux without mutation or Windows evidence', t => {

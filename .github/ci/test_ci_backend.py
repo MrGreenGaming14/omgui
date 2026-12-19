@@ -1,3 +1,4 @@
+from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,41 @@ class ArchiveMetadataTests(unittest.TestCase):
         for system, machine in (('Darwin', 'x86_64'), ('Linux', 'aarch64')):
             with self.assertRaisesRegex(ValueError, f'No pinned OMP binary for {system} {machine}'):
                 omp_asset(system, machine)
+
+    def test_go_setup_only_changes_the_backend_archive_not_rust_artifacts(self):
+        rust = import_module('ci-rust')
+        env = dict(RUST_INPUTS='plan', RUNNER_OS='Linux', RUNNER_ARCH='X64', ImageOS='ubuntu',
+                   ImageVersion='1', NODE_VERSION='22')
+        metadata = dict(workspace_root=str(ci_backend.ROOT), packages=[])
+
+        def output(command, **kwargs):
+            return b'tree' if command[0] == 'git' else 'compiler'
+
+        with (patch.dict(os.environ, env, clear=True), patch.object(rust, 'workspace', return_value=metadata),
+              patch.object(ci_backend.subprocess, 'check_output', side_effect=output)):
+            archive = ci_backend.cache_key()
+            for package in ('omgui-app-node', 'omgui-sandbox-stub'):
+                key = rust.artifact_key(package, 'ci')
+                for name in ('GOROOT', 'GOTOOLCHAIN', 'CGO_ENABLED'):
+                    with self.subTest(package=package, name=name), patch.dict(os.environ, {name: 'changed'}):
+                        self.assertEqual(key, rust.artifact_key(package, 'ci'))
+                        self.assertNotEqual(archive, ci_backend.cache_key())
+                with patch.dict(os.environ, RUSTFLAGS='-Cdebuginfo=0'):
+                    self.assertNotEqual(key, rust.artifact_key(package, 'ci'))
+
+    def test_archive_identity_crosses_refs_but_not_build_inputs(self):
+        env = dict(RUST_INPUTS='plan', RUNNER_OS='Linux', RUNNER_ARCH='X64', ImageOS='ubuntu',
+                   ImageVersion='1', RUSTFLAGS='-Cdebuginfo=0', GITHUB_REF='refs/pull/8/merge')
+        with (patch.dict(os.environ, env, clear=True),
+              patch.object(ci_backend.subprocess, 'check_output', return_value='compiler') as compiler):
+            key = ci_backend.cache_key()
+            os.environ['GITHUB_REF'] = 'refs/heads/gh-readonly-queue/main/pr-8'
+            self.assertEqual(key, ci_backend.cache_key())
+            for name in ('RUST_INPUTS', 'RUNNER_OS', 'RUNNER_ARCH', 'ImageOS', 'ImageVersion', 'RUSTFLAGS'):
+                with self.subTest(name=name), patch.dict(os.environ, {name: 'different'}):
+                    self.assertNotEqual(key, ci_backend.cache_key())
+            compiler.return_value = 'another compiler'
+            self.assertNotEqual(key, ci_backend.cache_key())
 
     def test_only_a_live_exact_archive_from_a_verified_run_can_be_reused(self):
         def fetch(path):

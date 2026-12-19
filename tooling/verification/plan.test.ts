@@ -289,6 +289,27 @@ test('full runs schedule every desktop check for its declared platform and the R
   }
 });
 
+test('lint policy and checks affect only lint while shared verification code invalidates every job', t => {
+  const {root, base, commit} = repository(t, {'Cargo.toml': workspace(), ...pkg('leaf'), ...desktop()});
+  const global = commit({'tooling/verification/plan.ts': 'export const version = 1;'});
+  let prior = plan(root, base, global, pr);
+  let previous = global;
+  for (const file of ['tooling/lint/comments.ts', '.github/ci/lint-fixtures.json', '.github/ci/lint-exceptions.json']) {
+    const head = commit({[file]: ''});
+    assert.deepEqual(Object.keys(plan(root, previous, head, pr).jobs), ['lint']);
+    const next = plan(root, base, head, pr);
+    assert.notEqual(next.jobs.lint.key, prior.jobs.lint.key);
+    for (const job of [`rust:${linux}`, `go:${linux}`, 'desktop:linux']) assert.equal(next.jobs[job].key, prior.jobs[job].key);
+    prior = next;
+    previous = head;
+  }
+  for (const file of ['tooling/verification/plan.ts', 'tooling/lint/imports.ts', '.github/ci/ci_reuse.py']) {
+    const next = plan(root, base, commit({[file]: 'changed'}), pr);
+    for (const job of [`rust:${linux}`, `go:${linux}`, 'desktop:linux']) assert.notEqual(next.jobs[job].key, prior.jobs[job].key);
+    prior = next;
+  }
+});
+
 test('job keys cover their plan and reachable inputs but do not depend on unrelated changes or the working tree', t => {
   const {root, base, commit} = repository(t, {
     'Cargo.toml': workspace(),
