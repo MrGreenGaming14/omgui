@@ -8,6 +8,8 @@ publish.workspace = true
 testing = ["dep:omgui-trust", "omgui-node-workspace/testing"]
 
 [dependencies]
+omgui-harness-api.workspace = true
+omgui-harness-runtime.workspace = true
 futures.workspace = true
 omgui-mcp = { path = "../../../../crates/omgui-mcp" }
 omgui-updater = { path = "../../../../crates/omgui-updater" }
@@ -16,7 +18,6 @@ napi.workspace = true
 napi-derive.workspace = true
 omgui-bus = { path = "../../../../crates/omgui-bus" }
 omgui-bus-api = { path = "../../../../crates/omgui-bus-api" }
-omgui-contracts-harness.workspace = true
 omgui-core-api.workspace = true
 omgui-node-workspace = { path = "../workspace" }
 omgui-p2p = { path = "../../../../crates/omgui-p2p" }

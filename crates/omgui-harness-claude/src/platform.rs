@@ -1,4 +1,4 @@
-use omgui_contracts_harness::SessionConfig;
+use omgui_harness_runtime::SessionConfig;
 use std::fs::{File, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};

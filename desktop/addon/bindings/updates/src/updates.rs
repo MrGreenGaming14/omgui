@@ -5,7 +5,7 @@ use std::time::Duration;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_updater::launch_session;
-use omgui_contracts_harness::SessionConfig;
+use omgui_harness_runtime::SessionConfig;
 use omgui_settings::app::{ConfigStore, UpdateChannel, UpdaterSettings};
 use omgui_updater::model::{GateReport, InstalledStatus, ProductKind, ProductStatus, SignatureStatus, Verdict};
 use omgui_updater::{APP, ELECTRON_RELEASE_SUPPORTED, Installed, TurnGate, Updater, UpdaterConfig, default_products};

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use omgui_contracts_harness::{Adapter, HarnessSession};
+use omgui_harness_runtime::{Adapter, HarnessSession};
 use omgui_core_api::Dom;
 use omgui_settings::app::ApprovalPreference;
 

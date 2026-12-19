@@ -1,12 +1,12 @@
 use omgui_harness::kit::rpc::{self, Framing, Inbound, Result, RpcError, STARTUP_TIMEOUT, StdioRpc};
-use omgui_contracts_harness::{AudioEvent, BtwRecord, CacheWarming, InterruptMode, QueueMode};
-use omgui_contracts_harness::{NativeWorkerConfig, NativeWorkerStatus, unsupported};
+use omgui_harness_api::{AudioEvent, BtwRecord, CacheWarming, InterruptMode, QueueMode};
+use omgui_harness_api::{NativeWorkerConfig, NativeWorkerStatus, unsupported};
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_base::tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
-use omgui_contracts_harness::{GoalInfo, GoalOp};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
+use omgui_harness_api::{GoalInfo, GoalOp};
 use omgui_util_api::LockExt;
 use omgui_exec::workload::{Owner, track_tokio};
 use serde::de::DeserializeOwned;
@@ -608,7 +608,7 @@ impl Inbound for OmpInbound {
         }
         let args = params.as_object_mut().and_then(|obj| obj.remove("arguments")).unwrap_or_else(|| json!({}));
         let name = params["toolName"].as_str().unwrap_or_default();
-        let output = omgui_contracts_base::tools::call(&self.tools, self.ctx.clone(), name, args).await
+        let output = omgui_tools::call(&self.tools, self.ctx.clone(), name, args).await
             .unwrap_or_else(|e| ToolOutput::error(e.message));
         Ok(host_tool_result(&params["id"], output))
     }

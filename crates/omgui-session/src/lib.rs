@@ -1,3 +1,4 @@
+pub mod workspace;
 pub mod hooks;
 pub mod decision;
 pub mod library;
@@ -6,8 +7,9 @@ pub mod plan;
 pub mod rewind;
 
 use library::Library;
-use omgui_contracts_base::Summarize;
-use omgui_contracts_harness::{Adapter, Capabilities, Feature, HarnessSession, ModelSelection, ModelSwitch, SessionConfig, SessionState};
+use omgui_base_api::Summarize;
+use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
+use omgui_harness_api::{Capabilities, Feature, ModelSelection, ModelSwitch, SessionState};
 use omgui_core_api::{Dom, Draft, ElementKind, Node, PatchSink, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_settings::models::selector::Selector;

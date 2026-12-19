@@ -2,10 +2,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use omgui_app::Application;
-use omgui_contracts_harness::workspace::{AppEvent, PromptDelivery, PromptMode, QueuedDelivery};
+use omgui_harness_api::workspace::{AppEvent, PromptMode, QueuedDelivery};
+use omgui_session::workspace::PromptDelivery;
 use omgui_bus_api::NodeKey;
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, DeliveryError, Feature, HarnessSession, ModelSwitch, Prompt, SessionConfig};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
+use omgui_harness_api::{Answer, Availability, Capabilities, DeliveryError, Feature, ModelSwitch, Prompt};
 use omgui_core_api::{DecisionStatus, Dom, ElementKind, PatchSink, SessionMode, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
@@ -317,7 +319,7 @@ struct ReserveOnPlan {
 impl HarnessSession for ReserveOnPlan {
     fn harness(&self) -> &'static str { self.inner.harness() }
     fn plan_only(&self) -> bool { self.inner.plan_only() }
-    fn state(&self) -> omgui_contracts_harness::SessionState { self.inner.state() }
+    fn state(&self) -> omgui_harness_api::SessionState { self.inner.state() }
     async fn wait_idle(&self) -> Result<()> { self.inner.wait_idle().await }
     async fn shutdown(&self) -> Result<()> { self.inner.shutdown().await }
     async fn interrupt(&self) -> Result<()> { self.inner.interrupt().await }
@@ -1211,7 +1213,7 @@ async fn plan_notice_cannot_be_suppressed_by_send_or_steer() {
     rewind::stage_draft(&live, "echo test").unwrap();
     let Some(Recovery::Completed { operation, .. }) = rewind::recover(&live).unwrap() else { panic!("missing draft") };
     let delivery = rewind::submit_draft(&live, operation, "echo test").unwrap();
-    let shell = omgui_contracts_harness::RecoveredInput::Shell { command: "echo test".into(), exclude: false };
+    let shell = omgui_harness_api::RecoveredInput::Shell { command: "echo test".into(), exclude: false };
     let blocked = app.deliver_recovered("notice", operation, delivery, shell).await.unwrap_err();
     assert_eq!(blocked.code, Errc::PermissionDenied);
     assert_eq!(rewind::recover(&live).unwrap(), Some(Recovery::Completed { operation, draft: "echo test".into() }));
@@ -1297,7 +1299,7 @@ async fn resume_rearms_cancelled_plan_review_once() {
 
 #[tokio::test]
 async fn plan_relaunch_preserves_effective_launch_inputs() {
-    use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
+    use omgui_tools::{CallCtx, ToolOutput, ToolSpec};
     let (data, app, adapter) = plan_application();
     let mut feed = app.subscribe();
     let executable = data.path().join("managed-omp");
@@ -1384,7 +1386,7 @@ async fn plan_approval_is_refused_while_running_or_reviewing() {
 
 #[tokio::test]
 async fn plan_relaunch_refreshes_live_model_and_effort() {
-    use omgui_contracts_harness::workspace::Selection;
+    use omgui_harness_api::workspace::Selection;
     let data = tempfile::tempdir().unwrap();
     let app = Application::open_local(data.path().to_owned(), NodeKey([9; 32]), "local".into()).unwrap();
     let capabilities = Capabilities::builder().host_tools().model_switch(ModelSwitch::PerCall).build();

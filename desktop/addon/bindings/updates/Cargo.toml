@@ -5,10 +5,10 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-harness-runtime.workspace = true
 async-trait.workspace = true
 napi.workspace = true
 napi-derive.workspace = true
-omgui-contracts-harness.workspace = true
 omgui-node-runtime = { path = "../runtime" }
 omgui-node-workspace = { path = "../workspace" }
 omgui-settings = { path = "../../../../crates/omgui-settings" }

@@ -111,7 +111,7 @@ fn a_delegated_session_reads_its_private_app_data() {
     let private = PathBuf::from("private");
     let parent = UsageParent { session_id: "omp-session".into(), session_file: None };
     let config = SessionConfig {
-        delegated_access: Some(omgui_contracts_base::delegation::AccessLevel::Ask),
+        delegated_access: Some(omgui_base_api::delegation::AccessLevel::Ask),
         private_dir: Some(private.clone()),
         usage_parent: Some(parent.clone()),
         ..SessionConfig::default()

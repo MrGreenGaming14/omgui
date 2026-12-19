@@ -4,13 +4,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use omgui_contracts_harness::workspace::AppEvent;
+use omgui_harness_api::workspace::AppEvent;
 use omgui_remote::host_prompts;
 use omgui_remote::{Prompt, PromptView};
 use napi::{Error, Result, Status as NapiStatus};
 use napi_derive::napi;
-use omgui_contracts_account::{McpServerSpec, McpTransport};
-use omgui_contracts_base::tools::{CallCtx, ToolSpec};
+use omgui_account_api::{McpServerSpec, McpTransport};
+use omgui_tools::{CallCtx, ToolSpec};
 use omgui_plugins::{self as harness, Action as PluginAction, ActionKind, Capability, ComponentKind, Details, Installed, Listing, Plugin, Preview};
 use omgui_mcp::import::{self, Found, Outcome as ImportOutcome};
 use omgui_mcp::{HttpHost, Manager, Options, Registry, ServerSpec, Status, ToolServer};

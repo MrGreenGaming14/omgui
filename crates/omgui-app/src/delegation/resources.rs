@@ -4,9 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use omgui_contracts_base::delegation::{AccessLevel, mode_access};
-use omgui_contracts_base::tools::{CallCtx, interop_tool};
-use omgui_contracts_harness::{LspBroker, SessionConfig};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_harness_runtime::delegation::mode_access;
+use omgui_tools::{CallCtx, interop_tool};
+use omgui_harness_api::LspBroker;
+use omgui_harness_runtime::SessionConfig;
 use omgui_core_api::attr;
 use omgui_mcp::lsp::{Launch, LspConnection, LspMuxStrategy, OmpLspMux};
 use omgui_util_api::error::{Errc, Error, Result, fail};

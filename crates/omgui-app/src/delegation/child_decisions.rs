@@ -1,8 +1,8 @@
 use super::sessions;
 use super::{AccessLevel, Runtime, Child, Json, Operation, Reply, Request, SessionId, Effects, caller_access, response, problem, submit, working};
 use omgui_bus::SessionWriter;
-use omgui_contracts_harness::{Answer, SessionState};
-use omgui_contracts_base::tools::ToolSpec;
+use omgui_harness_api::{Answer, SessionState};
+use omgui_tools::ToolSpec;
 use omgui_core::DomWriter;
 use omgui_core_api::{DecisionStatus, Dom, Draft, ElementKind, Node, PatchSink, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;

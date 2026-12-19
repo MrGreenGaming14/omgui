@@ -10,7 +10,7 @@ pub use hub::{
     dom, normalize_url, visible_to,
 };
 
-use omgui_contracts_base::surface::SurfaceUri;
+use omgui_base_api::surface::SurfaceUri;
 use omgui_core_api::SurfaceMode;
 use omgui_util_api::error::{Errc, Error};
 

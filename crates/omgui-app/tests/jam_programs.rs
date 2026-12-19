@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use common::{application, start, until};
 use omgui_app::Application;
-use omgui_contracts_harness::workspace::JamAction;
-use omgui_contracts_base::tools::{CallCtx, ToolOutput};
+use omgui_harness_api::workspace::JamAction;
+use omgui_tools::{CallCtx, ToolOutput};
 use omgui_jam::board::{Board, Boards};
 use omgui_jam::graph;
 use omgui_jam::run::{Control, NodeState, ResolvedInvocation, Run, RunStatus};

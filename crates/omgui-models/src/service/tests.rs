@@ -48,8 +48,8 @@ impl HarnessAccount for InventoryHarness {
     fn logout_command(&self) -> Option<CommandSpec> { unreachable!() }
     fn efforts(&self) -> &'static [&'static str] { unreachable!() }
     fn config_path(&self) -> Option<std::path::PathBuf> { unreachable!() }
-    fn read_model(&self) -> Result<omgui_contracts_account::ModelSettings> { unreachable!() }
-    fn write_model(&self, _: &omgui_contracts_account::ModelSettings) -> Result<()> { unreachable!() }
+    fn read_model(&self) -> Result<omgui_account_api::ModelSettings> { unreachable!() }
+    fn write_model(&self, _: &omgui_account_api::ModelSettings) -> Result<()> { unreachable!() }
 }
 
 impl OmpProviderAccount for InventoryHarness {

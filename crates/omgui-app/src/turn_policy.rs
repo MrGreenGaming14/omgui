@@ -2,10 +2,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use omgui_bus::SessionWriter;
-use omgui_contracts_harness::{ContextDelivery, Feature, HarnessSession, Prompt, SessionConfig};
+use omgui_harness_api::{ContextDelivery, Feature, Prompt};
+use omgui_harness_runtime::{HarnessSession, SessionConfig};
 use omgui_core_api::{Dom, ElementKind, attr};
 use omgui_core_api::NodeId;
-use omgui_contracts_harness::commands::{latest_omp_commands, latest_acp_commands};
+use omgui_session_view::commands::{latest_omp_commands, latest_acp_commands};
 use omgui_projects::Summarizers;
 use omgui_session::hooks::{self, Advisor, SMALL_MODEL, TurnHooks};
 use omgui_settings::app::{InteropSettings, SessionHook};
@@ -149,7 +150,7 @@ mod tests {
     use super::*;
     use omgui_core::{DomWriter, MemorySink};
     use omgui_harness_omp::HARNESS;
-    use omgui_contracts_harness::commands::COMMANDS;
+    use omgui_session_view::commands::COMMANDS;
     use omgui_harness_acp as acp;
     use serde_json::json;
 

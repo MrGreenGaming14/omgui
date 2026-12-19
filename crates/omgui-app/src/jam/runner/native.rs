@@ -1,7 +1,8 @@
 use std::{sync::Arc, time::Duration};
 
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{HarnessSession, NativeWorkerConfig, NativeWorkerState, NativeWorkerStatus};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_harness_runtime::HarnessSession;
+use omgui_harness_api::{NativeWorkerConfig, NativeWorkerState, NativeWorkerStatus};
 use omgui_settings::app::Config;
 use omgui_util_api::error::Errc;
 use tokio::sync::oneshot;

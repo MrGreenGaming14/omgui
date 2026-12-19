@@ -1,5 +1,5 @@
 use std::path::Path;
-use omgui_contracts_account::McpTransport;
+use omgui_account_api::McpTransport;
 use super::*;
 use std::time::Duration;
 

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_contracts_harness::quota::{LiveUsageError, QuotaLimit};
+use omgui_harness_api::quota::{LiveUsageError, QuotaLimit};
 use omgui_models::usage as quota;
 use omgui_settings::app::{Config, ConfigStore, ProfileStore};
 use omgui_util_api::error::Errc;

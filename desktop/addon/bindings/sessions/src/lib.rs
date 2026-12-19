@@ -21,10 +21,12 @@ use napi::bindgen_prelude::Buffer;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_node_runtime::SessionHandle;
-use omgui_contracts_harness::workspace::{PromptDelivery, PromptMode, QueuedDelivery};
-use omgui_contracts_harness::{DeliveryError, Prompt, SessionConfig};
+use omgui_session::workspace::PromptDelivery;
+use omgui_harness_api::workspace::{PromptMode, QueuedDelivery};
+use omgui_harness_api::{DeliveryError, Prompt};
+use omgui_harness_runtime::SessionConfig;
 use omgui_core_api::SessionMode;
-use omgui_contracts_harness::registry::HarnessEnv;
+use omgui_harness_runtime::registry::HarnessEnv;
 use omgui_projects::FileSettingsStore;
 use omgui_settings::app::ConfigStore;
 use omgui_node_runtime::Lease;
@@ -106,7 +108,7 @@ async fn jam_library(data_dir: String, session_id: String, request: String) -> R
 #[napi]
 async fn jam_action(data_dir: String, session_id: String, action: String) -> Result<()> {
     validate_session_id(&session_id)?;
-    let action = serde_json::from_str::<omgui_contracts_harness::workspace::JamAction>(&action)
+    let action = serde_json::from_str::<omgui_harness_api::workspace::JamAction>(&action)
         .map_err(|error| Error::new(Status::InvalidArg, format!("Invalid Jam action: {error}")))?;
     let lease = Lease::acquire(data_dir).await?;
     lease.load().await?;

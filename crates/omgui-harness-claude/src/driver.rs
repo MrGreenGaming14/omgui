@@ -4,10 +4,11 @@ use crate::{HARNESS, activity::{Activity, Deadline}, apps, attachments, native::
 use omgui_harness::kit::rpc::{STARTUP_TIMEOUT, Writer};
 use omgui_harness::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
-use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, McpApp, McpAppPermission, McpAuthChallenge, McpAuthStatus, ModelSelection, ModelSwitch, PreparedRewindFork, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SubagentTranscript, VerifiedRewindCheckpoint, refuse_sandbox_launch};
-use omgui_contracts_account::McpTransport;
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_base::tools::{self, CallCtx, ToolSpec};
+use omgui_harness_runtime::{Adapter, HarnessSession, McpApp, McpAppPermission, PreparedRewindFork, SessionConfig, VerifiedRewindCheckpoint, refuse_sandbox_launch};
+use omgui_harness_api::{Answer, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, McpAuthChallenge, McpAuthStatus, ModelSelection, ModelSwitch, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionEvent, SessionOption, SessionState, SubagentTranscript};
+use omgui_account_api::McpTransport;
+use omgui_base_api::delegation::AccessLevel;
+use omgui_tools::{CallCtx, ToolSpec};
 use omgui_core::{DomWriter, MemorySink};
 use omgui_core_api::{Dom, Draft, ElementKind, JobStatus, MessageStatus, PatchSink, SCHEMA_VERSION, SessionMode, Value as V, attr};
 use omgui_core_api::NodeId;
@@ -467,7 +468,7 @@ impl Adapter for ClaudeAdapter {
         HARNESS
     }
 
-    fn launch_review(&self, cwd: &Path) -> Result<Vec<omgui_contracts_harness::LaunchReviewFile>> {
+    fn launch_review(&self, cwd: &Path) -> Result<Vec<omgui_harness_api::LaunchReviewFile>> {
         target::review(cwd)
     }
 
@@ -739,7 +740,7 @@ async fn serve_mcp(tools: &[ToolSpec], session_id: &str, message: &Value) -> Val
         "tools/call" => {
             let (name, ctx) = (message["params"]["name"].as_str().unwrap_or_default(), CallCtx { session_id: session_id.to_owned(), ..Default::default() });
             let args = message["params"].get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let (text, is_error) = match tools::call(tools, ctx, name, args).await {
+            let (text, is_error) = match omgui_tools::call(tools, ctx, name, args).await {
                 Ok(out) => (out.joined_text(), out.is_error),
                 Err(err) => (err.message, true),
             };
@@ -1498,8 +1499,8 @@ impl HarnessSession for ClaudeSession {
         self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), PromptIntent::Steer(turn)).await
     }
 
-    fn reserve_notice(self: Arc<Self>) -> omgui_contracts_harness::NoticeAdmission {
-        use omgui_contracts_harness::NoticeAdmission;
+    fn reserve_notice(self: Arc<Self>) -> omgui_harness_api::NoticeAdmission {
+        use omgui_harness_api::NoticeAdmission;
         let gate = self.shared.app_gate.clone();
         match gate.clone().try_lock_owned() {
             Ok(permit) => NoticeAdmission::Ready(Box::new(move |prompt| Box::pin(async move {
@@ -1520,7 +1521,7 @@ impl HarnessSession for ClaudeSession {
 
     async fn deliver_recovered(&self, input: RecoveredInput) -> Result<(), DeliveryError> {
         let RecoveredInput::Prompt(prompt) = input else {
-            return Err(DeliveryError::Rejected(omgui_contracts_harness::unsupported(HARNESS, "shell commands")));
+            return Err(DeliveryError::Rejected(omgui_harness_api::unsupported(HARNESS, "shell commands")));
         };
         if let Some(title) = Self::prompt_title(&prompt) {
             let _change = self.changes.lock().await;

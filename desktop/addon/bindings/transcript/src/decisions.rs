@@ -5,8 +5,8 @@ use napi::bindgen_prelude::{Either, Null};
 use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_node_runtime::SessionHandle;
-use omgui_contracts_harness::session::title;
-use omgui_contracts_harness::Answer;
+use omgui_session_view::session::title;
+use omgui_harness_api::Answer;
 use omgui_core_api::{DecisionStatus, Dom, ElementKind, Node, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer as value};
@@ -363,7 +363,8 @@ mod tests {
     #[test]
     fn pending_decision_notices_are_scoped_to_selected_live_local_bindings() {
         use omgui_node_runtime::test_host::{install_local, response, run_in_workspace};
-        use omgui_contracts_harness::{Adapter, Prompt, SessionConfig};
+        use omgui_harness_runtime::{Adapter, SessionConfig};
+        use omgui_harness_api::Prompt;
         use omgui_harness::testing::ScriptedAdapter;
 
         let temp = tempfile::tempdir().unwrap();

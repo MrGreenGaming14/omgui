@@ -1,5 +1,6 @@
 use bytes::Bytes;
-use omgui_contracts_base::surface::{Encoding, Frame, Rect};
+use omgui_base_api::surface::{Encoding, Rect};
+use omgui_surface_stream::Frame;
 use omgui_util_api::error::{Errc, Error, Result, fail};
 
 fn codec(format: &'static str) -> impl Fn(String) -> Error {

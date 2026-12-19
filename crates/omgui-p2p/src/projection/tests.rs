@@ -1,6 +1,8 @@
+use omgui_session_view::editor_files::MessageAttachments;
+use omgui_session_view::editor_files::JournalPrompt;
 use super::*;
 use omgui_bus::Store;
-use omgui_contracts_harness::{DraftAttachments, Prompt};
+use omgui_harness_api::{DraftAttachments, Prompt};
 use omgui_core::schema::is_host_only_field;
 use omgui_core_api::Value;
 use omgui_trust::PublicKey;
@@ -125,7 +127,7 @@ fn legacy_native_file_parts_and_checkpoints_are_private_on_seed_updates_and_rece
         assert!(!format!("{patch:?}").contains("private-"));
         view.apply(&Patch::try_from(patch).unwrap()).unwrap();
     }
-    assert_eq!(view.get(file.node).unwrap().text, omgui_contracts_harness::session::FILE_PART_PLACEHOLDER);
+    assert_eq!(view.get(file.node).unwrap().text, omgui_session_view::session::FILE_PART_PLACEHOLDER);
     view.apply(&accepted(&mut projection, &update, &|_, _, _| true).unwrap()).unwrap();
     assert!(accepted(&mut projection, &lineage, &|_, _, _| true).is_none());
     let mut replica = Dom::new();
@@ -181,7 +183,7 @@ fn local_attachments_stay_out_of_seed_and_live_patches_and_older_peer_replicas()
 }
 #[test]
 fn legacy_omp_subagent_session_paths_stay_private_while_delegated_links_survive() {
-    use omgui_contracts_harness::agent_run::{Activity, RunDetails, RunTool};
+    use omgui_session_view::agent_run::{Activity, RunDetails, RunTool};
     let mut source = Dom::new();
     let root_attrs = [(attr::ID, "s".into()), (attr::NODE, "owner".into()), (attr::HARNESS, "omp".into()), (attr::CREATED, Value::Int(1))];
     let root = source.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, root_attrs, ""), 1).unwrap().node;

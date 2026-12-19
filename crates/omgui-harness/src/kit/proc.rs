@@ -1,5 +1,5 @@
 use super::rpc::RpcError;
-use omgui_contracts_harness::SessionConfig;
+use omgui_harness_runtime::SessionConfig;
 use omgui_exec::exec::{NoWindow, StderrTail, retry_busy};
 use std::io;
 use std::path::Path;

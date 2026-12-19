@@ -1,10 +1,11 @@
+use omgui_session_view::editor_files::JournalPrompt;
 use super::HARNESS;
 use super::rpc::{AgentRunUpdate, AskAnswer, AskQuestion, AssistantEvent, CompactionResult, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentProgress, UiRequest, UiResponse, task_run_results};
 use super::todo::{self, CurrentTodos};
 use omgui_harness::kit::TurnLedger;
-use omgui_contracts_harness::agent_run::RunDetails;
-use omgui_contracts_harness::session_activity::omp_bash_spill;
-use omgui_contracts_harness::{Answer, Prompt, SessionState};
+use omgui_session_view::agent_run::RunDetails;
+use omgui_session_view::session_activity::omp_bash_spill;
+use omgui_harness_api::{Answer, Prompt, SessionState};
 use omgui_core_api::schema::native_attr;
 use omgui_core::DomWriter;
 use omgui_core_api::{CallStatus, DecisionStatus, Draft, ElementKind as K, IntoAttrs, JobStatus, MessageKind, MessageStatus, Role, TextUpdate, TurnStatus, Value, attr};
@@ -16,7 +17,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::mem::take;
 use std::sync::Arc;
 
-use omgui_contracts_harness::commands::{COMMANDS, commands_key};
+use omgui_session_view::commands::{COMMANDS, commands_key};
 pub(super) const X_API: &str = "x-omgui-host-omp-api";
 pub(super) const X_NARRATION: &str = "x-omgui-host-omp-narration";
 pub(super) const X_THINKING_SIGNATURE: &str = "x-omgui-host-omp-thinking-signature";
@@ -738,7 +739,7 @@ impl Mapper {
         match event["type"].as_str() {
             Some("tool_execution_start") if !job.delegates.contains_key(call_id) => {
                 let Some(tool) = event["toolName"].as_str().filter(|name| name.starts_with("mcp__")
-                    && omgui_contracts_base::tools::interop_tool(name) == Some("delegate")) else { return Ok(()) };
+                    && omgui_tools::interop_tool(name) == Some("delegate")) else { return Ok(()) };
                 let (Some(turn), Some(args)) = (job.turn.or_else(|| self.turns.last().copied()), event.get("args")) else { return Ok(()) };
                 let call = self.open.insert(w, active, Draft::insert(turn, K::Call, [(attr::TOOL, Value::from(tool)), (attr::CALL_ID, call_id.into()),
                     (attr::STATUS, CallStatus::Running.into()), (native_attr::OMP_WORKER, job.node.into()), (attr::STARTED, w.now().into())], ""))?;

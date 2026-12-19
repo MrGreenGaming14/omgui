@@ -3,7 +3,7 @@ use crate::models::selector::{Selector, THINKING_LEVELS};
 use omgui_settings_api::JamOverrides;
 use omgui_util_api::error::Result;
 use omgui_util_api::text::is_http_url;
-use omgui_contracts_account::McpTransport;
+use omgui_account_api::McpTransport;
 use omgui_core_api::answer;
 use std::path::{Component, Path, PathBuf};
 

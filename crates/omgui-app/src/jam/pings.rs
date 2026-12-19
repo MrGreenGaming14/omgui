@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use omgui_bus::SessionId;
-use omgui_contracts_harness::Prompt;
+use omgui_harness_api::Prompt;
 use omgui_jam::{USER, board::{Event, Unread}};
 
 use super::{interop, root_of, runner, Runtime, Effects};

@@ -3,7 +3,7 @@ use crate::mapper::control_response;
 use omgui_harness::kit::rpc::Writer;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use omgui_contracts_harness::{McpApp, McpAppPermission};
+use omgui_harness_runtime::{McpApp, McpAppPermission};
 use omgui_core_api::NodeId;
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Error, Result, fail};

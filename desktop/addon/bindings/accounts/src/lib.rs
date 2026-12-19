@@ -3,7 +3,7 @@ mod usage;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use omgui_contracts_harness::quota::{LiveUsageError, QuotaLimit};
+use omgui_harness_api::quota::{LiveUsageError, QuotaLimit};
 use omgui_models::service::Parts;
 use omgui_settings::app::Config;
 use omgui_settings::models::{files::{OmpFilesResolver, SettingsValidator}, login::UrlOpener};

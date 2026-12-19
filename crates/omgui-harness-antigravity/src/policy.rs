@@ -1,6 +1,6 @@
 use crate::platform::{aliased, links, program_name, short_names};
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::SessionConfig;
+use omgui_base_api::delegation::AccessLevel;
+use omgui_harness_runtime::SessionConfig;
 use serde_json::Value as Json;
 use std::ffi::OsStr;
 use std::io;

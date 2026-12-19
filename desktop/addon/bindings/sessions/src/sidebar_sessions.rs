@@ -295,7 +295,7 @@ mod tests {
             let input = input.to_str().unwrap();
             assert!(import_session(dir.into(), input.into()).await.unwrap_err().reason.contains("can't import"));
             let omp = omgui_node_runtime::factory().harnesses.find("omp").unwrap();
-            let env = omgui_contracts_harness::registry::HarnessEnv { node: app.node().to_owned(), omp_dir: app.data_dir().join("omp"), ..Default::default() };
+            let env = omgui_harness_runtime::registry::HarnessEnv { node: app.node().to_owned(), omp_dir: app.data_dir().join("omp"), ..Default::default() };
             app.register_adapter((omp.build)(&env, None), &[]);
             let id = import_session(dir.into(), input.into()).await.unwrap();
             let rows = response(omgui_node_settings::list_sessions(dir.into()).await);

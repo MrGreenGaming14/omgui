@@ -6,7 +6,7 @@ use crate::feed::{FrameFeed, InputLog};
 use chromiumoxide::Page;
 use chromiumoxide::browser::Browser;
 use chromiumoxide::cdp::browser_protocol::page::EventScreencastFrame;
-use omgui_contracts_base::surface::SurfaceUri;
+use omgui_base_api::surface::SurfaceUri;
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Error, Result, fail};
 use std::collections::BTreeMap;

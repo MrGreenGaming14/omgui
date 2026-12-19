@@ -1,8 +1,9 @@
 use super::{HARNESS, canonical, str_at};
 use omgui_harness::kit::rpc::id_key;
 use omgui_harness::kit::{EndEvent, TurnLedger, insert_root};
-use omgui_contracts_harness::activity_timeline::{USAGE_MODE, UsageMode};
-use omgui_contracts_harness::{Answer, Prompt, SessionConfig, SessionState};
+use omgui_session_view::activity_timeline::{USAGE_MODE, UsageMode};
+use omgui_harness_api::{Answer, Prompt, SessionState};
+use omgui_harness_runtime::SessionConfig;
 use omgui_core_api::schema::TEXT;
 use omgui_core::{DomWriter, is_harness_root_todo};
 use omgui_core_api::{CallStatus, DecisionStatus, Dom, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, Role, TextUpdate, TodoState, TurnStatus, Value, attr};

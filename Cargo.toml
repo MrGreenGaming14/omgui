@@ -18,9 +18,13 @@ omgui-time = { path = "crates/omgui-time" }
 omgui-tls = { path = "crates/omgui-tls" }
 omgui-core-api = { path = "crates/omgui-core-api" }
 omgui-core = { path = "crates/omgui-core" }
-omgui-contracts-base = { path = "crates/omgui-contracts-base" }
-omgui-contracts-account = { path = "crates/omgui-contracts-account" }
-omgui-contracts-harness = { path = "crates/omgui-contracts-harness" }
+omgui-base-api = { path = "crates/omgui-base-api" }
+omgui-account-api = { path = "crates/omgui-account-api" }
+omgui-harness-api = { path = "crates/omgui-harness-api" }
+omgui-harness-runtime = { path = "crates/omgui-harness-runtime" }
+omgui-session-view = { path = "crates/omgui-session-view" }
+omgui-tools = { path = "crates/omgui-tools" }
+omgui-surface-stream = { path = "crates/omgui-surface-stream" }
 omgui-harness = { path = "crates/omgui-harness" }
 omgui-harness-omp = { path = "crates/omgui-harness-omp" }
 omgui-acp = { path = "crates/omgui-acp" }

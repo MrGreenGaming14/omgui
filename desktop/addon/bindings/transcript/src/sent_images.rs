@@ -3,7 +3,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use omgui_session::library::Library;
-use omgui_contracts_harness::Attachment;
+use omgui_harness_api::Attachment;
 use omgui_core_api::{Dom, ElementKind, Node, Role, Value, attr, schema::native_attr};
 use omgui_fs::sync_dir;
 

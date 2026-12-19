@@ -5,9 +5,10 @@ use std::{sync::Arc, time::Duration};
 
 use omgui_app::{Application, delegation::{Delegate, Operation, Reply, task_job, terminal}};
 use omgui_bus_api::NodeKey;
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_base::tools::{CallCtx, call};
-use omgui_contracts_harness::{Answer, Capabilities, LaunchReviewFile, SessionConfig};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_tools::{CallCtx, call};
+use omgui_harness_api::{Answer, Capabilities, LaunchReviewFile};
+use omgui_harness_runtime::SessionConfig;
 use omgui_core_api::{CallStatus, Draft, ElementKind, PatchSink, TurnStatus, Value, attr};
 use omgui_core_api::{DecisionKind, answer};
 use omgui_harness::testing::ScriptedAdapter;
@@ -1103,7 +1104,7 @@ outcomes = ['ok']
     std::fs::write(d.join("exit-owner"), b"").unwrap();
     tokio::time::timeout(Duration::from_secs(4), async {
         loop {
-            if matches!(events.recv().await.unwrap(), omgui_contracts_harness::workspace::AppEvent::Closed { session } if session == root) { break; }
+            if matches!(events.recv().await.unwrap(), omgui_harness_api::workspace::AppEvent::Closed { session } if session == root) { break; }
         }
     }).await.expect("process exit was observed");
     assert!(app.binding(&root).is_none());

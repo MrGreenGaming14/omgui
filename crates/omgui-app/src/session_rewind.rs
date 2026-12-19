@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use omgui_contracts_harness::{DeliveryError, Feature, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionState, VerifiedRewindCheckpoint};
+use omgui_harness_api::{DeliveryError, Feature, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, SessionState};
+use omgui_harness_runtime::{SessionConfig, VerifiedRewindCheckpoint};
 use omgui_core::MemorySink;
 use omgui_core_api::{Dom, Node, PatchSink, attr};
 use omgui_core_api::NodeId;
@@ -102,11 +103,11 @@ impl Application {
         self.deliver_inner(id, None, operation, delivery, input).await
     }
 
-    pub async fn deliver_recovered_bound(&self, id: &str, binding: &Arc<dyn omgui_contracts_harness::HarnessSession>, operation: NodeId, delivery: NodeId, input: RecoveredInput) -> Result<()> {
+    pub async fn deliver_recovered_bound(&self, id: &str, binding: &Arc<dyn omgui_harness_runtime::HarnessSession>, operation: NodeId, delivery: NodeId, input: RecoveredInput) -> Result<()> {
         self.deliver_inner(id, Some(binding), operation, delivery, input).await
     }
 
-    async fn deliver_inner(&self, id: &str, expected: Option<&Arc<dyn omgui_contracts_harness::HarnessSession>>, operation: NodeId, delivery: NodeId, mut input: RecoveredInput) -> Result<()> {
+    async fn deliver_inner(&self, id: &str, expected: Option<&Arc<dyn omgui_harness_runtime::HarnessSession>>, operation: NodeId, delivery: NodeId, mut input: RecoveredInput) -> Result<()> {
         let slot = self.existing_slot(id).ok_or_else(|| omgui_util_api::error::err(Errc::Closed, "recovered delivery requires an open journal"))?;
         let _lane = slot.lane.read().await;
         let (running, live) = self.running_journal(id, &slot)?;
@@ -129,7 +130,7 @@ impl Application {
         result
     }
 
-    pub async fn send_recovered(&self, id: &str, prompt: omgui_contracts_harness::Prompt) -> Result<()> {
+    pub async fn send_recovered(&self, id: &str, prompt: omgui_harness_api::Prompt) -> Result<()> {
         let live = self.library().live(id).ok_or_else(|| omgui_util_api::error::err(Errc::Closed, "recovered delivery requires an open journal"))?;
         let Some(Recovery::Completed { operation, .. }) = rewind::recover(&live)? else {
             return fail(Errc::Conflict, "there is no recovered draft to send");
@@ -146,7 +147,7 @@ impl Application {
     }
 
     pub async fn recover_to_new(&self, original: &str, harness: &str, mut config: SessionConfig, draft: RewindDraft,
-        checkpoint: Option<(u64, VerifiedRewindCheckpoint)>) -> Result<Arc<dyn omgui_contracts_harness::HarnessSession>>
+        checkpoint: Option<(u64, VerifiedRewindCheckpoint)>) -> Result<Arc<dyn omgui_harness_runtime::HarnessSession>>
     {
         let source = self.snapshot(original)?;
         if source.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()) {

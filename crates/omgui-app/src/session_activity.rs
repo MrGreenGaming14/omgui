@@ -1,18 +1,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use omgui_contracts_harness::session_activity::{attr_of, job_kind};
-use omgui_contracts_harness::session::{SessionSummary, turn_prompt};
-use omgui_contracts_harness::session_activity::{
-    ChildSessionState, SessionActivitySnapshot, can_stop_job, job_detached,
-    project_session_activity,
-};
-use omgui_contracts_harness::session_tree::{
-    SessionTreeSnapshot, TreeSessionInfo, TreeTurn, collect_family_ids, project_session_tree,
-};
-use omgui_contracts_harness::{
-    BtwRecord, Feature, HarnessSession, SessionConfig, SessionEvent, SessionState,
-};
+use omgui_session_view::session_activity::{attr_of, job_kind};
+use omgui_session_view::session::{SessionSummary, turn_prompt};
+use omgui_session_view::session_activity::{ChildSessionState, SessionActivitySnapshot, can_stop_job, job_detached, project_session_activity};
+use omgui_session_view::session_tree::{SessionTreeSnapshot, TreeSessionInfo, TreeTurn, collect_family_ids, project_session_tree};
+use omgui_harness_api::{BtwRecord, Feature, SessionEvent, SessionState};
+use omgui_harness_runtime::{HarnessSession, SessionConfig};
 use omgui_core_api::{Dom, JobKind, attr};
 use omgui_core_api::NodeId;
 use omgui_session::rewind;
@@ -23,7 +17,7 @@ use tokio::task::AbortHandle;
 
 use crate::Application;
 
-use omgui_contracts_harness::workspace::{BtwSnapshot, RewindResult};
+use omgui_harness_api::workspace::{BtwSnapshot, RewindResult};
 
 const BTW_HISTORY_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -446,7 +440,8 @@ mod tests {
     use async_trait::async_trait;
     use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
     use omgui_bus_api::NodeKey;
-    use omgui_contracts_harness::{Adapter, Answer, Capabilities, Prompt};
+    use omgui_harness_runtime::Adapter;
+    use omgui_harness_api::{Answer, Capabilities, Prompt};
     use omgui_core::DomWriter;
     use omgui_core_api::{Draft, PatchSink};
     use omgui_session::library::Library;
@@ -745,7 +740,7 @@ mod tests {
 
     #[test]
     fn cold_tree_keeps_fork_points_and_legacy_delegation_during_external_writes() {
-        use omgui_contracts_harness::session_tree::SessionTreeRowKind;
+        use omgui_session_view::session_tree::SessionTreeRowKind;
         use omgui_core_api::ElementKind;
 
         let dir = tempfile::tempdir().unwrap();

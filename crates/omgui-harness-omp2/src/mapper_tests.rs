@@ -1,6 +1,6 @@
 use super::*;
 use omgui_harness::kit::insert_root;
-use omgui_contracts_harness::SessionConfig;
+use omgui_harness_runtime::SessionConfig;
 use omgui_core::{MemorySink, current_todos};
 use serde_json::json;
 

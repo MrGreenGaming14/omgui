@@ -3,14 +3,14 @@ use std::sync::Arc;
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_contracts_harness::agent_run::transcript_ref;
-use omgui_contracts_harness::session_activity::{attr_of, job_kind, job_label};
-use omgui_contracts_harness::activity_timeline::TimelineUpdate;
-use omgui_contracts_harness::{Availability, AvailabilityStatus, Feature};
+use omgui_session_view::agent_run::transcript_ref;
+use omgui_session_view::session_activity::{attr_of, job_kind, job_label};
+use omgui_session_view::activity_timeline::TimelineUpdate;
+use omgui_harness_api::{Availability, AvailabilityStatus, Feature};
 use omgui_core::MemorySink;
 use omgui_core_api::{Dom, JobKind, attr};
 use omgui_core_api::NodeId;
-use omgui_contracts_harness::registry::{Harness, HarnessEnv};
+use omgui_harness_runtime::registry::{Harness, HarnessEnv};
 use omgui_settings::app::ConfigStore;
 use serde::Serialize;
 use serde_json::Value;
@@ -238,7 +238,7 @@ async fn agent_transcript(data_dir: String, session_id: String, node_id: String)
         .filter(|node| job_kind(node) == Some(JobKind::Subagent))
         .ok_or_else(|| Error::from_reason("Subagent job not found"))?;
     let title = {
-        let run = omgui_contracts_harness::session_activity::agent_title(job, None);
+        let run = omgui_session_view::session_activity::agent_title(job, None);
         if run.is_empty() {
             job_label(job).to_owned()
         } else {
@@ -325,7 +325,7 @@ pub(crate) async fn session_timeline(data_dir: String, session_id: String, revis
         let update = app.library().activity_timeline(&session_id, after)
             .map_err(|error| operation_error("Read session activity timeline", error.message))?;
         let live = app.binding(&session_id).is_some_and(|binding|
-            binding.state() != omgui_contracts_harness::SessionState::Closed);
+            binding.state() != omgui_harness_api::SessionState::Closed);
         serde_json::to_string(&TimelineResponse { update, live })
             .map_err(|error| operation_error("Serialize session activity timeline", error))
     }).await

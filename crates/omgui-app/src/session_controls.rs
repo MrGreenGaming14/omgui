@@ -1,8 +1,9 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::session::role_note;
-use omgui_contracts_harness::{Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, SessionConfig, SessionState};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_session_view::session::role_note;
+use omgui_harness_api::{Feature, HarnessModel, ModelSelection, ModelSwitch, SessionState};
+use omgui_harness_runtime::{HarnessSession, SessionConfig};
 use omgui_core_api::{Dom, Draft, Node, PatchSink, SessionMode, Value, attr};
 use omgui_harness_omp::{HARNESS as OMP, account::{OmpLaunch, OmpService}};
 use omgui_settings::{app::ApprovalPreference, models::{config::{OmpConfig, RoleAssignment}, files::{OmpFiles, OmpFilesResolver as _}, rpc::OmpRpc as _}};
@@ -15,7 +16,7 @@ const APPROVAL: &str = "x-omgui-host-session-approval";
 const NEXT_MODEL: &str = "x-omgui-host-next-model";
 const ROLE_NOTE: &str = "x-omgui-host-next-role-note";
 
-use omgui_contracts_harness::workspace::{Controls, LaunchChoices, ModelChoice, RoleModel, Selection};
+use omgui_harness_api::workspace::{Controls, LaunchChoices, ModelChoice, RoleModel, Selection};
 
 struct ModelPick { model: String, role: Option<String>, effort: Option<String> }
 
@@ -507,7 +508,7 @@ pub(super) fn finish_pending_model(sink: &omgui_bus::SessionWriter, selected_rol
     sink.commit(Draft::clear(id, NEXT_MODEL)).map(drop)
 }
 
-pub(super) fn prepare_role_note(sink: &omgui_bus::SessionWriter, prompt: &mut omgui_contracts_harness::Prompt) -> Option<omgui_core_api::NodeId> {
+pub(super) fn prepare_role_note(sink: &omgui_bus::SessionWriter, prompt: &mut omgui_harness_api::Prompt) -> Option<omgui_core_api::NodeId> {
     let (id, note) = sink.with_dom(|dom| {
         let root = dom.root()?;
         Some((root.id, role_note(root.str_attr(ROLE_NOTE)?)))

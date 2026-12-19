@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use napi::{Error, Result};
 use napi_derive::napi;
-use omgui_contracts_harness::workspace::AppEvent;
+use omgui_harness_api::workspace::AppEvent;
 use omgui_session::library::Library;
 use crate::SessionHandle;
 use omgui_bus::Store;

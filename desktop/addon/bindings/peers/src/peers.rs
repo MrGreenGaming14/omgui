@@ -4,7 +4,7 @@ use std::sync::Arc;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_p2p::binding::{Peers, RemoteBinding};
-use omgui_contracts_harness::{Answer, Prompt};
+use omgui_harness_api::{Answer, Prompt};
 use omgui_core_api::Dom;
 use omgui_p2p::{
     Availability, BuiltinTailscaleState, DiscoverySource, Endpoint, FolderEntry, GrantDirection, GrantInfo, KeySource,
@@ -509,7 +509,7 @@ fn screen_json(inner: &Inner) -> Value {
         }),
         Screen::Remote(remote) => {
             let binding = &remote.binding;
-            let title = binding.snapshot().ok().and_then(|dom| omgui_contracts_harness::session::title(&dom)).filter(|title| !title.is_empty());
+            let title = binding.snapshot().ok().and_then(|dom| omgui_session_view::session::title(&dom)).filter(|title| !title.is_empty());
             let ended = binding.ended();
             let can_drive = binding.can(Action::Drive);
             json!({

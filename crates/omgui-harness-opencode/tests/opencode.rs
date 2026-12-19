@@ -2,7 +2,8 @@ use axum::extract::{Path as UrlPath, State};
 use axum::response::sse::{Event as SseEvent, Sse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use omgui_contracts_harness::{Adapter, Answer, AvailabilityStatus, Prompt, SessionConfig, SessionState};
+use omgui_harness_runtime::{Adapter, SessionConfig};
+use omgui_harness_api::{Answer, AvailabilityStatus, Prompt, SessionState};
 use omgui_core::MemorySink;
 use omgui_core_api::{ElementKind as K, attr};
 use omgui_core_api::answer;
@@ -58,9 +59,9 @@ async fn a_session_prompts_answers_and_aborts_against_a_fake_server() {
     let sink = Arc::new(MemorySink::new());
     let config = SessionConfig {
         session_id: "app_1".into(), cwd: "/work".into(), model: Some("p/m".into()),
-        mcp_servers: vec![omgui_contracts_account::McpServerSpec {
+        mcp_servers: vec![omgui_account_api::McpServerSpec {
             name: "loa".into(),
-            transport: omgui_contracts_account::McpTransport::Http {
+            transport: omgui_account_api::McpTransport::Http {
                 url: "http://127.0.0.1:9/loa".into(),
                 headers: [("Authorization".to_owned(), "Bearer loa-token".to_owned())].into(),
             },
@@ -77,7 +78,7 @@ async fn a_session_prompts_answers_and_aborts_against_a_fake_server() {
     assert_eq!(models, ["anthropic/claude-haiku Claude Haiku", "openai/gpt-mini gpt-mini"]);
 
     session.send(Prompt { text: "hello".into(), context: Some("Board digest".into()), by: "me".into(),
-        attachments: vec![omgui_contracts_harness::Attachment { path: std::env::temp_dir().join("private-image.png"), mime: Some("image/png".into()) }],
+        attachments: vec![omgui_harness_api::Attachment { path: std::env::temp_dir().join("private-image.png"), mime: Some("image/png".into()) }],
         ..Prompt::default() }).await.unwrap();
     let (path, sent) = requests.recv().await.unwrap();
     assert_eq!(path, "session/ses_1/prompt_async");
@@ -126,20 +127,20 @@ async fn a_session_prompts_answers_and_aborts_against_a_fake_server() {
     session.wait_idle().await.unwrap();
     let dom = sink.dom();
     let file = dom.iter().find(|n| n.str_attr("x-part") == Some("prt_file")).unwrap();
-    assert_eq!(file.text, omgui_contracts_harness::session::FILE_PART_PLACEHOLDER);
+    assert_eq!(file.text, omgui_session_view::session::FILE_PART_PLACEHOLDER);
     let native: Value = serde_json::from_str(file.str_attr("x-omgui-host-opencode-file").unwrap()).unwrap();
     assert_eq!(native["url"], echoed["url"]);
     assert!(file.attrs.iter().all(|(key, v)| !format!("{v:?}").contains("private-image") || omgui_core::schema::is_host_only_attr(key)));
     let record = dom.iter().find(|n| n.kind == K::Ext && n.str_attr(attr::TYPE) == Some("message")).unwrap();
     assert_eq!(serde_json::from_str::<Value>(&record.text).unwrap()["parentID"], user.as_str());
-    assert_eq!(omgui_contracts_harness::session::shared_text(record.kind, &record.attrs, &record.text), "{}");
+    assert_eq!(omgui_session_view::session::shared_text(record.kind, &record.attrs, &record.text), "{}");
     let call = dom.iter().find(|n| n.kind == K::Call).unwrap();
     assert!(call.str_attr("x-oc").unwrap().contains("private-tool-image"));
     for (node, field) in [(call, "x-oc"), (file, "x-part"), (record, "x-message")] {
         assert!(node.attr(field).is_some());
         assert!(!omgui_core::schema::is_shared_field(node.kind, field, true));
     }
-    assert!(dom.iter().any(|n| omgui_contracts_harness::session::shared_text(n.kind, &n.attrs, &n.text) == "public result"));
+    assert!(dom.iter().any(|n| omgui_session_view::session::shared_text(n.kind, &n.attrs, &n.text) == "public result"));
     let turn = dom.iter().find(|n| n.kind == K::Turn).unwrap();
     assert_eq!((turn.str_attr(attr::ID), turn.str_attr(attr::STATUS)), (Some(user.as_str()), Some("done")));
     let texts: Vec<_> = dom.children_of_kind(turn.id, K::Message).map(|n| (n.str_attr(attr::ID).unwrap(), n.text.as_str())).collect();

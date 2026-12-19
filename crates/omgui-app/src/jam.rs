@@ -18,8 +18,8 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use omgui_bus::SessionId;
-use omgui_contracts_harness::{Answer, Prompt};
-use omgui_contracts_base::tools::{ToolOutput, ToolSpec};
+use omgui_harness_api::{Answer, Prompt};
+use omgui_tools::{ToolOutput, ToolSpec};
 use omgui_core_api::{Dom, ElementKind, Node, TurnStatus, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::answer;
@@ -313,14 +313,14 @@ fn app_approval(dom: &Dom, decision: &Node) -> bool {
     let tool = interop::interop_tool(tool);
     if tool == Some("subagent") {
         return dom.root().and_then(|root| root.str_attr(attr::HARNESS))
-            .is_some_and(omgui_contracts_base::tools::supports_session_subagent);
+            .is_some_and(omgui_tools::supports_session_subagent);
     }
     matches!(tool, Some(
         "delegate" | "task_cancel" | "task_answer" | "task_question" | "session_send" | "session_interrupt"
         | "board_post" | "board_edit" | "board_reply" | "board_status" | "board_channel" | "jam_done" | "jam_graph_write" | "jam_incident"))
 }
 
-fn allow_once(app: &mut Runtime, session: &str, binding: &std::sync::Arc<dyn omgui_contracts_harness::HarnessSession>, decision: NodeId) -> Effects {
+fn allow_once(app: &mut Runtime, session: &str, binding: &std::sync::Arc<dyn omgui_harness_runtime::HarnessSession>, decision: NodeId) -> Effects {
     let answer = app.handle.answer_bound(session, binding, decision, Answer {
         values: vec![answer::ALLOW_ONCE.into()], by: "jam".into(), ..Default::default()
     });

@@ -1,9 +1,12 @@
+use omgui_session_view::editor_files::MessageAttachments;
 use futures::FutureExt;
-use omgui_contracts_harness::agent_run::{Activity, RunDetails};
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
-use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, AvailabilityStatus, BtwRecord, DraftAttachments, Feature, HarnessSession, LivePhase, LiveRole, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState};
-use omgui_contracts_account::{HarnessAccount, LoginControl, LoginUpdate, McpServerSpec, McpTransport, ModelSettings, UrlOpener};
+use omgui_session_view::agent_run::{Activity, RunDetails};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_tools::{CallCtx, ToolOutput, ToolSpec};
+use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
+use omgui_harness_api::{Answer, AudioCommand, AudioEvent, AudioResponse, AvailabilityStatus, BtwRecord, DraftAttachments, Feature, LivePhase, LiveRole, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionEvent, SessionState};
+use omgui_harness_runtime::account::HarnessAccount;
+use omgui_account_api::{LoginControl, LoginUpdate, McpServerSpec, McpTransport, ModelSettings, UrlOpener};
 use omgui_core::{DomEdit, DomWriter, MemorySink};
 use omgui_core_api::{Dom, Draft, ElementKind, Node, PatchSink, attr};
 use omgui_core_api::NodeId;
@@ -1840,7 +1843,7 @@ async fn a_session_streams_asks_and_settles_against_a_fake_omp() {
 #[tokio::test]
 async fn acknowledged_image_prompts_are_journaled_without_assistant_events() {
     use base64::Engine as _;
-    use omgui_contracts_harness::Attachment;
+    use omgui_harness_api::Attachment;
     use omgui_core_api::schema::native_attr;
 
     let mut script = session_script(r#"{"sessionId":"native-1","isStreaming":false}"#, false);

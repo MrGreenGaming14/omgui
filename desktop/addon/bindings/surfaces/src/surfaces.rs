@@ -8,12 +8,12 @@ use bytes::Bytes;
 use napi::bindgen_prelude::Buffer;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_contracts_account::McpServerSpec;
-use omgui_contracts_base::surface::{
-    Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, Rect, Surface, SurfaceUri,
-};
+use omgui_account_api::McpServerSpec;
+use omgui_base_api::surface::{Encoding, Input, InputEvent, Modifiers, MouseButton, Rect, SurfaceUri};
+use omgui_surface_stream::{Frame, Surface};
 use omgui_core_api::SurfaceMode;
-use omgui_contracts_harness::{Capabilities, SessionConfig};
+use omgui_harness_api::Capabilities;
+use omgui_harness_runtime::SessionConfig;
 use omgui_mcp::Manager;
 use omgui_settings::app::BrowserCapture;
 use omgui_surfaces::docs::{Format, LinkTarget, Paged, open_pages};

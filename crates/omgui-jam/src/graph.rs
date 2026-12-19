@@ -1,4 +1,4 @@
-use omgui_contracts_base::delegation::AccessLevel;
+use omgui_base_api::delegation::AccessLevel;
 use omgui_settings::app::{JAM_MAX_DEPTH, JamSettings};
 use omgui_settings::models::selector::{Selector, THINKING_LEVELS};
 use serde::{Deserialize, Serialize};

@@ -2,8 +2,9 @@ use super::HARNESS;
 use super::host::Host;
 use crate::agent::{Agent, Decision, PolicyRequest};
 use omgui_harness::kit::TurnLedger;
-use omgui_contracts_base::delegation::mode_access;
-use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
+use omgui_harness_runtime::delegation::mode_access;
+use omgui_harness_api::{Answer, Prompt};
+use omgui_harness_runtime::SessionConfig;
 use omgui_core_api::schema::TEXT;
 use omgui_core::{DomWriter, is_harness_root_todo};
 use omgui_core_api::{CallStatus, DecisionStatus, Dom, ElementKind as E, MessageKind, MessageStatus, Role, SessionMode, TodoState, TurnStatus, Value, attr};
@@ -23,7 +24,7 @@ const X_OPTION_KINDS: &str = "x-acp-option-kinds";
 const X_OPTION: &str = "x-acp-option";
 const X_STOP_REASON: &str = "x-acp-stop-reason";
 const X_PRIORITY: &str = "x-acp-priority";
-use omgui_contracts_harness::commands::COMMANDS;
+use omgui_session_view::commands::COMMANDS;
 
 omgui_util_api::str_enum! { StopReason { EndTurn => "end_turn", MaxTokens => "max_tokens", MaxTurnRequests => "max_turn_requests", Refusal => "refusal", Cancelled => "cancelled" } }
 omgui_util_api::str_enum! { ToolCallStatus { Pending => "pending", InProgress => "in_progress", Completed => "completed", Failed => "failed" } }

@@ -1,0 +1,13 @@
+[package]
+name = "omgui-session-view"
+description = "Session journal encoding and projections"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+omgui-core-api.workspace = true
+omgui-harness-api.workspace = true
+omgui-util-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true

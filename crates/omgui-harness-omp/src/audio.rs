@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use omgui_contracts_harness::{AudioCommand, AudioRequest, AudioResponse, unsupported};
+use omgui_harness_api::{AudioCommand, AudioRequest, AudioResponse, unsupported};
 use omgui_util_api::error::{Errc, Result};
 use serde::Deserialize;
 use serde_json::Value;

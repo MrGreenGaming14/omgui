@@ -120,7 +120,7 @@ pub fn project_context(sessions: &LiveSessions, store: &FileSettingsStore, proje
     let mut candidates = Vec::new();
     sessions.library.visit_project(project, |info, dom| {
         if session != Some(&info.id) && !is_excluded(dom) && let Some(digest) = digest_of(dom) {
-            candidates.push(Candidate { session: info.id.clone(), title: omgui_contracts_harness::session::title(dom), digest, last_active: info.last_active });
+            candidates.push(Candidate { session: info.id.clone(), title: omgui_session_view::session::title(dom), digest, last_active: info.last_active });
         }
     })?;
     let mut out = render_header(project, &settings, notes.as_deref());

@@ -1,5 +1,6 @@
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Availability, AvailabilityStatus, SessionConfig};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_harness_api::{Availability, AvailabilityStatus};
+use omgui_harness_runtime::SessionConfig;
 use omgui_exec::{exec, workload};
 use omgui_util_api::error::{Errc, Result, fail};
 use std::{fs, path::Path, sync::{Arc, atomic::{AtomicBool, Ordering}}};

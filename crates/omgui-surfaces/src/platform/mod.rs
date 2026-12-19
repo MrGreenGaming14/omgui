@@ -14,7 +14,7 @@ use crate::feed::{FrameFeed, InputLog};
 use chromiumoxide::Page;
 use chromiumoxide::browser::{Browser, BrowserConfig as CdpConfig};
 use futures::StreamExt;
-use omgui_contracts_base::surface::Frame;
+use omgui_surface_stream::Frame;
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, OrCode, Result};
 use std::path::Path;

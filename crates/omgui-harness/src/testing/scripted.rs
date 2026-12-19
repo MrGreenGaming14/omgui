@@ -1,10 +1,12 @@
+use omgui_session_view::editor_files::JournalPrompt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, DeliveryError, HarnessModel, HarnessSession, LaunchReviewFile, ModelSelection, Prompt, QueueKind, SessionConfig, SessionState, SubagentTranscript, unsupported};
-use omgui_contracts_base::tools::{ToolOutput, ToolRun, ToolSpec};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
+use omgui_harness_api::{Answer, Availability, Capabilities, DeliveryError, HarnessModel, LaunchReviewFile, ModelSelection, Prompt, QueueKind, SessionState, SubagentTranscript, unsupported};
+use omgui_tools::{ToolOutput, ToolRun, ToolSpec};
 use omgui_core::DomWriter;
 use omgui_core_api::{DecisionStatus, Dom, Draft, ElementKind, PatchSink, Role, SessionMode, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;

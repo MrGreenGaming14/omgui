@@ -1,7 +1,8 @@
 use super::catalog::Catalog;
 use super::mcp_surface::{McpSurface, declared_info};
 use super::{Listed, Origin};
-use omgui_contracts_base::surface::{Surface, SurfaceInfo};
+use omgui_surface_stream::Surface;
+use omgui_base_api::surface::SurfaceInfo;
 use omgui_mcp::{Manager, Status};
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Result};

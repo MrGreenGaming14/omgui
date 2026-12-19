@@ -37,7 +37,7 @@ pub async fn transcript(data_dir: String, id: String) -> Result<String> {
         if let Some(commands) = transcript::project_commands(&dom, binding.as_deref().map(|binding| binding.harness())) {
             projected["commands"] = commands;
         }
-        if binding.as_ref().is_some_and(|binding| binding.state() == omgui_contracts_harness::SessionState::Running)
+        if binding.as_ref().is_some_and(|binding| binding.state() == omgui_harness_api::SessionState::Running)
             && let Some(turn) = dom.root().and_then(|root| dom.children_of_kind(root.id, omgui_core_api::ElementKind::Turn).last())
                 .filter(|turn| turn.str_attr(omgui_core_api::attr::STATUS) == Some(omgui_core_api::TurnStatus::Running.as_str()))
         {

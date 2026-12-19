@@ -1,4 +1,6 @@
-use omgui_contracts_harness::{Prompt, SessionConfig, SessionState};
+use omgui_session_view::editor_files::JournalPrompt;
+use omgui_harness_api::{Prompt, SessionState};
+use omgui_harness_runtime::SessionConfig;
 use omgui_core::DomWriter;
 use omgui_core_api::{CallStatus, DecisionStatus, Dom, ElementKind as E, JobStatus, MessageStatus, Role, SCHEMA_VERSION, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;

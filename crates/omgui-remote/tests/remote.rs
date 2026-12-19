@@ -2,7 +2,7 @@ mod support;
 
 use std::collections::BTreeMap;
 
-use omgui_contracts_account::McpTransport;
+use omgui_account_api::McpTransport;
 use omgui_settings_api::RemoteHost;
 use omgui_remote::{Action, Approval, Host, OpenSshCli, Outcome, REMOTE_BASH, REMOTE_FILE, RemoteHttp, import_aliases, load};
 use serde_json::{Value, json};

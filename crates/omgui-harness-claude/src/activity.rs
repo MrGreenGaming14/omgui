@@ -1,4 +1,4 @@
-use omgui_contracts_harness::SessionState;
+use omgui_harness_api::SessionState;
 use omgui_core_api::NodeId;
 use std::time::Duration;
 use tokio::time::Instant;

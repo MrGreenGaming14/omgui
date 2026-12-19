@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 use futures::future::{BoxFuture, Shared};
 use omgui_bus::SessionWriter;
-use omgui_contracts_harness::{Adapter, HarnessSession, SessionConfig};
-use omgui_contracts_harness::workspace::{Activity, AppEvent, CloseHook, Controls, Delivery, Jam, LaunchAdmissionStatus, LaunchChoices, Selection};
+use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
+use crate::workspace::{Activity, Delivery, Jam};
+use omgui_harness_api::workspace::{AppEvent, CloseHook, Controls, LaunchAdmissionStatus, LaunchChoices, Selection};
 use omgui_core_api::Dom;
 use omgui_settings::{app::ConfigStore, models::files::OmpFiles};
 use tokio::sync::broadcast;

@@ -163,7 +163,7 @@ async fn seeded_plan_drains_one_turn_not_the_edit_history_or_unrelated_appends()
         app.register_adapter(Arc::new(adapter.clone()), &["always-ask"]);
         let id = "seeded";
         let Live { writer, reviews, .. } = app.library().create(id).unwrap();
-        let running = omgui_contracts_harness::Adapter::start(&adapter, SessionConfig {
+        let running = omgui_harness_runtime::Adapter::start(&adapter, SessionConfig {
             session_id: id.into(), cwd: data.path().into(), app_plan: true,
             approval_mode: Some("always-ask".into()), ..Default::default()
         }, writer.clone()).await.unwrap();
@@ -201,7 +201,7 @@ async fn seeded_plan_drains_one_turn_not_the_edit_history_or_unrelated_appends()
 }
 
 async fn approve_and_check(app: &Application, id: &str, card: NodeId, text: &str) {
-    app.answer(id, card, omgui_contracts_harness::Answer {
+    app.answer(id, card, omgui_harness_api::Answer {
         values: vec![answer::APPROVE.into()], by: "operator".into(), ..Default::default()
     }).await.unwrap();
     let dom = app.snapshot(id).unwrap();
@@ -323,7 +323,7 @@ async fn check_committed_plan(schedule: &str, history: &str) {
         approval_mode: Some("always-ask".into()), ..Default::default()
     };
     let writer = app.library().create(id).unwrap().writer;
-    let running = Arc::from(omgui_contracts_harness::Adapter::start(&adapter, config.clone(), writer.clone()).await.unwrap());
+    let running = Arc::from(omgui_harness_runtime::Adapter::start(&adapter, config.clone(), writer.clone()).await.unwrap());
     let dom = writer.with_dom(Dom::clone);
     let root = dom.root().unwrap().id;
     let step = plan::begin(&dom, writer.as_ref()).unwrap();
@@ -384,7 +384,7 @@ async fn unusable_plan_does_not_hold_up_journal_publication_on_attach() {
         app.register_adapter(Arc::new(adapter.clone()), &["always-ask"]);
         let id = "empty";
         let writer = app.library().create(id).unwrap().writer;
-        let running = omgui_contracts_harness::Adapter::start(&adapter, SessionConfig {
+        let running = omgui_harness_runtime::Adapter::start(&adapter, SessionConfig {
             session_id: id.into(), cwd: data.path().into(), app_plan: true,
             approval_mode: Some("always-ask".into()), ..Default::default()
         }, writer.clone()).await.unwrap();
@@ -508,7 +508,7 @@ async fn blank_tail_on_late_attach_uses_the_surviving_assistant_message() {
     app.register_adapter(Arc::new(adapter.clone()), &["always-ask"]);
     let id = "siblings";
     let writer = app.library().create(id).unwrap().writer;
-    let running = omgui_contracts_harness::Adapter::start(&adapter, SessionConfig {
+    let running = omgui_harness_runtime::Adapter::start(&adapter, SessionConfig {
         session_id: id.into(), cwd: data.path().into(), app_plan: true,
         approval_mode: Some("always-ask".into()), ..Default::default()
     }, writer.clone()).await.unwrap();

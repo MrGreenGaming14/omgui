@@ -3,7 +3,7 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use ed25519_dalek::{Signer, SigningKey};
 use futures::FutureExt;
-use omgui_contracts_base::Summarize;
+use omgui_base_api::Summarize;
 use omgui_updater::model::{GateCheck, HoldChoice, InstalledStatus, ProductKind, SignatureStatus, Verdict};
 use omgui_updater::gates::{Adapters, Ask};
 use omgui_updater::attest::Attester;
@@ -663,8 +663,9 @@ async fn launches_wait_only_for_their_own_product_and_resolve_the_activated_exec
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn claude_activation_waits_for_startup_recovery_and_process_cleanup() {
-    use omgui_contracts_harness::{SessionConfig, SessionState};
-    use omgui_contracts_account::{McpServerSpec, McpTransport};
+    use omgui_harness_runtime::SessionConfig;
+    use omgui_harness_api::SessionState;
+    use omgui_account_api::{McpServerSpec, McpTransport};
     use omgui_core::MemorySink;
     use tokio::time::{Duration, sleep, timeout};
 

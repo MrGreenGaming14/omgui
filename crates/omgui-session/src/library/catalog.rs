@@ -1,7 +1,7 @@
 use super::Library;
 use omgui_bus::{Journal, JournalFingerprint, SessionId, SessionLineage, SessionWriter, Store};
-use omgui_contracts_harness::session::{SessionSummary, TitleSource};
-use omgui_contracts_harness::session_tree::TreeTurn;
+use omgui_session_view::session::{SessionSummary, TitleSource};
+use omgui_session_view::session_tree::TreeTurn;
 use serde::{Deserialize, Serialize};
 use omgui_core_api::{Dom, ElementKind, attr};
 use omgui_core_api::NodeId;

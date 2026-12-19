@@ -1,6 +1,7 @@
-use omgui_contracts_base::surface::{Encoding, Frame, Input, InputEvent, Modifiers, MouseButton};
+use omgui_base_api::surface::{Encoding, Input, InputEvent, Modifiers, MouseButton};
+use omgui_surface_stream::Frame;
 use omgui_core_api::SurfaceMode;
-use omgui_contracts_base::tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec, call};
+use omgui_tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec, call};
 use omgui_mcp::{Manager, ServerSpec, Status, allow_all};
 use omgui_surfaces::docs::Fonts;
 use omgui_surfaces::pixels::RgbaImage;
@@ -225,7 +226,7 @@ async fn surface_ownership_filters_list_and_rejects_other_sessions() {
 
     let endpoint = McpEndpoint::start(hub.clone()).await.unwrap();
     let token_of = |owner| match &endpoint.specs(owner)[0].transport {
-        omgui_contracts_account::McpTransport::Http { headers, .. } => headers["Authorization"].strip_prefix("Bearer ").unwrap().to_owned(),
+        omgui_account_api::McpTransport::Http { headers, .. } => headers["Authorization"].strip_prefix("Bearer ").unwrap().to_owned(),
         _ => panic!("expected http transport"),
     };
     let (tok_s1, tok_s2) = (token_of(Some("s1")), token_of(Some("s2")));

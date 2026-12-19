@@ -189,7 +189,7 @@ fn target(draft: &Draft) -> DomNodeId {
 }
 
 fn writes_private_record(draft: &Draft, dom: &Dom) -> bool {
-    use omgui_contracts_harness::session::is_opencode_record;
+    use omgui_session_view::session::is_opencode_record;
     use omgui_core_api::{attr, schema::TEXT};
 
     match draft {

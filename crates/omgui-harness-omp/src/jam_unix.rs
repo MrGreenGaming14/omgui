@@ -1,7 +1,7 @@
 use crate::rpc::host_tool_result;
 use omgui_harness::kit::rpc;
-use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
-use omgui_contracts_harness::{NativeWorkerConfig, NativeWorkerState, NativeWorkerStatus};
+use omgui_tools::{CallCtx, ToolOutput, ToolSpec};
+use omgui_harness_api::{NativeWorkerConfig, NativeWorkerState, NativeWorkerStatus};
 use omgui_util_api::error::{Errc, Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

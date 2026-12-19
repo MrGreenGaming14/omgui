@@ -1,6 +1,6 @@
 use std::sync::{Arc, Weak};
 
-use omgui_contracts_base::tools::ToolSpec;
+use omgui_tools::ToolSpec;
 
 use super::{BoardCaller, Op, board, board_specs, runner};
 use crate::{Application, Inner};

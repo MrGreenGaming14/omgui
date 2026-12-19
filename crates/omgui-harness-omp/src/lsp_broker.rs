@@ -1,5 +1,5 @@
 use super::rpc::SpawnOptions;
-use omgui_contracts_harness::LspBroker;
+use omgui_harness_api::LspBroker;
 use omgui_util_api::error::{Context, Errc, Result, fail};
 use omgui_fs::write_atomic;
 use serde_json::json;

@@ -1,4 +1,4 @@
-use omgui_contracts_harness::{CacheWarming, InterruptMode, QueueMode};
+use omgui_harness_api::{CacheWarming, InterruptMode, QueueMode};
 use super::*;
 
 fn overlays(args: &[OsString]) -> Vec<String> {
@@ -200,7 +200,7 @@ fn sandbox_launch_needs_every_isolation_flag_and_strict_no_tools() {
 fn sandbox_policy_allows_only_registered_host_tools() {
     let tool = |name: &str| ToolSpec {
         name: name.into(), description: String::new(), input_schema: json!({}), read_only: false, destructive: false,
-        run: Arc::new(|_, _| Box::pin(async { Ok(omgui_contracts_base::tools::ToolOutput::text("")) })),
+        run: Arc::new(|_, _| Box::pin(async { Ok(omgui_tools::ToolOutput::text("")) })),
     };
     let tools = vec![tool("sandbox_bash"), tool("sandbox_read")];
     let policy = sandbox_policy(&tools);
@@ -215,7 +215,7 @@ fn omp_allows_read_only_host_tools_and_still_asks_for_the_rest() {
     let dir = tempfile::tempdir().unwrap();
     let tool = |name: &str, read_only, destructive| ToolSpec {
         name: name.into(), description: String::new(), input_schema: json!({}), read_only, destructive,
-        run: std::sync::Arc::new(|_, _| Box::pin(async { Ok(omgui_contracts_base::tools::ToolOutput::text("")) })),
+        run: std::sync::Arc::new(|_, _| Box::pin(async { Ok(omgui_tools::ToolOutput::text("")) })),
     };
     let session = SessionConfig {
         session_id: "s1".into(),
@@ -237,7 +237,7 @@ fn disabled_host_tools_are_removed_from_discovery_and_denied_in_policy() {
     let dir = tempfile::tempdir().unwrap();
     let tool = |name: &str, read_only| ToolSpec {
         name: name.into(), description: String::new(), input_schema: json!({}), read_only, destructive: false,
-        run: std::sync::Arc::new(|_, _| Box::pin(async { Ok(omgui_contracts_base::tools::ToolOutput::text("")) })),
+        run: std::sync::Arc::new(|_, _| Box::pin(async { Ok(omgui_tools::ToolOutput::text("")) })),
     };
     let session = SessionConfig {
         session_id: "s1".into(),
@@ -285,7 +285,7 @@ fn omp_routes_host_delegate_to_native_tasks_by_default_only_outside_capped_acces
 fn broker_routes_native_rust_only_and_keeps_credentials_private() {
     let dir = tempfile::tempdir().unwrap();
     let config = OmpAdapterConfig::new("owner", dir.path());
-    let route = omgui_contracts_harness::LspBroker {
+    let route = omgui_harness_api::LspBroker {
         command: std::env::current_exe().unwrap(), endpoint: "127.0.0.1:12345".parse().unwrap(), token: "private-lsp-credential".into(),
     };
     let mut session = SessionConfig {
@@ -355,7 +355,7 @@ fn broker_never_leaks_into_restricted_sandbox_or_unrouted_omp() {
     let dir = tempfile::tempdir().unwrap();
     let config = OmpAdapterConfig::new("owner", dir.path());
     let mut session = SessionConfig {
-        cwd: dir.path().to_owned(), lsp_broker: Some(omgui_contracts_harness::LspBroker {
+        cwd: dir.path().to_owned(), lsp_broker: Some(omgui_harness_api::LspBroker {
             command: std::env::current_exe().unwrap(), endpoint: "127.0.0.1:12345".parse().unwrap(), token: "secret".into(),
         }),
         env: [("OMGUI_LSP_TOKEN_FILE".into(), "inherited".into())].into(), ..Default::default()
@@ -396,10 +396,10 @@ fn broker_never_leaks_into_restricted_sandbox_or_unrouted_omp() {
 #[test]
 fn broker_configuration_fails_closed_before_writing_a_credential() {
     let dir = tempfile::tempdir().unwrap();
-    let mut route = omgui_contracts_harness::LspBroker {
+    let mut route = omgui_harness_api::LspBroker {
         command: std::env::current_exe().unwrap(), endpoint: "127.0.0.1:0".parse().unwrap(), token: "secret".into(),
     };
-    let reject = |route: &omgui_contracts_harness::LspBroker| {
+    let reject = |route: &omgui_harness_api::LspBroker| {
         let mut opts = SpawnOptions::new("omp");
         let error = crate::configure_lsp_broker(route, dir.path(), dir.path(), &mut opts).unwrap_err();
         assert!(opts.env.is_empty() && opts.args.is_empty() && dir.path().read_dir().unwrap().next().is_none());
@@ -584,8 +584,8 @@ fn native_worker_config() -> NativeWorkerConfig {
 #[tokio::test]
 async fn native_worker_private_lane_scopes_tools_and_revokes_cancelled_attempts() {
     use omgui_harness::testing::FakeProcess;
-    use omgui_contracts_base::tools::ToolOutput;
-    use omgui_contracts_harness::NativeWorkerState;
+    use omgui_tools::ToolOutput;
+    use omgui_harness_api::NativeWorkerState;
 
     let dir = tempfile::tempdir().unwrap();
     let omp = FakeProcess::install(dir.path(), r#"> {"type":"ready"}

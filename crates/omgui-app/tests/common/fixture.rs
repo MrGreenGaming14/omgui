@@ -3,7 +3,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 use omgui_app::Application;
 use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
 use omgui_bus_api::NodeKey;
-use omgui_contracts_harness::Capabilities;
+use omgui_harness_api::Capabilities;
 use omgui_core_api::{Dom, Draft};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_session::library::Library;

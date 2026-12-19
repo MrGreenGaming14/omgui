@@ -33,7 +33,7 @@ pub async fn read_bounded(
 }
 
 pub async fn image_base64<'a>(
-    attachment: &'a omgui_contracts_harness::Attachment,
+    attachment: &'a omgui_harness_api::Attachment,
     remaining: &mut usize,
 ) -> omgui_util_api::error::Result<Option<(&'a str, String)>> {
     use base64::Engine as _;

@@ -2,7 +2,8 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 pub use omgui_session::library::SessionRow;
-use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
+use omgui_harness_api::{Answer, Prompt};
+use omgui_harness_runtime::SessionConfig;
 use omgui_core_api::{Dom, ElementKind, SessionMode, attr};
 use omgui_core_api::NodeId;
 use omgui_util_api::error::Result;

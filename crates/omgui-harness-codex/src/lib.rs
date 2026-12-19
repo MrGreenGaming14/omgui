@@ -1,3 +1,4 @@
+use omgui_session_view::editor_files::JournalPrompt;
 pub mod account;
 mod mapper;
 mod delegated;
@@ -7,10 +8,11 @@ pub mod rollout;
 use omgui_harness::kit::rpc::{STARTUP_TIMEOUT, Writer, startup_error};
 use omgui_harness::kit::{Framing, Inbound, JsonRpc2, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
-use omgui_contracts_harness::{Adapter, Answer, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, LaunchReviewFile, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, refuse_sandbox_launch, unsupported};
-use omgui_contracts_account::McpTransport;
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_base::tools::{self, CallCtx, ToolSpec};
+use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig, refuse_sandbox_launch};
+use omgui_harness_api::{Answer, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, LaunchReviewFile, ModelSelection, ModelSwitch, Prompt, SessionState, unsupported};
+use omgui_account_api::McpTransport;
+use omgui_base_api::delegation::AccessLevel;
+use omgui_tools::{CallCtx, ToolSpec};
 use omgui_core::DomWriter;
 use omgui_core_api::{Dom, ElementKind, MessageStatus, PatchSink, Role, SCHEMA_VERSION, SessionMode, attr};
 use omgui_core_api::NodeId;
@@ -83,7 +85,7 @@ impl Adapter for CodexAdapter {
         delegated::launch_review(cwd)
     }
 
-    async fn availability(&self) -> omgui_contracts_harness::Availability {
+    async fn availability(&self) -> omgui_harness_api::Availability {
         self.target.availability(&self.executable, VERIFIED_VERSION).await
     }
 
@@ -153,7 +155,7 @@ impl Shared {
             Reply::HostTool { id, tool, arguments } => {
                 let (writer, tools, ctx) = (self.writer.clone(), self.host_tools.clone(), CallCtx { session_id: self.session_id.clone(), ..Default::default() });
                 tokio::spawn(async move {
-                    let (text, success) = match tools::call(&tools, ctx, &tool, arguments).await {
+                    let (text, success) = match omgui_tools::call(&tools, ctx, &tool, arguments).await {
                         Ok(output) => (output.joined_text(), !output.is_error),
                         Err(error) => (error.message, false),
                     };
@@ -617,13 +619,13 @@ pub(crate) fn home(user_home: &Path) -> PathBuf {
     omgui_harness::kit::native::tool_home("CODEX_HOME", user_home, ".codex")
 }
 
-pub const BACKEND: omgui_contracts_harness::registry::Harness = omgui_contracts_harness::registry::Harness {
+pub const BACKEND: omgui_harness_runtime::registry::Harness = omgui_harness_runtime::registry::Harness {
     id: HARNESS,
     label: "Codex",
     icon: "harness.codex",
     program: "codex (from PATH)",
     executable: EXECUTABLE,
-    traits: omgui_contracts_account::HarnessTraits { approval_modes: APPROVAL_MODES, ..omgui_contracts_harness::registry::PLAIN },
+    traits: omgui_account_api::HarnessTraits { approval_modes: APPROVAL_MODES, ..omgui_harness_runtime::registry::PLAIN },
     build: |env, exe| Arc::new(CodexAdapter::new(env.node.as_str()).with_executable(exe.unwrap_or_else(|| EXECUTABLE.into()))),
     account: |exe| {
         let config = home(&omgui_fs::home().unwrap_or_default()).join("config.toml");

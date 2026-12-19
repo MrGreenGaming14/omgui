@@ -1,8 +1,9 @@
 use super::*;
 use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
 use omgui_bus_api::NodeKey;
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Prompt, SessionConfig};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_harness_api::Prompt;
+use omgui_harness_runtime::SessionConfig;
 use omgui_core_api::{Draft, PatchSink, Value};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_session::library::Library;

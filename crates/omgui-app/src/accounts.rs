@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use omgui_contracts_harness::quota::{LiveUsageError, QuotaLimit};
+use omgui_harness_api::quota::{LiveUsageError, QuotaLimit};
 use omgui_harness_omp::account::{OmpAccount, OmpLaunch, OmpService, OmpSettingsValidator};
 use omgui_models::service::{FilesSource, Parts};
 use omgui_settings::app::Config;

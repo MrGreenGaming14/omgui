@@ -1,7 +1,7 @@
 use super::{CaptureMode, HubConfig, VirtualDisplaySetup, normalize_url};
 use crate::browser::{BrowserServer, Tab};
 use crate::not_found;
-use omgui_contracts_base::surface::SurfaceUri;
+use omgui_base_api::surface::SurfaceUri;
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Result};
 use std::sync::{Arc, Mutex};

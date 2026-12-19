@@ -4,9 +4,9 @@ mod common;
 use std::{collections::BTreeMap, fs, path::Path};
 
 use omgui_app::{Application, delegation::record_lineage};
-use omgui_contracts_harness::workspace::JamAction;
+use omgui_harness_api::workspace::JamAction;
 use omgui_bus_api::NodeKey;
-use omgui_contracts_base::delegation::AccessLevel;
+use omgui_base_api::delegation::AccessLevel;
 use omgui_core_api::{Draft, ElementKind, PatchSink, attr};
 use omgui_core_api::NodeId;
 use omgui_jam::{USER, graph::{Roots, load_source_at}, run::{Control, NodeState, Run, RunStatus, RunStore}};
@@ -204,7 +204,8 @@ async fn run_again_keeps_saved_folder_graph_args_and_bundled_outputs() {
 
     use common::{application, start, until};
     use omgui_app::jam::DoneArgs;
-    use omgui_contracts_harness::{Adapter, Answer, Capabilities};
+    use omgui_harness_runtime::Adapter;
+    use omgui_harness_api::{Answer, Capabilities};
     use omgui_core_api::TurnStatus;
     use omgui_harness::testing::ScriptedAdapter;
 

@@ -6,7 +6,8 @@ use std::sync::LazyLock;
 
 use napi::{Error, Result};
 use napi_derive::napi;
-use omgui_contracts_harness::{Adapter, Feature};
+use omgui_harness_runtime::Adapter;
+use omgui_harness_api::Feature;
 use omgui_settings::{
     app::{BrowserCapture, BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, CHAT_TEXT_SIZE_STEP,
         CURRENT_VERSION, ColorScheme, ComposerGlowPalette, ComposerGlowSettings, ComposerGlowSource, Config, ConfigStore, SessionHook, valid_chat_text_size},

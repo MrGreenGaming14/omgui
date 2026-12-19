@@ -1,5 +1,5 @@
-use omgui_contracts_base::tools::{CallCtx, ToolSpec};
-use omgui_contracts_harness::{NativeWorkerConfig, NativeWorkerStatus, unsupported};
+use omgui_tools::{CallCtx, ToolSpec};
+use omgui_harness_api::{NativeWorkerConfig, NativeWorkerStatus, unsupported};
 use omgui_exec::exec::NoWindow;
 use omgui_util_api::error::Result;
 use std::borrow::Cow;

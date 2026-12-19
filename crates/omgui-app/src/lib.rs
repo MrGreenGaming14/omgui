@@ -3,7 +3,7 @@ pub mod bridge;
 pub mod update_gates;
 pub mod native;
 
-pub static HARNESSES: omgui_contracts_harness::registry::Registry = omgui_contracts_harness::registry::Registry::new(&[
+pub static HARNESSES: omgui_harness_runtime::registry::Registry = omgui_harness_runtime::registry::Registry::new(&[
     omgui_harness_omp::BACKEND,
     omgui_harness_claude::BACKEND,
     omgui_harness_codex::BACKEND,
@@ -31,7 +31,7 @@ pub mod session_rewind;
 mod services;
 mod session_activity;
 mod turn_policy;
-use omgui_contracts_harness::workspace::AppEvent;
+use omgui_harness_api::workspace::AppEvent;
 pub use api::{Command, SessionRow, keeps_history};
 pub use policy::{ACCESS_DEFAULT, effective_access, plan_access_block};
 pub use omgui_session::decision::TIMEOUT_BY;
@@ -43,7 +43,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use omgui_contracts_harness::Adapter;
+use omgui_harness_runtime::Adapter;
 use omgui_session::library::Library;
 use omgui_settings::app::ConfigStore;
 use omgui_util_api::LockExt;
@@ -69,7 +69,7 @@ pub(crate) struct Inner {
     closers: Mutex<HashMap<String, HashMap<u64, CloseHook>>>,
 }
 
-use omgui_contracts_harness::workspace::CloseHook;
+use omgui_harness_api::workspace::CloseHook;
 
 pub struct CloseRegistration {
     app: Application,
@@ -173,7 +173,7 @@ pub fn omp_transcript(root: omgui_core_api::NodeId) -> impl omgui_harness::testi
         fn frame(&mut self, frame: serde_json::Value, writer: &omgui_core::DomWriter) {
             self.0.apply(Input::Frame(Incoming::from_json(frame)), writer).unwrap();
         }
-        fn answer(&mut self, id: omgui_core_api::NodeId, reply: &omgui_contracts_harness::Answer, writer: &omgui_core::DomWriter) {
+        fn answer(&mut self, id: omgui_core_api::NodeId, reply: &omgui_harness_api::Answer, writer: &omgui_core::DomWriter) {
             self.0.answer(id, reply, writer).unwrap();
         }
     }

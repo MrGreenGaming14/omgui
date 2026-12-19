@@ -316,7 +316,7 @@ async fn reinstated(effect: &str, parked: bool) -> String {
         writer.with_dom(|dom| assert!(dom.iter().any(|n| n.str_attr(attr::BY) == Some("plan-mode")
             && n.attr(attr::ANSWER).unwrap().str_items().eq([answer::DENY]))));
     }
-    app.answer(id, card.0, omgui_contracts_harness::Answer {
+    app.answer(id, card.0, omgui_harness_api::Answer {
         values: vec![answer::APPROVE.into()], by: "operator".into(), ..Default::default()
     }).await.unwrap();
     let prompts = adapter.seen().prompts;

@@ -96,7 +96,7 @@ impl OneShot {
         model.map(str::trim).filter(|m| !m.is_empty()).unwrap_or(&self.model)
     }
 
-    pub fn summarize(&self) -> omgui_contracts_base::Summarize {
+    pub fn summarize(&self) -> omgui_base_api::Summarize {
         let this = self.clone();
         Arc::new(move |instructions: String, input: String| -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
             let this = this.clone();
@@ -141,13 +141,13 @@ impl OneShot {
 
 pub const OMP_APPROVAL_MODES: &[&str] = &["always-ask", "always-ask-cached", "write", "yolo"];
 
-pub const BACKEND: omgui_contracts_harness::registry::Harness = omgui_contracts_harness::registry::Harness {
+pub const BACKEND: omgui_harness_runtime::registry::Harness = omgui_harness_runtime::registry::Harness {
     id: HARNESS,
     label: "omp",
     icon: "harness.omp",
     program: "omp (from PATH)",
     executable: "omp",
-    traits: omgui_contracts_account::HarnessTraits { approval_modes: OMP_APPROVAL_MODES, has_roles: true, server_url: false },
+    traits: omgui_account_api::HarnessTraits { approval_modes: OMP_APPROVAL_MODES, has_roles: true, server_url: false },
     build: |env, exe| {
         let mut config = OmpAdapterConfig::new(&env.node, &env.omp_dir);
         config.approval_mode = Some(OMP_APPROVAL_MODES[0].to_owned());

@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use omgui_bus::{JournalOptions, Store};
 use omgui_bus_api::NodeKey;
-use omgui_contracts_base::Summarize;
+use omgui_base_api::Summarize;
 use omgui_harness_omp::{OmpProgram, OneShot};
-use omgui_contracts_harness::registry::HarnessEnv;
+use omgui_harness_runtime::registry::HarnessEnv;
 use crate::HARNESSES;
 use omgui_projects::Summarizers;
 use omgui_session::{hooks::SMALL_MODEL, library::Library};

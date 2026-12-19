@@ -2,8 +2,10 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
 use omgui_bus_api::NodeKey;
-use omgui_contracts_base::{delegation::AccessLevel, tools::{self, CallCtx}};
-use omgui_contracts_harness::{Answer, Capabilities, LaunchReviewFile, Prompt, SessionConfig};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_tools::CallCtx;
+use omgui_harness_api::{Answer, Capabilities, LaunchReviewFile, Prompt};
+use omgui_harness_runtime::SessionConfig;
 use omgui_core_api::{CallStatus, DecisionStatus, Dom, Draft, ElementKind, PatchSink, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::answer;
@@ -77,7 +79,7 @@ fn delegate_call(app: &Application, request: &str, harness: &str) -> (NodeId, Js
 }
 
 async fn tool(app: &Application, name: &str, args: Json) -> Json {
-    let output = tools::call(&app.interop_tools(), CallCtx { session_id: "parent".into(), ..Default::default() }, name, args).await.unwrap();
+    let output = omgui_tools::call(&app.interop_tools(), CallCtx { session_id: "parent".into(), ..Default::default() }, name, args).await.unwrap();
     assert!(!output.is_error, "{name}: {}", output.joined_text());
     serde_json::from_str(&output.joined_text()).unwrap()
 }
@@ -147,7 +149,7 @@ async fn session_wait_ignores_sibling_text_but_observes_a_turn_waiting_under_a_r
 
 #[tokio::test]
 async fn discarded_branches_cannot_replace_a_live_interop_caller() {
-    use omgui_contracts_harness::Feature;
+    use omgui_harness_api::Feature;
     let dir = tempfile::tempdir().unwrap();
     let app = test_app(dir.path());
     let caps = Capabilities::builder().host_tools().features(&[Feature::Compaction]).build();
@@ -178,7 +180,7 @@ async fn translated_compaction_binds_only_the_admitted_successor() {
     let config = |id: &str| SessionConfig { session_id: id.into(), cwd: dir.path().into(), ..Default::default() };
     let error = app.compact("parent", config("parent"), None).await.err().unwrap();
     assert_eq!(error.code, Errc::InvalidArgument);
-    let summarize: omgui_contracts_base::Summarize = Arc::new(|_, _| Box::pin(async { Ok("summary".into()) }));
+    let summarize: omgui_base_api::Summarize = Arc::new(|_, _| Box::pin(async { Ok("summary".into()) }));
     let next = app.compact_prepared("parent", config("next"), None, summarize).await.unwrap().unwrap();
     assert!(app.binding("parent").is_none());
     assert!(Arc::ptr_eq(&next, &app.binding("next").unwrap()));
@@ -564,7 +566,8 @@ async fn check_deferred_fault(missing_directory: bool, detail: &str) {
 
 #[tokio::test]
 async fn task_budget_does_not_gate_native_workers() {
-    use omgui_contracts_harness::{Adapter, Availability, HarnessSession, NativeWorkerConfig, NativeWorkerState, NativeWorkerStatus, Prompt, SessionState};
+    use omgui_harness_runtime::{Adapter, HarnessSession};
+    use omgui_harness_api::{Availability, NativeWorkerConfig, NativeWorkerState, NativeWorkerStatus, Prompt, SessionState};
     use omgui_jam::run::{Control, ExecutionBinding};
 
     struct NativeAdapter(ScriptedAdapter);
@@ -595,7 +598,7 @@ async fn task_budget_does_not_gate_native_workers() {
         async fn wait_idle(&self) -> Result<()> { self.0.wait_idle().await }
         async fn shutdown(&self) -> Result<()> { self.0.shutdown().await }
         fn native_worker_access(&self) -> &'static [AccessLevel] { &[AccessLevel::ReadOnly] }
-        async fn start_native_worker(&self, config: NativeWorkerConfig, _: Vec<tools::ToolSpec>) -> Result<NativeWorkerStatus> {
+        async fn start_native_worker(&self, config: NativeWorkerConfig, _: Vec<omgui_tools::ToolSpec>) -> Result<NativeWorkerStatus> {
             self.native_worker_status(&config.attempt_id).await
         }
         async fn native_worker_status(&self, _: &str) -> Result<NativeWorkerStatus> {

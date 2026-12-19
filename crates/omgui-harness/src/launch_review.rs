@@ -1,6 +1,6 @@
 use std::{fs, io::{self, Read}, path::{Path, PathBuf}};
 
-use omgui_contracts_harness::LaunchReviewFile;
+use omgui_harness_api::LaunchReviewFile;
 use omgui_util_api::error::{Errc, Result};
 
 pub fn review(cwd: &Path, project_files: &[&str]) -> Result<Vec<LaunchReviewFile>> {

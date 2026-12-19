@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use omgui_contracts_account::McpTransport;
+use omgui_account_api::McpTransport;
 use omgui_util_api::error::{Errc, Error, Result, fail};
 
 const EMPTY: &str = "the command line is empty";

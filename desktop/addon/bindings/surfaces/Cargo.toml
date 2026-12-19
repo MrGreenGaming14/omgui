@@ -5,14 +5,17 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-base-api.workspace = true
+omgui-account-api.workspace = true
+omgui-harness-api.workspace = true
+omgui-harness-runtime.workspace = true
+omgui-session-view.workspace = true
+omgui-surface-stream.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 napi.workspace = true
 napi-derive.workspace = true
-omgui-contracts-account.workspace = true
-omgui-contracts-base.workspace = true
-omgui-contracts-harness.workspace = true
 omgui-core-api.workspace = true
 omgui-mcp = { path = "../../../../crates/omgui-mcp" }
 omgui-node-runtime = { path = "../runtime" }

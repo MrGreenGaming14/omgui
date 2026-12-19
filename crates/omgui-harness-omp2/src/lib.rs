@@ -6,7 +6,8 @@ pub use mapper::Omp2Mapper;
 
 use omgui_harness::kit::rpc::{id_key, v1_command, v1_result};
 use omgui_harness::kit::{Cmd, Dialect, Engine, Frame, Framing, Fut, Incoming, Probe, RpcError, Start};
-use omgui_contracts_harness::{Capabilities, DeliveryError, Feature, HarnessModel, ModelSwitch, Prompt, SessionConfig, unsupported};
+use omgui_harness_api::{Capabilities, DeliveryError, Feature, HarnessModel, ModelSwitch, Prompt, unsupported};
+use omgui_harness_runtime::SessionConfig;
 use omgui_core_api::{SCHEMA_VERSION, SessionMode, TurnStatus};
 use omgui_core_api::DecisionKind;
 use omgui_util_api::error::{Errc, Result, fail};
@@ -166,13 +167,13 @@ fn models(data: Json) -> Result<Vec<HarnessModel>> {
     Ok(models.into_iter().map(|m| HarnessModel { id: format!("{}/{}", m.provider, m.id), name: if m.name.is_empty() { m.id } else { m.name }, efforts: efforts(m.reasoning), provider: m.provider }).collect())
 }
 
-pub const BACKEND: omgui_contracts_harness::registry::Harness = omgui_contracts_harness::registry::Harness {
+pub const BACKEND: omgui_harness_runtime::registry::Harness = omgui_harness_runtime::registry::Harness {
     id: HARNESS,
     label: "omp2",
     icon: "harness.omp",
     program: "omp (from PATH)",
     executable: EXECUTABLE,
-    traits: omgui_contracts_harness::registry::PLAIN,
+    traits: omgui_harness_runtime::registry::PLAIN,
     build: |_, exe| Arc::new(omgui_harness::kit::EngineAdapter::new(&DIALECT, exe.unwrap_or_else(|| EXECUTABLE.into()))),
     account: |_| None,
 };

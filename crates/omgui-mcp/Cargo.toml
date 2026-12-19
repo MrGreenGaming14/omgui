@@ -6,6 +6,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-base-api.workspace = true
+omgui-account-api.workspace = true
+omgui-tools.workspace = true
 omgui-exec.workspace = true
 omgui-fs.workspace = true
 omgui-id.workspace = true
@@ -17,8 +20,6 @@ base64 = "0.22"
 bytes.workspace = true
 futures.workspace = true
 http = "1"
-omgui-contracts-base.workspace = true
-omgui-contracts-account.workspace = true
 omgui-settings = { path = "../omgui-settings" }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }

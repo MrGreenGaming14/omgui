@@ -2,7 +2,7 @@ use super::HARNESS;
 use super::mapper::{X_API, X_NARRATION, X_THINKING_SIGNATURE, message_model, usage};
 use super::todo::{self, CurrentTodos};
 use omgui_harness::kit::{NativeCodec, NativeSession, native};
-use omgui_contracts_harness::OmpRewindTodo;
+use omgui_harness_api::OmpRewindTodo;
 use omgui_core::DomWriter;
 use omgui_core_api::{CallStatus, Dom, Draft, ElementKind as K, JobStatus, MessageKind, MessageStatus, Node, PatchSink, Role, SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;

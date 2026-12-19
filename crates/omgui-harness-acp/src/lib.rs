@@ -1,13 +1,13 @@
-use omgui_contracts_harness::{Adapter, registry::HarnessEnv};
+use omgui_harness_runtime::{Adapter, registry::HarnessEnv};
 use std::{path::PathBuf, sync::Arc};
 
-pub const BACKEND: omgui_contracts_harness::registry::Harness = omgui_contracts_harness::registry::Harness {
+pub const BACKEND: omgui_harness_runtime::registry::Harness = omgui_harness_runtime::registry::Harness {
     id: omgui_acp::HARNESS,
     label: "ACP",
     icon: "harness.acp",
     program: "ACP agent (opencode or gemini from PATH)",
     executable: "",
-    traits: omgui_contracts_harness::registry::PLAIN,
+    traits: omgui_harness_runtime::registry::PLAIN,
     build,
     account: |_| None,
 };

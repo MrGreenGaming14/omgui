@@ -1,4 +1,4 @@
-use omgui_contracts_harness::SessionConfig;
+use omgui_harness_runtime::SessionConfig;
 use regex::Regex;
 use serde_json::Value;
 use std::path::PathBuf;

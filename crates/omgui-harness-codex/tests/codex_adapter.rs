@@ -1,6 +1,7 @@
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Adapter, Answer, Prompt, SessionConfig};
-use omgui_contracts_account::{McpServerSpec, McpTransport};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_harness_runtime::{Adapter, SessionConfig};
+use omgui_harness_api::{Answer, Prompt};
+use omgui_account_api::{McpServerSpec, McpTransport};
 use omgui_core::MemorySink;
 use omgui_core_api::{ElementKind, attr};
 use omgui_core_api::answer;

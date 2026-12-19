@@ -2,7 +2,7 @@ use crate::Summarizers;
 use crate::digest::{RebuildOutcome, digest_of, spawn_rebuilds};
 use crate::sessions::{LiveSessions, blocking, exclude_draft, is_excluded, not_found};
 use crate::settings::FileSettingsStore;
-use omgui_contracts_base::tools::ToolSpec;
+use omgui_tools::ToolSpec;
 use omgui_core_api::{Dom, Draft, ElementKind, attr};
 use crate::model::{DigestState, Notes, ProjectOverview, ProjectSettings, SessionRow};
 use omgui_session::library::ProjectMember;
@@ -29,7 +29,7 @@ pub struct ProjectSummary {
 
 fn session_row(info: &ProjectMember, dom: &Dom) -> SessionRow {
     let (id, created, last_active) = (info.id.clone(), info.created, info.last_active);
-    let title = omgui_contracts_harness::session::title(dom);
+    let title = omgui_session_view::session::title(dom);
     let harness = dom.root().and_then(|r| r.str_attr(attr::HARNESS)).map(str::to_owned);
     let turns = dom.children_of_kind(info.root, ElementKind::Turn).count();
     let (digest_state, digest_model, digest) = match digest_of(dom) {

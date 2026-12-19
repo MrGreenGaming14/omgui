@@ -1,7 +1,8 @@
 use super::*;
 use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
 use omgui_bus_api::NodeKey;
-use omgui_contracts_harness::{Adapter, Capabilities};
+use omgui_harness_runtime::Adapter;
+use omgui_harness_api::Capabilities;
 use omgui_core_api::{Dom, Draft};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_mcp::{Manager, Options, ServerSpec, Status, allow_all, to_output, lsp::{read_frame, write_frame}};
@@ -131,7 +132,7 @@ async fn a_resumed_fork_owns_a_new_route_and_a_project_move_revokes_it() {
 
 #[tokio::test]
 async fn plan_transitions_never_restore_a_previous_full_access_route() {
-    use omgui_contracts_harness::workspace::Selection;
+    use omgui_harness_api::workspace::Selection;
     use omgui_core_api::SessionMode;
     let dir = tempfile::tempdir().unwrap();
     let (app, adapter) = application(dir.path());

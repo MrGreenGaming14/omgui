@@ -1,0 +1,80 @@
+use omgui_util_api::error::{Errc, Error, Result};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignInState {
+    SignedIn { method: SignInMethod, account: Option<String> },
+    SignedOut,
+    Unknown { reason: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignInMethod {
+    Subscription,
+    ApiKey,
+    ApiKeyHelper,
+    OAuthToken,
+    ThirdParty,
+    Other(String),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LoginKind {
+    Browser,
+    DeviceCode,
+    Console,
+    Sso,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommandSpec {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub current_dir: Option<PathBuf>,
+}
+
+impl CommandSpec {
+    pub fn new(program: impl Into<PathBuf>, args: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self { program: program.into(), args: args.into_iter().map(Into::into).collect(), ..Self::default() }
+    }
+
+    pub fn program_name(&self) -> String { self.program.display().to_string() }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelSettings {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoginControl {
+    SubmitInput(String),
+    Cancel,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoginUpdate {
+    Url { url: String, launch_url: Option<String>, instructions: Option<String> },
+    Progress(String),
+    Prompt { message: String, placeholder: Option<String> },
+    Succeeded { account: Option<String> },
+    Failed(String),
+    Cancelled,
+}
+
+pub trait UrlOpener: Send + Sync {
+    fn open_url(&self, url: &str) -> Result<()>;
+    fn open_path(&self, path: &Path) -> Result<()> {
+        let _ = path;
+        Err(Error { code: Errc::Unsupported, message: "this opener does not open local paths".into() })
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct HarnessTraits {
+    pub approval_modes: &'static [&'static str],
+    pub has_roles: bool,
+    pub server_url: bool,
+}

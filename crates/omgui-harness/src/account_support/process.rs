@@ -1,4 +1,4 @@
-use omgui_contracts_account::CommandSpec;
+use omgui_account_api::CommandSpec;
 use omgui_util_api::error::{Context, Result};
 use omgui_exec::workload::{Owner, track_tokio};
 use tokio::process::Child;

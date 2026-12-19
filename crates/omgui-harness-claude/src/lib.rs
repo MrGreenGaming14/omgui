@@ -48,13 +48,13 @@ pub(crate) fn home(user_home: &Path) -> PathBuf {
     omgui_harness::kit::native::tool_home("CLAUDE_CONFIG_DIR", user_home, ".claude")
 }
 
-pub const BACKEND: omgui_contracts_harness::registry::Harness = omgui_contracts_harness::registry::Harness {
+pub const BACKEND: omgui_harness_runtime::registry::Harness = omgui_harness_runtime::registry::Harness {
     id: HARNESS,
     label: "Claude Code",
     icon: "harness.claude",
     program: "claude (from PATH)",
     executable: EXECUTABLE,
-    traits: omgui_contracts_account::HarnessTraits { approval_modes: PERMISSION_MODES, ..omgui_contracts_harness::registry::PLAIN },
+    traits: omgui_account_api::HarnessTraits { approval_modes: PERMISSION_MODES, ..omgui_harness_runtime::registry::PLAIN },
     build: |_, exe| Arc::new(ClaudeAdapter::with_executable(exe.unwrap_or_else(|| EXECUTABLE.into()))),
     account: |exe| {
         let settings = home(&omgui_fs::home().unwrap_or_default()).join("settings.json");

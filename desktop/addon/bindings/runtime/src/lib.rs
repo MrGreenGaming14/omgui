@@ -29,7 +29,7 @@ pub struct Services {
 pub type ToolDiscovery = for<'a> fn(&'a omgui_mcp::bridge::OmpBridgeConfig) -> futures::future::BoxFuture<'a, DomainResult<Vec<(String, String)>>>;
 
 pub struct Factory {
-    pub harnesses: &'static omgui_contracts_harness::registry::Registry,
+    pub harnesses: &'static omgui_harness_runtime::registry::Registry,
     pub native_harness: fn(&Path) -> Option<&'static str>,
     pub list_omp_tools: ToolDiscovery,
     pub update_gates: fn() -> omgui_updater::gates::Adapters,

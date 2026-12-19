@@ -6,8 +6,9 @@ pub use native::OpenCodeNative;
 
 use omgui_harness::kit::NativeCodec;
 use async_trait::async_trait;
-use omgui_contracts_harness::{Adapter, Answer, Availability, AvailabilityStatus, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, refuse_sandbox_launch, unsupported};
-use omgui_contracts_account::McpTransport;
+use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig, refuse_sandbox_launch};
+use omgui_harness_api::{Answer, Availability, AvailabilityStatus, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, ModelSelection, ModelSwitch, Prompt, SessionState, unsupported};
+use omgui_account_api::McpTransport;
 use omgui_core::DomWriter;
 use omgui_core_api::{Dom, PatchSink, SCHEMA_VERSION, SessionMode, attr};
 use omgui_core_api::NodeId;
@@ -426,13 +427,13 @@ impl HarnessSession for OpenCodeSession {
     }
 }
 
-pub const BACKEND: omgui_contracts_harness::registry::Harness = omgui_contracts_harness::registry::Harness {
+pub const BACKEND: omgui_harness_runtime::registry::Harness = omgui_harness_runtime::registry::Harness {
     id: HARNESS,
     label: "OpenCode",
     icon: "harness.opencode",
     program: DEFAULT_URL,
     executable: "",
-    traits: omgui_contracts_account::HarnessTraits { server_url: true, ..omgui_contracts_harness::registry::PLAIN },
+    traits: omgui_account_api::HarnessTraits { server_url: true, ..omgui_harness_runtime::registry::PLAIN },
     build: |_, _| Arc::new(OpenCodeAdapter::new(DEFAULT_URL)),
     account: |_| None,
 };

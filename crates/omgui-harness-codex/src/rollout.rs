@@ -1,7 +1,7 @@
 use super::{HARNESS, canonical, str_at};
 use omgui_harness::kit::residual::{join_parts, split_parts};
 use omgui_harness::kit::{NativeCodec, NativeSession, native};
-use omgui_contracts_harness::activity_timeline::{USAGE_MODE, UsageMode};
+use omgui_session_view::activity_timeline::{USAGE_MODE, UsageMode};
 use omgui_core::DomWriter;
 use omgui_core_api::{CallStatus, Dom, ElementKind as E, MessageKind, MessageStatus, Node, PatchSink, Role, SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
@@ -700,8 +700,8 @@ impl Exporter<'_> {
 mod tests {
     use super::*;
     use crate::mapper::Mapper;
-    use omgui_contracts_harness::activity_timeline::{RowKind, snapshot};
-    use omgui_contracts_harness::SessionConfig;
+    use omgui_session_view::activity_timeline::{RowKind, snapshot};
+    use omgui_harness_runtime::SessionConfig;
     use omgui_core::MemorySink;
 
     #[test]
@@ -748,7 +748,7 @@ mod tests {
 #[cfg(test)]
 mod item_outcome_tests {
     use super::*;
-    use omgui_contracts_harness::activity_timeline::{RowKind, snapshot};
+    use omgui_session_view::activity_timeline::{RowKind, snapshot};
     use omgui_core::MemorySink;
 
     const OBSERVED: &str = r#"{"timestamp":"2026-12-12T09:08:34.900Z","type":"session_meta","payload":{"id":"thread-1","timestamp":"2026-12-12T09:08:34.900Z","cwd":"/work","cli_version":"0.177.3"}}

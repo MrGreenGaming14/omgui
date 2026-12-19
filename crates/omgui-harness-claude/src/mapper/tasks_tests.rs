@@ -1,6 +1,7 @@
 use super::*;
 use super::super::Mapper;
-use omgui_contracts_harness::{Prompt, SessionConfig};
+use omgui_harness_api::Prompt;
+use omgui_harness_runtime::SessionConfig;
 use omgui_core::MemorySink;
 use omgui_core_api::CallStatus;
 use serde_json::json;
@@ -243,7 +244,7 @@ fn claude_links_legacy_rows_when_they_are_first_revised() {
 fn claude_task_history_survives_confirmed_rewind_reopen_and_fork() {
     use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
     use omgui_bus_api::NodeKey;
-    use omgui_contracts_harness::{RewindBinding, RewindReceipt};
+    use omgui_harness_api::{RewindBinding, RewindReceipt};
     use omgui_core_api::{Dom, Draft};
     use omgui_session::{library::Library, rewind};
 

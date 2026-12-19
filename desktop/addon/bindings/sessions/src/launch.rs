@@ -1,6 +1,6 @@
 use napi::Result;
 use omgui_node_runtime::SessionHandle;
-use omgui_contracts_harness::SessionConfig;
+use omgui_harness_runtime::SessionConfig;
 use omgui_core_api::attr;
 use omgui_node_updates::updates::{installation, launch};
 use omgui_node_surfaces::surfaces;

@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use futures::future::join_all;
-use omgui_contracts_account::{CommandSpec, HarnessAccount, LoginControl, LoginKind, LoginStrategy, LoginUpdate, SignInMethod, SignInState};
+use omgui_account_api::{CommandSpec, LoginControl, LoginKind, LoginUpdate, SignInMethod, SignInState};
+use omgui_harness_runtime::account::{HarnessAccount, LoginStrategy};
 use omgui_settings::models::config::OmpConfig;
 use omgui_settings::models::files::{OmpFiles, OmpFilesResolver, SettingsValidator};
 use omgui_settings::models::keys::{self, KeySource};

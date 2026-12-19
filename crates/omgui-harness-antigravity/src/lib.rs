@@ -2,9 +2,11 @@ use omgui_harness::account_support::cli::CliLogin;
 use omgui_acp::{self as acp, AcpMapper};
 use omgui_harness::kit::{Dialect, Inbound, Probe, RpcError, Start, StdioRpc};
 use async_trait::async_trait;
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Availability, LaunchReviewFile, SessionConfig, unsupported};
-use omgui_contracts_account::{CommandSpec, HarnessAccount, LoginKind, LoginStrategy, ModelSettings, SignInMethod, SignInState};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_harness_api::{Availability, LaunchReviewFile, unsupported};
+use omgui_harness_runtime::SessionConfig;
+use omgui_account_api::{CommandSpec, LoginKind, ModelSettings, SignInMethod, SignInState};
+use omgui_harness_runtime::account::{HarnessAccount, LoginStrategy};
 use omgui_util_api::error::{Errc, Error, Result, fail};
 use omgui_exec::workload::{Owner, track_tokio};
 use serde_json::{Value as Json, json};
@@ -274,13 +276,13 @@ impl HarnessAccount for Antigravity {
     }
 }
 
-pub const BACKEND: omgui_contracts_harness::registry::Harness = omgui_contracts_harness::registry::Harness {
+pub const BACKEND: omgui_harness_runtime::registry::Harness = omgui_harness_runtime::registry::Harness {
     id: HARNESS,
     label: "Antigravity",
     icon: "harness.antigravity",
     program: "agy (from PATH)",
     executable: EXECUTABLE,
-    traits: omgui_contracts_account::HarnessTraits { approval_modes: APPROVAL_MODES, ..omgui_contracts_harness::registry::PLAIN },
+    traits: omgui_account_api::HarnessTraits { approval_modes: APPROVAL_MODES, ..omgui_harness_runtime::registry::PLAIN },
     build: |env, exe| {
         let adapter = omgui_harness::kit::EngineAdapter::new(&DIALECT, exe.unwrap_or_else(|| EXECUTABLE.into()));
         if env.agy_rate_dir.as_os_str().is_empty() {

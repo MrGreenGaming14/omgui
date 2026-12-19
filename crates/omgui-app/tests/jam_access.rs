@@ -5,8 +5,9 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use common::{application, until};
 use omgui_app::{Application, delegation::{OrchestrationEvent, delegations, git}, jam::DoneArgs};
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Adapter, Answer, Capabilities, SessionConfig};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_harness_runtime::{Adapter, SessionConfig};
+use omgui_harness_api::{Answer, Capabilities};
 use omgui_core_api::{Draft, ElementKind, PatchSink, TurnStatus, attr};
 use omgui_core_api::NodeId;
 use omgui_harness::testing::ScriptedAdapter;

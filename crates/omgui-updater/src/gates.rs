@@ -1,5 +1,5 @@
 use futures::future::BoxFuture;
-use omgui_contracts_base::Summarize;
+use omgui_base_api::Summarize;
 use crate::model::{CheckResult, GateCheck};
 use omgui_util_api::error::{Errc, Result, fail};
 use semver::Version;

@@ -1,5 +1,6 @@
-pub use omgui_contracts_account::{LoginControl, LoginStrategy, LoginUpdate, UrlOpener};
-use omgui_contracts_account::HarnessAccount;
+pub use omgui_account_api::{LoginControl, LoginUpdate, UrlOpener};
+pub use omgui_harness_runtime::account::LoginStrategy;
+use omgui_harness_runtime::account::HarnessAccount;
 use omgui_util_api::error::Result;
 
 use super::rpc::LoginProvider;
@@ -19,7 +20,7 @@ pub enum Auth {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Removal { Listed, Command(omgui_contracts_account::SignInMethod), Unsupported }
+pub enum Removal { Listed, Command(omgui_account_api::SignInMethod), Unsupported }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderEntry {

@@ -1,8 +1,8 @@
 use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_node_runtime::SessionHandle;
-use omgui_contracts_harness::workspace::{LaunchChoices, Selection};
-use omgui_contracts_harness::SessionConfig;
+use omgui_harness_api::workspace::{LaunchChoices, Selection};
+use omgui_harness_runtime::SessionConfig;
 use serde::de::DeserializeOwned;
 
 use omgui_node_runtime::Lease;

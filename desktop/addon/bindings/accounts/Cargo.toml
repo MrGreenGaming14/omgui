@@ -8,9 +8,9 @@ publish.workspace = true
 testing = ["omgui-node-workspace/testing"]
 
 [dependencies]
+omgui-harness-api.workspace = true
 napi.workspace = true
 napi-derive.workspace = true
-omgui-contracts-harness.workspace = true
 futures.workspace = true
 omgui-models = { path = "../../../../crates/omgui-models" }
 omgui-node-workspace = { path = "../workspace" }

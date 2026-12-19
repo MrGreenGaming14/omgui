@@ -5,8 +5,10 @@ use std::{path::Path, sync::Arc, time::Duration};
 use common::{application, start, until};
 use omgui_app::Application;
 use omgui_bus::SessionWriter;
-use omgui_contracts_base::{delegation::AccessLevel, tools::{CallCtx, ToolOutput}};
-use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, HarnessSession, Prompt, SessionConfig};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_tools::{CallCtx, ToolOutput};
+use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
+use omgui_harness_api::{Answer, Availability, Capabilities, Prompt};
 use omgui_core_api::{CallStatus, DecisionStatus, Dom, Draft, ElementKind, Patch, PatchSink, TextUpdate, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
@@ -275,7 +277,7 @@ async fn omp_board_tools_respect_private_channels_and_persist_threads_and_unread
     let thread = snapshot["posts"].as_array().unwrap().iter().find(|row| row["id"] == private).unwrap();
     assert_eq!(thread["channel"], "#planning");
     assert_eq!(thread["replies"][0]["id"], reply);
-    app.session_jam_action(LEAD, omgui_contracts_harness::workspace::JamAction::Read { ids: vec![private.into(), reply.into()] }).unwrap();
+    app.session_jam_action(LEAD, omgui_harness_api::workspace::JamAction::Read { ids: vec![private.into(), reply.into()] }).unwrap();
 
     app.shutdown().await.unwrap();
     drop(app);

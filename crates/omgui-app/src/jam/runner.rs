@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use omgui_bus::SessionId;
-use omgui_contracts_harness::Prompt;
+use omgui_harness_api::Prompt;
 use omgui_core_api::attr;
 use omgui_jam::{MAIN, USER};
 use omgui_jam::board::{Board, CONTENT_MAX, RunEntry};

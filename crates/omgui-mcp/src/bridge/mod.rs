@@ -1,6 +1,6 @@
 pub mod provider;
 
-use omgui_contracts_account::{McpServerSpec, McpTransport};
+use omgui_account_api::{McpServerSpec, McpTransport};
 use omgui_util_api::error::{Errc, Result};
 use std::collections::BTreeMap;
 use std::ffi::OsString;

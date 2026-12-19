@@ -1,5 +1,5 @@
 use super::{HARNESS, str_at};
-use omgui_contracts_base::delegation::mode_access;
+use omgui_harness_runtime::delegation::mode_access;
 use serde_json::Value as Json;
 use std::path::Path;
 use std::sync::Arc;

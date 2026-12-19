@@ -3,7 +3,7 @@ use omgui_jam::{USER, run::Control};
 use crate::Application;
 use super::{exec, incident_action, runner, snapshot::{review_token, session_board_root}};
 
-use omgui_contracts_harness::workspace::JamAction;
+use omgui_harness_api::workspace::JamAction;
 
 impl Application {
     pub fn session_jam_action(&self, session: &str, action: JamAction) -> Result<(), String> {

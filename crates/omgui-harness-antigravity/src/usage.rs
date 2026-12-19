@@ -1,6 +1,7 @@
 use crate::external_usage::{self as usage, Call};
-use omgui_contracts_harness::quota::{LiveUsageError, QuotaLimit};
-use omgui_contracts_harness::{SessionConfig, UsageParent};
+use omgui_harness_api::quota::{LiveUsageError, QuotaLimit};
+use omgui_harness_runtime::SessionConfig;
+use omgui_harness_api::UsageParent;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};

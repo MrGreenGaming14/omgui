@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex, Weak};
 
 use futures::StreamExt;
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
+use omgui_harness_api::{Answer, Prompt};
+use omgui_harness_runtime::SessionConfig;
 use omgui_p2p::{Node, NodeConfig, NodeEvent, NodeId as PeerId, NodeSlot, RemoteView};
 use omgui_trust::{Action, GrantStore, KeySource, NodeIdentity};
 use omgui_util_api::LockExt;

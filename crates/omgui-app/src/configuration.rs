@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{SessionConfig, UsageParent};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_harness_runtime::SessionConfig;
+use omgui_harness_api::UsageParent;
 use omgui_core_api::{Dom, SessionMode, attr, schema::native_attr::OMP_SESSION_FILE};
 use omgui_harness_omp::HARNESS as OMP;
 use omgui_projects::{FileSettingsStore, LiveSessions, project_context};

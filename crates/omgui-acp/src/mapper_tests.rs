@@ -1,7 +1,7 @@
-use omgui_contracts_harness::commands::latest_acp_commands;
+use omgui_session_view::commands::latest_acp_commands;
 use super::*;
 use omgui_harness::kit::insert_root;
-use omgui_contracts_harness::SessionConfig;
+use omgui_harness_runtime::SessionConfig;
 use omgui_core::MemorySink;
 
 #[test]

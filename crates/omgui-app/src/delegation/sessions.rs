@@ -1,7 +1,8 @@
 use std::{collections::HashMap, sync::Arc};
 
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts_harness::{DeliveryError, HarnessSession, NoticeAdmission, NoticeSender, Prompt, SessionState};
+use omgui_harness_api::{DeliveryError, NoticeAdmission, NoticeSender, Prompt, SessionState};
+use omgui_harness_runtime::HarnessSession;
 use omgui_core_api::{Dom, ElementKind, JobStatus, Node, TurnStatus, attr};
 use omgui_core_api::NodeId;
 use omgui_util_api::error::Errc;

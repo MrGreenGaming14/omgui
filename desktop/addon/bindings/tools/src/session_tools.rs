@@ -2,8 +2,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use omgui_node_runtime::SessionHandle;
-use omgui_contracts_base::tools::{CallCtx, ToolSpec};
-use omgui_contracts_harness::{SessionConfig, SessionState};
+use omgui_tools::{CallCtx, ToolSpec};
+use omgui_harness_runtime::SessionConfig;
+use omgui_harness_api::SessionState;
 use omgui_core_api::attr;
 use omgui_settings::app::{ConfigStore, ProjectTools};
 use omgui_util_api::error::{Errc, Result};
@@ -81,7 +82,7 @@ fn scope_tools(tools: &mut [ToolSpec], scope: Arc<ToolScope>) {
     }
 }
 
-pub async fn contribute(lease: &Lease, app: &SessionHandle, harness: &str, capabilities: &omgui_contracts_harness::Capabilities, config: &mut SessionConfig) -> Option<SessionToolsLaunch> {
+pub async fn contribute(lease: &Lease, app: &SessionHandle, harness: &str, capabilities: &omgui_harness_api::Capabilities, config: &mut SessionConfig) -> Option<SessionToolsLaunch> {
     if config.delegated_access.is_some() || harness == "opencode" || app.binding(&config.session_id).is_some() { return None; }
     if !capabilities.mcp_servers && !capabilities.host_tools { return None; }
 
@@ -186,11 +187,11 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
-    use omgui_contracts_base::tools::{CallCtx, ToolOutput};
+    use omgui_tools::{CallCtx, ToolOutput};
     use omgui_util_api::error::{Errc, Error};
 
-    fn spec(name: &str) -> omgui_contracts_base::tools::ToolSpec {
-        omgui_contracts_base::tools::ToolSpec {
+    fn spec(name: &str) -> omgui_tools::ToolSpec {
+        omgui_tools::ToolSpec {
             name: name.to_owned(),
             description: String::new(),
             input_schema: serde_json::json!({}),

@@ -1,5 +1,5 @@
 use super::*;
-use omgui_contracts_account::McpServerSpec;
+use omgui_account_api::McpServerSpec;
 
 #[test]
 fn loa_transport_negotiates_http_or_stdio() {

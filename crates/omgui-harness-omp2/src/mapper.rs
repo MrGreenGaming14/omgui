@@ -1,8 +1,9 @@
+use omgui_session_view::editor_files::JournalPrompt;
 use super::HARNESS;
 use super::wire::{BODY, DomEvent, Frame, Handle, Input, NodeSpec, Op, ROOT, Reply, Snapshot, SnapshotNode, StreamOp, Tag};
 use omgui_harness::kit::TurnLedger;
 use omgui_harness::kit::rpc::id_key;
-use omgui_contracts_harness::{Answer, Prompt};
+use omgui_harness_api::{Answer, Prompt};
 use omgui_util_api::error::{Errc, Error, Result};
 use omgui_core_api::schema::{self, TEXT};
 use omgui_core::{DomWriter, is_harness_root_todo};

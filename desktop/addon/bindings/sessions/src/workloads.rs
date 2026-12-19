@@ -7,7 +7,7 @@ use std::time::Instant;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_node_runtime::SessionHandle;
-use omgui_contracts_harness::SessionState;
+use omgui_harness_api::SessionState;
 use omgui_core_api::{CallStatus, Dom, ElementKind, MessageStatus, Node, TurnStatus, attr};
 use omgui_session::rewind::recovery_block;
 use omgui_util_api::LockExt;

@@ -1,4 +1,4 @@
-use omgui_contracts_harness::session::*;
+use omgui_session_view::session::*;
 use omgui_core::DomEdit;
 use omgui_core_api::{Dom, ElementKind, attr};
 use omgui_core_api::{Draft, Value};

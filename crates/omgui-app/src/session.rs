@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use futures::FutureExt as _;
 use omgui_bus::{Changes, SessionWriter};
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{BtwRecord, DeliveryError, Feature, HarnessSession, Prompt, SessionConfig, SessionEvent, SessionState};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_harness_api::{BtwRecord, DeliveryError, Feature, Prompt, SessionEvent, SessionState};
+use omgui_harness_runtime::{HarnessSession, SessionConfig};
 use omgui_core::DomWriter;
 use omgui_core_api::{Dom, Draft, ElementKind, Op, Patch, PatchSink, SessionMode, TextUpdate, TurnStatus, attr};
 use omgui_core_api::NodeId;
@@ -26,7 +27,8 @@ use crate::turn_policy::TurnPolicy;
 use crate::{AppEvent, Application, RegisteredAdapter};
 
 mod prompt_queue;
-use omgui_contracts_harness::workspace::{PromptDelivery, PromptMode, QueuedDelivery};
+use omgui_session::workspace::PromptDelivery;
+use omgui_harness_api::workspace::{PromptMode, QueuedDelivery};
 use prompt_queue::PromptQueue;
 
 use omgui_session::services::Retirement;
@@ -75,7 +77,7 @@ struct ManagedLaunch {
 #[derive(Default)]
 pub(super) struct Sessions {
     pub(super) slots: HashMap<String, Arc<Slot>>,
-    pub(super) model_catalogs: HashMap<String, Vec<omgui_contracts_harness::workspace::ModelChoice>>,
+    pub(super) model_catalogs: HashMap<String, Vec<omgui_harness_api::workspace::ModelChoice>>,
     stopping: bool,
 }
 

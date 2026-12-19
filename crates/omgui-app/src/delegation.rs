@@ -1,3 +1,5 @@
+mod limits;
+use limits::check_delegation_limits;
 pub(crate) mod admission;
 #[doc(hidden)]
 pub mod child_decisions;
@@ -21,10 +23,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts_base::delegation::{AccessLevel, check_delegation_limits, mode_access};
-use omgui_contracts_harness::{Feature, LaunchReviewFile, Prompt, SessionConfig, UsageParent, same_launch_review};
-use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec, supports_session_subagent};
-pub use omgui_contracts_base::tools::interop_tool;
+use omgui_base_api::delegation::AccessLevel;
+use omgui_harness_runtime::delegation::mode_access;
+use omgui_harness_api::{Feature, LaunchReviewFile, Prompt, UsageParent, same_launch_review};
+use omgui_harness_runtime::SessionConfig;
+use omgui_tools::{CallCtx, ToolOutput, ToolSpec, supports_session_subagent};
+pub use omgui_tools::interop_tool;
 use omgui_core_api::schema::native_attr;
 use omgui_core_api::{CallStatus, Dom, Draft, ElementKind, JobKind, JobStatus, MessageKind, Node, PatchSink, Role, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
@@ -425,7 +429,7 @@ impl Interop {
         tools
     }
 
-    fn register(&mut self, config: &mut SessionConfig, harness: &str, capabilities: &omgui_contracts_harness::Capabilities, parent: Option<String>) {
+    fn register(&mut self, config: &mut SessionConfig, harness: &str, capabilities: &omgui_harness_api::Capabilities, parent: Option<String>) {
         let approval_mode = config.delegated_access.map(|access| access.as_str().to_owned()).or_else(|| config.approval_mode.clone());
         let mcp = capabilities.mcp_servers
             || harness == "omp" && config.delegated_access.is_none() && capabilities.has(Feature::McpPluginDirs);
@@ -496,7 +500,7 @@ pub(crate) fn caller_access(app: &Runtime, id: &str, config: Option<&omgui_setti
     Ok(session.with_journal(|dom| source_access(mode.as_deref(), harness, dom)))
 }
 
-fn live_caller_mode(live: &dyn omgui_contracts_harness::HarnessSession, caller: &CallCtx, policy: &InteropSettings) -> Option<String> {
+fn live_caller_mode(live: &dyn omgui_harness_runtime::HarnessSession, caller: &CallCtx, policy: &InteropSettings) -> Option<String> {
     let harness = caller.harness.as_deref()?;
     match harness {
         "omp" => caller.approval_mode.clone(),
@@ -709,7 +713,7 @@ pub(super) fn start_run_node(
     Ok((id, task))
 }
 
-type NativeOwner = (Arc<dyn omgui_contracts_harness::HarnessSession>, AccessLevel);
+type NativeOwner = (Arc<dyn omgui_harness_runtime::HarnessSession>, AccessLevel);
 
 pub(super) fn native_run_owner(
     app: &Runtime, root: &str, args: &Delegate, config: &omgui_settings::app::Config,
@@ -1193,7 +1197,7 @@ fn lineage(app: &Runtime, parent: &str, through_detached: bool) -> Result<Vec<St
     Ok(ancestors)
 }
 
-fn child_launch_review(adapter: &dyn omgui_contracts_harness::Adapter, cwd: &Path, access: AccessLevel) -> Result<Vec<LaunchReviewFile>, &'static str> {
+fn child_launch_review(adapter: &dyn omgui_harness_runtime::Adapter, cwd: &Path, access: AccessLevel) -> Result<Vec<LaunchReviewFile>, &'static str> {
     if access == AccessLevel::ReadOnly && adapter.harness() == "antigravity" {
         omgui_harness_antigravity::check_read_only_startup(cwd).map_err(|_| "read_only_startup_files")?;
         return Ok(Vec::new());
@@ -1204,7 +1208,7 @@ fn child_launch_review(adapter: &dyn omgui_contracts_harness::Adapter, cwd: &Pat
 struct Spawn {
     parent: String,
     harness: String,
-    adapter: Arc<dyn omgui_contracts_harness::Adapter>,
+    adapter: Arc<dyn omgui_harness_runtime::Adapter>,
     isolation: Isolation,
     checkout: Option<Checkout>,
     call: NodeId,
@@ -1213,7 +1217,7 @@ struct Spawn {
     files: Vec<LaunchReviewFile>,
 }
 
-async fn start_child(handle: &crate::Application, spawn: Spawn) -> Result<Arc<dyn omgui_contracts_harness::HarnessSession>, String> {
+async fn start_child(handle: &crate::Application, spawn: Spawn) -> Result<Arc<dyn omgui_harness_runtime::HarnessSession>, String> {
     let Spawn { parent, adapter, isolation, checkout: existing, call, title, mut config, files, .. } = spawn;
     let checkout = if matches!(isolation, Isolation::Worktree) {
         let path = handle.data_dir().join("delegations").join(&config.session_id);

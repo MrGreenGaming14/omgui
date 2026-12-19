@@ -1,6 +1,8 @@
 use super::{permission::{self, Preset}, str_at};
-use omgui_contracts_base::delegation::{AccessLevel, mode_access};
-use omgui_contracts_harness::{LaunchReviewFile, SessionConfig};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_harness_runtime::delegation::mode_access;
+use omgui_harness_api::LaunchReviewFile;
+use omgui_harness_runtime::SessionConfig;
 use omgui_util_api::error::{Errc, Result, fail};
 use serde_json::{Value as Json, json};
 use std::{fs, io::{ErrorKind, Read}, path::{Path, PathBuf}};

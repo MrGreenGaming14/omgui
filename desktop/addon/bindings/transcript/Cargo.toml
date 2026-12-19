@@ -5,9 +5,11 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-harness-api.workspace = true
+omgui-harness-runtime.workspace = true
+omgui-session-view.workspace = true
 napi.workspace = true
 napi-derive.workspace = true
-omgui-contracts-harness.workspace = true
 omgui-core.workspace = true
 omgui-core-api.workspace = true
 omgui-node-runtime = { path = "../runtime" }

@@ -1,5 +1,5 @@
 use super::*;
-use omgui_contracts_harness::Prompt;
+use omgui_harness_api::Prompt;
 use omgui_core::{DomWriter, MemorySink};
 use omgui_harness::kit::insert_root;
 use usage::Recorder;

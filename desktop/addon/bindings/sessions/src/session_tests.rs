@@ -5,7 +5,7 @@ use omgui_node_updates::updates;
 use omgui_node_runtime::test_host::{install_local, response, with_workspace};
 use crate::session_activity::*;
 use crate::session_controls::{session_controls, session_controls_set};
-use omgui_contracts_harness::{Capabilities, ModelSwitch};
+use omgui_harness_api::{Capabilities, ModelSwitch};
 use omgui_core::DomWriter;
 use omgui_core_api::{ElementKind, attr};
 use omgui_harness::testing::ScriptedAdapter;

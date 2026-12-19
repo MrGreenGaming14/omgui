@@ -1,11 +1,13 @@
 pub(super) mod tasks;
+use omgui_session_view::editor_files::JournalPrompt;
 use tasks::{TaskLists, TaskProjection};
 
 use crate::apps::{self, Candidate};
 use crate::{HARNESS, USAGE, call_title, task_output, workflow::{self, Workflow}};
 use super::permission::{self, LaunchPermission};
 use omgui_harness::kit::{EndEvent, TurnLedger, insert_root};
-use omgui_contracts_harness::{Answer, Prompt, SessionConfig, SessionState};
+use omgui_harness_api::{Answer, Prompt, SessionState};
+use omgui_harness_runtime::SessionConfig;
 use omgui_core::DomWriter;
 use omgui_core_api::{CallStatus, DecisionStatus, Dom, Draft, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, Node, PatchSink, Role, SessionMode, TodoState, TurnStatus, Value as V, attr};
 use omgui_core_api::NodeId;

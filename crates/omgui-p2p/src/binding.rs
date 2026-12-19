@@ -1,6 +1,6 @@
 use std::sync::{Arc, Weak};
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts_harness::{Answer, Prompt};
+use omgui_harness_api::{Answer, Prompt};
 use omgui_core_api::Dom;
 use omgui_core_api::NodeId;
 use omgui_trust::Action;

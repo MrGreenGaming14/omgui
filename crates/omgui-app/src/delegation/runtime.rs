@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex, OnceLock, Weak, atomic::{AtomicU64, Ordering}};
 
 use futures::FutureExt;
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec, interop_tool, supports_session_subagent};
-use omgui_contracts_harness::{Adapter, Answer, AvailabilityStatus, Capabilities, Prompt, SessionConfig};
+use omgui_tools::{CallCtx, ToolOutput, ToolSpec, interop_tool, supports_session_subagent};
+use omgui_harness_runtime::{Adapter, SessionConfig};
+use omgui_harness_api::{Answer, AvailabilityStatus, Capabilities, Prompt};
 use omgui_core_api::{Dom, JobStatus, TurnStatus, attr};
 use omgui_core_api::NodeId;
 use omgui_jam::board::Boards;
@@ -273,7 +274,7 @@ impl Application {
         if let Err(error) = self.try_orchestration(run) { self.orchestration_notice(error); }
     }
 
-    pub fn launch_admission_status(&self) -> omgui_contracts_harness::workspace::LaunchAdmissionStatus {
+    pub fn launch_admission_status(&self) -> omgui_harness_api::workspace::LaunchAdmissionStatus {
         let state = self.0.orchestration.state.locked();
         state.admission.status(state.admission.read())
     }
@@ -466,7 +467,7 @@ impl Application {
             config.allowed_tools.retain(|name| !interop_tool_disabled(&project, &disabled, name));
         }
         let use_mcp = state.interop.host.is_some() && (caps.mcp_servers
-            || !delegated && harness == "omp" && caps.has(omgui_contracts_harness::Feature::McpPluginDirs));
+            || !delegated && harness == "omp" && caps.has(omgui_harness_api::Feature::McpPluginDirs));
         if caps.host_tools && !use_mcp {
             let mut tools = if delegated && state.interop.live.contains_key(&config.session_id) {
                 state.interop.delegated_tools(harness)

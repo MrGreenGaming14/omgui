@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
 use super::*;
-use omgui_contracts_account::McpServerSpec;
+use omgui_account_api::McpServerSpec;
 use omgui_core::{DomWriter, MemorySink};
 
 #[tokio::test]

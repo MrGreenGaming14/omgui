@@ -6,6 +6,12 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-base-api.workspace = true
+omgui-account-api.workspace = true
+omgui-harness-api.workspace = true
+omgui-harness-runtime.workspace = true
+omgui-session-view.workspace = true
+omgui-tools.workspace = true
 omgui-harness.workspace = true
 async-trait.workspace = true
 serde.workspace = true
@@ -22,9 +28,6 @@ omgui-task.workspace = true
 omgui-time.workspace = true
 omgui-util-api.workspace = true
 omgui-settings = { path = "../omgui-settings" }
-omgui-contracts-account.workspace = true
-omgui-contracts-base.workspace = true
-omgui-contracts-harness.workspace = true
 omgui-core.workspace = true
 omgui-core-api.workspace = true
 

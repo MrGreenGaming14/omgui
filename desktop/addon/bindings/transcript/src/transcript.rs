@@ -1,3 +1,6 @@
+use omgui_session_view::editor_files::MessageAttachments;
+#[cfg(test)]
+use omgui_session_view::editor_files::JournalPrompt;
 use std::collections::HashMap;
 
 use omgui_core::current_todos;
@@ -5,8 +8,8 @@ use omgui_core_api::{CallStatus, DecisionStatus, Dom, ElementKind, JobKind, JobS
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
 use omgui_core_api::schema::native_attr;
-use omgui_contracts_harness::DraftAttachments;
-use omgui_contracts_harness::commands::{COMMANDS_SINCE, latest_omp_commands, latest_acp_commands};
+use omgui_harness_api::DraftAttachments;
+use omgui_session_view::commands::{COMMANDS_SINCE, latest_omp_commands, latest_acp_commands};
 const HARNESS: &str = "omp";
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Map, Value};
@@ -672,7 +675,7 @@ fn project_call(dom: &Dom, approvals: &ApprovalLookup<'_>, call: &Node) -> Value
         } else { None });
         with_preview(meta, preview_kind, preview_input, output, path, started_at)
     } else { meta };
-    if !before_execution && let Some(full_output) = omgui_contracts_harness::session_activity::full_output_ref(dom, call) {
+    if !before_execution && let Some(full_output) = omgui_session_view::session_activity::full_output_ref(dom, call) {
         projected["activity"]["fullOutput"] = serde_json::json!(full_output);
     }
     projected
@@ -982,7 +985,7 @@ mod tests {
         omp_frame(&sink, &mut omgui_app_node::omp_transcript(root), 3, frame);
         assert_eq!(commands(), Some(json!([{"name":"old"}])));
 
-        use omgui_contracts_harness::commands::COMMANDS;
+        use omgui_session_view::commands::COMMANDS;
         writer.ext(root, "acp", COMMANDS, json!({"commands":[{"name":"foreign"}]})).unwrap();
         assert_eq!(commands(), None, "a foreign update cannot revive the prior list");
         writer.ext(root, HARNESS, COMMANDS, "{not json").unwrap();
@@ -1088,7 +1091,7 @@ mod tests {
 
     fn answer_omp_approval(sink: &MemorySink, mapper: &mut impl Transcript, waiting: &Value, choice: &str, by: &str) -> Value {
         let id = NodeId(waiting["decisions"][0]["id"].as_str().unwrap().parse().unwrap());
-        let reply = omgui_contracts_harness::Answer { values: vec![choice.into()], by: by.into(), reason: None };
+        let reply = omgui_harness_api::Answer { values: vec![choice.into()], by: by.into(), reason: None };
         mapper.answer(id, &reply, &DomWriter::new(sink).at(200));
         sink.with_dom(project)
     }
@@ -1453,7 +1456,7 @@ mod tests {
             (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();
         let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done)], "").unwrap();
-        let legacy = omgui_contracts_harness::Prompt {
+        let legacy = omgui_harness_api::Prompt {
             editor_files: DraftAttachments { images: [(7, "/private/image.png".into())].into(), ..Default::default() },
             ..Default::default()
         };

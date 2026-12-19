@@ -6,13 +6,14 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-base-api.workspace = true
+omgui-session-view.workspace = true
+omgui-tools.workspace = true
 omgui-fs.workspace = true
 omgui-task.workspace = true
 omgui-util-api.workspace = true
 omgui-core.workspace = true
 omgui-core-api.workspace = true
-omgui-contracts-base.workspace = true
-omgui-contracts-harness.workspace = true
 omgui-session = { path = "../omgui-session" }
 omgui-settings = { path = "../omgui-settings" }
 omgui-settings-api = { path = "../omgui-settings-api" }

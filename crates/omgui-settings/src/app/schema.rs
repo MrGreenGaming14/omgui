@@ -1,5 +1,5 @@
 use super::UnknownKey;
-use omgui_contracts_account::McpTransport;
+use omgui_account_api::McpTransport;
 use omgui_core_api::DecisionKind;
 use omgui_settings_api::{DEFAULT_PORT, DEFAULT_TAILSCALE, JamOverrides, RemoteHost, SandboxSettings, TailscaleMode, TailscaleSettings};
 use serde::{Deserialize, Serialize};

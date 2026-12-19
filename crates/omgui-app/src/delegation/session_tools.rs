@@ -1,6 +1,6 @@
 use super::*;
 
-use omgui_contracts_harness::HarnessSession;
+use omgui_harness_runtime::HarnessSession;
 
 pub const READ: &str = "session_read";
 pub const MAX_WAIT_MS: u64 = 45_000;
