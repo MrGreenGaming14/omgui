@@ -1,7 +1,7 @@
 import type {BrowserWindow} from 'electron';
-import type {IpcRegistry} from '../shared/features';
+import type {IpcRegistry} from '../composition/ipc';
 import type {Request} from '../shared/request';
-import {parseVoiceStatus} from '../../features/voice/shared/api';
+import {registerBrowserVoice} from '../../features/voice/host/wiring';
 import type {VoiceNative} from '../../features/voice/host/api';
 
 export function webActions(native: VoiceNative, dataDir: string, window: () => BrowserWindow,
@@ -51,34 +51,7 @@ export function webActions(native: VoiceNative, dataDir: string, window: () => B
   function register<A extends unknown[]>(request: Request<A>, run: (client: object, ...args: A) => Promise<unknown>) {
     handlers.set(request.channel, (client, args) => run(client, ...request.parse(args)));
   }
-  const voices = new WeakMap<object, {session: string; token: string; ready: Promise<void>}>();
-  register(requests.voiceStart, async (client, session, token, offer?: string) => {
-    if (!offer) throw new Error('Live voice in a browser requires a WebRTC connection.');
-    if (voices.has(client)) throw new Error('Live voice is already in use.');
-    const ready = native.voiceStart(dataDir, session, token, offer);
-    voices.set(client, {session, token, ready});
-    try { await ready; } catch (error) { voices.delete(client); throw error; }
-  });
-  function voice(client: object, session: string, token: string) {
-    const capture = voices.get(client);
-    if (!capture || capture.session !== session || capture.token !== token) throw new Error('Live voice has ended.');
-    return capture.ready;
-  }
-  register(requests.voiceStatus, async (client, session, token) => {
-    await voice(client, session, token);
-    const status = parseVoiceStatus(await native.voiceStatus(dataDir, session, token));
-    if (!status || status.phase === 'ended') voices.delete(client);
-    return status;
-  });
-  register(requests.voiceMute, async (client, session, token, muted) => {
-    await voice(client, session, token);
-    return native.voiceMute(dataDir, session, token, muted);
-  });
-  register(requests.voiceStop, async (client, session, token) => {
-    await voice(client, session, token);
-    voices.delete(client);
-    return parseVoiceStatus(await native.voiceStop(dataDir, session, token));
-  });
+  const release = registerBrowserVoice(register, native, dataDir);
   return {
     register,
     share<A extends unknown[]>(request: Request<A>, run: (window: BrowserWindow, ...args: A) => Promise<unknown>) {
@@ -94,10 +67,6 @@ export function webActions(native: VoiceNative, dataDir: string, window: () => B
       if (!handler) throw new Error('This action requires the desktop app.');
       return handler(client, args);
     },
-    release(client: object) {
-      const capture = voices.get(client);
-      voices.delete(client);
-      if (capture) void capture.ready.then(() => native.voiceStop(dataDir, capture.session, capture.token)).catch(() => {});
-    },
+    release,
   };
 }

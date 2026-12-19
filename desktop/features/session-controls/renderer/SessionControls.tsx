@@ -12,16 +12,16 @@ import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useS
 import {createPortal} from 'react-dom';
 import type {ComposerControlAccess, ControlKind, SessionControlsProps, SessionControlSelection, SessionControlState} from '../shared/api';
 import type {SessionChatMode, SessionLaunchChoices} from '../../sessions/shared/api';
-import {ComposerIcon} from '../../../ui/ComposerIcons';
+import {InputIcon} from '../../../ui/InputIcons';
 import {isOmpModelId, ompDraftReadiness} from './draftModel';
-import {modelErrorText} from './modelError';
+import {modelErrorText} from '../shared/api';
 import {controlChanges} from './controlChanges';
 import {buildModelControlPlan} from './modelIdentity';
 import {modelMark} from './ModelMarks';
 import {createCatalogWatches, mergeSessionCatalog, type CatalogWatches} from './sessionCatalog';
-import {useSessionChanges} from '../../sessions/renderer/api';
+import {useSessionChanges} from '../../../ui/sessionFeed';
 import {MobileModelSheet} from './MobileModelSheet';
-import {useMobileWeb} from '../../../ui/responsive';
+import {useMobileBrowser} from '../../../ui/responsive';
 import './sessionControls.css';
 
 const emptyChoice = '\0';
@@ -110,7 +110,7 @@ function ControlPicker({label, icon, inheritedLabel, renderValue, ...props}: Pic
   icon?: ComponentProps<typeof Selector>['startIcon'];
   inheritedLabel?: string;
 }) {
-  const mobile = useMobileWeb();
+  const mobile = useMobileBrowser();
   return <Selector {...props} label={label} isLabelHidden size="sm" variant="ghost" placement="above"
     presentation={mobile ? 'adaptive' : undefined}
     containerClassName="session-control-picker" controlClassName="session-control-trigger" startIcon={icon}
@@ -152,8 +152,8 @@ function ModelEntry({label, model, isOmp, disabled, onSet, onReset}: {
         </VStack>
       }>
       {trigger => <Button {...trigger} label={`Model: ${label}`} variant="ghost" size="sm" isDisabled={disabled}
-        className="session-control-trigger" icon={<ComposerIcon name="model" />}
-        endContent={<ComposerIcon name="down" />}>{label}</Button>}
+        className="session-control-trigger" icon={<InputIcon name="model" />}
+        endContent={<InputIcon name="down" />}>{label}</Button>}
     </Popover>
   );
 }
@@ -183,7 +183,7 @@ export function SessionControls(props: SessionControlsProps) {
 function Controls({session, harness, project = null, workspaceRevision, onControlAccess, onModelReady,
   resume, resuming, sending, settingsHost}: SessionControlsProps) {
   const subscribeSession = useSessionChanges();
-  const mobile = useMobileWeb();
+  const mobile = useMobileBrowser();
   const draft = useSyncExternalStore(subscribe, () => harness && !session ? sessionLaunchChoices(harness, project) : undefined);
   const [state, setState] = useState<SessionControlState>();
   const [readError, setReadError] = useState<{text: string; needsResume?: boolean}>();
@@ -429,7 +429,7 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
         isOmp={state.harness === 'omp'} disabled={disabled} label={modelControls.plan.manualLabel}
         onSet={value => void change('model', value)} onReset={resetModel} />
     ) : showModel ? (
-      <ControlPicker key="model" label="Model" icon={<ComposerIcon name="model" />} hasSearch={modelControls.plan.hasSearch}
+      <ControlPicker key="model" label="Model" icon={<InputIcon name="model" />} hasSearch={modelControls.plan.hasSearch}
         value={model ?? emptyChoice} options={modelControls.options}
         inheritedLabel={isDraft && role ? modelControls.plan.manualLabel
           : modelControls.plan.inheritedModel ?? (needsModel ? 'Choose model' : undefined)}
@@ -460,7 +460,7 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
   const effortOptions = (savedEffort ? [savedEffort] : efforts).map(value => ({value, label: effortLabel(value)}));
   if (efforts.length && !effort) effortOptions.unshift({value: emptyChoice, label: 'Default'});
   const effortControl = effortOptions.length > 0 && (
-    <ControlPicker key="effort" label="Effort" icon={<ComposerIcon name="effort" />} value={savedEffort ?? effort ?? emptyChoice}
+    <ControlPicker key="effort" label="Effort" icon={<InputIcon name="effort" />} value={savedEffort ?? effort ?? emptyChoice}
       options={effortOptions} isDisabled={disabled || Boolean(savedEffort)}
       disabledMessage={savedEffort ? 'Resume the session to change effort' : undefined} onChange={value => void change('effort', value)} />
   );
@@ -484,11 +484,11 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
   const permissionsControl = state && modelControls ? (
     state.delegatedAccess ? (
       <HStack key="permissions" gap={1} vAlign="center" className="session-control-delegated">
-        <ComposerIcon name="shield" />
+        <InputIcon name="shield" />
         <Text type="supporting" color="secondary" maxLines={1}>Permissions: {ceilingLabels[state.delegatedAccess] ?? state.delegatedAccess} (delegated)</Text>
       </HStack>
     ) : showPermissions && permissionList ? (
-      <ControlPicker key="permissions" label="Permissions" icon={<ComposerIcon name="shield" />} options={permissionList.permissions}
+      <ControlPicker key="permissions" label="Permissions" icon={<InputIcon name="shield" />} options={permissionList.permissions}
         inheritedLabel={permissionList.inheritedPermission} value={permissionList.permission ?? emptyChoice}
         isDisabled={disabled || lockedPreset} disabledMessage={lockedPreset ? codexRestart : undefined}
         renderOption={state.harness === 'omp' ? option => <SelectorOption label={option.label ?? option.value}

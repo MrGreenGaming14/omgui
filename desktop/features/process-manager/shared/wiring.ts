@@ -2,7 +2,20 @@ import {requestsFor} from '../../../app/shared/request';
 import {type ProcessManagerApi, MAX_TRUSTED_WORKSPACES, parseWorkloadGroupId, parseStopTicket} from './api';
 import {int} from '../../../app/shared/validation';
 
-const request = requestsFor<ProcessManagerApi>();
+const workload = 'Controlling a workload requires a user gesture.';
+const request = requestsFor<ProcessManagerApi>({
+  activation: {
+    processManagerInterrupt: workload,
+    processManagerPause: workload,
+    processManagerResume: workload,
+    processManagerRequestStop: workload,
+    processManagerConfirmStop: workload,
+  },
+  gesture: {
+    processManagerRustTrust: 'Changing Rust sharing trust requires a user gesture.',
+    processManagerRustRevoke: 'Changing Rust sharing trust requires a user gesture.',
+  },
+});
 
 export const processManagerRequests = {
   processManagerSnapshot: request('processManagerSnapshot', 0, (): [] => []),

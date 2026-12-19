@@ -1,14 +1,5 @@
 import {createContext, createElement, useContext, type ComponentType, type ReactNode} from 'react';
-import type {FullOutputRef, PendingDecision, TranscriptActivity} from '../app/shared/api';
-
-export type SidebarPage = 'Usage' | 'Updates' | 'Configs' | 'Settings' | 'Accounts';
-
-export interface MobileActions {
-  openPage: (page: SidebarPage) => void;
-  manageTiles: () => void;
-  openCommands: () => void;
-  openRules: () => void;
-}
+import type {MessageActivity} from '../app/shared/api';
 
 export function createSlots<Slots extends object>() {
   const SlotContext = createContext<Slots | null>(null);
@@ -24,16 +15,10 @@ export function createSlots<Slots extends object>() {
 }
 
 export interface SharedSlots {
-  DecisionCards: ComponentType<{
-    decisions: readonly PendingDecision[]; onAnswer: (id: string, values: string[], reason: string) => Promise<void>;
-  }>;
   Elapsed: ComponentType<{startedAt: number}>;
-  FullOutputAction: ComponentType<{sessionId?: string; output?: FullOutputRef}>;
   MessageContent: ComponentType<{
-    role: string; text: string; sessionId?: string; activity?: TranscriptActivity;
+    role: string; text: string; sessionId?: string; activity?: MessageActivity;
     autoExpandPreview?: boolean; fullActivity?: boolean; working?: boolean; streaming?: boolean;
   }>;
   SheetTitle: ComponentType<{title: string; close: () => void}>;
 }
-
-export const {useSlots, provide: provideShared} = createSlots<SharedSlots>();

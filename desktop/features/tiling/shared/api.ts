@@ -1,10 +1,12 @@
+import {jamTiles} from '../../jam/shared/api';
+import {surfaceTiles} from '../../surfaces/shared/api';
 import {type UserTileInstance, parseUserTileInstance} from '../../user-tiles/shared/api';
 
 export const DETACHED_DOCUMENT_RESOURCE_TYPES = ['stylesheet', 'font', 'image'] as const;
 
 export const BUILTIN_TILES = [
-  'sidebar', 'chat', 'composer', 'decisions', 'notes', 'files', 'terminal', 'process-manager', 'surfaces', 'diff',
-  'jam', 'jam.board', 'jam.graph', 'agents', 'jobs', 'session', 'session-activity', 'btw', 'harnesses', 'tools', 'usage', 'screen.updates',
+  'sidebar', 'chat', 'composer', 'decisions', 'notes', 'files', 'terminal', 'process-manager', ...Object.keys(surfaceTiles) as (keyof typeof surfaceTiles)[], 'diff',
+  ...Object.keys(jamTiles) as (keyof typeof jamTiles)[], 'agents', 'jobs', 'session', 'session-activity', 'btw', 'harnesses', 'tools', 'usage', 'screen.updates',
   'appearance', 'sandbox', 'screen.sessions', 'screen.projects', 'screen.models', 'screen.agents', 'screen.workflows',
   'profiles', 'buttons', 'peers', 'screen.peers', 'remote-shell', 'blank',
 ] as const;

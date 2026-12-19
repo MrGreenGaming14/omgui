@@ -32,3 +32,9 @@ export interface RemoteShellApi {
   remoteShellClose(id: string): Promise<void>;
   remoteShellAnswerHostKey(prompt: string, trust: boolean): Promise<void>;
 }
+
+export const shellGestures = {
+  'remote-shell': [
+    'remoteShellOpen', 'remoteShellSubmit', 'remoteShellKey', 'remoteShellAnswerHostKey',
+  ],
+} as const;

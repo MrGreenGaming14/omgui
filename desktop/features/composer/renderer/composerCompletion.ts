@@ -1,4 +1,4 @@
-import type {ComposerCommand} from '../../../app/shared/api';
+import type {ComposerCommand} from '../../transcript/shared/api';
 import type {SessionControlState} from '../../session-controls/shared/api';
 import type {ComposerSuggestion} from './ComposerSuggestions';
 import {unavailableOmpSessionCommand} from './promptDraft';

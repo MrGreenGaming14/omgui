@@ -134,20 +134,21 @@ export type * from './model';
 export default class Demo {}
 export {x as default} from './model';
 export {default as demo, type X} from './model';`;
-  const api = `${renderer}/api.ts`;
-  const {problems} = check({[api]: exports, [`${renderer}/private.ts`]: exports, [`${renderer}/model.ts`]: ''});
+  const api = `${host}/api.ts`;
+  const {problems} = check({[api]: exports, [`${host}/private.ts`]: exports, [`${host}/model.ts`]: ''});
   assert.deepEqual(problems, [1, 2, 3, 4].map(line => [api, line, 'api-named-exports: feature APIs require named exports']));
 });
 
 test('API cycles traverse private re-exports and type edges but exclude upstream APIs and local cycles', t => {
   const {check} = fixture(t);
-  const alpha = `${renderer}/api.ts`;
+  const alpha = `${renderer}/wiring.ts`;
   const beta = 'desktop/features/beta/renderer';
   const gamma = 'desktop/features/gamma/renderer';
   const files = {
-    [`${gamma}/api.ts`]: "import '../../alpha/renderer/api';",
+    [`${gamma}/index.ts`]: "import '../../alpha/renderer/api';",
+    [`${renderer}/api.ts`]: 'export type View = string;',
     [alpha]: "export {view} from './index';",
-    [path]: "import './api'; import '../../beta/renderer/api';",
+    [path]: "import './wiring'; import '../../beta/renderer/api';",
     [`${beta}/api.ts`]: "export type {View} from '../../alpha/renderer/api';",
   };
   const {problems} = check(files);
@@ -188,6 +189,7 @@ test('app shared contracts cannot depend on features and only composition entrie
   assert.deepEqual(problems.map(([file, , message]) => [file, message.split(':')[0]]), [
     ['desktop/app/renderer/widget.tsx', 'app-composition'],
     ['desktop/app/shared/ipc.ts', 'app-shared'],
+    ['desktop/app/shared/ipc.ts', 'extension-wall'],
   ]);
 });
 
@@ -306,7 +308,7 @@ test('shared feature APIs stay standalone leaf contracts without internal re-exp
   assert.deepEqual(problems, [[api, 2, `shared-api-leaf: shared/api.ts must be standalone; cannot import ${shared}/model.ts`]]);
 });
 
-test('desktop/ui cannot import features outside dedicated per-consumer slot files', t => {
+test('desktop/ui cannot import features even through per-consumer slot files', t => {
   const {check} = fixture(t);
   const {problems} = check({
     'desktop/ui/widget.ts': "import type {X} from '../features/beta/shared/api';",
@@ -314,8 +316,93 @@ test('desktop/ui cannot import features outside dedicated per-consumer slot file
     'desktop/ui/slots/alpha.ts': "import type {X} from '../../features/beta/shared/api';",
     [`${shared}/api.ts`]: 'export type X = string;',
   });
-  assert.deepEqual(problems, [
-    ['desktop/ui/slots.ts', 1, `ui-no-features: desktop/ui cannot import ${shared}/api.ts`],
-    ['desktop/ui/widget.ts', 1, `ui-no-features: desktop/ui cannot import ${shared}/api.ts`],
-  ]);
+  assert.deepEqual(problems.map(([file, , message]) => [file, message.split(':')[0]]),
+    ['desktop/ui/slots.ts', 'desktop/ui/slots/alpha.ts', 'desktop/ui/widget.ts'].flatMap(file =>
+      [[file, 'extension-wall'], [file, 'ui-no-features']]));
+});
+
+test('feature imports cannot bypass layer APIs via wiring, directories or repository paths', t => {
+  const {check, root} = fixture(t);
+  mkdirSync(join(root, 'desktop/features/beta'), {recursive: true});
+  const {problems} = check({
+    [path]: `export type {X} from '../../beta/shared/wiring';
+import 'desktop/features/beta/shared/internal';
+import '../../beta';
+import type {X} from '../../beta/shared/api';`,
+    [`${shared}/api.ts`]: 'export type X = number;',
+    [`${shared}/wiring.ts`]: '',
+    [`${shared}/internal.ts`]: '',
+  });
+  assert.deepEqual(problems.map(([, line, message]) => [line, message.split(':')[0]]),
+    [[1, 'feature-api'], [2, 'feature-api'], [3, 'feature-api']]);
+});
+
+test('leaf contracts reject relative type dependencies in every syntax', t => {
+  const {check} = fixture(t);
+  const {problems} = check({
+    [`${shared}/api.ts`]: `import type {A} from './nested/../model';
+export type {B} from '../shared/model';
+type C = import('./model').C;`,
+    [`${shared}/model.ts`]: '',
+  });
+  assert.deepEqual(problems.map(([, line, message]) => [line, message.split(':')[0]]),
+    [1, 2, 3].map(line => [line, 'shared-api-leaf']));
+});
+
+test('renderer contracts cannot expose state, even as types or through a renamed store', t => {
+  const {check} = fixture(t);
+  const {problems} = check({
+    [`${renderer}/api.ts`]: `export {store as publicState} from './store';
+export type {State} from './model';
+export const mutable = new Map();
+export interface ViewProps {title: string}`,
+    [`${renderer}/store.ts`]: '',
+    [`${renderer}/model.ts`]: '',
+  });
+  assert.deepEqual(problems.map(([, line, message]) => [line, message.split(':')[0]]),
+    [1, 1, 2, 3].map(line => [line, 'renderer-contract']));
+});
+
+test('global interfaces and module augmentation cannot aggregate feature APIs', t => {
+  const {check} = fixture(t);
+  for (const text of [
+    'declare global {interface Window {extra: string}} export {};',
+    "declare module './api' {interface OmguiApi {extra(): void}}",
+    'interface Window {extra: string}',
+    'export interface AsyncApi {} export interface AsyncApi {extra(): void}',
+    'export interface OmguiApi {optionalFeature(): void}',
+  ]) {
+    assert.deepEqual(check({[path]: text}).problems.map(([, , message]) => message.split(':')[0]), ['api-augmentation']);
+  }
+});
+
+test('only composition can collect more than one renderer slot contract', t => {
+  const {check} = fixture(t);
+  const imports = `import type {BetaSlots as B} from '../../beta/renderer/api';
+export type {
+  GammaSlots as G
+} from '../../gamma/renderer/api';`;
+  const {problems} = check({
+    [path]: imports,
+    'desktop/app/renderer/index.tsx': imports.replaceAll('../../', '../../features/'),
+    'desktop/features/beta/renderer/api.ts': 'export interface BetaSlots {}',
+    'desktop/features/gamma/renderer/api.ts': 'export interface GammaSlots {}',
+  });
+  assert.deepEqual(problems, [[path, 2, 'slot-hub: only composition may combine renderer slot contracts']]);
+});
+
+test('neutral code cannot name features in identifiers, literals, templates or paths', t => {
+  const {check} = fixture(t);
+  for (const file of ['desktop/app/shared/guards.ts', 'desktop/app/composition/bridge.ts', 'desktop/ui/icon.ts']) {
+    const {problems} = check({
+      [file]: ["const openUserTiles = 'neutral';", "const kind = 'jam';", "const target = '/features/beta/private';",
+        'const channel = `voice:${kind}`;', "const allowed = 'pyjama';"].join('\n'),
+      [`${shared}/api.ts`]: '',
+      'desktop/features/user-tiles/shared/api.ts': '',
+      'desktop/features/jam/shared/api.ts': '',
+      'desktop/features/voice/shared/api.ts': '',
+    });
+    assert.deepEqual(problems.map(([, line, message]) => [line, message.split(':')[0]]),
+      [1, 2, 3, 4].map(line => [line, 'extension-wall']));
+  }
 });

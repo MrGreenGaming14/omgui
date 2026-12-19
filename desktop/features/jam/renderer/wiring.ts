@@ -1,2 +1,2 @@
-export {JamPanel} from './JamPanel';
+export {jamRenderers} from './JamPanel';
 export {JamProgramReviews} from './JamProgramReviews';

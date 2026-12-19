@@ -6,7 +6,7 @@ import type {
 } from './api';
 import {parseSessionId} from '../../../app/shared/sessionId';
 import {parseFullOutputRef, parseTranscript, parseTranscriptMessages} from '../../transcript/shared/api';
-import type {Transcript} from '../../../app/shared/api';
+import type {Transcript} from '../../transcript/shared/api';
 
 export const SESSION_ACTIVITY_MAX_QUESTION_LENGTH = 65_536;
 

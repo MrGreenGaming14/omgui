@@ -3,6 +3,7 @@
   "files": [
     "app/composition/api.ts",
     "app/composition/bridge.ts",
+    "app/composition/detachedGestures.ts",
     "app/composition/features.ts",
     "app/composition/ipc.ts",
     "app/composition/tilePlacement.ts",
@@ -92,6 +93,9 @@
       "path": "./tsconfig.project.feature.navigation.json"
     },
     {
+      "path": "./tsconfig.project.feature.navigation.contracts.json"
+    },
+    {
       "path": "./tsconfig.project.feature.notes.json"
     },
     {
@@ -152,9 +156,6 @@
       "path": "./tsconfig.project.feature.sessions.contracts.json"
     },
     {
-      "path": "./tsconfig.project.feature.sessions.slots.json"
-    },
-    {
       "path": "./tsconfig.project.feature.surfaces.json"
     },
     {
@@ -201,9 +202,6 @@
     },
     {
       "path": "./tsconfig.project.feature.usage.contracts.json"
-    },
-    {
-      "path": "./tsconfig.project.feature.usage.slots.json"
     },
     {
       "path": "./tsconfig.project.feature.user-tiles.json"

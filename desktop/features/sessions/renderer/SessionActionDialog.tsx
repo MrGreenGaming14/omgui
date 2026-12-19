@@ -7,7 +7,7 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Selector} from '@astryxdesign/core/Selector';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import {sessionTitle} from './history';
+import {sessionTitle} from '../shared/api';
 
 const noProject = '\0';
 const actionNames = {rename: 'Rename session', move: 'Move to project', delete: 'Delete session'};

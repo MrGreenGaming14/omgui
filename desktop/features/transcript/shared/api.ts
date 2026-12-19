@@ -1,11 +1,50 @@
+import {jamNotices} from '../../jam/shared/api';
 import {isNodeId} from '../../../app/shared/ipc';
 import {parseSessionId} from '../../../app/shared/sessionId';
 import type {
-  FullOutputRef, PendingDecision, SentImage, SentFile, TranscriptActivityPreview, TranscriptActivity, Transcript,
-  ComposerCommand,
+  OutputRef, PendingDecision, SentImage, SentFile, ActivityPreview, MessageActivity,
 } from '../../../app/shared/api';
-import {MAX_PROMPT_FILES, validatePromptFileName, MAX_PROMPT_FILE_BYTES} from '../../../app/shared/attachments';
+import {MAX_PROMPT_FILE_COUNT, validatePromptFileName, MAX_PROMPT_FILE_BYTES} from '../../../app/shared/attachments';
 import {parseStream} from '../../../app/shared/validation';
+
+export interface TranscriptActivity extends MessageActivity {
+  fullOutput?: OutputRef;
+}
+
+interface ComposerActivity {
+  kind: 'thinking' | 'tool' | 'retry';
+  detail?: string;
+}
+
+interface TranscriptTodo {
+  id: string;
+  text: string;
+  state: 'pending' | 'in_progress' | 'done' | 'blocked' | 'cancelled';
+  phase?: string;
+}
+
+export interface ComposerCommand {
+  name: string;
+  description?: string;
+  aliases?: readonly string[];
+}
+
+export interface Transcript {
+  stream?: string;
+  cwd?: string;
+  branch?: string;
+  mode?: string;
+  model?: string;
+  messages: { id: string; role: string; text: string; images?: SentImage[]; files?: SentFile[]; activity?: TranscriptActivity }[];
+  status: string;
+  working: boolean;
+  activeTurn?: string;
+  disconnect?: string;
+  composerActivity?: ComposerActivity;
+  commands?: readonly ComposerCommand[];
+  todos?: TranscriptTodo[];
+  decisions: PendingDecision[];
+}
 
 export function parseSentImageKey(value: unknown): string {
   if (typeof value !== 'string' || value.length !== 25 || !/^[A-Za-z0-9]{24}[1-8]$/.test(value)) {
@@ -21,7 +60,7 @@ export function parseFullOutputId(value: unknown): [sessionId: string, callId: s
   return [parseSessionId(value.slice(0, colon)), value];
 }
 
-export function parseFullOutputRef(value: unknown): FullOutputRef {
+export function parseFullOutputRef(value: unknown): OutputRef {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new TypeError('Invalid full output reference');
   const {callId, status} = value as Record<string, unknown>;
   if (status === 'unavailable' && callId === undefined) return {status};
@@ -75,7 +114,7 @@ function parseSentImages(value: unknown): SentImage[] {
 }
 
 function parseSentFiles(value: unknown): SentFile[] {
-  if (!Array.isArray(value) || value.length > MAX_PROMPT_FILES) {
+  if (!Array.isArray(value) || value.length > MAX_PROMPT_FILE_COUNT) {
     throw new TypeError('Invalid transcript files');
   }
   return value.map((file: unknown) => {
@@ -92,7 +131,7 @@ function parseSentFiles(value: unknown): SentFile[] {
   });
 }
 
-function parseTranscriptActivityPreview(value: unknown): TranscriptActivityPreview {
+function parseTranscriptActivityPreview(value: unknown): ActivityPreview {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new TypeError('Invalid transcript activity preview');
   }
@@ -227,4 +266,58 @@ export interface TranscriptRead {
   startedAt?: number;
   revalidating?: true;
   streamingId?: string;
+}
+
+type Messages = Transcript['messages'];
+const notices: Record<string, (text: string) => string> = {irc: () => 'IRC message', ...jamNotices};
+
+export function noticeLabel(role: string, text: string) {
+  return isNotice(role) ? notices[role](text) : undefined;
+}
+
+function isActivity({role}: Messages[number]) {
+  return role === 'tool' || role === 'reasoning';
+}
+
+export function activityPageStart(messages: Messages, first: number) {
+  if (first && isActivity(messages[first])) {
+    while (first && isActivity(messages[first - 1])) first--;
+  }
+  return first;
+}
+
+export function isNotice(role: string) {
+  return Object.hasOwn(notices, role);
+}
+
+export function isLatestNotice(messages: Messages, index: number) {
+  return index === messages.length - 1 && isNotice(messages[index].role);
+}
+
+export function latestToolIndex(messages: Messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const {role} = messages[i];
+    if (role === 'tool') return i;
+    if (role !== 'reasoning' && role !== 'queued' && role !== 'sending') break;
+  }
+  return -1;
+}
+
+export function activityHistory(messages: Messages, start: number, latest: number) {
+  let end = start;
+  let tools = 0;
+  let failed = 0;
+  while (end < messages.length && end !== latest && isActivity(messages[end])) {
+    if (messages[end].role === 'tool') tools++;
+    if (messages[end].activity?.status === 'error') failed++;
+    end++;
+  }
+  if (end - start < 2) return;
+  const thoughts = end - start - tools;
+  const label = [
+    tools && `${tools} tool call${tools === 1 ? '' : 's'}`,
+    thoughts && `${thoughts} thought${thoughts === 1 ? '' : 's'}`,
+    failed && `${failed} failed`,
+  ].filter(Boolean).join(' · ');
+  return {end, label};
 }

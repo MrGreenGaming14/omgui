@@ -15,7 +15,7 @@ import {
   mouseButton, nextZoom, placement, tabLabel, toSurface, wheelDelta, ZOOM,
 } from './surfacesModel';
 import {useCompact} from '../../../ui/responsive';
-import {bindTileZoom, stepTileScale} from '../../tiling/renderer/api';
+import {bindTileZoom, stepTileScale} from '../../../ui/tileZoom';
 import './surfaces.css';
 
 const RETRY_MS = 2_000;

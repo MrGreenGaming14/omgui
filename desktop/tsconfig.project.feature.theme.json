@@ -6,7 +6,6 @@
     "features/theme/host/themeChrome.ts",
     "features/theme/host/wiring.ts",
     "features/theme/renderer/ThemeAppearance.tsx",
-    "features/theme/renderer/api.ts",
     "features/theme/renderer/applyTheme.ts",
     "features/theme/renderer/client.ts",
     "features/theme/renderer/liveTheme.ts",

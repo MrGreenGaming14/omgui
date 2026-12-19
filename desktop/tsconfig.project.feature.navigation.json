@@ -3,27 +3,30 @@
   "files": [
     "features/navigation/renderer/MobileNav.tsx",
     "features/navigation/renderer/Sidebar.tsx",
-    "features/navigation/renderer/wiring.ts",
-    "ui/slots/navigation.ts"
+    "features/navigation/renderer/slots.ts",
+    "features/navigation/renderer/wiring.ts"
   ],
   "references": [
     {
-      "path": "./tsconfig.project.feature.diff.slots.json"
+      "path": "./tsconfig.project.feature.diff.contracts.json"
     },
     {
-      "path": "./tsconfig.project.feature.notes.slots.json"
+      "path": "./tsconfig.project.feature.navigation.contracts.json"
     },
     {
-      "path": "./tsconfig.project.feature.projects.slots.json"
+      "path": "./tsconfig.project.feature.notes.contracts.json"
     },
     {
-      "path": "./tsconfig.project.feature.sessions.slots.json"
+      "path": "./tsconfig.project.feature.projects.contracts.json"
     },
     {
-      "path": "./tsconfig.project.feature.updates.slots.json"
+      "path": "./tsconfig.project.feature.sessions.contracts.json"
     },
     {
-      "path": "./tsconfig.project.feature.usage.slots.json"
+      "path": "./tsconfig.project.feature.updates.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.usage.contracts.json"
     },
     {
       "path": "./tsconfig.project.shared.json"

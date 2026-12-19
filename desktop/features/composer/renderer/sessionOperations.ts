@@ -1,6 +1,7 @@
 import type {SessionActionResult} from './api';
 import type {ComposerApi} from '../shared/api';
-import type {DeliveryOutcome, Transcript} from '../../../app/shared/api';
+import type {DeliveryOutcome} from '../../../app/shared/api';
+import type {Transcript} from '../../transcript/shared/api';
 import type {BusySendMode} from '../../preferences/shared/api';
 import type {DraftStore} from './draftStore';
 import {outgoingMessage, type Outgoing} from './outgoing';

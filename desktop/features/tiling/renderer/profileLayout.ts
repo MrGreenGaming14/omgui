@@ -1,20 +1,19 @@
 import {adjacentPane, decodeLayout, findNode, MAX_RATIO, MIN_RATIO} from '../shared/layout';
 import {LEGACY_TILE_IDS, resolveTileId, type LayoutState, type Pane, type Tile, type Tree} from '../shared/api';
-import {parseUserTileInstance} from '../../user-tiles/shared/api';
+import {userTileFromProfile, userTileProfileWriter} from '../../user-tiles/shared/api';
 import type {ProfileHiddenStack, ProfileLayout, ProfileLayoutTile} from '../../profiles/shared/api';
 import type {LayoutSnapshot} from './model';
 
 type RecordValue = Record<string, unknown>;
 
-const PROFILE_USER_TAB = /^tile\.([a-z0-9-]+)(?:#[1-9][0-9]*)?$/;
 const PROFILE_BAR_TAB = /^bar\.[a-z0-9-]+$/;
 const PROFILE_TAB_IDS: ReadonlyMap<Tile, string> = new Map(
   Object.entries(LEGACY_TILE_IDS).map(([legacy, tile]) => [tile, legacy] as const),
 );
 
 export function profileTabToTile(tab: string, newInstanceId: () => string = () => crypto.randomUUID()): Tile | null {
-  const user = PROFILE_USER_TAB.exec(tab);
-  if (user) return resolveTileId(`user:${user[1]}:${newInstanceId()}`);
+  const user = userTileFromProfile(tab, newInstanceId);
+  if (user) return resolveTileId(user);
   if (PROFILE_BAR_TAB.test(tab)) return 'buttons';
   return resolveTileId(tab);
 }
@@ -84,19 +83,12 @@ export function profileLayoutToElectronLayout(
 }
 
 export function electronLayoutToProfileLayout(state: LayoutState): ProfileLayout {
-  const instances = new Map<string, number>();
+  const userTab = userTileProfileWriter();
   const tabs = new Map<Tile, string>();
   function tab(tile: Tile): string {
     let mapped = tabs.get(tile);
     if (mapped) return mapped;
-    const user = parseUserTileInstance(tile);
-    if (user) {
-      const n = (instances.get(user.definitionId) ?? 0) + 1;
-      instances.set(user.definitionId, n);
-      mapped = n === 1 ? `tile.${user.definitionId}` : `tile.${user.definitionId}#${n}`;
-    } else {
-      mapped = PROFILE_TAB_IDS.get(tile) ?? tile;
-    }
+    mapped = userTab(tile) ?? PROFILE_TAB_IDS.get(tile) ?? tile;
     tabs.set(tile, mapped);
     return mapped;
   }

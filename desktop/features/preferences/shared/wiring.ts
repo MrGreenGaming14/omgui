@@ -7,7 +7,11 @@ import {
 
 const utf8 = new TextEncoder();
 
-const request = requestsFor<PreferencesApi>();
+const request = requestsFor<PreferencesApi>({
+  activation: {
+    preferencesChooseProject: 'Choosing a project folder requires a user gesture.',
+  },
+});
 
 function record(value: unknown): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new TypeError('Invalid preferences argument');

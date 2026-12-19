@@ -1,4 +1,4 @@
-import type {Transcript} from '../../../app/shared/api';
+import type {Transcript} from '../../transcript/shared/api';
 
 type Tone = 'ok' | 'warn' | 'danger' | 'faint';
 export interface StatusLine { text: string; tone: Tone }
@@ -115,3 +115,11 @@ export interface PeersApi {
   peersAnswerRemoteDecision(screen: string, decision: string, values: string[], reason: string): Promise<void>;
   peersForkRemoteSession(peer: string, session: string): Promise<{sessionId: string; snapshot: PeersSnapshot}>;
 }
+
+const peerActions = [
+  'peersChooseFolder', 'peersIssueGrant', 'peersRenewGrant', 'peersRevokeGrant', 'peersRemovePeer',
+  'peersCopyKey', 'peersSubmitTailscaleAuthKey', 'peersTailscaleLogout', 'peersOpenTailscaleLogin',
+  'peersCopyTailscaleLogin', 'peersSaveFolderFile', 'peersSendRemotePrompt', 'peersAnswerRemoteDecision',
+] as const;
+
+export const peerGestures = {peers: peerActions, 'screen.peers': peerActions} as const;

@@ -1,5 +1,5 @@
-import type {MobileActions} from '../../../ui/slots';
-import {useSlots} from '../../../ui/slots/chat';
+import type {MobileActions} from '../../navigation/renderer/api';
+import {useSlots} from './slots';
 import {errorMessage} from '../../../app/shared/errorMessage';
 import {createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject} from 'react';
 import {createPortal} from 'react-dom';
@@ -12,28 +12,26 @@ import {Spinner} from '@astryxdesign/core/Spinner';
 import {Tab, TabList} from '@astryxdesign/core/TabList';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {Token} from '@astryxdesign/core/Token';
-import type {Transcript} from '../../../app/shared/api';
+import type {Transcript} from '../../transcript/shared/api';
 import type {ProjectWorkspace} from '../../projects/shared/api';
 import type {TranscriptRead} from '../../transcript/shared/api';
 import {formatFileSize, type VoiceSignal} from '../../composer/shared/api';
 import type {VoiceTurn} from '../../voice/shared/api';
-import {activityHistory, activityPageStart, useDelegatedTranscript, useLiveTranscript, useSelectedTranscript, isLatestNotice, latestToolIndex, copyTranscriptMath} from '../../transcript/renderer/api';
+import {activityHistory, activityPageStart, isLatestNotice, latestToolIndex} from '../../transcript/shared/api';
 import type {Tile} from '../../tiling/shared/api';
-import {useVoiceHistory, voiceAnchors, type VoiceBlock} from '../../voice/renderer/api';
+import type {VoiceBlock} from '../../voice/renderer/api';
 import {usePaneSlot} from '../../../ui/usePaneSlot';
 import {FileChipIcon} from '../../../ui/FileChipIcon';
 import {harnessNames} from '../../../ui/harnessNames';
-import {imageColor, imageTokens, useConversationStatus, useOutgoing} from '../../composer/renderer/api';
 import './composerKeywords.css';
 import './composerSuggestions.css';
 import {FolderIcon} from '../../../ui/SidebarIcons';
 import {useConversationFind} from './ConversationFind';
-import {useDelegatedChildren, type DelegatedChild} from '../../session-activity/renderer/api';
-import {turnSurfaceReferences, type SurfaceReferenceItem} from '../../surfaces/renderer/api';
+import type {DelegatedChild} from '../../session-activity/renderer/api';
+import type {SurfaceReferenceItem} from '../../surfaces/renderer/api';
 import {useToast} from '@astryxdesign/core/Toast';
-import {bindTileZoom} from '../../tiling/renderer/api';
-import {stepChatTextSize} from '../../preferences/renderer/api';
-import {useThoughtStream, type ThoughtStreamPolicy} from '../../theme/renderer/api';
+import {bindTileZoom} from '../../../ui/tileZoom';
+import type {ThoughtStreamPolicy} from '../../theme/renderer/api';
 
 const emptyGalleries: ReadonlyMap<string, readonly SurfaceReferenceItem[]> = new Map();
 
@@ -55,7 +53,7 @@ function ChatSource({anchor, children}: {anchor: string; children: ReactNode}) {
 }
 
 const Message = memo(function Message({id, sessionId, role, text, images, files, activity, thoughtStream, autoExpandPreview, working, streaming, surfaces}: SourceMessageProps) {
-  const {MessageContent, ChatImage, PreviewScope, SurfaceGallery} = useSlots();
+  const {MessageContent, ChatImage, PreviewScope, SurfaceGallery, imageColor, imageTokens} = useSlots();
   if (role === 'user') {
     let parts: ReactNode[] | undefined;
     let numberByIndex: number[] | undefined;
@@ -645,6 +643,7 @@ function DelegatedTranscript({agent, positions, stopChild, openChildSession, tho
   stopChild: (nodeId: number) => Promise<void>; openChildSession: (id: string) => void;
 }) {
   const id = agent.childSessionId;
+  const {useDelegatedTranscript} = useSlots();
   const {read: {data, error, streamingId}, retry} = useDelegatedTranscript(id);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string>();
@@ -713,7 +712,9 @@ type ChatProps = {
 };
 
 function Conversation({options, read, shown, detached, positions, needsInput, status, isSummary, composer, decisions, retry, thoughtStream}: ChatProps) {
-  const {JamProgramReviews, MobileHost, MobileNav, NewSessionControls, PendingMessage} = useSlots();
+  const {JamProgramReviews, MobileHost, MobileNav, NewSessionControls, PendingMessage,
+    useLiveTranscript, useOutgoing, useDelegatedChildren, useVoiceHistory, copyTranscriptMath,
+    turnSurfaceReferences, voiceAnchors, stepChatTextSize} = useSlots();
   const {title, project, harness, workspace, compactNav, compactNew, topbarControls, openChildSession} = options;
   const {id, data, error: readFailed} = read;
   const current = useLiveTranscript();
@@ -894,7 +895,8 @@ export function ConversationTile({tile, visible, detached}: {tile: Exclude<Tile,
 }
 
 export function ConversationTilesProvider({options, children}: {options: ConversationOptions; children: ReactNode}) {
-  const {Composer, DecisionCards, LiveVoice, JamProgramReviews, VoiceHistory} = useSlots();
+  const {Composer, DecisionCards, LiveVoice, JamProgramReviews, VoiceHistory,
+    useSelectedTranscript, useConversationStatus, useThoughtStream} = useSlots();
   const {id, focusRequest, editor, answer} = options;
   const {read, retry, outputRate} = useSelectedTranscript(id);
   const [positions] = useState(() => new Map<string, ReadingPosition>());

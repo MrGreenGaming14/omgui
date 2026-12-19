@@ -4,6 +4,8 @@ import {fileURLToPath} from 'node:url';
 import ts from 'typescript';
 import {references} from './imports.ts';
 
+import {assertProjectReference} from './projectReferences.ts';
+
 const root = fileURLToPath(new URL('../../desktop/', import.meta.url));
 const write = process.argv.includes('--write');
 const paths = globSync('{app,features,ui}/**/*.{ts,tsx,mts,cts}', {cwd: root}).map(path => path.replaceAll('\\', '/')).sort();
@@ -22,20 +24,14 @@ for (const [path, dependencies] of imports) {
   });
 }
 
-const slotProviders = new Set(paths.filter(path => path.startsWith('ui/slots/')));
-for (const path of slotProviders) {
-  for (const dependency of imports.get(path)!) slotProviders.add(dependency);
-}
-
 function project(path: string) {
   if (path.includes('.test.')) return 'tests';
   if (path.startsWith('app/shared/') || path === 'app/host/api.ts') return 'shared';
   if (path.startsWith('app/')) return 'app';
-  if (path.startsWith('ui/slots/')) return `feature.${path.slice('ui/slots/'.length, -3)}`;
   if (path.startsWith('ui/')) return 'ui';
   const feature = path.split('/')[1];
-  if (path === `features/${feature}/shared/api.ts`) return `feature.${feature}.contracts`;
-  return `feature.${feature}${slotProviders.has(path) ? '.slots' : ''}`;
+  const contract = /\.d\.[cm]?ts$/.test(path) || /^features\/[^/]+\/(?:shared|renderer|host|native|verify)\/api\.ts$/.test(path);
+  return `feature.${feature}${contract ? '.contracts' : ''}`;
 }
 
 const projects = new Map<string, {files: string[]; dependencies: Set<string>}>();
@@ -46,7 +42,9 @@ for (const [path, dependencies] of imports) {
   group.files.push(path);
   for (const target of dependencies) {
     const other = project(target);
-    if (other !== name) group.dependencies.add(other);
+    if (other === name) continue;
+    assertProjectReference(name, other, path, target);
+    group.dependencies.add(other);
   }
 }
 

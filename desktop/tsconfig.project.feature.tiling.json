@@ -6,32 +6,29 @@
     "features/tiling/renderer/CommandPicker.tsx",
     "features/tiling/renderer/LayoutTemplates.tsx",
     "features/tiling/renderer/TileWorkbench.tsx",
-    "features/tiling/renderer/api.ts",
     "features/tiling/renderer/catalog.ts",
     "features/tiling/renderer/client.ts",
     "features/tiling/renderer/detach.tsx",
     "features/tiling/renderer/model.ts",
     "features/tiling/renderer/profileLayout.ts",
     "features/tiling/renderer/shortcut.ts",
-    "features/tiling/renderer/tileZoom.ts",
+    "features/tiling/renderer/slots.ts",
     "features/tiling/renderer/useLayout.ts",
     "features/tiling/renderer/wiring.ts",
     "features/tiling/shared/detachedGesture.ts",
     "features/tiling/shared/detachedView.ts",
     "features/tiling/shared/layout.ts",
-    "features/tiling/shared/wiring.ts",
-    "features/tiling/verify/api.ts",
-    "features/tiling/verify/arrange.d.mts"
+    "features/tiling/shared/wiring.ts"
   ],
   "references": [
     {
-      "path": "./tsconfig.project.feature.profiles.json"
+      "path": "./tsconfig.project.feature.jam.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.profiles.contracts.json"
     },
     {
-      "path": "./tsconfig.project.feature.theme.json"
+      "path": "./tsconfig.project.feature.surfaces.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.tiling.contracts.json"

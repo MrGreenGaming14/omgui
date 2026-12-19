@@ -2,15 +2,17 @@ import type {
   BlockNodeWithMath, InlineNodeWithMath, MarkdownAstBlockContent, MarkdownAstExtensionNode, MarkdownAstPhrasingContent,
 } from '@astryxdesign/core/Markdown/parser';
 import {imagePreviewPath} from '../../images/shared/api';
-import {surfaceTarget} from '../../surfaces/shared/api';
+import {previewableReference} from '../../surfaces/shared/api';
 
 export type PreviewItem = {url: string; label: string; image: boolean};
 
 const separator = /^[\s.,·]*$/u;
 
 function previewable(url: string): boolean {
-  const target = surfaceTarget(url);
-  if (target) return target.kind !== 'url';
+  return previewableReference(url, previewableImage);
+}
+
+function previewableImage(url: string): boolean {
   const path = imagePreviewPath(url);
   return path !== 'disallowed' && path !== 'unsupported';
 }

@@ -1,8 +1,6 @@
 import type {SurfacePreviewTarget} from '../shared/api';
 import type {ReactNode} from 'react';
 
-export {turnSurfaceReferences} from './surfaceReferenceModel';
-
 export interface SurfaceReferenceItem {
   readonly target: SurfacePreviewTarget;
   readonly label: string;

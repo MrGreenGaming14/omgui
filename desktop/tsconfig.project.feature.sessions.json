@@ -8,6 +8,8 @@
     "features/sessions/renderer/SessionActionDialog.tsx",
     "features/sessions/renderer/SessionsScreen.tsx",
     "features/sessions/renderer/client.ts",
+    "features/sessions/renderer/history.ts",
+    "features/sessions/renderer/sessionChanges.ts",
     "features/sessions/renderer/sessionNavigation.ts",
     "features/sessions/renderer/sessionsScreenModel.ts",
     "features/sessions/renderer/wiring.ts",
@@ -21,9 +23,6 @@
     },
     {
       "path": "./tsconfig.project.feature.sessions.contracts.json"
-    },
-    {
-      "path": "./tsconfig.project.feature.sessions.slots.json"
     },
     {
       "path": "./tsconfig.project.shared.json"

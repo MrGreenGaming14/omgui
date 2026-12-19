@@ -3,7 +3,7 @@ import {useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {HStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
-import type {FullOutputRef} from '../../../app/shared/api';
+import type {FullOutputActionProps} from './api';
 
 const unavailable = 'Full output is unavailable. If you rerun the command, redirect its output to a file.';
 
@@ -32,7 +32,7 @@ function CopyFullOutput({sessionId, callId}: {sessionId: string; callId: string}
   </HStack>;
 }
 
-export function FullOutputAction({sessionId, output}: {sessionId?: string; output?: FullOutputRef}) {
+export function FullOutputAction({sessionId, output}: FullOutputActionProps) {
   if (!sessionId || !output) return null;
   return 'callId' in output
     ? <CopyFullOutput key={JSON.stringify([sessionId, output.callId])} sessionId={sessionId} callId={output.callId} />

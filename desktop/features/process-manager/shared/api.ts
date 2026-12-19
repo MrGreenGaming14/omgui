@@ -232,3 +232,5 @@ export const memorySampleFields = {
   otherBytes: counter,
   exited: flag,
 };
+
+export const processGestures = {'process-manager': ['processManagerRustTrust', 'processManagerRustRevoke']} as const;

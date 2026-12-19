@@ -1,7 +1,6 @@
 {
   "extends": "./tsconfig.composite.json",
   "files": [
-    "features/projects/host/api.ts",
     "features/projects/host/projects.ts",
     "features/projects/host/wiring.ts",
     "features/projects/host/workspaceBranch.ts",
@@ -11,16 +10,11 @@
     "features/projects/renderer/projectsScreenModel.ts",
     "features/projects/renderer/wiring.ts",
     "features/projects/shared/projects.ts",
-    "features/projects/shared/wiring.ts",
-    "features/projects/verify/api.ts",
-    "features/projects/verify/orchard.d.mts"
+    "features/projects/shared/wiring.ts"
   ],
   "references": [
     {
       "path": "./tsconfig.project.feature.projects.contracts.json"
-    },
-    {
-      "path": "./tsconfig.project.feature.projects.slots.json"
     },
     {
       "path": "./tsconfig.project.shared.json"

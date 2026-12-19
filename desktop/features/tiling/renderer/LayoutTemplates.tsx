@@ -6,7 +6,7 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import type {ProfileLayoutTile} from '../../profiles/shared/api';
-import {useProfileEditor} from '../../profiles/renderer/api';
+import {useSlots} from './slots';
 import {isBuiltinTile, type BuiltinTile} from '../shared/api';
 import {TILE_CATALOG} from './catalog';
 
@@ -47,6 +47,7 @@ export function LayoutTemplates({initialName, switchProfile, onClose}: {
   switchProfile: (slug: string) => Promise<void>;
   onClose: () => void;
 }) {
+  const {useProfileEditor} = useSlots();
   const {snapshot, error, busy, createProfile} = useProfileEditor();
   const [name, setName] = useState(initialName);
   const [created, setCreated] = useState<string>();

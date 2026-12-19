@@ -1,5 +1,5 @@
 import {client} from './client';
-import {type UserTileDef, type UnavailableUserTile, parseUserTileInstance, type UserTileInstance} from '../../user-tiles/shared/api';
+import {newUserTile, type UserTileDef, type UnavailableUserTile, parseUserTileInstance, type UserTileInstance} from '../../user-tiles/shared/api';
 import {Activity, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import type {CSSProperties, DragEvent as ReactDragEvent, KeyboardEvent, PointerEvent, ReactNode, RefObject} from 'react';
 import {createPortal} from 'react-dom';
@@ -8,9 +8,10 @@ import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {Icon, type IconName} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
+import {useSlots} from './slots';
 import {DetachedTile, useDetachedTiles} from './detach';
 import {appendMount} from '../../../ui/resizeOwners';
-import {isMobileWeb} from '../../../ui/responsive';
+import {isMobileBrowser} from '../../../ui/responsive';
 import {formatShortcut, KEYMAP, matchShortcut, zoomDirection, type LayoutShortcutId, type WorkspaceShortcutId} from '../../../ui/keymap';
 import {CommandPicker, type PickerAction} from './CommandPicker';
 import {BUILTIN_TILES, isBuiltinTile, type BuiltinTile, type LayoutState, type Pane, type Split, type Tile, type Tree} from '../shared/api';
@@ -18,7 +19,7 @@ import {MAX_LAYOUT_TILES, MAX_RATIO, MIN_RATIO} from '../shared/layout';
 import {TILE_CATALOG, type TileIcon} from './catalog';
 import {adjacentPaneInDirection, reducer, revealTileAction, visibleTiles, type LayoutAction, type LayoutSnapshot, type PaneDirection} from './model';
 import {useLayout} from './useLayout';
-import {bindZoomKeys, zoomTile} from './tileZoom';
+import {bindZoomKeys, zoomTile} from '../../../ui/tileZoom';
 import './tiling.css';
 
 type GlyphName = TileIcon | 'plus' | 'maximize' | 'restore' | 'lock';
@@ -42,7 +43,7 @@ type AuthorControls = {
 type TileChoice = {key: string; label: string; icon: GlyphName; value: Tile | UserTileDef};
 
 function makeTile(choice: TileChoice): Tile {
-  return typeof choice.value === 'string' ? choice.value : `user:${choice.value.id}:${crypto.randomUUID()}`;
+  return typeof choice.value === 'string' ? choice.value : newUserTile(choice.value.id);
 }
 
 function panesIn(tree: Tree, result: Pane[] = []): Pane[] {
@@ -458,7 +459,7 @@ function getDropTarget(pane: Pane, bounds: DOMRect, event: DragEvent, drag: Drag
 export interface TileWorkbenchCommands {
   openCommandPalette(owner: Document): void;
   openTile(tile: Tile): void;
-  openSurfaces(): boolean;
+  revealTile(tile: Tile, beside: Tile): boolean;
   closeTile(tile: Tile): void;
   focusTile(tile: Tile): boolean;
   closeActiveTile(): void;
@@ -509,6 +510,7 @@ const BuiltinTileContent = memo(function BuiltinTileContent({tile, shown, visibl
 export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, author, compact, initialSessionReady,
   revealSidebarRequest, dialogOpen, workspaceDialogOpen, workspacePage, sessionsPicker, runWorkspaceCommand, composerActions,
   openTemplates, commandsRef}: WorkbenchProps) {
+  const {UnavailableTile} = useSlots();
   const {snapshot, dispatch, replaceLayout} = useLayout();
   const layout = snapshot?.layout;
   const workbench = useRef<HTMLElement>(null);
@@ -607,7 +609,7 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
     if (editor && !initialSessionReady) return;
 
     startupFocus.current = 'settled';
-    if (isMobileWeb(compact, client().host)) return;
+    if (isMobileBrowser(compact, client().host)) return;
     if (editor) editor.focus({preventScroll: true});
     else if (!compact) document.getElementById(tabId(tile))?.focus();
   }, [allPanes, compact, dialogOpen, initialSessionReady, layout, maximized]);
@@ -779,7 +781,7 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
         }
         const match = matchShortcut(event, {
           platform: owner.navigator.platform, dialogOpen: !location.source && workspaceDialogOpen, workspacePage: workspacePage.current,
-          commandPalette: picker?.kind === 'commands' ? pickerDialog.current : undefined, sessionsPicker: sessionsPicker?.current,
+          commandPalette: picker?.kind === 'commands' ? pickerDialog.current : undefined, sessionPicker: sessionsPicker?.current,
         });
         if (!match || match.scope === 'conversation') return;
         if (match.scope === 'workspace') {
@@ -833,14 +835,14 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
         if (windows.has(tile)) showWindow(tile);
         else dispatch({type: 'open', tile});
       },
-      openSurfaces() {
-        if (windows.has('surfaces')) {
-          showWindow('surfaces');
+      revealTile(tile, beside) {
+        if (windows.has(tile)) {
+          showWindow(tile);
           return true;
         }
         if (!layout || compact) return false;
-        const action = revealTileAction(layout, 'surfaces', 'chat');
-        if (!allPanes.some(pane => pane.tabs.includes('surfaces')) && reducer(layout, action) === layout) return false;
+        const action = revealTileAction(layout, tile, beside);
+        if (!allPanes.some(pane => pane.tabs.includes(tile)) && reducer(layout, action) === layout) return false;
         dispatch(action);
         return true;
       },
@@ -960,30 +962,18 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
     const id = instanceIds.get(tile)!;
     const definition = definitionsById.get(id);
     if (author.status === 'ready' && definition) return renderUserTile(tile, definition);
-    const missing = unavailableById.get(id);
-    const loading = author.status === 'loading';
     const last = !canClose && allPanes[0].active === tile;
-    return <VStack className="tile-placeholder" align="center" justify="center" gap={3} padding={3} style={{overflowWrap: 'anywhere'}}>
-      <Text role="status">{loading ? 'Loading user tiles…'
-        : author.status === 'error' ? 'Could not load user tiles for this profile.'
-        : missing ? `Script missing for “${missing.title}”.`
-        : `The tile definition “${id}” is not available in this profile.`}</Text>
-      {missing && <Text>Restore <code style={{whiteSpace: 'pre-wrap'}}>{missing.scriptPath}</code> in this profile, then choose Reload tile catalog.</Text>}
-      {!loading && <HStack wrap="wrap" justify="center" gap={2}>
-        <Button label={author.status === 'error' ? 'Retry loading user tiles' : 'Reload tile catalog'} size="sm" onClick={author.retry} />
-        <Button label="Manage tiles" size="sm" onClick={() => {
-          if (windows.has(tile)) window.focus();
-          author.open();
-        }} />
-        {!locked && <Button label={last ? 'Replace with Chat' : 'Remove tile'} size="sm" onClick={() => {
-          if (last) {
-            closeDetached(tile);
-            dispatch({type: 'replace', pane: allPanes[0].id, tile: 'chat'});
-            refocusTab();
-          } else closeTile(tile);
-        }} />}
-      </HStack>}
-    </VStack>;
+    return <UnavailableTile id={id} missing={unavailableById.get(id)} status={author.status} last={last} retry={author.retry}
+      manage={() => {
+        if (windows.has(tile)) window.focus();
+        author.open();
+      }} remove={locked ? undefined : () => {
+        if (last) {
+          closeDetached(tile);
+          dispatch({type: 'replace', pane: allPanes[0].id, tile: 'chat'});
+          refocusTab();
+        } else closeTile(tile);
+      }} />;
   }
   function renderGrid(tree: Tree): ReactNode {
     if (tree.type === 'split') return <SplitView key={tree.id} split={tree} dispatch={dispatch} locked={locked}>

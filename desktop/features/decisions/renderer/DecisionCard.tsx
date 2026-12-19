@@ -1,6 +1,6 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
-import {useSlots} from '../../../ui/slots';
+import {useSlots} from './slots';
 
 import {useId, useMemo, useRef, useState, type KeyboardEvent} from 'react';
 import {Button} from '@astryxdesign/core/Button';
@@ -12,6 +12,7 @@ import {RadioList, RadioListItem} from '@astryxdesign/core/RadioList';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
+import type {DecisionCardsProps} from './api';
 import type {PendingDecision} from '../../../app/shared/api';
 
 type DecisionProps = {
@@ -399,10 +400,7 @@ function DecisionRequest({decision, onAnswer}: DecisionProps) {
   );
 }
 
-export function DecisionCards({decisions, onAnswer}: {
-  decisions: readonly PendingDecision[];
-  onAnswer: (id: string, values: string[], reason: string) => Promise<void>;
-}) {
+export function DecisionCards({decisions, onAnswer}: DecisionCardsProps) {
   const approvals = decisions.reduce((count, decision) =>
     count + Number(decision.kind === 'approval' && decision.status !== 'cancelled' && decision.options.length > 0), 0);
   const unambiguous = approvals === 1;

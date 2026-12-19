@@ -5,7 +5,13 @@ import {ACCOUNTS_MAX_WAIT_MS} from './accounts';
 
 const ACCOUNTS_MAX_INPUT_LENGTH = 16_384;
 
-const request = requestsFor<AccountsApi>();
+const request = requestsFor<AccountsApi>({
+  activation: {
+    accountsLoginOpenUrl: 'Opening a sign-in link in your browser requires a user gesture.',
+    accountsLoginCopyUrl: 'Copying a sign-in link requires a user gesture.',
+    accountsSignOut: 'Signing out requires a user gesture.',
+  },
+});
 
 function loginSession([id]: readonly unknown[]): [string] {
   return [parseAccountToken(id, 'login session ID')];

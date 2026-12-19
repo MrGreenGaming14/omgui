@@ -5,27 +5,23 @@
     "features/preferences/host/projectGrants.ts",
     "features/preferences/host/wiring.ts",
     "features/preferences/renderer/PreferencesPanel.tsx",
-    "features/preferences/renderer/api.ts",
     "features/preferences/renderer/chooseProjectFolder.ts",
     "features/preferences/renderer/client.ts",
     "features/preferences/renderer/composerGlowSettings.ts",
+    "features/preferences/renderer/slots.ts",
     "features/preferences/renderer/wiring.ts",
     "features/preferences/shared/preferences.ts",
-    "features/preferences/shared/wiring.ts",
-    "ui/slots/preferences.ts"
+    "features/preferences/shared/wiring.ts"
   ],
   "references": [
     {
-      "path": "./tsconfig.project.feature.accounts.slots.json"
-    },
-    {
-      "path": "./tsconfig.project.feature.domain-screens.slots.json"
+      "path": "./tsconfig.project.feature.accounts.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.preferences.contracts.json"
     },
     {
-      "path": "./tsconfig.project.feature.tools.slots.json"
+      "path": "./tsconfig.project.feature.tools.contracts.json"
     },
     {
       "path": "./tsconfig.project.shared.json"

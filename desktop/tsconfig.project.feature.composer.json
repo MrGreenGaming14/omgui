@@ -10,7 +10,6 @@
     "features/composer/renderer/NewSessionControls.tsx",
     "features/composer/renderer/PastedImage.tsx",
     "features/composer/renderer/PendingMessage.tsx",
-    "features/composer/renderer/api.ts",
     "features/composer/renderer/client.ts",
     "features/composer/renderer/composerCompletion.ts",
     "features/composer/renderer/composerContext.ts",
@@ -24,12 +23,11 @@
     "features/composer/renderer/platform.ts",
     "features/composer/renderer/promptDraft.ts",
     "features/composer/renderer/sessionOperations.ts",
+    "features/composer/renderer/slots.ts",
     "features/composer/renderer/useDraftLaunch.ts",
     "features/composer/renderer/wiring.ts",
     "features/composer/shared/promptFiles.ts",
-    "features/composer/shared/wiring.ts",
-    "features/composer/verify/api.ts",
-    "ui/slots/composer.ts"
+    "features/composer/shared/wiring.ts"
   ],
   "references": [
     {
@@ -39,10 +37,7 @@
       "path": "./tsconfig.project.feature.files.contracts.json"
     },
     {
-      "path": "./tsconfig.project.feature.images.slots.json"
-    },
-    {
-      "path": "./tsconfig.project.feature.preferences.json"
+      "path": "./tsconfig.project.feature.images.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.preferences.contracts.json"

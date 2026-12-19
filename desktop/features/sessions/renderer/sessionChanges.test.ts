@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {SessionChanges} from '../../../app/shared/api';
-import {createSessionChangeFeed, type SessionInvalidation} from './sessionChanges';
+import type {SessionInvalidation} from '../../../ui/sessionFeed';
+import {createSessionChangeFeed} from './sessionChanges';
 
 test('text-only IDs do not hide a removal, resync or later structural change from the sidebar', () => {
   const feed = createSessionChangeFeed();
@@ -72,7 +73,7 @@ test('only transcripts see streaming text, even alongside another session finish
   const transcripts: SessionInvalidation[] = [];
   const catalog: SessionInvalidation[] = [];
   const refreshed: string[] = [];
-  feed.subscribeTranscript(changes => transcripts.push(changes));
+  feed.subscribeMessages(changes => transcripts.push(changes));
   feed.subscribe(changes => catalog.push(changes));
   for (const id of ['a', 'b', 'c']) feed.subscribe(() => refreshed.push(id), id);
   feed.publish(text);

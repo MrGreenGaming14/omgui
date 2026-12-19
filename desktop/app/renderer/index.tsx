@@ -4,7 +4,6 @@ import type {HostApi, WorkspaceApi, SessionRow} from '../shared/api';
 import type {ComposerApi} from '../../features/composer/shared/api';
 import type {TranscriptApi} from '../../features/transcript/shared/api';
 import type {ProjectsApi, ProjectWorkspace} from '../../features/projects/shared/api';
-import type {UserTilesApi, UserTileCatalog} from '../../features/user-tiles/shared/api';
 import type {NotesApi} from '../../features/notes/shared/api';
 import {rendererClient} from '../../ui/client';
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode} from 'react';
@@ -22,87 +21,108 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {ProjectFileLink, FilesPanel} from '../../features/files/renderer/wiring';
 import {TerminalView, TerminalPanel} from '../../features/terminal/renderer/wiring';
 import {DiffPanel} from '../../features/diff/renderer/wiring';
-import {JamProgramReviews, JamPanel} from '../../features/jam/renderer/wiring';
-import {BackgroundJobsPanel, LiveAgentsPanel, SideQuestionsPanel, HarnessesPanel, SessionTreePanel, SessionActivityPanel} from '../../features/session-activity/renderer/wiring';
+import {JamProgramReviews, jamRenderers} from '../../features/jam/renderer/wiring';
 import {
-  ConversationTile, ConversationTilesProvider, type ActivityChatJump,
-} from '../../features/chat/renderer/wiring';
-import {ComposerIcon} from '../../ui/ComposerIcons';
+  BackgroundJobsPanel, LiveAgentsPanel, SideQuestionsPanel, HarnessesPanel, SessionTreePanel, SessionActivityPanel, useDelegatedChildren, provideSessionActivity,
+} from '../../features/session-activity/renderer/wiring';
+import {ConversationTile, ConversationTilesProvider, type ActivityChatJump, provideChat} from '../../features/chat/renderer/wiring';
+import {InputIcon} from '../../ui/InputIcons';
 import type {SessionActionResult} from '../../features/composer/renderer/api';
 import {
-  Composer, ComposerContext, Elapsed, NewSessionControls, PendingMessage, changeDraftText, type Draft,
-  createDraftStore, createSessionOperations, emptyDraft, useDraftLaunch,
+  Composer, ComposerContext, Elapsed, NewSessionControls, PendingMessage, changeDraftText, type Draft, createDraftStore, createSessionOperations, emptyDraft, useDraftLaunch, provideComposer, useConversationStatus, useOutgoing, imageColor, imageTokens,
 } from '../../features/composer/renderer/wiring';
-import {MessageContent, createTranscriptStore, SelectedTranscript} from '../../features/transcript/renderer/wiring';
-import {sessionTitle, type HistoryState} from '../../features/sessions/renderer/api';
 import {
-  SessionActionDialog, createSessionHistoryLoader, groupSessions, sessionSections, showSession, createSessionChangeFeed, SessionFeed, sessionDestination, SessionsScreen,
+  MessageContent, createTranscriptStore, SelectedTranscript, provideTranscript, useSelectedTranscript, useLiveTranscript, useDelegatedTranscript, copyTranscriptMath,
+} from '../../features/transcript/renderer/wiring';
+import {SessionFeed} from '../../ui/sessionFeed';
+import {sessionTitle} from '../../features/sessions/shared/api';
+import type {HistoryState} from '../../features/sessions/renderer/api';
+import {
+  SessionActionDialog, createSessionHistoryLoader, groupSessions, sessionSections, showSession, createSessionChangeFeed, sessionDestination, SessionsScreen,
 } from '../../features/sessions/renderer/wiring';
 import {formatShortcut, KEYMAP, matchCustomShortcut, matchShortcut, type WorkspaceShortcutId} from '../../ui/keymap';
-import {SheetTitle, MobileHost, MobileNav, MobileChanges, Sidebar, MobileInbox} from '../../features/navigation/renderer/wiring';
+import {
+  SheetTitle, MobileHost, MobileNav, MobileChanges, Sidebar, MobileInbox, provideNavigation,
+} from '../../features/navigation/renderer/wiring';
 import {NotesPanel} from '../../features/notes/renderer/wiring';
 import {
-  AppearanceSettings, ModelRoles, PreferencesPanel, useDesktopPreferences, type ChatRulesContext,
-  type SettingsLeaveGuard,
+  AppearanceSettings, ModelRoles, PreferencesPanel, useDesktopPreferences, type ChatRulesContext, type SettingsLeaveGuard, providePreferences, stepChatTextSize, useGlowSettings,
 } from '../../features/preferences/renderer/wiring';
-import {ToolPreview, SandboxPanel, ToolsPanel} from '../../features/tools/renderer/wiring';
+import {ToolPreview, SandboxPanel, ToolsPanel, filePreviewLineCounts} from '../../features/tools/renderer/wiring';
 import type {ComposerControlAccess} from '../../features/session-controls/shared/api';
-import {SessionControls, sessionLaunchChoices, clearSessionLaunchChoices, effortLabel} from '../../features/session-controls/renderer/wiring';
+import {
+  SessionControls, sessionLaunchChoices, clearSessionLaunchChoices, effortLabel, applyModelChoice, invalidateModelCatalog, provideSessionControls,
+} from '../../features/session-controls/renderer/wiring';
 import type {UsageSelection} from '../../features/usage/renderer/api';
 import {UsageSummary, UsagePanel} from '../../features/usage/renderer/wiring';
 import {UpdatesButton, UpdatesPanel} from '../../features/updates/renderer/wiring';
 import {ProcessManagerTile} from '../../features/process-manager/renderer/wiring';
-import {SurfaceReference, PreviewScope, SurfaceGallery, SurfacesTile, ChatSurfaces} from '../../features/surfaces/renderer/wiring';
+import {
+  SurfaceReference, PreviewScope, SurfaceGallery, useSurfaceWorkspace, ChatSurfaces, turnSurfaceReferences,
+} from '../../features/surfaces/renderer/wiring';
 import {useCompact, useTabletSidebar} from '../../ui/responsive';
 import {ProjectActionDialog, ProjectsScreen} from '../../features/projects/renderer/wiring';
-import {PeersTile} from '../../features/peers/renderer/wiring';
-import {RemoteShellPanel} from '../../features/remote-shell/renderer/wiring';
+import {PeersTile, providePeers} from '../../features/peers/renderer/wiring';
+import {RemoteShellPanel, provideRemoteShell} from '../../features/remote-shell/renderer/wiring';
 import {
-  TileWorkbench, type TileAuthorStart, type TileRenderers, type TileView, type TileWorkbenchCommands,
-  LayoutTemplates, type PickerAction, electronLayoutToProfileLayout, profileLayoutForSave,
-  profileLayoutToElectronLayout,
+  TileWorkbench, type TileAuthorStart, type TileRenderers, type TileView, type TileWorkbenchCommands, LayoutTemplates, type PickerAction, electronLayoutToProfileLayout, profileLayoutForSave, profileLayoutToElectronLayout, provideTiling,
 } from '../../features/tiling/renderer/wiring';
 import type {ProfileButtonContext, ProfileLayout} from '../../features/profiles/shared/api';
-import {ProfilesPanel, placedButtons, activateProfile, editProfile, refreshProfiles, useProfiles} from '../../features/profiles/renderer/wiring';
 import {
-  ButtonsPanel, ProfileButtonBar, useButtonRunner, buttonShortcuts, type RendererActionHost, buildButtonContext,
-  createActionSession,
+  ProfilesPanel, placedButtons, activateProfile, editProfile, refreshProfiles, useProfiles, useProfileEditor,
+} from '../../features/profiles/renderer/wiring';
+import {
+  ButtonsPanel, ProfileButtonBar, useButtonRunner, buttonShortcuts, type RendererActionHost, buildButtonContext, createActionSession, provideButtons,
 } from '../../features/buttons/renderer/wiring';
-import {ModelsScreen, AgentDefinitionsScreen, WorkflowsScreen} from '../../features/domain-screens/renderer/wiring';
-import {UserTileBody, UserTileAuthor} from '../../features/user-tiles/renderer/wiring';
+import {ModelsScreen, AgentDefinitionsScreen, WorkflowsScreen, provideDomainScreens} from '../../features/domain-screens/renderer/wiring';
+import {UserTileBody, UserTileAuthor, useTileCatalog, provideUserTiles, UnavailableTile} from '../../features/user-tiles/renderer/wiring';
 import './workspace.css';
-import {ThemeAppearance, activeThemeId, editTheme, refreshTheme} from '../../features/theme/renderer/wiring';
+import {ThemeAppearance, activeThemeId, editTheme, refreshTheme, attachTheme, useThoughtStream} from '../../features/theme/renderer/wiring';
 
 import {AccountsPanel} from '../../features/accounts/renderer/wiring';
-import {DecisionCards} from '../../features/decisions/renderer/wiring';
+import {DecisionCards, provideDecisions} from '../../features/decisions/renderer/wiring';
 import {FullOutputAction} from '../../features/full-output/renderer/wiring';
 import {ImageInspector, ChatImage} from '../../features/images/renderer/wiring';
-import {MermaidPreview} from '../../features/mermaid/renderer/wiring';
-import {LiveVoice, VoiceHistory} from '../../features/voice/renderer/wiring';
+import {mermaidFences} from '../../features/mermaid/renderer/wiring';
+import {LiveVoice, VoiceHistory, useVoiceHistory, voiceAnchors, provideVoice} from '../../features/voice/renderer/wiring';
 import {WebAppPanel} from '../../features/web/renderer/wiring';
-import {provideShared, type SidebarPage} from '../../ui/slots';
-import {provideChat} from '../../ui/slots/chat';
-import {provideComposer} from '../../ui/slots/composer';
-import {provideDomainScreens} from '../../ui/slots/domain-screens';
-import {provideNavigation} from '../../ui/slots/navigation';
-import {providePreferences} from '../../ui/slots/preferences';
-import {provideRemoteShell} from '../../ui/slots/remote-shell';
-import {provideTranscript} from '../../ui/slots/transcript';
+import type {SidebarPage} from '../../features/navigation/renderer/api';
 
-const client = rendererClient<HostApi & WorkspaceApi & ComposerApi & TranscriptApi &
-  Pick<ProjectsApi, 'projectWorkspace'> & Pick<UserTilesApi, 'userTiles'> &
+import type {SessionActionsApi} from '../../features/sessions/shared/api';
+
+const client = rendererClient<Pick<SessionActionsApi, 'listSessions'> & HostApi & WorkspaceApi & ComposerApi & TranscriptApi &
+  Pick<ProjectsApi, 'projectWorkspace'> &
   Pick<NotesApi, 'onNotesCloseRequested' | 'answerNotesClose' | 'listNoteProjects'>>;
 
 const slots = {
+  UnavailableTile,
+  useVoiceHistory, voiceAnchors,
+  useSelectedTranscript, useLiveTranscript, useDelegatedTranscript, copyTranscriptMath,
+  filePreviewLineCounts,
+  attachTheme, useThoughtStream,
+  turnSurfaceReferences,
+  applyModelChoice, invalidateModelCatalog,
+  useDelegatedChildren,
+  useProfileEditor,
+  stepChatTextSize, useGlowSettings,
+  useConversationStatus, useOutgoing, imageColor, imageTokens,
   AccountsPanel, AgentDefinitionsScreen, ChatImage, Composer, DecisionCards, DiffPanel, Elapsed, NewSessionControls, PendingMessage,
-  FullOutputAction, ImageInspector, JamProgramReviews, LiveVoice, MermaidPreview, MessageContent,
+  FullOutputAction, ImageInspector, JamProgramReviews, LiveVoice, codeFences: mermaidFences, MessageContent,
   MobileChanges, MobileHost, MobileNav, ModelRoles, NotesPanel, PreviewScope, ProjectActionDialog, ProjectFileLink,
   SessionActionDialog, SessionControls, SheetTitle, SurfaceGallery, SurfaceReference, TerminalView,
   ThemeAppearance, ToolPreview, ToolsPanel, UpdatesButton, UsageSummary, VoiceHistory, WebAppPanel,
 };
 
 const providers = [
-  provideShared, provideChat, provideComposer, provideDomainScreens, provideNavigation,
+  provideUserTiles,
+  provideDecisions,
+  provideSessionControls,
+  provideSessionActivity,
+  providePeers,
+  provideVoice,
+  provideTiling,
+  provideButtons,
+  provideChat, provideComposer, provideDomainScreens, provideNavigation,
   providePreferences, provideRemoteShell, provideTranscript,
 ];
 
@@ -111,8 +131,6 @@ function WorkspaceSlots({children}: {children: ReactNode}) {
 }
 
 type SessionKey = string | null;
-type TileCatalog = Pick<UserTileCatalog, 'definitions' | 'unavailable' | 'notices'> & {status: 'loading' | 'ready' | 'error'};
-const tileRefreshMs = 1_000;
 const noRows: SessionRow[] = [];
 const newSessionIcon = <Icon icon={PlusIcon} size="sm" />;
 const manageTilesIcon = (
@@ -142,7 +160,7 @@ export function Workspace() {
 
 function WorkspaceContent() {
   const compact = useCompact();
-  const mobileWeb = compact && client().host === 'web';
+  const mobileWeb = compact && client().host === 'browser';
   const tabletSidebar = useTabletSidebar();
   const phone = mobileWeb && !tabletSidebar;
   const busyMessageMode = useDesktopPreferences();
@@ -247,9 +265,7 @@ function WorkspaceContent() {
     }));
   }, [controlAccess]);
   const [drafts] = useState(createDraftStore);
-  const [tileCatalog, setTileCatalog] = useState<TileCatalog>({status: 'loading', definitions: [], unavailable: [], notices: []});
-  const tileRequest = useRef(0);
-  const tileRevision = useRef<string | null>(null);
+  const {tileCatalog, retryTiles, reloadTiles} = useTileCatalog();
   const [tileAuthor, setTileAuthor] = useState<{initial?: TileAuthorStart}>();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [templateName, setTemplateName] = useState<string>();
@@ -276,60 +292,10 @@ function WorkspaceContent() {
     };
   }, [newProject, projectsRevision]);
 
-  const reloadTiles = useCallback(async () => {
-    const request = ++tileRequest.current;
-    try {
-      const catalog = await client().userTiles(tileRevision.current);
-      if (catalog && request === tileRequest.current) {
-        tileRevision.current = catalog.revision;
-        const {definitions, unavailable, notices} = catalog;
-        setTileCatalog({status: 'ready', definitions, unavailable, notices});
-      }
-    } catch (error) {
-      if (request === tileRequest.current) {
-        tileRevision.current = null;
-        setTileCatalog(current => current.status === 'error' ? current : {status: 'error', definitions: [], unavailable: [], notices: []});
-      }
-      throw error;
-    }
-  }, []);
-  const retryTiles = useCallback(() => { void reloadTiles().catch(() => {}); }, [reloadTiles]);
   const showTileAuthor = useCallback((initial?: TileAuthorStart) => {
     if (tileCatalog.status === 'error') retryTiles();
     setTileAuthor({initial});
   }, [tileCatalog.status, retryTiles]);
-
-  useEffect(() => {
-    if (client().host === 'web') {
-      const refresh = () => { if (document.visibilityState === 'visible') void reloadTiles().catch(() => {}); };
-      refresh();
-      window.addEventListener('omgui-workspace-changed', refresh);
-      window.addEventListener('focus', refresh);
-      document.addEventListener('visibilitychange', refresh);
-      return () => {
-        window.removeEventListener('omgui-workspace-changed', refresh);
-        window.removeEventListener('focus', refresh);
-        document.removeEventListener('visibilitychange', refresh);
-        tileRequest.current++;
-      };
-    }
-    let timer: number | undefined;
-    let disposed = false;
-    async function refresh() {
-      try {
-        await reloadTiles();
-      } catch {
-      } finally {
-        if (!disposed) timer = window.setTimeout(() => void refresh(), tileRefreshMs);
-      }
-    }
-    void refresh();
-    return () => {
-      disposed = true;
-      window.clearTimeout(timer);
-      tileRequest.current++;
-    };
-  }, [reloadTiles]);
 
   const focusEditor = useCallback(() => {
     setFocusRequest(request => request + 1);
@@ -438,21 +404,11 @@ function WorkspaceContent() {
   const showPicker = useCallback(() => setPicker(true), []);
   const inbox = useMemo(() => mobileWeb ? historyRows.filter(row => row.waiting) : noRows, [mobileWeb, historyRows]);
 
-  const [surfaceRequest, setSurfaceRequest] = useState<{session: string; uri: string; overlay: boolean}>();
-  const [visibleSurface, setVisibleSurface] = useState<string | null>(null);
-  const request = surfaceRequest?.session === id ? surfaceRequest : undefined;
-  const otherDialogOpen = Boolean(request?.overlay || picker || projectsOpen || inboxOpen || tileAuthor || shortcutsOpen || templateName !== undefined);
+  const workbench = useRef<TileWorkbenchCommands>(null);
+  const {chatSurfaces, surfaces, overlay} = useSurfaceWorkspace(id, selection, workbench);
+  const otherDialogOpen = Boolean(overlay || picker || projectsOpen || inboxOpen || tileAuthor || shortcutsOpen || templateName !== undefined);
   const dialogOpen = Boolean(page) || otherDialogOpen;
 
-  const workbench = useRef<TileWorkbenchCommands>(null);
-  useEffect(() => { setSurfaceRequest(undefined); }, [id]);
-  const chatSurfaces = useMemo(() => ({
-    session: id, active: visibleSurface,
-    reveal(session: string, uri: string) {
-      if (selection.current !== session) return;
-      setSurfaceRequest({session, uri, overlay: !workbench.current?.openSurfaces()});
-    },
-  }), [id, visibleSurface]);
   const activitySessions = useMemo(() => visibleRows.map(row => ({
     id: row.id, title: sessionTitle(row), harness: row.harness ?? '',
   })), [visibleRows]);
@@ -488,7 +444,7 @@ function WorkspaceContent() {
 
   const runWorkspaceCommand = useCallback((command: WorkspaceShortcutId, current = id) => {
     switch (command) {
-      case 'composer.focus':
+      case 'input.focus':
         changePage(null, () => {
           if (composerEditor.current?.checkVisibility({visibilityProperty: true})) focusEditor();
         });
@@ -722,7 +678,7 @@ function WorkspaceContent() {
     busyMessageMode,
     mobile: mobileWeb,
     commandSearch: <Button label="Command palette" tooltip="Command palette" variant="ghost" size="sm" isIconOnly
-      icon={<ComposerIcon name="search" />}
+      icon={<InputIcon name="search" />}
       onClick={event => workbench.current?.openCommandPalette(event.currentTarget.ownerDocument)} />,
     composerControls: <ProfileButtonBar label="Composer buttons" buttons={composerButtons} run={runButton} />,
   };
@@ -765,7 +721,6 @@ function WorkspaceContent() {
     ({visible, detached}: TileView) => <ConversationTile tile={tile} visible={visible} detached={detached} />;
   const projectTool = (tile: keyof typeof projectPanels) =>
     ({detached}: TileView) => <ProjectTool tile={tile} active={active} detached={detached} projectsRevision={projectsRevision} />;
-  const jam = (tile: 'jam' | 'jam.board' | 'jam.graph') => () => <JamPanel tile={tile} sessionId={id} />;
   const tiles: TileRenderers = {
     sidebar: () => <Sidebar {...sidebarProps} />,
     chat: conversation('chat'),
@@ -776,8 +731,7 @@ function WorkspaceContent() {
     terminal: view => view.shown && projectTool('terminal')(view),
     diff: projectTool('diff'),
     'process-manager': ({shown, detached}) => <ProcessManagerTile isVisible={shown} isDetached={detached} />,
-    surfaces: ({shown, detached}) => <SurfacesTile sessionId={id} isVisible={shown} isDetached={detached}
-      request={request?.overlay ? undefined : request} onActive={setVisibleSurface} />,
+    surfaces,
     usage: () => <section className="standalone-usage" aria-label="Usage"><UsagePanel session={id} revision={operation?.revision} /></section>,
     'screen.updates': () => <section className="standalone-updates" aria-label="Updates"><UpdatesPanel /></section>,
     appearance: () => <section className="standalone-appearance" aria-label="Appearance"><AppearanceSettings /></section>,
@@ -803,9 +757,7 @@ function WorkspaceContent() {
       />
     ),
     'screen.projects': () => <ProjectsScreen {...projectsProps} />,
-    jam: jam('jam'),
-    'jam.board': jam('jam.board'),
-    'jam.graph': jam('jam.graph'),
+    ...jamRenderers(id),
     agents: ({shown}) => <LiveAgentsPanel sessionId={id} shown={shown} onSelectSession={select} />,
     jobs: ({shown}) => <BackgroundJobsPanel sessionId={id} shown={shown} />,
     'session-activity': ({shown}) => (
@@ -879,16 +831,7 @@ function WorkspaceContent() {
             </ComposerContext>
           </SelectedTranscript>
         </ChatSurfaces.Provider>
-        {request?.overlay && <Dialog aria-label="Surfaces" isOpen variant="fullscreen" padding={0}
-          onOpenChange={open => { if (!open) setSurfaceRequest(undefined); }}>
-          <VStack gap={0} height="100%" minHeight={0}>
-            <HStack gap={2} align="center" padding={2}>
-              <Button label="Back to chat" variant="ghost" onClick={() => setSurfaceRequest(undefined)} />
-              <Text weight="semibold">Surfaces</Text>
-            </HStack>
-            <SurfacesTile sessionId={id} isVisible isDetached={false} request={request} />
-          </VStack>
-        </Dialog>}
+        {overlay}
         {compact && !tabletSidebar && <Dialog ref={sessionsPicker} aria-label="Sessions" isOpen={picker} onOpenChange={setPicker}
           variant={phone ? 'fullscreen' : 'standard'} width="min(90vw, 23rem)" maxHeight="min(75dvh, 38rem)" padding={0}>
           <Sidebar {...sidebarProps} mobile={phone ? mobileTools : undefined} onClose={closePicker} />

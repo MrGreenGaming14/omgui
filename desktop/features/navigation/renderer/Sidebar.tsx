@@ -1,6 +1,6 @@
 import {hostClient} from '../../../ui/client';
-import type {SidebarPage} from '../../../ui/slots';
-import {useSlots} from '../../../ui/slots/navigation';
+import type {SidebarPage} from './api';
+import {useSlots} from './slots';
 import {formatRelativeTime} from '../../../ui/history';
 import {createContext, memo, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode, type SVGProps} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
@@ -13,7 +13,8 @@ import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Text} from '@astryxdesign/core/Text';
 import type {SessionRow} from '../../../app/shared/api';
-import {sessionTitle, type HistoryState, type SessionAction, type SessionSections} from '../../sessions/renderer/api';
+import {sessionTitle} from '../../sessions/shared/api';
+import {type HistoryState, type SessionAction, type SessionSections} from '../../sessions/renderer/api';
 import {MobileHost} from './MobileNav';
 import type {ProjectAction} from '../../projects/renderer/api';
 import type {UsageSelection} from '../../usage/renderer/api';

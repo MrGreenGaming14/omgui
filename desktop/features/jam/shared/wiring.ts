@@ -78,5 +78,10 @@ export const jamRequests = {
     }
     return [parseSessionId(sessionId), revision, detail === null ? null : parseSessionId(detail), waitTime(waitMs)];
   }),
-  jamAction: request('jamAction', 2, ([sessionId, action]) => [parseSessionId(sessionId), parseAction(action)]),
+  jamAction: request('jamAction', 2, ([sessionId, action]) => [parseSessionId(sessionId), parseAction(action)],
+    ([, action], hasGesture) => {
+      if (action.kind === 'review' && !hasGesture('jamReview')) {
+        throw new Error('Reviewing a Jam program requires a user gesture.');
+      }
+    }),
 };

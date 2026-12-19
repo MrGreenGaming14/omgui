@@ -5,9 +5,10 @@ import {Fragment, memo, type ReactNode, useEffect, useLayoutEffect, useMemo, use
 import {tokenize} from '@astryxdesign/core/CodeBlock';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
-import type {TranscriptActivityPreview} from '../../../app/shared/api';
+import type {ActivityPreview} from '../../../app/shared/api';
 import {useReducedMotion} from '../../../ui/motion';
-import {paintTerminalRange, parseTerminalOutput, type TerminalOutput} from '../../terminal/renderer/api';
+import {paintAnsiRange} from '../../../ui/ansiText';
+import {parseAnsiOutput, type AnsiOutput} from '../../../ui/ansi';
 import {previewFollowPosition, type PreviewReveal, updatePreviewReveal} from './toolPreviewModel';
 
 const revealIntervalMs = 42;
@@ -145,13 +146,13 @@ function previewRows(text: string, mode: PreviewMode, language: string | undefin
 }
 
 const PreviewLine = memo(function PreviewLine({row, length, terminal, past}: {
-  row: PreviewRow; length: number; terminal?: TerminalOutput; past: boolean;
+  row: PreviewRow; length: number; terminal?: AnsiOutput; past: boolean;
 }) {
   const {line, tone, sourceStart, language, changed} = row;
   const tokens = useMemo(() => language && sourceStart !== undefined
     ? tokenize(line.slice(sourceStart), language)[0] : undefined, [line, sourceStart, language]);
   const lineClass = past ? 'tool-past-lines' : undefined;
-  if (terminal) return <code className={lineClass}>{paintTerminalRange(terminal, row.start, row.start + length)}</code>;
+  if (terminal) return <code className={lineClass}>{paintAnsiRange(terminal, row.start, row.start + length)}</code>;
   if (!tokens?.length && !changed) return <code className={lineClass} data-diff={tone}>{line.slice(0, length)}</code>;
 
   const parts: ReactNode[] = [];
@@ -191,7 +192,7 @@ function latestLineStart(text: string, end: number) {
 
 const PreviewText = memo(function PreviewText({text, end, label, part, mode, language, terminal, latest}: {
   text: string; end: number; label: string; part: 'input' | 'output'; mode: PreviewMode; language?: string;
-  terminal?: TerminalOutput; latest: number;
+  terminal?: AnsiOutput; latest: number;
 }) {
   const rows = useMemo(() => previewRows(text, mode, language), [text, mode, language]);
   const lastBreak = end > 0 ? text.lastIndexOf('\n', end - 1) : -1;
@@ -213,13 +214,13 @@ const PreviewText = memo(function PreviewText({text, end, label, part, mode, lan
   </pre>;
 });
 
-function StructuredPreview({kind, input, output, path, live, animateInitially, label}: TranscriptActivityPreview & {
+function StructuredPreview({kind, input, output, path, live, animateInitially, label}: ActivityPreview & {
   live: boolean; animateInitially: boolean; label: string;
 }) {
   const reduceMotion = useReducedMotion(live);
   const animate = live && !reduceMotion;
   const inputEnd = usePreviewText(input, animate, animateInitially);
-  const terminal = useMemo(() => kind === 'command' ? parseTerminalOutput(output) : undefined, [kind, output]);
+  const terminal = useMemo(() => kind === 'command' ? parseAnsiOutput(output) : undefined, [kind, output]);
   const visibleOutput = terminal?.text ?? output;
   const outputEnd = usePreviewText(visibleOutput, animate, animateInitially);
   const language = fileLanguage(path);
@@ -239,11 +240,11 @@ function StructuredPreview({kind, input, output, path, live, animateInitially, l
 }
 
 const PlainOutput = memo(function PlainOutput({output}: {output: string}) {
-  const terminal = parseTerminalOutput(output);
+  const terminal = parseAnsiOutput(output);
   const latest = Math.max(0, latestLineStart(terminal.text, terminal.text.length));
   return <pre className="transcript-activity-preview-output tool-wrapped-output">
-    {latest > 0 && <Text type="inherit" color="inherit" className="tool-past-lines">{paintTerminalRange(terminal, 0, latest)}</Text>}
-    {paintTerminalRange(terminal, latest)}
+    {latest > 0 && <Text type="inherit" color="inherit" className="tool-past-lines">{paintAnsiRange(terminal, 0, latest)}</Text>}
+    {paintAnsiRange(terminal, latest)}
   </pre>;
 });
 

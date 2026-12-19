@@ -7,3 +7,6 @@ export {useDraftLaunch} from './useDraftLaunch';
 export {createDraftStore} from './draftStore';
 export {changeDraftText, emptyDraft, type Draft} from './promptDraft';
 export {createSessionOperations} from './sessionOperations';
+export {provideComposer} from './slots';
+export {useConversationStatus, useOutgoing} from './composerContext';
+export {imageColor, imageTokens} from './promptDraft';

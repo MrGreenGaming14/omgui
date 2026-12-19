@@ -7,7 +7,20 @@ import {
 import {record, plainText, int, flag as bool} from '../../../app/shared/validation';
 import {LONE_SURROGATE, MAX_HOST_PATHS, hostPathError, hostPromptAnswer} from './tools';
 
-const request = requestsFor<ToolsApi>();
+const tools = 'Changing tools requires a user gesture.';
+const request = requestsFor<ToolsApi>({
+  gesture: {
+    toolsAddServer: tools,
+    toolsImportSubmit: tools,
+    toolsServerAction: tools,
+    toolsSaveLimits: tools,
+    sandboxSave: tools,
+    sandboxRunApply: tools,
+    toolsPluginRun: tools,
+    toolsOpenAgyMarketplace: tools,
+    toolsAnswerHostPrompt: tools,
+  },
+});
 
 function formRecord(input: unknown, keys: readonly string[], label: string): Record<string, unknown> {
   const value = record(input, label);

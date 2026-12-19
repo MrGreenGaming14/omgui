@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {ContextType} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {SlotContext, type ComposerSlots} from '../../../ui/slots/composer';
+import {SlotContext, type ComposerSlots} from './slots';
 import {ComposerContext} from './composerContext';
 import {PendingMessage} from './PendingMessage';
 import {emptyDraft, pasteImages} from './promptDraft';

@@ -6,8 +6,7 @@ import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {AgentChange, AgentDraft, AgentRef} from '../shared/api';
 import {splitSelectors, type PreferencesProject} from '../../preferences/shared/api';
-import {chooseProjectFolder} from '../../preferences/renderer/api';
-import type {AgentDefinitionsScreenProps} from './api';
+import type {AgentDefinitionsScreenProps} from '../../preferences/renderer/api';
 import {Feedback, ModelSelectors, ResourceStatus, Screen} from './domainScreenControls';
 
 const blank: AgentDraft = {name: '', description: '', model: [], thinking: '', tools: [], spawns: [], body: ''};
@@ -37,7 +36,7 @@ export function AgentDefinitionsScreen({session, embedded}: AgentDefinitionsScre
     setPicking(true);
     setError(undefined);
     try {
-      const answer = await chooseProjectFolder();
+      const answer = await client().preferencesChooseProject();
       if (answer) setProject(answer);
     } catch (cause) { setError(String(cause)); }
     finally { setPicking(false); }

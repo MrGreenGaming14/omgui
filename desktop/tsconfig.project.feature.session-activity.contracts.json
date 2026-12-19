@@ -1,9 +1,13 @@
 {
   "extends": "./tsconfig.composite.json",
   "files": [
+    "features/session-activity/renderer/api.ts",
     "features/session-activity/shared/api.ts"
   ],
   "references": [
+    {
+      "path": "./tsconfig.project.feature.transcript.contracts.json"
+    },
     {
       "path": "./tsconfig.project.shared.json"
     }

@@ -1,6 +1,6 @@
 import type {SurfaceReferenceItem} from './api';
 import {parseMarkdownAst, type MarkdownAstNode} from '@astryxdesign/core/Markdown/parser';
-import type {Transcript} from '../../../app/shared/api';
+import type {MessageActivity} from '../../../app/shared/api';
 import {type SurfacePreviewTarget, surfaceTarget} from '../shared/api';
 import {fitsUtf8, isRecord} from '../../../app/shared/validation';
 
@@ -201,7 +201,7 @@ function sameReferences(a: readonly SurfaceReferenceItem[], b: readonly SurfaceR
 }
 
 export function turnSurfaceReferences(
-  messages: Transcript['messages'],
+  messages: readonly {role: string; id: string; text: string; activity?: MessageActivity}[],
   options: {
     working: boolean;
     cwd?: string;

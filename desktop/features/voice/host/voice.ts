@@ -2,7 +2,7 @@ import type {VoiceNative} from './api';
 import type {BrowserWindow, WebContents} from 'electron';
 import {parseVoiceStatus, type VoiceStatus} from '../shared/api';
 import {voiceRequests} from '../shared/wiring';
-import type {DesktopHandle} from '../../../app/host/api';
+import type {ClientHandle, DesktopHandle} from '../../../app/host/api';
 
 interface Owner {
   window: BrowserWindow;
@@ -101,5 +101,41 @@ export function registerVoice(handle: DesktopHandle, native: VoiceNative, dataDi
         !owner.window.isFocused()) return false;
     owner.microphone = 'used';
     return true;
+  };
+}
+
+export function registerBrowserVoice(register: ClientHandle, native: VoiceNative, dataDir: string) {
+  const voices = new WeakMap<object, {session: string; token: string; ready: Promise<void>}>();
+  register(voiceRequests.voiceStart, async (client, session, token, offer?: string) => {
+    if (!offer) throw new Error('Live voice in a browser requires a WebRTC connection.');
+    if (voices.has(client)) throw new Error('Live voice is already in use.');
+    const ready = native.voiceStart(dataDir, session, token, offer);
+    voices.set(client, {session, token, ready});
+    try { await ready; } catch (error) { voices.delete(client); throw error; }
+  });
+  function voice(client: object, session: string, token: string) {
+    const capture = voices.get(client);
+    if (!capture || capture.session !== session || capture.token !== token) throw new Error('Live voice has ended.');
+    return capture.ready;
+  }
+  register(voiceRequests.voiceStatus, async (client, session, token) => {
+    await voice(client, session, token);
+    const status = parseVoiceStatus(await native.voiceStatus(dataDir, session, token));
+    if (!status || status.phase === 'ended') voices.delete(client);
+    return status;
+  });
+  register(voiceRequests.voiceMute, async (client, session, token, muted) => {
+    await voice(client, session, token);
+    return native.voiceMute(dataDir, session, token, muted);
+  });
+  register(voiceRequests.voiceStop, async (client, session, token) => {
+    await voice(client, session, token);
+    voices.delete(client);
+    return parseVoiceStatus(await native.voiceStop(dataDir, session, token));
+  });
+  return (client: object) => {
+    const capture = voices.get(client);
+    voices.delete(client);
+    if (capture) void capture.ready.then(() => native.voiceStop(dataDir, capture.session, capture.token)).catch(() => {});
   };
 }

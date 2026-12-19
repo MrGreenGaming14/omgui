@@ -4,7 +4,6 @@
     "features/profiles/host/profiles.ts",
     "features/profiles/host/wiring.ts",
     "features/profiles/renderer/ProfilesPanel.tsx",
-    "features/profiles/renderer/api.ts",
     "features/profiles/renderer/client.ts",
     "features/profiles/renderer/profilesModel.ts",
     "features/profiles/renderer/profilesStore.ts",

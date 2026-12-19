@@ -6,7 +6,7 @@ import type {
   ActivityTone, AgentItem, AgentPresence, BackgroundJobItem, BtwRecord, BtwSnapshot, HarnessAvailabilityStatus,
   SessionActivitySnapshot, SessionTreeRow,
 } from '../shared/api';
-import {sessionStateChanged, useSessionChanges} from '../../sessions/renderer/api';
+import {sessionStateChanged, useSessionChanges} from '../../../ui/sessionFeed';
 
 export const AGENT_TAIL_LINES = 200;
 const FEED_REFRESH_MS = 200;

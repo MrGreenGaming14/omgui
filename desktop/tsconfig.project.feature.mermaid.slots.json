@@ -1,7 +1,0 @@
-{
-  "extends": "./tsconfig.composite.json",
-  "files": [
-    "features/mermaid/renderer/api.ts"
-  ],
-  "references": []
-}

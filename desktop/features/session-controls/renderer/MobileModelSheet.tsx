@@ -1,4 +1,4 @@
-import {useSlots} from '../../../ui/slots';
+import {useSlots} from './slots';
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import {useId, useState} from 'react';
@@ -10,7 +10,7 @@ import {List, ListItem} from '@astryxdesign/core/List';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import {ComposerIcon} from '../../../ui/ComposerIcons';
+import {InputIcon} from '../../../ui/InputIcons';
 import {modelMark} from './ModelMarks';
 import type {ModelPickerOptionPlan} from './modelIdentity';
 
@@ -77,8 +77,8 @@ export function MobileModelSheet({
           className="session-control-trigger mobile-model-trigger"
           aria-haspopup="dialog"
           aria-expanded={open}
-          icon={<ComposerIcon name="model" />}
-          endContent={<ComposerIcon name="down" />}
+          icon={<InputIcon name="model" />}
+          endContent={<InputIcon name="down" />}
           onClick={() => setOpen(true)}
         >
           {modelLabel}
@@ -92,8 +92,8 @@ export function MobileModelSheet({
           className="session-control-trigger mobile-model-trigger"
           aria-haspopup="dialog"
           aria-expanded={open}
-          icon={<ComposerIcon name="effort" />}
-          endContent={<ComposerIcon name="down" />}
+          icon={<InputIcon name="effort" />}
+          endContent={<InputIcon name="down" />}
           onClick={() => setOpen(true)}
         >
           {effortLabel}

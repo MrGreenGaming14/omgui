@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {Transcript, TranscriptActivity} from '../../../app/shared/api';
+import type {Transcript, TranscriptActivity} from '../../transcript/shared/api';
 import {canonicalWebUrl, turnSurfaceReferences} from './surfaceReferenceModel';
 
 type Message = Transcript['messages'][number];

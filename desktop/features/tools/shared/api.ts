@@ -172,3 +172,11 @@ export interface ToolsApi {
   sandboxRunDetail(run: number): Promise<SandboxRunDetail>;
   sandboxRunApply(run: number): Promise<SandboxRunDetail | null>;
 }
+
+export const toolGestures = {
+  tools: [
+    'toolsAddServer', 'toolsImportSubmit', 'toolsServerAction', 'toolsPluginRun',
+    'toolsOpenAgyMarketplace', 'toolsAnswerHostPrompt', 'toolsSaveLimits', 'sandboxSave', 'sandboxRunApply',
+  ],
+  sandbox: ['sandboxSave', 'sandboxRunApply'],
+} as const;

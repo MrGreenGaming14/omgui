@@ -23,7 +23,7 @@ export interface SessionRow {
   updated: number;
 }
 
-export interface TranscriptDelta {
+export interface MessageDelta {
   session: string;
   stream: string;
   from: number;
@@ -38,7 +38,7 @@ export interface SessionChanges {
   resync: boolean;
   changed: readonly string[];
   removed: readonly string[];
-  deltas?: readonly TranscriptDelta[];
+  deltas?: readonly MessageDelta[];
 }
 
 const noStateChanges: readonly string[] = [];
@@ -79,7 +79,7 @@ export interface SentFile {
   bytes: number;
 }
 
-export interface TranscriptActivityPreview {
+export interface ActivityPreview {
   kind: 'command' | 'edit' | 'write';
   input: string;
   output: string;
@@ -87,50 +87,14 @@ export interface TranscriptActivityPreview {
   startedAt?: number;
 }
 
-export type FullOutputRef = {callId: string} | {status: 'unavailable'};
+export type OutputRef = {callId: string} | {status: 'unavailable'};
 
-export interface TranscriptActivity {
+export interface MessageActivity {
   kind: 'file' | 'search' | 'command' | 'agent' | 'tool' | 'thought';
   label: string;
   status: 'pending' | 'awaiting-approval' | 'running' | 'streaming' | 'done' | 'error' | 'denied' | 'cancelled' | null;
   durationMs: number | null;
-  preview?: TranscriptActivityPreview;
-  fullOutput?: FullOutputRef;
-}
-
-export interface ComposerActivity {
-  kind: 'thinking' | 'tool' | 'retry';
-  detail?: string;
-}
-
-export interface TranscriptTodo {
-  id: string;
-  text: string;
-  state: 'pending' | 'in_progress' | 'done' | 'blocked' | 'cancelled';
-  phase?: string;
-}
-
-export interface ComposerCommand {
-  name: string;
-  description?: string;
-  aliases?: readonly string[];
-}
-
-export interface Transcript {
-  stream?: string;
-  cwd?: string;
-  branch?: string;
-  mode?: string;
-  model?: string;
-  messages: { id: string; role: string; text: string; images?: SentImage[]; files?: SentFile[]; activity?: TranscriptActivity }[];
-  status: string;
-  working: boolean;
-  activeTurn?: string;
-  disconnect?: string;
-  composerActivity?: ComposerActivity;
-  commands?: readonly ComposerCommand[];
-  todos?: TranscriptTodo[];
-  decisions: PendingDecision[];
+  preview?: ActivityPreview;
 }
 
 export type DeliveryOutcome =
@@ -141,11 +105,10 @@ export type DeliveryOutcome =
 export type SendOutcome = Exclude<DeliveryOutcome, {state: 'withdrawn'}> | {state: 'queued'; receipt: string; rowId: string};
 
 export interface HostApi {
-  readonly host: 'desktop' | 'web';
+  readonly host: 'desktop' | 'browser';
 }
 
 export interface WorkspaceApi {
-  listSessions(): Promise<SessionRow[]>;
   watchSessionChanges(listener: (changes: SessionChanges | null) => void): () => void;
   listSessionPins(): Promise<string[]>;
   setSessionPinned(id: string, pinned: boolean): Promise<void>;
