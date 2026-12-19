@@ -3390,7 +3390,7 @@ dependencies = [
  "omgui-util-api",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "tempfile",
  "tokio",
 ]
@@ -3504,7 +3504,7 @@ dependencies = [
  "omgui-util-api",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "tempfile",
  "tokio",
  "toml_edit",
@@ -3539,7 +3539,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "tempfile",
  "tokio",
 ]
@@ -3653,7 +3653,7 @@ dependencies = [
  "omgui-settings",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "tempfile",
  "tokio",
  "toml_edit",
@@ -3962,7 +3962,7 @@ name = "omgui-util"
 version = "0.1.0"
 dependencies = [
  "dunce",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "omgui-util-api",
  "process-wrap",
  "rustls",
