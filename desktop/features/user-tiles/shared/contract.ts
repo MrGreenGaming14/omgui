@@ -123,6 +123,7 @@ const effects: Calls = {
   open: ['app', 'tile'], close: ['app', 'tile'], focus: ['app', 'tile'], theme: ['app', 'name'], profile: ['app', 'name'],
   set: ['app', 'key', 'value'], notify: [null, 'text'], copy: [null, 'text'], persist: [null, 'value'],
   task: ['shell', 'req', 'cmd'], read_file: ['fs.read', 'req', 'path'],
+  rpc: [null, 'method', 'params'],
 };
 const subscriptions: Calls = {
   timer: ['timer', 'id', 'ms'], session_events: ['session.read', 'id'], watch: ['fs.read', 'id', 'path'], stream: ['shell', 'id', 'cmd'],
@@ -149,6 +150,10 @@ function calls(tag: 'effect' | 'sub', values: unknown, caps: string[]): Json[] {
     if (cap && !caps.includes(cap)) throw new Error('Missing capability ' + cap);
     for (const key of keys) {
       if (name === 'persist') continue;
+      if (name === 'rpc' && key === 'params') {
+        if (!isRecord(item.params)) throw new TypeError('Invalid RPC parameters');
+        continue;
+      }
       if (key === 'ms' ? !uint(item.ms) || item.ms < 250 : key === 'path' ? !path(item.path) : !str(item[key])) {
         throw new TypeError('Invalid ' + name + ' ' + key);
       }

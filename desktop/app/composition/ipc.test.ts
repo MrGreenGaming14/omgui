@@ -223,6 +223,11 @@ test('sent image requests reject invalid keys, session IDs and extra paths', () 
 const instance = 'user:counter:00000000-0000-4000-8000-000000000001';
 const definition = { id: 'counter', title: 'Counter', source: '  function init() { return 0 }\n', sessionRead: false };
 const tileRevision = 'a'.repeat(64);
+const tileManifest = {
+  manifest: 1, id: 'tile-counter', version: '1.0.0', title: 'Counter', trust: 'local', enabledByDefault: true,
+  permissions: [], entry: {runtime: 'js', main: 'scripts/user-tiles/counter.ts'},
+  contributes: {tiles: [{id: 'tile-counter', title: 'Counter', view: {kind: 'tree', entry: 'scripts/user-tiles/counter.ts'}}]},
+};
 
 test('a user tile instance survives storage and can use the existing one-time popup policy', () => {
   const withTile = {
@@ -291,7 +296,7 @@ test('only accepts bounded v2 control events, never host-generated session or ef
 });
 
 test('does not expose the host review binding or undeclared native definition fields', () => {
-  const publicDefinition = { ...definition, multiple: true, granted: false, outdated: false, revision: tileRevision };
+  const publicDefinition = { ...definition, manifest: tileManifest, multiple: true, granted: false, outdated: false, revision: tileRevision };
   const review = { ...publicDefinition, grant_revision: 'b'.repeat(64) };
   assert.deepEqual(parseUserTileReview(JSON.stringify(review)), publicDefinition);
   const catalog = {revision: '1', definitions: [publicDefinition], unavailable: [], notices: []};
@@ -303,7 +308,7 @@ test('does not expose the host review binding or undeclared native definition fi
 });
 
 test('carries a missing script location separately without exposing executable tile fields', () => {
-  const publicDefinition = { ...definition, multiple: true, granted: false, outdated: false, revision: tileRevision };
+  const publicDefinition = { ...definition, manifest: tileManifest, multiple: true, granted: false, outdated: false, revision: tileRevision };
   const missing = {id: 'ferry-reader', title: 'Ferry reader', scriptPath: 'scripts/tools/lecteur été.JS'};
   const catalog = {revision: '2', definitions: [publicDefinition], unavailable: [missing], notices: []};
   assert.deepEqual(parseUserTiles(JSON.stringify(catalog)), catalog);

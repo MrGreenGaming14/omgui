@@ -3,6 +3,7 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
+use omgui_ext_api::{self as ext, Capability};
 use omgui_settings::app::{PROFILE_VERSION, ConfigStore, Instances, Profile, TileDef};
 use omgui_settings_api::theme::{valid_control_id, valid_slug};
 use serde::{Deserialize, Serialize, de::IntoDeserializer};
@@ -27,6 +28,7 @@ const FINGERPRINT_LEN: usize = 64;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserTileDef {
+    pub manifest: Box<ext::Manifest>,
     pub id: String,
     pub title: String,
     pub source: String,
@@ -54,6 +56,7 @@ struct CatalogEntries {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SaveInput {
+    permissions: Option<Vec<String>>,
     id: String,
     title: String,
     source: String,
@@ -477,7 +480,7 @@ impl<'a> Entry<'a> {
         let legacy = def.file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("rhai"));
         let expected = if legacy { 1 } else { 2 };
         if def.api != expected || !def.params.is_empty()
-            || !(def.capabilities.is_empty() || def.capabilities.len() == 1 && def.capabilities[0] == SESSION_READ)
+            || def.capabilities.iter().any(|name| name != SESSION_READ && permission(name).is_none())
         {
             return Err(io::Error::new(io::ErrorKind::Unsupported, format!("Tile `{}` uses unsupported API, parameters or capabilities", def.id)));
         }
@@ -527,6 +530,47 @@ fn grant_revision(revision: &str, meta: &Metadata) -> String {
     hex(hash)
 }
 
+// The singular `session.read` grants only the filtered selected-session feed.
+// Never turn that consent into general access to the sessions RPCs.
+fn permission(name: &str) -> Option<Capability> {
+    match name {
+        "shell" => Some(Capability::ExecGated),
+        "fs.read" => Some(Capability::StorageExtension),
+        _ => Capability::deserialize(serde_json::Value::String(name.into())).ok(),
+    }
+}
+
+fn extension(profile: &ActiveProfile, imported: bool, def: &TileDef) -> ext::Manifest {
+    // Scope both storage and identity to the profile. Legacy ids can be numeric
+    // or 64 bytes; don't truncate or rename the original layout/state keys.
+    let mut hash = Sha256::new();
+    hash.update(profile.dir.as_os_str().as_encoded_bytes());
+    hash.update([0, u8::from(imported)]);
+    hash.update(def.id.as_bytes());
+    let id = format!("tile-{}", &hex(hash)[..27]);
+    let main = format!("scripts/{}", def.file.to_string_lossy().replace('\\', "/"));
+    let mut permissions = Vec::new();
+    for cap in def.capabilities.iter().filter_map(|name| permission(name)) {
+        if !permissions.contains(&cap) { permissions.push(cap); }
+    }
+    let mut contributes = ext::Contributions::default();
+    contributes.tiles.push(ext::Tile {
+        id: id.clone(), title: def.title.clone(), icon: None, lifecycle: None,
+        view: ext::View { kind: ext::ViewKind::Tree, entry: main.clone() },
+    });
+    if permissions.contains(&Capability::ExecGated) {
+        contributes.gated_actions.push(ext::GatedAction {
+            action: format!("{id}.exec"), tiles: vec![id.clone()], surfaces: vec![],
+        });
+    }
+    ext::Manifest {
+        manifest: 1, id, title: def.title.clone(), version: "1.0.0".into(),
+        trust: if imported { ext::Trust::Imported } else { ext::Trust::Local },
+        enabled_by_default: def.api == 2, permissions, contributes,
+        entry: ext::Entry { runtime: ext::Runtime::Js, main },
+    }
+}
+
 enum Definition {
     Ready(UserTileDef, String),
     MissingScript(TileDef),
@@ -543,9 +587,11 @@ fn read_definition(profile: &ActiveProfile, imported: bool, entry: Entry<'_>, mu
     };
     let source = String::from_utf8(bytes).map_err(malformed)?;
     validate_source(&source)?;
-    let revision = fingerprint(profile, imported, &def, &source)?;
+    let manifest = extension(profile, imported, &def);
+    let fingerprint = fingerprint(profile, imported, &def, &source)?;
+    let revision = if manifest.permissions.is_empty() { fingerprint } else { grant_revision(&fingerprint, &meta) };
     let outdated = def.api == 1;
-    let session_read = !outdated && !def.capabilities.is_empty();
+    let session_read = !outdated && def.capabilities.iter().any(|name| name == SESSION_READ);
     let (grant_revision, granted) = if session_read {
         let grant_revision = grant_revision(&revision, &meta);
         let granted = profile.grant_record(&def.id, &mut watch)?.as_deref() == Some(grant_revision.as_bytes());
@@ -554,6 +600,7 @@ fn read_definition(profile: &ActiveProfile, imported: bool, entry: Entry<'_>, mu
         (String::new(), false)
     };
     let definition = UserTileDef {
+        manifest: Box::new(manifest),
         id: def.id, title: def.title, source, session_read, outdated,
         multiple: def.instances == Instances::Multi, granted, revision,
     };
@@ -642,10 +689,16 @@ fn edit_definition(doc: &mut DocumentMut, input: &SaveInput, index: Option<usize
         table.insert("api", value(2_i64));
         table.insert("title", value(&input.title));
         if let Some(file) = file { table.insert("file", value(file)); }
-        if input.session_read {
+        if let Some(permissions) = &input.permissions {
+            table.insert("capabilities", value(permissions.iter().map(String::as_str).collect::<Array>()));
+        }
+        // The checkbox controls only the original selected-session feed.
+        if let Some(caps) = table.get_mut("capabilities").and_then(Item::as_array_mut) {
+            caps.retain(|cap| cap.as_str() != Some(SESSION_READ));
+            if input.session_read { caps.push(SESSION_READ); }
+            if caps.is_empty() { table.remove("capabilities"); }
+        } else if input.session_read {
             table.insert("capabilities", value([SESSION_READ].into_iter().collect::<Array>()));
-        } else {
-            table.remove("capabilities");
         }
     }
 
@@ -678,6 +731,10 @@ pub fn save(data_dir: &Path, input_json: &str) -> io::Result<()> {
     input.title = input.title.trim().to_owned();
     validate_title(&input.title)?;
     validate_source(&input.source)?;
+    if let Some(permissions) = &input.permissions
+        && permissions.iter().enumerate().any(|(index, name)| permission(name).is_none() || permissions[..index].contains(name)) {
+        return Err(invalid("Invalid tile permissions"));
+    }
 
     let profile = active_profile(data_dir, true)?.ok_or_else(|| missing("No active tile profile"))?;
     let mut manifest = profile.manifest()?.ok_or_else(|| missing("No active tile profile"))?;
@@ -689,7 +746,8 @@ pub fn save(data_dir: &Path, input_json: &str) -> io::Result<()> {
         index = Some(existing);
         if definition.api == 2 && let Some(path) = profile.script_path_observed(&definition.file, |_| {})? {
             let old = read_bytes(&path, MAX_SOURCE)?;
-            let metadata_unchanged = input.title == definition.title && input.session_read == !definition.capabilities.is_empty();
+            let metadata_unchanged = input.permissions.is_none() && input.title == definition.title
+                && input.session_read == definition.capabilities.iter().any(|name| name == SESSION_READ);
             keep_source = old.as_deref() == Some(input.source.as_bytes());
             if metadata_unchanged && keep_source {
                 return Ok(());
@@ -838,6 +896,68 @@ mod tests {
     fn grant(data: &Path, id: &str) {
         let reviewed = grant_review(data, id).unwrap();
         set_grant(data, id, true, Some(&reviewed)).unwrap();
+    }
+
+    #[test]
+    fn legacy_layout_state_and_scoped_grants_survive_manifest_projection() {
+        let scratch = tempdir().unwrap();
+        let data = scratch.path();
+        save_tile(data, "counter", "Counter", SOURCE, true).unwrap();
+        grant(data, "counter");
+        let key = parse_instance(FIRST).unwrap();
+        let loaded = load(data, key.id).unwrap();
+        loaded.write_state(&key, &json!({"resume":{"value":42}})).unwrap();
+        let catalog = list(data).unwrap();
+        let def = &catalog[0];
+        assert_eq!(def.manifest.trust, ext::Trust::Local);
+        assert!(ext::valid_id(&def.manifest.id));
+        assert_eq!(def.manifest.entry.main, "scripts/user-tiles/counter.ts");
+        assert_eq!(def.manifest.contributes.tiles[0].view.kind, ext::ViewKind::Tree);
+        assert!(def.granted && def.manifest.permissions.is_empty());
+        assert_eq!(load(data, key.id).unwrap().read_state(&key).unwrap()["resume"]["value"], 42);
+        save_tile(data, key.id, "Counter", EDITED, true).unwrap();
+        let next = load(data, key.id).unwrap();
+        assert_eq!(next.definition.manifest.id, def.manifest.id);
+        assert!(!next.definition.granted);
+    }
+
+    #[test]
+    fn declaring_host_permissions_does_not_grant_them_or_the_selected_feed() {
+        let scratch = tempdir().unwrap();
+        let data = scratch.path();
+        let mut input: Value = serde_json::from_str(&input("counter", "Counter", SOURCE, false)).unwrap();
+        input["permissions"] = json!(["sessions.read", "exec.gated"]);
+        save(data, &input.to_string()).unwrap();
+        let initial = load(data, "counter").unwrap().definition;
+        assert!(!initial.granted && !initial.session_read);
+        assert_eq!(initial.manifest.permissions, [Capability::SessionsRead, Capability::ExecGated]);
+        input["permissions"] = json!([]);
+        save(data, &input.to_string()).unwrap();
+        let changed = load(data, "counter").unwrap().definition;
+        assert_ne!(initial.revision, changed.revision);
+        assert!(changed.manifest.permissions.is_empty());
+    }
+    #[test]
+    fn imported_task_declarations_are_gated_and_survive_editor_saves() {
+        let scratch = tempdir().unwrap();
+        let data = scratch.path();
+        let dir = create_manifest(data, "default", r#"
+name = "Example"
+origin = "imported"
+[[tiles]]
+id = "counter"
+api = 2
+title = "Count"
+file = "work.js"
+capabilities = ["shell", "sessions.read"]
+"#);
+        fs::write(dir.join("scripts/work.js"), SOURCE).unwrap();
+        save_tile(data, "counter", "Renamed", EDITED, false).unwrap();
+        let def = load(data, "counter").unwrap().definition;
+        assert!(!def.granted && !def.session_read);
+        assert_eq!(def.manifest.trust, ext::Trust::Imported);
+        assert_eq!(def.manifest.permissions, [Capability::ExecGated, Capability::SessionsRead]);
+        assert_eq!(def.manifest.contributes.gated_actions[0].tiles, [def.manifest.id]);
     }
 
     #[test]

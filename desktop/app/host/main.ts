@@ -4,6 +4,7 @@ import {frameEntry, registerExtensionSettings, registerFrameProtocol, type Exten
 import type {BusySendMode} from '../../features/preferences/shared/api';
 import {NOTES_CLOSE_CHANNEL} from '../../features/notes/shared/wiring';
 import {registerUserTiles, trackDetachedUserTiles, type UserTilesNative} from '../../features/user-tiles/host/wiring';
+import {workerBroker} from '../../features/extensions/host/wiring';
 import {registerFiles, type ProjectFilesNative} from '../../features/files/host/wiring';
 import {registerDiff, type DiffProjectFs} from '../../features/diff/host/wiring';
 import {registerTerminal, registerBrowserTerminals} from '../../features/terminal/host/wiring';
@@ -499,6 +500,7 @@ async function start(): Promise<void> {
   ]);
   const changesWorkspace = new Set<Request<unknown[]>>([
     requests.themeEdit, requests.profilesSwitch, requests.saveUserTile, requests.grantUserTile,
+    requests.userTilePermissions,
     requests.createProject, requests.setProjectFolder, requests.renameProject, requests.deleteProject,
     requests.setSessionPinned, requests.setProjectPinned,
   ]);
@@ -803,7 +805,7 @@ async function start(): Promise<void> {
   });
 
   registerUserTiles(handle, native, dataDir, dialog, () => quitState !== 'running',
-    (window, senderFrame) => requireMainWindow({sender: window.webContents, senderFrame}));
+    (window, senderFrame) => requireMainWindow({sender: window.webContents, senderFrame}), workerBroker);
 
   let choosingFolder = false;
   async function chooseExecutable(window: BrowserWindow, harness: string): Promise<string | null> {

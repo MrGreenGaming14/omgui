@@ -3,6 +3,7 @@ mod native;
 mod execution;
 mod context;
 mod storage;
+mod workers;
 mod services;
 #[cfg(test)] mod tests;
 
