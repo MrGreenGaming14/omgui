@@ -1,3 +1,4 @@
+import {diagnosticPlatform} from './platform';
 import {randomUUID} from 'node:crypto';
 import {mkdir, open, rename, rm} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -19,7 +20,7 @@ export const STARTUP_STAGES = [
 
 export type StartupStage = (typeof STARTUP_STAGES)[number];
 
-export interface StartupBuild {
+interface StartupBuild {
   version: string;
   packaged: boolean;
   platform: string;
@@ -40,7 +41,6 @@ interface StartupDiagnosticRecord {
 }
 
 const BUILD_NAME = 'OMGUI';
-const KNOWN_PLATFORMS: Record<string, true> = {win32: true, linux: true, darwin: true};
 const VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/;
 const ARCH_PATTERN = /^[a-z0-9_-]{1,24}$/;
 const ISO_TIME_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -64,7 +64,7 @@ export function buildStartupDiagnostic(
       name: BUILD_NAME,
       version: typeof build?.version === 'string' && VERSION_PATTERN.test(build.version) ? build.version : 'unknown',
       packaged: build?.packaged === true,
-      platform: typeof build?.platform === 'string' && KNOWN_PLATFORMS[build.platform] === true ? build.platform : 'unknown',
+      platform: diagnosticPlatform(build?.platform),
       arch: typeof build?.arch === 'string' && ARCH_PATTERN.test(build.arch) ? build.arch : 'unknown',
     },
     stage,

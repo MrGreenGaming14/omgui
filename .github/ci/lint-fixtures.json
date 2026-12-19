@@ -42,6 +42,11 @@
     "scenario traversal resolves relative URLs and createRequire helpers outside verification roots",
     "verification calls must use synchronized input, including in nested sources"
   ],
+  "tooling/lint/platform.test.ts": [
+    "desktop product layers reject platform branches outside their platform modules",
+    "platform lint catches OS names, path flavors, and Node platform access",
+    "platform modules, tooling, packaging, tests and verification scenarios are exempt"
+  ],
   "tooling/lint/rust-platform.test.ts": [
     "Rust build scripts, test files and inline test modules are exempt",
     "Rust platform APIs include grouped imports and qualified paths",

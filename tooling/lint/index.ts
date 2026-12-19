@@ -34,7 +34,7 @@ function read(path: string) {
 }
 
 const {problems, observed} = scan(positionals.length ? positionals : repositoryFiles(), read, {
-  comments: !!comments, input: all, rustPlatform: all,
+  comments: !!comments, input: all, platform: all, rustPlatform: all,
   policy: imports ? policy : undefined, root,
 });
 if (values.observed && observed) {

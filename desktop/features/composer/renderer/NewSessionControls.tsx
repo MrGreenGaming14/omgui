@@ -7,7 +7,8 @@ import {Selector} from '@astryxdesign/core/Selector';
 import {Text} from '@astryxdesign/core/Text';
 import {harnessNames} from '../../../ui/harnessNames';
 import {FolderIcon} from '../../../ui/SidebarIcons';
-import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
+import {harnessRecovery} from './harnessRecovery';
+import {harnessConfigLocation} from './platform';
 import type {useDraftLaunch} from './useDraftLaunch';
 import {useComposer} from './composerContext';
 

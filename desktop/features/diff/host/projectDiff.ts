@@ -3,6 +3,7 @@ import {close, constants} from 'node:fs';
 import {access, copyFile, mkdir, mkdtemp, open, opendir, realpath, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {delimiter, isAbsolute, join, relative, sep} from 'node:path';
+import {gitExecutable, ignoreIndexCase, unsafeIndexComponent} from './platform';
 import {promisify} from 'node:util';
 import type {ProjectDiff, ProjectDiffFile} from '../shared/projectDiff';
 
@@ -171,7 +172,7 @@ async function localGit(scratch: string, root: string, worktree: string): Promis
   let executable: string | undefined;
   for (const entry of path.split(delimiter)) {
     if (!isAbsolute(entry)) continue;
-    const candidate = await realpath(join(entry, process.platform === 'win32' ? 'git.exe' : 'git')).catch(() => undefined);
+    const candidate = await realpath(join(entry, gitExecutable)).catch(() => undefined);
     if (!candidate) continue;
     const rel = relative(root, candidate);
     if (!(isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`))) continue;
@@ -211,7 +212,7 @@ async function snapshotWorktree(source: SourceTree, worktree: string, git: Git, 
     if (!entry) continue;
     const name = key(entry.slice(entry.indexOf('\t') + 1));
     if (name.split('/').some(part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git' ||
-      (process.platform === 'win32' && (/[\\:]|[. ]$/.test(part) || /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part))))) {
+      unsafeIndexComponent(part))) {
       throw new Error('Git returned an unsafe index path.');
     }
     tracked.set(name, entry.startsWith('160000 '));
@@ -342,7 +343,7 @@ async function readOpenedProjectDiff(root: string, source: SourceTree): Promise<
       throw new Error('This Git repository format is not supported by the diff viewer.');
     }
     const filemode = !/^(?:false|no|off|0|)$/i.test(values.get('core.filemode') ?? 'true');
-    const ignoreCase = process.platform === 'win32' && /^(?:true|yes|on|1)$/i.test(values.get('core.ignorecase') ?? '');
+    const ignoreCase = ignoreIndexCase(values);
     const autocrlf = values.get('core.autocrlf')?.toLowerCase();
     const eol = values.get('core.eol');
     await writeFile(join(scratch, 'config'), [

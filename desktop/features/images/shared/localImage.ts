@@ -1,3 +1,4 @@
+import {supportsDrivePaths} from './platform';
 export type LocalImageStatus = 'ready' | 'missing' | 'unsupported' | 'disallowed';
 export interface InspectedImage {
   bytes: Uint8Array;
@@ -34,7 +35,7 @@ export function imagePreviewPath(destination: string): string {
   return localImagePath(destination, true);
 }
 
-export function localImagePath(destination: string, windows: boolean): string | 'unsupported' | 'disallowed' {
+export function localImagePath(destination: string, windows = supportsDrivePaths()): string | 'unsupported' | 'disallowed' {
   const path = decodePath(destination);
   if (!path || invalidText.test(path)) return 'disallowed';
   const driveAbsolute = windows && /^[a-z]:[/\\]/i.test(path);
