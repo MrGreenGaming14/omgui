@@ -28,7 +28,6 @@ import {
 } from '../composition/ipc';
 import {parseHarnesses, parseSessionRows} from '../../features/sessions/shared/wiring';
 import {parseTranscript} from '../../features/transcript/shared/api';
-import type {AsyncApi} from '../shared/ipc';
 import type {Request} from '../shared/request';
 import { resolveDataDir } from "./data-dir";
 import {buildStartupDiagnostic, writeStartupDiagnostic, type StartupStage} from './startup-diagnostic';
@@ -718,12 +717,10 @@ async function start(): Promise<void> {
     return probe;
   });
   handle(requests.reconnectSession, (_window, id) => native.reconnectSession(dataDir, id));
-  function delivery<Name extends 'send' | 'awaitDelivery' | 'withdrawQueuedMessage', A extends unknown[]>(
-    request: Request<A, Name>, run: (client: object, ...args: A) => ReturnType<AsyncApi[NoInfer<Name>]>,
-  ) {
+  const delivery: ClientHandle = (request, run) => {
     handle(request, run);
     actions.register(request, run);
-  }
+  };
   const deliveries = new WeakMap<object, Map<string, {
     session: string; rowId: string; outcome: Promise<DeliveryOutcome>; claimed: boolean;
   }>>();

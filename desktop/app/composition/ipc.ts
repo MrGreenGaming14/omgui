@@ -1,8 +1,8 @@
-import './api';
-import {requestsFor, type Request} from '../shared/request';
+import type {AsyncApi} from './api';
+import {requestsFor} from '../shared/request';
 import type {Channels} from '../shared/features';
 import {features, type FeatureApi} from './features';
-import {isHarnessId, isNodeId, type AsyncApi} from '../shared/ipc';
+import {isHarnessId, isNodeId, type SessionChangesMessage} from '../shared/ipc';
 import {fitsUtf8} from '../shared/validation';
 import {parseFullOutputId, parseSentImageKey} from '../../features/transcript/shared/api';
 import {parseSessionId} from '../shared/sessionId';
@@ -93,9 +93,15 @@ function parseDeliveryReceipt([id, receipt]: readonly unknown[]): [string, strin
   return [parseSessionId(id), receipt];
 }
 
-type BridgeChannels = 'toggleFastRefresh' | 'sessionChangesSnapshot' | 'detachedGesture' | 'notesCloseReady' | 'authorizeTileWindow';
+interface BridgeApi {
+  toggleFastRefresh(): Promise<void>;
+  sessionChangesSnapshot(): Promise<SessionChangesMessage>;
+  detachedGesture(action: string): boolean;
+  notesCloseReady(ready: boolean): boolean;
+  authorizeTileWindow(tile: Tile): string | null;
+}
 type CoreApi = Omit<AsyncApi, keyof FeatureApi>;
-const request = requestsFor<CoreApi & Record<BridgeChannels, unknown>>();
+const request = requestsFor<CoreApi & BridgeApi>();
 
 export const requests = {
   ...features,
@@ -133,20 +139,20 @@ export const requests = {
     return [scope, callId];
   }),
   sentImage: request('sentImage', 2, ([id, key]) => [parseSessionId(id), parseSentImageKey(key)]),
-  harnesses: {channel: 'omgui:harnesses', parse(args: readonly unknown[]): [target?: 'omp2'] {
+  harnesses: request('harnesses', null, (args): [target?: 'omp2'] => {
     if (args.length === 0) return [];
     if (args.length === 1 && args[0] === 'omp2') return ['omp2'];
     throw new TypeError("harnesses expects no arguments or 'omp2'");
-  }},
-  startSession: {channel: 'omgui:startSession', parse(args: readonly unknown[]): [string, SessionLaunchChoices?, string?] {
+  }),
+  startSession: request('startSession', null, (args): [string, SessionLaunchChoices?, string?] => {
     if (args.length < 1 || args.length > 3) throw new TypeError('startSession expects a harness, optional launch choices and optional project');
     const harness = parseHarnessId(args[0]);
     const choices = args[1] === undefined ? undefined : parseSessionLaunchChoices(args[1]);
     if (args[2] !== undefined) return [harness, choices, parseProjectName(args[2])];
     return choices === undefined ? [harness] : [harness, choices];
-  }},
+  }),
   reconnectSession: request('reconnectSession', 1, ([id]) => [parseSessionId(id)]),
-  send: { channel: 'omgui:send', parse: parseSend },
+  send: request('send', null, parseSend),
   awaitDelivery: request('awaitDelivery', 2, parseDeliveryReceipt),
   withdrawQueuedMessage: request('withdrawQueuedMessage', 2, parseDeliveryReceipt),
   interrupt: request('interrupt', 1, ([id]) => [parseSessionId(id)]),
@@ -187,7 +193,7 @@ export const bridgeRequests = {
     if (typeof ready !== 'boolean') throw new TypeError('Invalid notes close readiness');
     return [ready];
   }),
-} satisfies {[K in BridgeChannels]: Request<unknown[], K>};
+} satisfies Channels<BridgeApi>;
 
 export function assertRendererSender(
   senderIsMainFrame: boolean,
