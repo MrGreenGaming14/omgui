@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
+import {realpath} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import {test} from 'node:test';
+import {supportsProjectTerminals} from './platform';
 import {registerBrowserTerminals} from './terminalActions';
 
 test('browser terminals reject unsupported hosts and stale projects before prompting for a shell', async () => {
   const client = {};
+  const folder = await realpath(tmpdir());
   let start!: (project: string) => Promise<unknown>;
   const prompts: string[] = [];
   registerBrowserTerminals((request, run) => {
@@ -12,12 +16,12 @@ test('browser terminals reject unsupported hosts and stale projects before promp
     }
   }, async (_, selected) => {
     if (selected !== undefined && selected !== 'Station') throw new Error('Project changed');
-    return '/tmp';
-  }, async folder => {
-    prompts.push(folder);
+    return folder;
+  }, async shown => {
+    prompts.push(shown);
     return false;
   });
-  if (process.platform !== 'linux') {
+  if (!supportsProjectTerminals) {
     await assert.rejects(start('Station'), /unavailable on this platform/);
     assert.deepEqual(prompts, []);
     return;
@@ -25,5 +29,5 @@ test('browser terminals reject unsupported hosts and stale projects before promp
   await assert.rejects(start('Orchard'), /Project changed/);
   assert.deepEqual(prompts, []);
   assert.deepEqual(await start('Station'), {state: 'cancelled', output: '', truncated: false});
-  assert.deepEqual(prompts, ['/tmp']);
+  assert.deepEqual(prompts, [folder]);
 });
