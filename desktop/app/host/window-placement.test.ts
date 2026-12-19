@@ -194,7 +194,6 @@ test('stable profile slugs and tile placement keys validate and normalize user t
   }
 
   assert.equal(tilePlacementKey('terminal'), 'tile:terminal');
-  assert.equal(tilePlacementKey('jam.board'), 'tile:jam.board');
   const firstUuid = 'user:custom-tile:11111111-1111-4111-8111-111111111111';
   const secondUuid = 'user:custom-tile:22222222-2222-4222-8222-222222222222';
   assert.equal(tilePlacementKey(firstUuid), firstUuid);

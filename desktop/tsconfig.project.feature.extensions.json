@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/extensions/host/wiring.ts",
+    "features/extensions/renderer/registry.tsx",
+    "features/extensions/renderer/wiring.ts",
+    "features/extensions/shared/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.extensions.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    }
+  ]
+}

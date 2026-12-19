@@ -455,6 +455,11 @@ function ActivityRow({activity, text, sessionId, autoExpandPreview, fullActivity
   </VStack>;
 }
 
+function NoticeAccessory({role, text, sessionId}: {role: string; text: string; sessionId: string}) {
+  const {ExtensionSlot} = useSlots();
+  return <ExtensionSlot slot="transcript.notice" sessionId={sessionId} notice={{role, text}} />;
+}
+
 export const MessageContent = memo(function MessageContent({role, text, sessionId, activity, autoExpandPreview = false, fullActivity = false, working = false, streaming}: {
   role: string; text: string; sessionId?: string; activity?: TranscriptActivity; autoExpandPreview?: boolean; fullActivity?: boolean; working?: boolean; streaming?: boolean;
 }) {
@@ -470,6 +475,7 @@ export const MessageContent = memo(function MessageContent({role, text, sessionI
         <Collapsible key={autoExpandPreview ? 'latest' : 'history'} defaultIsOpen={autoExpandPreview} chevronPosition="start"
           trigger={<Text type="code" weight="semibold" color="secondary">{label}</Text>}>
           <Text as="p" type="code" style={plainStyle} data-transcript-message="">{text}</Text>
+          {sessionId && <NoticeAccessory role={role} text={text} sessionId={sessionId} />}
         </Collapsible>
       </VStack>
     );

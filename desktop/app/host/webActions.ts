@@ -3,6 +3,12 @@ import type {IpcRegistry} from '../composition/ipc';
 import type {Request} from '../shared/request';
 import {registerBrowserVoice} from '../../features/voice/host/wiring';
 import type {VoiceNative} from '../../features/voice/host/api';
+import {extensionHosts} from '../../features/extensions/host/wiring';
+import {jamExtension} from '../../features/jam/host/wiring';
+
+const bundledExtensions = [jamExtension];
+export const hosts = extensionHosts(bundledExtensions);
+export type ExtensionNative = Parameters<typeof hosts.register>[1];
 
 export function webActions(native: VoiceNative, dataDir: string, window: () => BrowserWindow,
   {requests, bridgeRequests}: IpcRegistry) {
@@ -26,7 +32,7 @@ export function webActions(native: VoiceNative, dataDir: string, window: () => B
     requests.preferencesEditModelRole, requests.profilesSnapshot, requests.themeEdit, requests.accountsList,
     requests.modelsCatalog, requests.modelsSettings, requests.modelsSettingsStamp,
     requests.agentDefinitions, requests.agentDefinitionChoices, requests.workflowDefinitions,
-    requests.jamLibrary, requests.jamReviews, requests.jamSnapshot, requests.jamAction,
+    ...hosts.webRequests,
     requests.surfacesSnapshot, requests.surfacesOpenUrl, requests.surfacesConnect,
     requests.surfacesOpenAvailable, requests.surfacesClose, requests.surfacesSetCapture, requests.surfacesFrame,
     requests.surfacesRelease, requests.surfacesInput, requests.surfacesDocument, requests.surfacesPage,

@@ -1,0 +1,25 @@
+{
+  "manifest": 1,
+  "id": "jam",
+  "version": "1.0.0",
+  "title": "Jam",
+  "trust": "bundled",
+  "enabledByDefault": true,
+  "permissions": ["sessions.read", "sessions.spawn", "sessions.send", "sessions.notice", "tools.register", "commands.register", "storage.extension", "exec.gated"],
+  "contributes": {
+    "tiles": [
+      {"id": "jam", "title": "Jam", "icon": "folder", "lifecycle": "pause", "view": {"kind": "builtin", "entry": "jam"}},
+      {"id": "jam.board", "title": "Jam Board", "icon": "chat", "lifecycle": "pause", "view": {"kind": "builtin", "entry": "jam.board"}},
+      {"id": "jam.graph", "title": "Jam Graph", "icon": "viewColumns", "lifecycle": "pause", "view": {"kind": "builtin", "entry": "jam.graph"}}
+    ],
+    "slots": [{"slot": "chat.reviewBanner", "id": "jam.reviews"}],
+    "notices": [{"role": "jam", "label": "Jam notice"}],
+    "commands": [{"name": "jammin", "aliases": [], "match": "leadingKeyword", "description": "Start a jam"}],
+    "settings": {"schema": {"type": "object"}, "scopes": ["user", "session"]},
+    "gatedActions": [
+      {"action": "jamReview", "tiles": ["jam", "jam.board", "jam.graph"], "surfaces": ["chat", "decisions"]},
+      {"action": "jamLibrary", "tiles": ["jam", "jam.board", "jam.graph"], "surfaces": []}
+    ]
+  },
+  "entry": {"runtime": "native", "main": "jam"}
+}

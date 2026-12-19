@@ -1,7 +1,12 @@
 {
   "extends": "./tsconfig.composite.json",
   "files": [
-    "features/jam/shared/api.ts"
+    "features/jam/shared/api.ts",
+    "features/jam/shared/extension.json.d.ts"
   ],
-  "references": []
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.extensions.contracts.json"
+    }
+  ]
 }

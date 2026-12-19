@@ -15,7 +15,7 @@ import {JamProgramReviews} from './JamProgramReviews';
 import {useJamSession} from './jamSession';
 import './jamPanel.css';
 
-type Tile = keyof typeof import('../shared/api').jamTiles;
+type Tile = keyof ReturnType<typeof jamRenderers>;
 type RunCommand = 'pause' | 'resume' | 'cancel' | 'rerun';
 const commands = {pause: 'Pause', resume: 'Resume', cancel: 'Cancel run', rerun: 'Run again'};
 const live = (run: JamRun) => run.state === 'running' || run.state === 'paused';

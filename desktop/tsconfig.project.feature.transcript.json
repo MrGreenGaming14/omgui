@@ -13,6 +13,9 @@
   ],
   "references": [
     {
+      "path": "./tsconfig.project.feature.extensions.contracts.json"
+    },
+    {
       "path": "./tsconfig.project.feature.files.contracts.json"
     },
     {
