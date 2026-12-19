@@ -1,16 +1,7 @@
 import {parseSessionId} from '../../../app/shared/sessionId';
 import {parseProjectName} from '../../../app/shared/projectName';
 import {requestsFor} from '../../../app/shared/request';
-
-export type SessionChatMode = 'normal' | 'plan';
-
-export interface SessionLaunchChoices {
-  model?: string;
-  role?: string;
-  effort?: string;
-  mode?: SessionChatMode;
-  permission?: string;
-}
+import type {SessionChatMode, SessionLaunchChoices} from '../../sessions/shared/api';
 
 export type SessionControlSelection =
   | {kind: 'model' | 'role' | 'effort' | 'permission'; value: string}

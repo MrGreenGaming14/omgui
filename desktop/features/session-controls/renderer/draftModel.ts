@@ -1,4 +1,5 @@
-import type {SessionControlState, SessionLaunchChoices} from '../shared/sessionControls';
+import type {SessionControlState} from '../shared/sessionControls';
+import type {SessionLaunchChoices} from '../../sessions/shared/api';
 
 export function missingOmpDefault(harness: string | null, catalogError?: string | null) {
   return harness === 'omp' && /\bno default model selected\b/i.test(catalogError ?? '');

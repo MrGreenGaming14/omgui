@@ -69,7 +69,9 @@ function feature(path: string) {
   return path.startsWith('desktop/features/') ? path.split('/')[2] : undefined;
 }
 
-function apiCycles(graph: Map<string, Set<string>>, report: (path: string, message: string) => void) {
+type FeatureGraph = Map<string, Map<string, {path: string; line: number}>>;
+
+function apiCycles(graph: FeatureGraph, problems: Problem[]) {
   const indices = new Map<string, number>();
   const stack: string[] = [];
   const active = new Set<string>();
@@ -79,33 +81,37 @@ function apiCycles(graph: Map<string, Set<string>>, report: (path: string, messa
     stack.push(path);
     active.add(path);
     let low = index;
-    for (const target of graph.get(path) ?? []) {
+    for (const target of graph.get(path)?.keys() ?? []) {
       const seen = indices.get(target);
       if (seen === undefined) low = Math.min(low, visit(target));
       else if (active.has(target)) low = Math.min(low, seen);
     }
     if (low === index) {
-      const apis: string[] = [];
+      const members = new Set<string>();
       for (;;) {
         const member = stack.pop()!;
         active.delete(member);
-        if (featureBoundary.test(member)) apis.push(member);
+        members.add(member);
         if (member === path) break;
       }
-      if (apis.some(api => feature(api) !== feature(apis[0]))) {
-        const message = `cyclic feature APIs: ${apis.sort().join(', ')}`;
-        for (const api of apis) report(api, message);
+      if (members.size > 1) {
+        const group = [...members].sort().join(', ');
+        for (const source of members) {
+          for (const [target, site] of graph.get(source)!) {
+            if (members.has(target)) problems.push([site.path, site.line, `api-cycle: ${source} -> ${target} within ${group}`]);
+          }
+        }
       }
     }
     return low;
   }
-  for (const path of graph.keys()) if (featureBoundary.test(path) && !indices.has(path)) visit(path);
+  for (const path of graph.keys()) if (!indices.has(path)) visit(path);
 }
 
 export function importRules(root: string, paths: string[], policy: Policy) {
   const patterns = Object.entries(policy.modules).map(([pattern, layer]) => ({parts: pattern.split('/'), layer}));
   const observed = new Map<string, Set<string>>();
-  const graph = paths.some(path => featureBoundary.test(path)) ? new Map<string, Set<string>>() : undefined;
+  const graph: FeatureGraph = new Map();
 
   function locate(path: string) {
     const parts = path.split('/');
@@ -180,15 +186,13 @@ export function importRules(root: string, paths: string[], policy: Policy) {
         if (!directory) report(line, `import does not resolve: '${specifier}'`);
         return;
       }
-      if (graph) {
-        const dependency = directory ? extensions.map(ext => `${target}/index${ext}`).find(p => sources.has(p)) : target;
-        if (dependency && sources.has(dependency)) {
-          if (!graph.has(path)) graph.set(path, new Set());
-          graph.get(path)!.add(dependency);
-        }
-      }
       const other = feature(target);
       if (other && other !== owner) {
+        if (owner && !test) {
+          let edges = graph.get(owner);
+          if (!edges) graph.set(owner, edges = new Map());
+          if (!edges.has(other)) edges.set(other, {path, line});
+        }
         if (name === 'desktop/app/shared') {
           report(line, `app-shared: app/shared cannot import ${target}`);
         } else if (name.startsWith('desktop/app/') && name !== composition && !entry.test(path)) {
@@ -228,7 +232,7 @@ export function importRules(root: string, paths: string[], policy: Policy) {
   function check(file: ts.SourceFile, problems: Problem[]) {
     inspect(file, problems);
     if (--remaining) return;
-    if (graph) apiCycles(graph, (path, message) => problems.push([path, 1, `api-cycle: ${message}`]));
+    apiCycles(graph, problems);
   }
   return {sources, check, observed};
 }

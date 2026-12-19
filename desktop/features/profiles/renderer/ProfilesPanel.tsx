@@ -12,14 +12,13 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 import type {ProfileLayout} from '../shared/profiles';
 import {copyProfileName} from './profilesModel';
 import {useProfileManagement} from './profilesStore';
-import type {Tile} from '../../tiling/shared/api';
 import './profiles.css';
 
 interface ProfilesPanelProps {
   switchProfile: (slug: string) => Promise<void>;
   applyLayout: (layout: ProfileLayout) => void;
   currentLayout: () => ProfileLayout | undefined;
-  openTile: (tile: Tile) => void;
+  openTile: (tile: 'appearance' | 'buttons') => void;
   openTemplates: (name: string) => void;
   toggleLayoutLock: () => void;
 }
