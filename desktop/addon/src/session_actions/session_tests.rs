@@ -11,6 +11,7 @@ use omgui_core_api::{ElementKind, attr};
 use omgui_harness::testing::ScriptedAdapter;
 use serde_json::json;
 use std::sync::Arc;
+mod parity_programs_tests;
 
 async fn desktop(dir: &str) -> SessionHandle {
     let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
@@ -217,11 +218,31 @@ async fn side_questions_cannot_start_or_cancel_work_in_closed_history() {
 }
 
 #[tokio::test]
+async fn archived_jam_reads_legacy_boards_without_activating_or_migrating() {
+    with_workspace(async |dir| {
+        crate::runtime::test_host::seed_history(dir);
+        let data = Path::new(dir);
+        let snapshot = async |known| response(jam_snapshot(dir.into(), "s".into(), known, None, None, None).await);
+        assert_eq!(snapshot(None).await["root"], json!(null));
+        let boards = omgui_jam::board::Boards::open(data.join("boards")).unwrap();
+        boards.create("s", "lead", "ask").unwrap();
+        boards.post("s", "s", None, "History", "Archived post").unwrap();
+        drop(boards);
+        let saved = snapshot(Some(String::new())).await;
+        assert_eq!(saved["posts"][0]["title"], "History");
+        assert!(snapshot(Some(saved["revision"].as_str().unwrap().into())).await.is_null());
+        assert!(data.join("boards/s").is_dir());
+        assert!(!data.join("extensions").exists());
+        assert!(!data.join("node.key").exists());
+    }).await;
+}
+
+#[tokio::test]
 async fn jam_snapshot_changes_after_a_post_but_not_a_library_read() {
     with_workspace(async |dir| {
         desktop(dir).await;
         let id = launch(dir).await;
-        Lease::acquire(dir.into()).await.unwrap().application().unwrap().open_jam(&id).unwrap();
+        Lease::acquire(dir.into()).await.unwrap().application().unwrap().extension_action("jam", "jam".into(), "open".into(), json!({"session":id}), false).unwrap();
         let snapshot = async |known| response(jam_snapshot(dir.into(), id.clone(), known, None, None, None).await);
         let first = snapshot(None).await;
         let revision = first["revision"].as_str().unwrap();

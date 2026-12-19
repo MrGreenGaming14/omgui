@@ -409,6 +409,41 @@ async function main() {
     assert.equal(contents.getURL(), expectedURL, 'Renderer navigated to an outside file');
     await attempt(`${expectedURL}?probe=1`);
     assert.equal(contents.getURL(), expectedURL, 'Renderer navigated to an unexpected renderer URL');
+    const framePolicy = await contents.executeJavaScript(`document.querySelector('meta[http-equiv="Content-Security-Policy"]').content`);
+    assert.deepEqual(framePolicy.split(';').map(rule => rule.trim()).filter(rule => rule.startsWith('frame-src')),
+      ['frame-src omgui-frame:'], 'Only extension frames may be embedded');
+    const assertFrameDenied = async url => {
+      await contents.executeJavaScript(`(() => {
+        const frame = document.createElement('iframe');
+        frame.sandbox = 'allow-scripts';
+        frame.src = ${JSON.stringify(url)};
+        document.body.append(frame);
+        return new Promise(resolve => setTimeout(resolve, 300));
+      })()`);
+      assert.ok(!contents.mainFrame.frames.some(child => child.url === url), `Unauthorized frame loaded: ${url}`);
+      await contents.executeJavaScript(`document.querySelector('iframe[src="${url}"]')?.remove()`);
+    };
+    await assertFrameDenied('omgui-frame://unknown/view.js');
+    const catalog = await contents.executeJavaScript('window.omgui.extensionList()');
+    const installed = catalog.find(entry => entry.manifest.trust === 'bundled' && entry.enabled);
+    assert.ok(installed, 'No active bundled extension for the frame access probe');
+    const id = installed.manifest.id;
+    const toggle = async enabled => {
+      const result = await clickProbeButton(`
+        window.omgui.extensionChange(${JSON.stringify(id)}, ${JSON.stringify(installed.revision)}, '${enabled ? 'enable' : 'disable'}')
+          .then(state => window.__omguiSecurityProbe = { done: true, result: {enabled: state.enabled} },
+            error => window.__omguiSecurityProbe = { done: true, result: {error: error.message} });
+      `);
+      assert.deepEqual(result, {enabled});
+    };
+    await assertFrameDenied(`omgui-frame://${id}/undeclared.js`);
+    await toggle(false);
+    try {
+      const entry = installed.manifest.contributes.tiles?.find(tile => tile.view.kind === 'frame')?.view.entry ?? 'undeclared.js';
+      await assertFrameDenied(`omgui-frame://${id}/${entry}`);
+    } finally {
+      await toggle(true);
+    }
     for (const target of ['https://example.com/', pathToFileURL(outside).href]) {
       await assertBlockedLoad(contents, target);
       await contents.loadURL(expectedURL);

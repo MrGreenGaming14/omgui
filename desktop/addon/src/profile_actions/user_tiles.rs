@@ -1,4 +1,4 @@
-use napi::{Error, Result};
+use napi::Result;
 use omgui_harness_api::SessionState;
 use omgui_core_api::{Dom, ElementKind, Role, attr};
 use omgui_util_api::text::clip;
@@ -38,10 +38,7 @@ pub(crate) async fn grant(data_dir: String, id: String, allow: bool, reviewed: O
 
 fn load<'a>(lease: &Lease, instance: &'a str, revision: &str) -> Result<(store::LoadedTile, store::Instance<'a>)> {
     let key = store::parse_instance(instance).map_err(|error| operation_error("Open user tile instance", error))?;
-    let loaded = store::load(lease.data_dir(), key.id).map_err(|error| operation_error("Load user tile", error))?;
-    if revision != loaded.revision() {
-        return Err(Error::from_reason("The user tile definition changed. Waiting for the updated catalog."));
-    }
+    let loaded = crate::extension_rpc::load(lease, key.id, revision)?;
     Ok((loaded, key))
 }
 
@@ -56,7 +53,12 @@ pub(crate) async fn state(data_dir: String, instance: String, revision: String, 
             Some(id) if loaded.definition.session_read && loaded.definition.granted => snapshot(lease, &id)?,
             _ => None,
         };
-        Ok(json!({"saved": stored.pointer("/resume/value"), "snapshot": snapshot}).to_string())
+        let mut state = json!({"saved": stored.pointer("/resume/value"), "snapshot": snapshot});
+        if snapshot.is_none() {
+            let events = crate::extension_rpc::events(lease, &loaded.definition)?;
+            if !events.is_empty() { state["events"] = json!(events); }
+        }
+        Ok(state.to_string())
     }).await
 }
 

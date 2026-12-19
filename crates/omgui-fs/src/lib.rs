@@ -5,6 +5,35 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+
+pub fn confined(root: &Path, relative: &Path) -> io::Result<PathBuf> {
+    use std::path::Component;
+    let mut path = root.to_path_buf();
+    if fs::symlink_metadata(root).is_ok_and(|meta| is_link(&meta)) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "symlinked root"));
+    }
+    let mut parts = relative.components().peekable();
+    while let Some(part) = parts.next() {
+        match part {
+            Component::CurDir => continue,
+            Component::Normal(name) => {
+                platform::validate_component(name)?;
+                path.push(name);
+            }
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a relative path without '..'")),
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if is_link(&meta) => return Err(io::Error::new(io::ErrorKind::PermissionDenied, "symlinks are not permitted")),
+            Ok(meta) if parts.peek().is_some() && !meta.is_dir() => return Err(io::ErrorKind::NotADirectory.into()),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(path)
+}
+
+
 pub fn private_temp_dir(prefix: &str) -> io::Result<impl AsRef<Path> + use<>> {
     tempfile::Builder::new().prefix(prefix).tempdir()
 }

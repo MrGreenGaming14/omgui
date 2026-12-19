@@ -21,12 +21,14 @@ mermaid-rs-renderer = { version = "=0.3.1", default-features = false }
 napi-derive.workspace = true
 napi.workspace = true
 omgui-account-api.workspace = true
+omgui-jam = { path = "../../crates/omgui-jam" }
 omgui-app = { path = "../../crates/omgui-app" }
 omgui-bus = { path = "../../crates/omgui-bus" }
 omgui-bus-api = { path = "../../crates/omgui-bus-api" }
 omgui-core-api.workspace = true
 omgui-core.workspace = true
 omgui-exec = { workspace = true, features = ["paths", "process"] }
+omgui-ext-api.workspace = true
 omgui-fs.workspace = true
 omgui-harness = { workspace = true, optional = true, features = ["testing"] }
 omgui-harness-api.workspace = true
@@ -75,6 +77,7 @@ rustix = { version = "1", features = ["fs"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
 
 [dev-dependencies]
+omgui-base-api.workspace = true
 omgui-harness = { workspace = true, features = ["testing"] }
 omgui-napi = { path = "napi", features = ["testing"] }
 omgui-node-accounts = { path = "bindings/accounts", features = ["testing"] }

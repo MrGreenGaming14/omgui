@@ -391,6 +391,26 @@ export type {
   assert.deepEqual(problems, [[path, 2, 'slot-hub: only composition may combine renderer slot contracts']]);
 });
 
+test('bundled extensions may be listed at the three roots but never special-cased there or in consumers', t => {
+  const {check} = fixture(t);
+  for (const [file, layer] of [
+    ['desktop/app/renderer/index.tsx', 'renderer'],
+    ['desktop/app/host/webActions.ts', 'host'],
+    ['desktop/app/composition/extensions.ts', 'shared'],
+  ]) {
+    const wiring = `desktop/features/jam/${layer}/wiring.ts`;
+    const list = `import {jamExtension} from '../../features/jam/${layer}/wiring';\nconst bundledExtensions = [jamExtension];`;
+    assert.deepEqual(check({[file]: list, [wiring]: ''}).problems, []);
+    const {problems} = check({[file]: `${list}\nuse(jamExtension);\nif (role === 'jam') show();`, [wiring]: ''});
+    assert.deepEqual(problems.map(([, line]) => line), [3, 4]);
+  }
+  for (const file of ['desktop/app/host/main.ts', 'desktop/features/transcript/shared/api.ts', 'desktop/features/tiling/renderer/catalog.test.ts']) {
+    const {problems} = check({[file]: "const jamReview = 'jam.board';\nconst path = `features/jam/${id}`;"});
+    assert.deepEqual(problems.map(([, line]) => line), [1, 1, 2]);
+    assert.ok(problems.every(([, , message]) => message.startsWith('bundled-extension:')));
+  }
+});
+
 test('neutral code cannot name features in identifiers, literals, templates or paths', t => {
   const {check} = fixture(t);
   for (const file of ['desktop/app/shared/guards.ts', 'desktop/app/composition/bridge.ts', 'desktop/ui/icon.ts']) {

@@ -1,4 +1,6 @@
 use super::*;
+#[path = "../../../../tests/common/extension_worker.rs"]
+mod extension_worker;
 use omgui_core_api::PatchSink;
 use omgui_settings::app::ApprovalPreference;
 use omgui_exec::exec::write_executable;
@@ -94,7 +96,7 @@ async fn desktop_trust_is_local_persistent_and_bound_to_the_exact_executable() {
 }
 
 #[tokio::test]
-async fn trusted_jam_has_its_own_authority_and_shares_only_the_leads_index() {
+async fn trusted_extension_has_its_own_authority_and_shares_only_the_leads_index() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().canonicalize().unwrap();
     let (app, adapter, exe, digest) = setup(&data);
@@ -108,16 +110,7 @@ async fn trusted_jam_has_its_own_authority_and_shares_only_the_leads_index() {
     app.trust_rust_analyzer(&root, &exe, &digest).unwrap();
     let service = enable_bridge(&app);
     let lead = session(&app, &adapter, &root, "lead").await.lsp_broker.unwrap();
-    app.orchestration_boards().unwrap().create("lead", "lead", "full").unwrap();
-    let graph = "[[node]]\nid = 'worker'\nprompt = 'Inspect references.'\noutcomes = ['ok']\naccess = 'full'\nexecution = 'session'\n";
-    let run = app.apply_jam_graph("lead", None, graph, false, None).unwrap();
-    let worker = timeout(Duration::from_secs(5), async {
-        loop {
-            let member = app.jam_run("lead", &run).unwrap().nodes.into_iter().find_map(|node| node.session);
-            if let Some(id) = member && app.binding(&id).is_some() { break id; }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    }).await.unwrap();
+    let worker = extension_worker::start(&app, "lead").await;
     let seen = adapter.seen();
     let child = seen.configs.iter().find(|config| config.session_id == worker).unwrap();
     assert_eq!(child.delegated_access, Some(AccessLevel::Full));

@@ -1,5 +1,5 @@
 use omgui_base_api::delegation::AccessLevel;
-use omgui_settings_api::jam::{JAM_MAX_DEPTH, JamSettings};
+use crate::settings::{JAM_MAX_DEPTH, JamSettings};
 use omgui_settings_api::selector::{Selector, THINKING_LEVELS};
 use serde::{Deserialize, Serialize};
 

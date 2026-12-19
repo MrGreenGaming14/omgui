@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 omgui-settings = { path = "../../../../crates/omgui-settings" }
+omgui-ext-api = { path = "../../../../crates/omgui-ext-api" }
 omgui-settings-api = { path = "../../../../crates/omgui-settings-api" }
 serde.workspace = true
 serde_json.workspace = true

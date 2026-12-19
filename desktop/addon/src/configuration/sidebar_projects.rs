@@ -432,7 +432,6 @@ mod tests {
         app.library().commit("s", omgui_core_api::Draft::set(root, omgui_core_api::attr::PROJECT, project)).unwrap();
     }
     use omgui_projects::model::DigestContent;
-    use omgui_settings_api::JamOverrides;
     use omgui_trust::{Action, GrantSpec, NodeIdentity, Scope};
     use serde_json::json;
 
@@ -561,7 +560,7 @@ mod tests {
                 digest_model: Some("@smol".into()),
                 folder: Some(PathBuf::from("/work/orchard")),
                 notes_in_context: true,
-                jam: JamOverrides::default(),
+                jam: Default::default(),
             },
             sessions: vec![SessionRow {
                 id: "s1".into(),
@@ -595,7 +594,7 @@ mod tests {
 
     #[test]
     fn applying_settings_edit_normalizes_fields_and_preserves_folder_notes_and_jam() {
-        let jam = JamOverrides { model: Some("claude-sonnet".into()), ..Default::default() };
+        let jam = serde_json::Map::from_iter([("model".into(), "claude-sonnet".into())]);
         let current = ProjectSettings {
             instructions: "Old".into(),
             pinned: vec![],

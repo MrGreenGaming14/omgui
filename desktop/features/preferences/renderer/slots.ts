@@ -7,6 +7,7 @@ import {createSlots} from '../../../ui/slots';
 interface PreferencesSlots {
   AccountsPanel: ComponentType<AccountsPanelProps>;
   AgentDefinitionsScreen: ComponentType<AgentDefinitionsScreenProps>;
+  ExtensionSettings: ComponentType;
   ThemeAppearance: ComponentType;
   ToolsPanel: ComponentType<ToolsPanelProps>;
   WebAppPanel: ComponentType;

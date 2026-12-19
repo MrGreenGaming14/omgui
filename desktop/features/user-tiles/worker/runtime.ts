@@ -6,9 +6,11 @@ lockdown({reporting: 'none'});
 
 const globals = new Set([
   'Infinity', 'NaN', 'undefined', 'Array', 'Boolean', 'Error', 'JSON', 'Map', 'Math', 'Number', 'Object',
-  'RegExp', 'Set', 'String', 'Symbol', 'parseFloat', 'parseInt', 'ui', 'fx', 'sub', '__tileMeter',
+  'RegExp', 'Set', 'String', 'Symbol', 'parseFloat', 'parseInt', 'ui', 'fx', 'sub', 'host', '__tileMeter',
 ]);
-const catalog = harden({ui, fx, sub});
+const catalog = harden({ui, fx, sub, host: {
+  call(method: string, params: unknown) { return {effect: 'rpc', method, params}; },
+}});
 
 type Entry = (...args: unknown[]) => unknown;
 interface Program {

@@ -108,6 +108,6 @@ impl Config {
         RULES.iter().try_for_each(|rule| {
             (rule.check)(self).map_err(|(name, reason)| invalid(rule.key.replacen('*', &name, 1), reason))
         })?;
-        self.jam.validate()
+        Ok(())
     }
 }

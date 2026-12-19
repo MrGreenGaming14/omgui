@@ -712,7 +712,7 @@ type ChatProps = {
 };
 
 function Conversation({options, read, shown, detached, positions, needsInput, status, isSummary, composer, decisions, retry, thoughtStream}: ChatProps) {
-  const {JamProgramReviews, MobileHost, MobileNav, NewSessionControls, PendingMessage,
+  const {ExtensionSlot, MobileHost, MobileNav, NewSessionControls, PendingMessage,
     useLiveTranscript, useOutgoing, useDelegatedChildren, useVoiceHistory, copyTranscriptMath,
     turnSurfaceReferences, voiceAnchors, stepChatTextSize} = useSlots();
   const {title, project, harness, workspace, compactNav, compactNew, topbarControls, openChildSession} = options;
@@ -734,7 +734,7 @@ function Conversation({options, read, shown, detached, positions, needsInput, st
   const mobile = options.mobileActions;
   const emptyState = id ? (
     <VStack gap={2} hAlign="center" className="chat-empty">
-      {shown && <JamProgramReviews sessionId={id} />}
+      {shown && <ExtensionSlot slot="chat.reviewBanner" sessionId={id} />}
       {data
         ? <Text color="secondary" role="status">{working ? 'Waiting for the first message…' : 'No messages yet'}</Text>
         : <Spinner label="Loading conversation…" />}
@@ -877,7 +877,7 @@ function Conversation({options, read, shown, detached, positions, needsInput, st
               {first > 0 && <Button ref={earlier} label="Show earlier messages" variant="ghost" size="sm" onClick={showEarlier} />}
               {messageRows}
               {decisions}
-              {id && shown && <JamProgramReviews sessionId={id} />}
+              {id && shown && <ExtensionSlot slot="chat.reviewBanner" sessionId={id} />}
             </ChatMessageList>
           ) : null}
         </ChatLayout>
@@ -895,7 +895,7 @@ export function ConversationTile({tile, visible, detached}: {tile: Exclude<Tile,
 }
 
 export function ConversationTilesProvider({options, children}: {options: ConversationOptions; children: ReactNode}) {
-  const {Composer, DecisionCards, LiveVoice, JamProgramReviews, VoiceHistory,
+  const {Composer, DecisionCards, LiveVoice, ExtensionSlot, VoiceHistory,
     useSelectedTranscript, useConversationStatus, useThoughtStream} = useSlots();
   const {id, focusRequest, editor, answer} = options;
   const {read, retry, outputRate} = useSelectedTranscript(id);
@@ -943,12 +943,16 @@ export function ConversationTilesProvider({options, children}: {options: Convers
         signal={signal}
         voiceTrigger={<HStack ref={voiceTrigger.attach} gap={0} className="session-control-voice-slot" />}
         voiceLabel={voiceLabel} outputRate={outputRate} editor={editor} rotateWords={thoughtStream.rotateWords} />, composer.host)}
-      {decisions?.length ? createPortal(<DecisionCards decisions={decisions} onAnswer={answer} />, decision.host, id) : null}
+      {decisions?.length ? createPortal(<>
+        <DecisionCards decisions={decisions} onAnswer={answer} />
+        {id && <ExtensionSlot slot="decisions.accessory" sessionId={id} />}
+      </>, decision.host, id) : null}
     </>
   );
 
   function renderTile(tile: Exclude<Tile, 'sidebar'>, visible: ReadonlySet<Tile>, detached: boolean) {
     const composerSlot = <>
+      {id && <ExtensionSlot slot="composer.accessory" sessionId={id} />}
       <section ref={composer.attach} />
       {!detached && createPortal(<LiveVoice session={id} controlsHost={voiceTrigger.host} after={voiceAfter}
         transcriptReady={data !== undefined && !revalidating} onSignal={setSignal}
@@ -988,7 +992,7 @@ export function ConversationTilesProvider({options, children}: {options: Convers
                 <>
                   {readFailed && !visible.has('chat') && <ReadError message={readFailed} retry={retry} />}
                   {decisionSlot}
-                  {id ? <JamProgramReviews sessionId={id} empty={!decisionSlot && !readFailed && (data
+                  {id ? <ExtensionSlot slot="chat.reviewBanner" sessionId={id} empty={!decisionSlot && !readFailed && (data
                     ? <Text color="secondary" role="status">No pending decisions.</Text>
                     : <Spinner label="Loading decisions…" />)} />
                     : <Text color="secondary" role="status">No pending decisions.</Text>}

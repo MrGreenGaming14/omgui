@@ -1,7 +1,10 @@
 import {MAIN_WINDOW_TILE_KEY} from '../shared/window';
+import {EXTENSIONS_CHANGED} from '../../features/extensions/shared/api';
+import {frameEntry, registerExtensionSettings, registerFrameProtocol, type ExtensionSettingsNative} from '../../features/extensions/host/wiring';
 import type {BusySendMode} from '../../features/preferences/shared/api';
 import {NOTES_CLOSE_CHANNEL} from '../../features/notes/shared/wiring';
 import {registerUserTiles, trackDetachedUserTiles, type UserTilesNative} from '../../features/user-tiles/host/wiring';
+import {workerBroker} from '../../features/extensions/host/wiring';
 import {registerFiles, type ProjectFilesNative} from '../../features/files/host/wiring';
 import {registerDiff, type DiffProjectFs} from '../../features/diff/host/wiring';
 import {registerTerminal, registerBrowserTerminals} from '../../features/terminal/host/wiring';
@@ -9,7 +12,7 @@ import {workspaceBranch, projectRoot, registerProjects, type ProjectsNative} fro
 import {allowsDetachedGesture} from '../composition/detachedGestures';
 import {createDetachedGestureGate} from '../../features/tiling/host/wiring';
 import {applyAppIdentity, handoffArguments, stableLauncher, windowAppDetails} from './appIdentity';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, screen, session, shell, Tray, utilityProcess, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, protocol, screen, session, shell, Tray, utilityProcess, type IpcMainInvokeEvent } from "electron";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { constants, existsSync } from "node:fs";
@@ -53,14 +56,13 @@ import {parseProjectNote} from '../../features/notes/shared/wiring';
 import {createNotesCloseGate} from '../../features/notes/host/wiring';
 import type {LocalImageStatus, InspectedImage} from '../../features/images/shared/api';
 import {nativeImagePath} from '../../features/images/shared/wiring';
-import {registerJam, type JamNative} from '../../features/jam/host/wiring';
 import {chooseSurfaceFile, registerSurfaces, SURFACES_NATIVE_EXPORTS, type SurfacesNative} from '../../features/surfaces/host/wiring';
 import {registerTheme, type ThemeNative} from '../../features/theme/host/wiring';
 import {PEERS_NATIVE_EXPORTS, registerPeers, type PeersNative} from '../../features/peers/host/wiring';
 import {REMOTE_SHELL_NATIVE_EXPORTS, registerRemoteShell, type RemoteShellNative} from '../../features/remote-shell/host/wiring';
 import {registerDomainScreens, type DomainScreensNative} from '../../features/domain-screens/host/wiring';
 import {registerTools, TOOLS_NATIVE_EXPORTS, type ToolsNative} from '../../features/tools/host/wiring';
-import {webActions} from './webActions';
+import {webActions, hosts, type ExtensionNative} from './webActions';
 import {WebServer, type WebNative, WebServing} from '../../features/web/host/wiring';
 import {
   createWindowPlacement, DETACHED_WINDOW_MIN_SIZE, MAIN_WINDOW_MIN_SIZE,
@@ -68,7 +70,7 @@ import {
 } from './window-placement';
 import {parseStoredTileKey, tilePlacementKey} from '../composition/tilePlacement';
 
-interface NativeBinding extends UserTilesNative, WebNative, AccountsNative, DecisionNoticesNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, SessionStartNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectFilesNative, DiffProjectFs, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
+interface NativeBinding extends ExtensionSettingsNative, UserTilesNative, WebNative, AccountsNative, DecisionNoticesNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, SessionStartNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectFilesNative, DiffProjectFs, ExtensionNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -270,6 +272,7 @@ async function start(): Promise<void> {
     "interrupt", "answer",
     "pendingDecisionNotices",
     "probeSessionImage", "readSessionImage", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
+    "extensionList", "extensionSetEnabled", "extensionGrant", "extensionFrameAction", "extensionFrameSource",
     ...SURFACES_NATIVE_EXPORTS,
     ...PEERS_NATIVE_EXPORTS, ...REMOTE_SHELL_NATIVE_EXPORTS,
     ...TOOLS_NATIVE_EXPORTS,
@@ -425,8 +428,11 @@ async function start(): Promise<void> {
 
   const rendererContents = createRendererContentRegistry();
   const rendererSession = session.fromPartition("omgui-desktop", { cache: false });
+  registerFrameProtocol(rendererSession.protocol, native, join(__dirname, '..', 'extensions'), () => expectedURL);
   app.on('web-contents-created', (_event, contents) => {
     contents.on("will-frame-navigate", event => {
+      if (!event.isMainFrame && rendererContents.role(contents.id) === 'main' &&
+          event.initiator === contents.mainFrame && frameEntry(event.url)) return;
       const reloadURL = rendererContents.role(contents.id) === 'main' && devHost ? expectedURL : undefined;
       if (!event.isMainFrame || event.url !== reloadURL) event.preventDefault();
     });
@@ -453,6 +459,7 @@ async function start(): Promise<void> {
       'Content-Security-Policy': ["default-src 'none'; script-src 'unsafe-eval'"]}});
   });
   rendererSession.webRequest.onBeforeRequest((request, callback) => {
+    if (request.resourceType === 'subFrame' && rendererContents.role(request.webContentsId) === 'main' && frameEntry(request.url)) return callback({});
     callback({cancel: !allowRendererRequest(request, rendererContents.role(request.webContentsId), expectedURL, rendererDir, detachedDocumentPolicy, devHost)});
   });
 
@@ -493,6 +500,7 @@ async function start(): Promise<void> {
   ]);
   const changesWorkspace = new Set<Request<unknown[]>>([
     requests.themeEdit, requests.profilesSwitch, requests.saveUserTile, requests.grantUserTile,
+    requests.userTilePermissions,
     requests.createProject, requests.setProjectFolder, requests.renameProject, requests.deleteProject,
     requests.setSessionPinned, requests.setProjectPinned,
   ]);
@@ -603,7 +611,12 @@ async function start(): Promise<void> {
   registerProcessManager(handle, native, dataDir, dialog, () => quitState !== 'running');
   registerTools(handle, native, dataDir, url => shell.openExternal(url));
   const bindWindowTheme = registerTheme(handle, native, dataDir, screen);
-  registerJam(handle, native, dataDir);
+  await registerExtensionSettings(handle, native, dataDir, dialog,
+    (window, senderFrame) => requireMainWindow({sender: window.webContents, senderFrame}), () => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(EXTENSIONS_CHANGED);
+      web.notify('workspace');
+    });
+  hosts.register(handle, native, dataDir);
   registerSessions(handle, native, dataDir, () => quitState !== "running");
   registerProjects(handle, native, dataDir, (window) => chooseFolder(window));
   registerFiles(handle, native, resolveRoot);
@@ -792,7 +805,7 @@ async function start(): Promise<void> {
   });
 
   registerUserTiles(handle, native, dataDir, dialog, () => quitState !== 'running',
-    (window, senderFrame) => requireMainWindow({sender: window.webContents, senderFrame}));
+    (window, senderFrame) => requireMainWindow({sender: window.webContents, senderFrame}), workerBroker);
 
   let choosingFolder = false;
   async function chooseExecutable(window: BrowserWindow, harness: string): Promise<string | null> {
@@ -1072,4 +1085,5 @@ const appDetails = app.isPackaged ? windowAppDetails(process.execPath, launcher)
 app.on("window-all-closed", () => {
   if (quitOnLastWindowClosed) app.quit();
 });
+protocol.registerSchemesAsPrivileged([{scheme: 'omgui-frame', privileges: {standard: true, secure: true}}]);
 void app.whenReady().then(start).catch(failStartup);

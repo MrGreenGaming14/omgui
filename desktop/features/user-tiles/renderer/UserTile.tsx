@@ -31,11 +31,15 @@ const maxQueuedEvents = 64;
 const ready = Promise.resolve(true);
 const inFlight = new Map<UserTileInstance, Promise<boolean>>();
 
-function startRunner(instance: UserTileInstance, session: string | null, definition: UserTileDef, publish: (view: LiveView) => void,
+function startRunner(instance: UserTileInstance, session: string | null, activeSession: string | null,
+  definition: UserTileDef, publish: (view: LiveView) => void,
   reportBackpressure: (full: boolean) => void): Runner {
   const {source, sessionRead, revision} = definition;
+  const initialize = {protocol: 1 as const, manifest: definition.manifest,
+    grants: definition.extension?.granted ?? [], settings: {}};
   const queue: TileEvent[] = [];
   let accepted = 0;
+  let subscribed = false;
   let timer: number | undefined;
   let busy = false;
   let disposed = false;
@@ -49,7 +53,13 @@ function startRunner(instance: UserTileInstance, session: string | null, definit
       try {
         const state = await client().userTileState(instance, revision, session);
         if (disposed) return false;
-        const {node, persist} = await workerHost.render({instance, source, sessionRead, event, ...state});
+        const {node, persist} = await workerHost.render({instance, source, sessionRead, event, revision, initialize, ...state}, undefined, {
+          session: activeSession,
+          active: () => !disposed,
+          subscribed: () => { subscribed = true; },
+          rpc: frame => client().userTileRpc(instance, revision, frame),
+          execute: (target, cmd) => client().userTileAction(instance, revision, target, cmd),
+        });
         if (persist !== undefined) await client().persistUserTile(instance, revision, JSON.stringify(persist));
         if (!disposed) publish({node, acknowledged});
         return true;
@@ -71,7 +81,7 @@ function startRunner(instance: UserTileInstance, session: string | null, definit
       }
       const next = queue.shift();
       if (next) run(next);
-      else if (session !== null) timer = window.setTimeout(() => run(null), refreshMs);
+      else if (session !== null || subscribed) timer = window.setTimeout(() => run(null), refreshMs);
     });
   }
 
@@ -295,20 +305,22 @@ export function UserTileBody({definition, instance, session, revision}: {
   revision?: number;
 }) {
   if (definition.outdated) return <p role="status">Outdated tile: open in editor</p>;
+  if (definition.extension && !definition.extension.enabled) return <p role="status">This tile is disabled. Review its permissions in Extensions.</p>;
   return <ActiveTile {...{definition, instance, session, revision}} />;
 }
 
 function ActiveTile({definition, instance, session, revision}: Parameters<typeof UserTileBody>[0]) {
   const selected = definition.granted && definition.sessionRead ? session : null;
   const refreshRevision = selected === null ? undefined : revision;
-  const scope = useMemo(() => ({instance, selected, revision: definition.revision}),
-    [instance, selected, definition.revision, definition.granted, refreshRevision]);
+  const target = definition.manifest.permissions.some(cap => cap === 'exec.gated' || cap === 'sessions.send') ? session : null;
+  const scope = useMemo(() => ({instance, selected, target, revision: definition.revision}),
+    [instance, selected, target, definition.revision, definition.granted, definition.extension?.granted.join(','), refreshRevision]);
   const runner = useRef<Runner | null>(null);
   const [result, setResult] = useState<{scope: typeof scope; view: LiveView} | null>(null);
   const [backpressure, setBackpressure] = useState<typeof scope | null>(null);
 
   useLayoutEffect(() => {
-    const active = startRunner(scope.instance, scope.selected, definition, view => setResult({scope, view}),
+    const active = startRunner(scope.instance, scope.selected, scope.target, definition, view => setResult({scope, view}),
       full => setBackpressure(full ? scope : null));
     runner.current = active;
     return () => {

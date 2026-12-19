@@ -1,3 +1,5 @@
+import {extensionRegistry} from '../../extensions/shared/api';
+import manifest from './extension.json';
 import type {JamLibraryRequest, JamApi} from './api';
 import {requestsFor} from '../../../app/shared/request';
 import {parseSessionId} from '../../../app/shared/sessionId';
@@ -25,7 +27,7 @@ const request = requestsFor<JamApi>();
 export const jamLibraryRequest = request('jamLibrary', 2,
   ([session, action]) => [parseSessionId(session), parseLibrary(action)],
   ([, action], hasGesture) => {
-    if ((action.kind === 'run' || action.kind === 'save') && !hasGesture('jamLibrary')) {
-      throw new Error('Running or saving a Jam requires a user gesture.');
+    if (action.kind === 'run' || action.kind === 'save') {
+      extensionRegistry.requireGesture(manifest.id, 'jamLibrary', hasGesture);
     }
   });

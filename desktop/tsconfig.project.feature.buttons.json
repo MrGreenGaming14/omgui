@@ -6,12 +6,16 @@
     "features/buttons/renderer/actionSession.ts",
     "features/buttons/renderer/buttonActions.ts",
     "features/buttons/renderer/client.ts",
+    "features/buttons/renderer/extension.ts",
     "features/buttons/renderer/slots.ts",
     "features/buttons/renderer/wiring.ts"
   ],
   "references": [
     {
       "path": "./tsconfig.project.feature.composer.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.extensions.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.profiles.contracts.json"

@@ -8,7 +8,7 @@ import {parseFullOutputId, parseSentImageKey} from '../../features/transcript/sh
 import {parseSessionId} from '../shared/sessionId';
 import {parseSend} from '../../features/composer/shared/wiring';
 import {type Tile, type LayoutState, isTile} from '../../features/tiling/shared/api';
-import {DETACHED_GESTURE_ACTIONS} from './detachedGestures';
+import {isDetachedGestureAction} from './detachedGestures';
 import {parseLayout} from '../../features/tiling/shared/wiring';
 import type {SessionLaunchChoices} from '../../features/sessions/shared/api';
 import {parseSessionLaunchChoices} from '../../features/session-controls/shared/wiring';
@@ -188,7 +188,7 @@ export const bridgeRequests = {
   sessionChangesSnapshot: request('sessionChangesSnapshot', 0, () => []),
   authorizeTileWindow: request('authorizeTileWindow', 1, ([tile]) => [parseTile(tile)]),
   detachedGesture: request('detachedGesture', 1, ([action]) => {
-    if (typeof action !== 'string' || !DETACHED_GESTURE_ACTIONS.has(action)) {
+    if (typeof action !== 'string' || !isDetachedGestureAction(action)) {
       throw new TypeError('Invalid detached gesture action');
     }
     return [action];

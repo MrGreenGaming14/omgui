@@ -12,6 +12,7 @@ type Summary = Extract<TestEvent, {type: 'test:summary'}>['data'];
 interface FileResult {
   file: string;
   skippedSuite: boolean;
+  summary?: Summary;
   failure?: string;
   output: string;
 }
@@ -46,8 +47,13 @@ for await (const event of stream as AsyncIterable<TestEvent>) {
   switch (event.type) {
     case 'test:summary':
       if (file) {
-        publish(event.data.file, file, event.data);
-        files.delete(event.data.file);
+        const {success, counts} = event.data;
+        if (success && counts.passed && counts.passed === counts.tests && !file.failure && !file.skippedSuite && verbosity !== 'verbose') {
+          publish(event.data.file, file, event.data);
+          files.delete(event.data.file);
+        } else {
+          file.summary = event.data;
+        }
       }
       break;
     case 'test:stdout':
@@ -75,7 +81,7 @@ for await (const event of stream as AsyncIterable<TestEvent>) {
   }
 }
 
-for (const [path, file] of files) publish(path, file);
+for (const [path, file] of files) publish(path, file, file.summary);
 
 function publish(path: string, {file, skippedSuite, failure, output}: FileResult, summary?: Summary) {
   const counts = summary?.counts;

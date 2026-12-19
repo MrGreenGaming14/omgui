@@ -21,7 +21,9 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {ProjectFileLink, FilesPanel} from '../../features/files/renderer/wiring';
 import {TerminalView, TerminalPanel} from '../../features/terminal/renderer/wiring';
 import {DiffPanel} from '../../features/diff/renderer/wiring';
-import {JamProgramReviews, jamRenderers} from '../../features/jam/renderer/wiring';
+import '../composition/extensions';
+import {ExtensionSettings, GrantPrompt, extensionRenderers, useExtensionSettings} from '../../features/extensions/renderer/wiring';
+import {jamExtension} from '../../features/jam/renderer/wiring';
 import {
   BackgroundJobsPanel, LiveAgentsPanel, SideQuestionsPanel, HarnessesPanel, SessionTreePanel, SessionActivityPanel, useDelegatedChildren, provideSessionActivity,
 } from '../../features/session-activity/renderer/wiring';
@@ -94,8 +96,12 @@ const client = rendererClient<Pick<SessionActionsApi, 'listSessions'> & HostApi 
   Pick<ProjectsApi, 'projectWorkspace'> &
   Pick<NotesApi, 'onNotesCloseRequested' | 'answerNotesClose' | 'listNoteProjects'>>;
 
+const bundledExtensions = [jamExtension];
+const {ExtensionSlot, useExtensionTiles} = extensionRenderers(bundledExtensions);
+
 const slots = {
   UnavailableTile,
+  ExtensionSettings, GrantPrompt,
   useVoiceHistory, voiceAnchors,
   useSelectedTranscript, useLiveTranscript, useDelegatedTranscript, copyTranscriptMath,
   filePreviewLineCounts,
@@ -107,7 +113,7 @@ const slots = {
   stepChatTextSize, useGlowSettings,
   useConversationStatus, useOutgoing, imageColor, imageTokens,
   AccountsPanel, AgentDefinitionsScreen, ChatImage, Composer, DecisionCards, DiffPanel, Elapsed, NewSessionControls, PendingMessage,
-  FullOutputAction, ImageInspector, JamProgramReviews, LiveVoice, codeFences: mermaidFences, MessageContent,
+  FullOutputAction, ImageInspector, ExtensionSlot, LiveVoice, codeFences: mermaidFences, MessageContent,
   MobileChanges, MobileHost, MobileNav, ModelRoles, NotesPanel, PreviewScope, ProjectActionDialog, ProjectFileLink,
   SessionActionDialog, SessionControls, SheetTitle, SurfaceGallery, SurfaceReference, TerminalView,
   ThemeAppearance, ToolPreview, ToolsPanel, UpdatesButton, UsageSummary, VoiceHistory, WebAppPanel,
@@ -164,6 +170,7 @@ function WorkspaceContent() {
   const tabletSidebar = useTabletSidebar();
   const phone = mobileWeb && !tabletSidebar;
   const busyMessageMode = useDesktopPreferences();
+  useExtensionSettings();
   const notesCloseRequest = useRef<((id: number) => void) | null>(null);
   useLayoutEffect(() => client().onNotesCloseRequested(id => {
     if (notesCloseRequest.current) notesCloseRequest.current(id);
@@ -480,7 +487,7 @@ function WorkspaceContent() {
     session: id,
     project: selectedProject ?? null,
   }), [id, selectedProject]);
-  const {run: runButton, dialog: buttonDialog} = useButtonRunner(getActionHost, activeProfile?.slug ?? null, buttonContext);
+  const {run: runButton, dialog: buttonDialog} = useButtonRunner(getActionHost, activeProfile, buttonContext);
   const buttonShortcutState = useMemo(
     () => buttonShortcuts(activeProfile?.buttons ?? [], navigator.platform, activeProfile?.origin),
     [activeProfile],
@@ -752,7 +759,7 @@ function WorkspaceContent() {
       />
     ),
     'screen.projects': () => <ProjectsScreen {...projectsProps} />,
-    ...jamRenderers(id),
+    extensionTile: useExtensionTiles(id),
     agents: ({shown}) => <LiveAgentsPanel sessionId={id} shown={shown} onSelectSession={select} />,
     jobs: ({shown}) => <BackgroundJobsPanel sessionId={id} shown={shown} />,
     'session-activity': ({shown}) => (

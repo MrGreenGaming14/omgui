@@ -5,6 +5,7 @@ import type {SurfaceGalleryProps} from '../../surfaces/renderer/api';
 import type {VoiceSignal} from '../../composer/shared/api';
 import {createSlots, type SharedSlots} from '../../../ui/slots';
 import type {ComposerProps} from '../../composer/renderer/api';
+import type {ExtensionSlotProps} from '../../extensions/renderer/api';
 
 import type {MobileActions} from '../../navigation/renderer/api';
 import type {DecisionCardsProps} from '../../decisions/renderer/api';
@@ -35,7 +36,7 @@ interface ChatSlots extends Pick<SharedSlots, 'MessageContent'> {
   stepChatTextSize(direction: 1 | -1): Promise<void>;
   ChatImage: ComponentType<ChatImageProps>;
   Composer: ComponentType<ComposerProps>;
-  JamProgramReviews: ComponentType<{sessionId: string; empty?: ReactNode}>;
+  ExtensionSlot: ComponentType<ExtensionSlotProps>;
   LiveVoice: ComponentType<{
     session: string | null; controlsHost: HTMLElement; onLabel: (label?: string) => void; after: string | undefined;
     transcriptReady: boolean; onSignal: (voice: VoiceSignal | null) => void;

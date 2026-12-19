@@ -68,6 +68,7 @@ impl State {
             let path = lease.data_dir().to_owned();
             let app = blocking(move || Application::load(path).map(Arc::new)
                 .map_err(|error| operation_error("Load workspace", error.message))).await?;
+            crate::install_extensions(&app)?;
             omgui_node_sessions::attach(lease.state(), app.clone());
             Ok::<_, napi::Error>(app)
         }).await?;
@@ -121,12 +122,7 @@ impl Lease {
 
     pub async fn load_application(&self) -> Result<&AppHandle> { self.state.load(self).await }
 
-    pub async fn application_history<T: Send + 'static>(
-        self,
-        read: impl FnOnce(Option<&Application>) -> Result<T> + Send + 'static,
-    ) -> Result<T> {
-        blocking(move || read(self.state.history(&self)?.as_deref())).await
-    }
+    pub fn application_history(&self) -> Result<Option<AppHandle>> { self.state.history(self) }
 
     pub async fn history<T: Send + 'static>(
         self,

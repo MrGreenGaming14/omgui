@@ -1,4 +1,6 @@
 mod launch;
+#[cfg(test)]
+mod native_workers_tests;
 #[cfg(not(test))]
 mod node_send;
 mod session_activity;
@@ -30,6 +32,26 @@ use crate::configuration::{notes, sidebar_projects::{configured_folder, is_local
 use omgui_node_sessions::{QUEUED_ROW_PREFIX, decisions, not_running, queued_row_id, sent_files, sent_images};
 use omgui_napi::{blocking, operation_error, validate_session_id};
 
+fn archived_jam(app: &omgui_app::Application, session: &str) -> Result<Option<(String, omgui_jam::board::Boards, omgui_jam::run::RunStore)>> {
+    static JAM: std::sync::LazyLock<omgui_ext_api::Manifest> = std::sync::LazyLock::new(omgui_jam::extension::manifest);
+    let config = app.config().load().map_err(|error| operation_error("Read Jam settings", error))?;
+    if !config.extensions.get(&JAM.id).and_then(|entry| entry.enabled).unwrap_or(JAM.enabled_by_default) {
+        return Err(Error::from_reason("unknown or disabled extension tile"));
+    }
+    let root = match app.delegation_ancestors(session) {
+        Ok(mut ancestors) => ancestors.pop(),
+        Err("parent_not_active") => None,
+        Err(error) => return Err(operation_error("Read Jam session", error)),
+    };
+    let Some(root) = root else { return Ok(None) };
+    let boards = app.extension_history_dir(&JAM, "boards").map_err(|error| operation_error("Find Jam boards", error))?;
+    let runs = app.extension_history_dir(&JAM, "runs").map_err(|error| operation_error("Find Jam runs", error))?;
+    Ok(Some((root,
+        omgui_jam::board::Boards::open(boards).map_err(|error| operation_error("Read Jam boards", error))?,
+        omgui_jam::run::RunStore::open(runs).map_err(|error| operation_error("Read Jam runs", error))?,
+    )))
+}
+
 #[napi]
 async fn jam_snapshot(
     data_dir: String,
@@ -47,46 +69,44 @@ async fn jam_snapshot(
     let wait = Duration::from_millis(u64::from(wait_ms.unwrap_or(0).min(30_000)));
     let reviews_only = reviews_only.unwrap_or_default();
     let lease = Lease::acquire(data_dir.clone()).await?;
-    let changes = if !wait.is_zero() && known.is_some() {
-        lease.application().map(|app| app.jam_changes()).transpose()
+    let mut changes = if !wait.is_zero() && known.is_some() {
+        lease.application().map(|app| app.extension_changes("jam")).transpose()
             .map_err(|error| operation_error("Watch Jam", error))?
-    } else {
-        None
+    } else { None };
+    let read = move |lease: &Lease| {
+        let Some(app) = lease.application() else {
+            let source = lease.application_history()?.map(|app| archived_jam(&app, &session_id)).transpose()?.flatten();
+            return omgui_jam::extension::Jam::history(source, known.as_deref(), detail.as_deref(), reviews_only)
+                .map_err(|error| operation_error("Read Jam", error));
+        };
+        let action = if reviews_only { "reviews" } else { "snapshot" };
+        let value = app.extension_action("jam", "jam".into(), action.into(),
+            serde_json::json!({"session":session_id,"known":known,"detail":detail}), false)
+            .map_err(|error| operation_error("Read Jam", error))?;
+        Ok::<_, Error>(match value {
+            serde_json::Value::Null => None,
+            serde_json::Value::String(text) => Some(text),
+            snapshot => Some(snapshot.to_string()),
+        })
     };
-
-    let read = move |app: Option<&omgui_app::Application>| {
-        if reviews_only {
-            return match app {
-                Some(app) => app.session_jam_reviews_since(&session_id, known.as_deref())
-                    .map_err(|error| operation_error("Read Jam programs", error)),
-                None => Ok((known.as_deref() != Some("")).then(|| r#"{"revision":"","programs":[]}"#.to_owned())),
-            };
-        }
-        match app {
-            Some(app) => app.jam_json(&session_id, known.as_deref(), detail.as_deref())
-                .map_err(|error| operation_error("Read Jam", error)),
-            None => (known.as_deref() != Some("")).then(|| serde_json::to_string(&omgui_app::jam::JamSnapshot::default()))
-                .transpose().map_err(|error| operation_error("Serialize Jam", error)),
-        }
-    };
-    let (snapshot, read) = lease.application_history(move |app| Ok((read(app)?, read))).await?;
+    let (snapshot, read) = blocking(move || Ok((read(&lease)?, read))).await?;
     if let Some(snapshot) = snapshot {
         return Ok(snapshot);
     }
     if wait.is_zero() {
         return Ok("null".into());
     }
-    let Some((mut board, mut runs)) = changes else {
+    if let Some(changes) = changes.as_mut() {
+        let _ = tokio::time::timeout(wait, async {
+            while let Ok(path) = changes.recv().await {
+                if !reviews_only || path == "runs" { break; }
+            }
+        }).await;
+    } else {
         tokio::time::sleep(wait).await;
-        return Ok("null".into());
-    };
-    let _ = tokio::time::timeout(wait, async {
-        tokio::select! {
-            _ = board.changed(), if !reviews_only => {},
-            _ = runs.changed() => {},
-        }
-    }).await;
-    let snapshot = Lease::acquire(data_dir).await?.application_history(read).await?;
+    }
+    let lease = Lease::acquire(data_dir).await?;
+    let snapshot = blocking(move || read(&lease)).await?;
     Ok(snapshot.unwrap_or_else(|| "null".into()))
 }
 
@@ -96,21 +116,24 @@ async fn jam_library(data_dir: String, session_id: String, request: String) -> R
     let lease = Lease::acquire(data_dir).await?;
     lease.load().await?;
     blocking(move || {
+        let request: serde_json::Value = serde_json::from_str(&request).map_err(|error| operation_error("Saved jams", error))?;
         lease.application().expect("the workspace application is loaded")
-            .session_jam_library(&session_id, &request).map_err(|error| operation_error("Saved jams", error))
+            .extension_action("jam", "jam".into(), "jamLibrary".into(), serde_json::json!({"session":session_id,"request":request}), true)
+            .map(|result| result.to_string()).map_err(|error| operation_error("Saved jams", error))
     }).await
 }
 
 #[napi]
 async fn jam_action(data_dir: String, session_id: String, action: String) -> Result<()> {
     validate_session_id(&session_id)?;
-    let action = serde_json::from_str::<omgui_harness_api::workspace::JamAction>(&action)
+    let action = serde_json::from_str::<serde_json::Value>(&action)
         .map_err(|error| Error::new(Status::InvalidArg, format!("Invalid Jam action: {error}")))?;
     let lease = Lease::acquire(data_dir).await?;
     lease.load().await?;
     blocking(move || {
         lease.application().expect("the workspace application is loaded")
-            .session_jam_action(&session_id, action).map_err(|error| operation_error("Update Jam", error))
+            .extension_action("jam", "jam".into(), if action["kind"] == "review" { "jamReview" } else { "action" }.into(),
+                serde_json::json!({"session":session_id,"action":action}), action["kind"] == "review").map(drop).map_err(|error| operation_error("Update Jam", error))
     }).await
 }
 

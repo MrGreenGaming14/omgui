@@ -53,7 +53,7 @@ impl Package {
                 Some("dev") => self.name != "omgui-util-api" && (api(&dep.name) || !packages.iter().any(|pkg| pkg.name == dep.name)),
                 None => match dep.name.as_str() {
                     "serde" => dep.features.iter().all(|feature| feature == "derive"),
-                    "serde_json" => matches!(self.name.as_str(), "omgui-util-api" | "omgui-tools-api"),
+                    "serde_json" => matches!(self.name.as_str(), "omgui-util-api" | "omgui-tools-api" | "omgui-ext-api"),
                     "bytes" => self.name == "omgui-tools-api",
                     name => self.name != "omgui-util-api" && api(name) && packages.iter().any(|pkg| pkg.name == name),
                 },

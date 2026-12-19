@@ -15,6 +15,9 @@
       "path": "./tsconfig.project.feature.decisions.contracts.json"
     },
     {
+      "path": "./tsconfig.project.feature.extensions.contracts.json"
+    },
+    {
       "path": "./tsconfig.project.feature.images.contracts.json"
     },
     {

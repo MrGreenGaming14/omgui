@@ -113,6 +113,15 @@ fn decode(mut doc: Table) -> Result<Config> {
         Some(found) if found < CURRENT_VERSION => return fail(Errc::Unsupported, format!("there is no migration from config version {found} to {}", found + 1)),
         Some(_) => {}
     }
+    if let Some(legacy) = doc.remove("jam") {
+        let Value::Table(legacy) = legacy else { return Err(invalid("jam", "expected a table")); };
+        let mut target = &mut doc;
+        for key in ["extensions", "jam", "settings"] {
+            target = target.entry(key).or_insert_with(|| Value::Table(Table::new())).as_table_mut()
+                .ok_or_else(|| invalid(key, "expected a table"))?;
+        }
+        for (key, value) in legacy { target.entry(key).or_insert(value); }
+    }
     let source = doc.clone();
     let mut ignored = Vec::new();
     let mut on_ignored = |path: serde_ignored::Path<'_>| ignored.extend(segments(&path));

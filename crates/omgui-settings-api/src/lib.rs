@@ -1,5 +1,4 @@
 pub mod front_matter;
-pub mod jam;
 pub mod mcp;
 pub mod selector;
 pub mod theme;
@@ -29,33 +28,6 @@ impl ProjectTools {
 }
 
 pub const DEFAULT_PORT: u16 = 31415;
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct JamOverrides {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub project_dir: Option<PathBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub graph_dirs: Option<Vec<PathBuf>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub program_timeout_secs: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub concurrency: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_live: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_depth: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub digest_items: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub digest_interval_secs: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub first_prompt_titles: Option<usize>,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SandboxSettings {

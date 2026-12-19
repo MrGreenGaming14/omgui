@@ -9,8 +9,10 @@ import {createSlots} from '../../../ui/slots';
 import type {ActivityPreview, MessageActivity} from '../../../app/shared/api';
 
 import type {FullOutputActionProps} from '../../full-output/renderer/api';
+import type {ExtensionSlotProps} from '../../extensions/renderer/api';
 
 export interface TranscriptSlots {
+  ExtensionSlot: ComponentType<ExtensionSlotProps>;
   FullOutputAction: ComponentType<FullOutputActionProps>;
   filePreviewLineCounts(preview: ActivityPreview, status: MessageActivity['status']):
     {added?: number; removed?: number; source: 'write' | 'request' | 'diff'} | undefined;

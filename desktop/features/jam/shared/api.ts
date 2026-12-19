@@ -119,18 +119,3 @@ export function jamNoticeLabel(text: string) {
   }
   return text.startsWith('Jam incident ') ? 'Jam incident' : 'Jam notice';
 }
-
-export const jamNotices = {jam: jamNoticeLabel};
-
-export const jamTiles = {
-  jam: {title: 'Jam', icon: 'folder', lifecycle: 'pause'},
-  'jam.board': {title: 'Jam Board', icon: 'chat', lifecycle: 'pause'},
-  'jam.graph': {title: 'Jam Graph', icon: 'viewColumns', lifecycle: 'pause'},
-} as const;
-
-const jamActions = ['jamLibrary', 'jamReview'] as const;
-
-export const jamGestures = {
-  jam: jamActions, 'jam.graph': jamActions, 'jam.board': jamActions,
-  chat: ['jamReview'], decisions: ['jamReview'],
-} as const;

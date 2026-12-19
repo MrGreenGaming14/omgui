@@ -1,6 +1,7 @@
 import {client} from './client';
 import {newUserTile, type UserTileDef, type UnavailableUserTile, parseUserTileInstance, type UserTileInstance} from '../../user-tiles/shared/api';
-import {Activity, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {Activity, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
+import {extensionRegistry} from '../../extensions/shared/api';
 import type {CSSProperties, DragEvent as ReactDragEvent, KeyboardEvent, PointerEvent, ReactNode, RefObject} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
@@ -14,9 +15,9 @@ import {appendMount} from '../../../ui/resizeOwners';
 import {isMobileBrowser} from '../../../ui/responsive';
 import {formatShortcut, KEYMAP, matchShortcut, zoomDirection, type LayoutShortcutId, type WorkspaceShortcutId} from '../../../ui/keymap';
 import {CommandPicker, type PickerAction} from './CommandPicker';
-import {BUILTIN_TILES, isBuiltinTile, type BuiltinTile, type LayoutState, type Pane, type Split, type Tile, type Tree} from '../shared/api';
+import {builtinTiles, isBuiltinTile, isCoreTile, type BuiltinTile, type CoreTile, type LayoutState, type Pane, type Split, type Tile, type Tree} from '../shared/api';
 import {MAX_LAYOUT_TILES, MAX_RATIO, MIN_RATIO} from '../shared/layout';
-import {TILE_CATALOG, type TileIcon} from './catalog';
+import {tileMetadata, type TileIcon} from './catalog';
 import {adjacentPaneInDirection, reducer, revealTileAction, visibleTiles, type LayoutAction, type LayoutSnapshot, type PaneDirection} from './model';
 import {useLayout} from './useLayout';
 import {bindZoomKeys, zoomTile} from '../../../ui/tileZoom';
@@ -472,7 +473,9 @@ export interface TileWorkbenchCommands {
 }
 
 export type TileView = {shown: boolean; visible: ReadonlySet<Tile>; detached: boolean};
-export type TileRenderers = {readonly [T in Exclude<BuiltinTile, 'blank'>]: (view: TileView) => ReactNode};
+export type TileRenderers = {readonly [T in Exclude<CoreTile, 'blank'>]: (view: TileView) => ReactNode} & {
+  extensionTile(tile: string): ReactNode;
+};
 
 type WorkbenchProps = {
   tiles: TileRenderers;
@@ -497,8 +500,10 @@ const BuiltinTileContent = memo(function BuiltinTileContent({tile, shown, visibl
   tile: Exclude<BuiltinTile, 'blank'>; shown: boolean; visible: ReadonlySet<Tile>; detached: boolean; tiles: TileRenderers;
 }) {
   const lastVisible = useRef<ReactNode>(null);
-  const {lifecycle} = TILE_CATALOG[tile];
-  const content = shown || lifecycle === 'own' || lifecycle === 'slots' ? tiles[tile]({shown, visible, detached}) : lastVisible.current;
+  const {lifecycle} = tileMetadata(tile);
+  const content = shown || lifecycle === 'own' || lifecycle === 'slots'
+    ? isCoreTile(tile) ? tiles[tile]({shown, visible, detached}) : tiles.extensionTile(tile)
+    : lastVisible.current;
   useLayoutEffect(() => {
     if (shown) lastVisible.current = content;
   }, [shown, content]);
@@ -511,6 +516,8 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
   revealSidebarRequest, dialogOpen, workspaceDialogOpen, workspacePage, sessionsPicker, runWorkspaceCommand, composerActions,
   openTemplates, commandsRef}: WorkbenchProps) {
   const {UnavailableTile} = useSlots();
+  const revision = useSyncExternalStore(extensionRegistry.subscribe, extensionRegistry.snapshot);
+  const registeredTiles = useMemo(builtinTiles, [revision]);
   const {snapshot, dispatch, replaceLayout} = useLayout();
   const layout = snapshot?.layout;
   const workbench = useRef<HTMLElement>(null);
@@ -567,12 +574,12 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
   const definitionsById = useMemo(() => new Map(definitions.map(definition => [definition.id, definition])), [definitions]);
   const unavailableById = useMemo(() => new Map(unavailable.map(tile => [tile.id, tile])), [unavailable]);
   const titleFor = useCallback((tile: Tile) => {
-    if (isBuiltinTile(tile)) return TILE_CATALOG[tile].title;
+    if (isBuiltinTile(tile)) return tileMetadata(tile).title;
     const id = instanceIds.get(tile)!;
     return definitionsById.get(id)?.title ?? unavailableById.get(id)?.title ?? id;
   }, [definitionsById, instanceIds, unavailableById]);
   const choiceFor = useCallback((tile: Tile): TileChoice => {
-    return {key: tile, label: titleFor(tile), icon: isBuiltinTile(tile) ? TILE_CATALOG[tile].icon : 'script', value: tile};
+    return {key: tile, label: titleFor(tile), icon: isBuiltinTile(tile) ? tileMetadata(tile).icon : 'script', value: tile};
   }, [titleFor]);
   const maximized = allPanes.find(pane => pane.id === layout?.maximized);
   const visible = useMemo(() => visibleTiles(allPanes, maximized, compact, windows.keys()),
@@ -663,9 +670,9 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
 
   useLayoutEffect(() => {
     let next: Set<BuiltinTile> | undefined;
-    for (const tile of BUILTIN_TILES) if (visible.has(tile) && !visited.has(tile)) (next ??= new Set(visited)).add(tile);
+    for (const tile of registeredTiles) if (visible.has(tile) && !visited.has(tile)) (next ??= new Set(visited)).add(tile);
     if (next) setVisited(next);
-  }, [visible, visited]);
+  }, [registeredTiles, visible, visited]);
 
   useLayoutEffect(() => {
     for (const [tile, record] of windows) record.root.ownerDocument.title = `${titleFor(tile)} — Oh My GUI`;
@@ -674,7 +681,10 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
   const canClose = layout ? allPanes.length > 1 || allPanes[0].tabs.length > 1 : false;
   const canAdd = placed.size < MAX_LAYOUT_TILES;
   const available = useMemo(() => {
-    const list = BUILTIN_TILES.filter(tile => tile !== 'blank' && !placed.has(tile)).map(choiceFor);
+    const list = registeredTiles.filter(tile => {
+      if (tile === 'blank' || placed.has(tile)) return false;
+      return isCoreTile(tile) || extensionRegistry.isEnabled(extensionRegistry.tile(tile)!.owner);
+    }).map(choiceFor);
     if (author.status === 'ready') {
       for (const definition of definitions) {
         if (definition.multiple || !usedDefinitionIds.has(definition.id)) {
@@ -683,7 +693,7 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
       }
     }
     return list;
-  }, [author.status, choiceFor, definitions, placed, usedDefinitionIds]);
+  }, [author.status, choiceFor, definitions, placed, registeredTiles, usedDefinitionIds]);
   const canSplitPane = useCallback((pane: Pane) =>
     (canAdd && available.length > 0) || hidden.length > 0 || allPanes.length > 1 || pane.tabs.length > 1,
   [allPanes.length, available.length, canAdd, hidden.length]);
@@ -1015,7 +1025,7 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
                 data-tile={tile} aria-controls={panelId(tile)} tabIndex={pane.active === tile ? 0 : -1}
                 draggable={!locked} onDragStart={event => startDrag(event, pane.id, tile)} onDragEnd={finishDrag}
                 onClick={() => dispatch({type: 'select', pane: pane.id, tile})} onKeyDown={event => selectWithKey(event, pane, index)}>
-                <Glyph name={isBuiltinTile(tile) ? TILE_CATALOG[tile].icon : 'script'} />
+                <Glyph name={isBuiltinTile(tile) ? tileMetadata(tile).icon : 'script'} />
                 <span className="tile-tab-title" title={titleFor(tile)}>{titleFor(tile)}</span>
               </button>
               {!locked && <IconButton label={`Close ${titleFor(tile)}`} icon="close" disabled={!canClose} onClick={() => closeTile(tile)} />}
@@ -1161,7 +1171,7 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
         onReturn={() => redock(tile)} locked={locked} />;
     })}
     {activePicker?.root ? createPortal(pickerBody, activePicker.root) : pickerBody}
-    {BUILTIN_TILES.map(tile => visible.has(tile) || visited.has(tile) ? createPortal(
+    {registeredTiles.map(tile => visible.has(tile) || visited.has(tile) ? createPortal(
       tile === 'blank' ? <VStack className="tile-placeholder" align="center" justify="center" gap={2}>
         {locked ? <Text>Unlock the layout to add a tile.</Text>
           : <Button label="Choose a tile" onClick={() => setPicker({kind: 'catalog'})} />}

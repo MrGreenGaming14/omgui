@@ -30,6 +30,12 @@
     "features/composer/shared/send.test.ts",
     "features/domain-screens/host/domainScreens.test.ts",
     "features/domain-screens/shared/domainScreens.test.ts",
+    "features/extensions/host/frames.test.ts",
+    "features/extensions/host/grants.test.ts",
+    "features/extensions/renderer/ExtensionFrame.test.tsx",
+    "features/extensions/renderer/GrantPrompt.test.tsx",
+    "features/extensions/renderer/registry.test.tsx",
+    "features/extensions/shared/registry.test.ts",
     "features/files/host/projectFiles.test.ts",
     "features/files/shared/projectFiles.test.ts",
     "features/files/shared/transcriptFileLink.test.ts",
@@ -38,6 +44,7 @@
     "features/images/shared/png.test.ts",
     "features/jam/renderer/jamGraphLayout.test.ts",
     "features/jam/renderer/jamSession.test.ts",
+    "features/jam/shared/extension.test.ts",
     "features/mermaid/host/mermaid.test.ts",
     "features/notes/host/notesClose.test.ts",
     "features/notes/renderer/notesUnload.test.ts",
@@ -146,6 +153,12 @@
     },
     {
       "path": "./tsconfig.project.feature.domain-screens.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.extensions.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.extensions.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.files.json"

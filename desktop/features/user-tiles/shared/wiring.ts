@@ -1,7 +1,7 @@
 import {requestsFor} from '../../../app/shared/request';
 import {parseSessionId} from '../../../app/shared/sessionId';
 import {fitsUtf8, hasExactKeys} from '../../../app/shared/validation';
-import {isUserTileDefinitionId, parseUserTileInstance} from './api';
+import {isUserTileDefinitionId, parseUserTileInstance, tilePermissions} from './api';
 import {fitsTileEventBudget, MAX_TILE_EVENT_BYTES} from './tileEvent';
 import {
   MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES,
@@ -47,10 +47,17 @@ function parseUserTileInput(value: Record<string, unknown>): UserTileInput {
 }
 
 function parseSaveUserTile(value: unknown): UserTileInput {
-  if (!hasExactKeys(value, ['id', 'title', 'source', 'sessionRead'])) {
+  if (!hasExactKeys(value, ['id', 'title', 'source', 'sessionRead'], 'permissions')) {
     throw new TypeError('Invalid user tile definition');
   }
-  return parseUserTileInput(value);
+  const input = parseUserTileInput(value);
+  const {permissions} = value;
+  if (permissions === undefined) return input;
+  if (!Array.isArray(permissions) || permissions.length > tilePermissions.length ||
+      !permissions.every(cap => tilePermissions.some(([name]) => name === cap)) || new Set(permissions).size !== permissions.length) {
+    throw new TypeError('Invalid tile permissions');
+  }
+  return {...input, permissions};
 }
 
 function parseGrantUserTile([id, allow]: readonly unknown[]): [string, boolean] {
@@ -99,10 +106,18 @@ function parseUserTileDefinition(value: unknown): UserTileDef {
   }
   const definition = value as Record<string, unknown>;
   const { multiple, granted, revision, outdated } = definition;
+  const manifest = definition.manifest as UserTileDef['manifest'];
+  const tiles = manifest?.contributes?.tiles;
+  if (manifest?.manifest !== 1 || !/^[a-z][a-z0-9-]{1,31}$/.test(manifest.id) ||
+      !['local', 'imported'].includes(manifest.trust) || manifest.entry?.runtime !== 'js' ||
+      !Array.isArray(manifest.permissions) || tiles?.length !== 1 || tiles[0]?.view?.kind !== 'tree' ||
+      tiles[0].view.entry !== manifest.entry.main || tiles[0].id !== manifest.id) {
+    throw new TypeError('Invalid native tile extension manifest');
+  }
   if (typeof outdated !== 'boolean' || typeof multiple !== 'boolean' || typeof granted !== 'boolean' || !isDefinitionRevision(revision)) {
     throw new TypeError('Invalid native user tile definition');
   }
-  return { ...parseUserTileInput(definition), outdated, multiple, granted, revision };
+  return { ...parseUserTileInput(definition), manifest, outdated, multiple, granted, revision };
 }
 
 function parseUnavailableUserTile(value: unknown): UnavailableUserTile {
@@ -134,9 +149,26 @@ export function parseUserTileReview(json: string): UserTileDef {
   return parseUserTileDefinition(JSON.parse(json));
 }
 
-const request = requestsFor<UserTilesApi>();
+const request = requestsFor<UserTilesApi>({gesture: {
+  userTileAction: 'Running a tile command requires a user gesture.',
+  userTilePermissions: 'Changing extension permissions requires a user gesture.',
+}});
 
 export const userTilesRequests = {
+  userTileRpc: request('userTileRpc', 3, ([instance, revision, frame]) => {
+    if (typeof frame !== 'string' || !fitsUtf8(frame, 1 << 20)) throw new TypeError('Invalid tile RPC');
+    return [...checkInstance(instance, revision), frame];
+  }),
+  userTileAction: request('userTileAction', 4, ([instance, revision, session, cmd]) => {
+    if (typeof cmd !== 'string' || !cmd.trim() || !fitsUtf8(cmd, 4096) || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(cmd)) {
+      throw new TypeError('Invalid tile command');
+    }
+    return [...checkInstance(instance, revision), parseSessionId(session), cmd];
+  }),
+  userTilePermissions: request('userTilePermissions', 3, ([id, revision, grant]) => {
+    if (!isDefinitionRevision(revision) || typeof grant !== 'boolean') throw new TypeError('Invalid extension permission');
+    return [parseUserTileId(id), revision, grant];
+  }),
   userTiles: request('userTiles', 1, ([revision]) => {
     if (revision !== null && !isCatalogRevision(revision)) throw new TypeError('Invalid user tile catalog revision');
     return [revision];

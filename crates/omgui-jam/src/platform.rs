@@ -41,7 +41,7 @@ pub(crate) fn resolve_executable(program: &Path, cwd: &Path, env: &[(String, Str
     let find = |path: &Path| which_in(path, None, pathext.as_deref());
     if program.is_absolute() || program.components().count() > 1 {
         let path = cwd.join(program);
-        return Some(find(&path).unwrap_or(path));
+        return find(&path);
     }
     let path = env.iter().rev().find(|(key, _)| is_path_var(key)).map(|(_, value)| OsString::from(value))
         .or_else(|| std::env::var_os("PATH"));

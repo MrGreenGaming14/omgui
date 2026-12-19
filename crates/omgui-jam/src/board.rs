@@ -6,7 +6,7 @@ pub use store::{BoardSnapshot, Boards};
 
 pub use crate::{MAIN, USER};
 use omgui_core_api::{Dom, ElementKind as K, Node, attr};
-use omgui_settings_api::JamOverrides;
+use crate::settings::JamOverrides;
 use omgui_util_api::error::{Context, Result};
 use std::collections::{HashMap, HashSet};
 
@@ -134,7 +134,7 @@ impl Board {
         let settings = match root.str_attr(attr::JAM_SETTINGS) {
             Some(json) => {
                 let settings: JamOverrides = serde_json::from_str(json).with_context(|| "Read jam session settings")?;
-                omgui_settings_api::jam::validate_jam_overrides(&settings)?;
+                crate::settings::validate_jam_overrides(&settings)?;
                 settings
             }
             None => JamOverrides::default(),
