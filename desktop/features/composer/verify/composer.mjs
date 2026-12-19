@@ -192,13 +192,23 @@ export async function exerciseComposer(window, {chooseByKeyboard, chooseFromPick
   if (process.argv.includes('--composer-restart')) {
     await expectPage(contents, 'the saved chat with inactive mode controls', ({hasMessage, ready, sessionPicker, visible}, text) =>
       hasMessage(text) && visible(sessionPicker('Chat mode')) && !ready(sessionPicker('Chat mode')), reply);
-    await expectPage(contents, 'the inactive model and explicit resume action inside the composer', ({button, main, ready, visible}) => {
+    const resumeLayout = ({button, main, ready, visible}, width) => {
+      if (innerWidth !== width) return false;
       const composer = main.querySelector('.conversation-composer');
       const fields = composer?.querySelector('.session-controls-fields');
       const resume = button('Resume session', composer);
-      return visible(fields) && fields.innerText.includes('Plain') && ready(resume) &&
-        visible(button('Live voice', composer)) && fields.scrollWidth <= fields.clientWidth;
-    });
+      const voice = button('Live voice', composer);
+      if (!visible(fields) || !fields.innerText.includes('Plain') || !ready(resume) || !visible(voice)) return false;
+      const model = fields.getBoundingClientRect();
+      const mic = voice.getBoundingClientRect();
+      return resume.getBoundingClientRect().bottom <= model.top &&
+        Math.abs(model.top + model.bottom - mic.top - mic.bottom) <= 2 && fields.scrollWidth <= fields.clientWidth;
+    };
+    for (const width of [420, 1280]) {
+      window.setContentSize(width, 800);
+      await expectPage(contents, `aligned model and voice controls below Resume session at ${width}`, resumeLayout, width);
+      await capture(`composer-resume-${width}`);
+    }
     await clickButton(contents, 'Resume session', 'main', {until: ({button, main, ready, sessionPicker}) =>
       !button('Resume session', main) && ready(sessionPicker('Chat mode'))});
     await compactToolbar();

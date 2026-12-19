@@ -197,6 +197,7 @@ export interface SessionControlsProps {
   resuming: boolean;
   sending: boolean;
   settingsHost: HTMLElement;
+  feedbackHost: HTMLElement;
 }
 
 export function SessionControls(props: SessionControlsProps) {
@@ -206,12 +207,12 @@ export function SessionControls(props: SessionControlsProps) {
 }
 
 function Controls({session, harness, project = null, workspaceRevision, onControlAccess, onModelReady,
-  resume, resuming, sending, settingsHost}: SessionControlsProps) {
+  resume, resuming, sending, settingsHost, feedbackHost}: SessionControlsProps) {
   const subscribeSession = useSessionChanges();
   const mobile = useMobileWeb();
   const draft = useSyncExternalStore(subscribe, () => harness && !session ? sessionLaunchChoices(harness, project) : undefined);
   const [state, setState] = useState<SessionControlState>();
-  const [readError, setReadError] = useState<{text: string; needsResume?: boolean}>();
+  const [readError, setReadError] = useState<{text: string; needsResume?: false} | {needsResume: true; text?: never}>();
   const catalogFailed = Boolean(readError);
   const [watchError, setWatchError] = useState('');
   const [actionMessage, setActionMessage] = useState<{text: string; error: boolean}>();
@@ -285,10 +286,8 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
         if (catalog) {
           const needsResume = Boolean(session && !next.bound && next.modelUnavailable);
           const unavailable = next.modelUnavailable || next.rolesUnavailable;
-          setReadError(unavailable && (session || next.harness === 'omp') ? {
-            text: needsResume ? 'Resume this session to load its model choices.' : `Could not refresh model choices. ${unavailable}`,
-            needsResume,
-          } : undefined);
+          setReadError(needsResume ? {needsResume: true} : unavailable && (session || next.harness === 'omp')
+            ? {text: `Could not refresh model choices. ${unavailable}`} : undefined);
         }
       } catch (error) {
         if (!disposed && started === epoch.current && catalog && !pending) {
@@ -555,19 +554,19 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
       <HStack key="fields" gap={3} vAlign="center" wrap="wrap" className="session-controls-fields">
         {mobileModelSheet ?? <>{modelControl}{effortControl}</>}
       </HStack>
-      {controlsError && (
-        <VStack key="read-error" gap={2} hAlign="start" className="session-controls-error">
-          <Text role="status" type="supporting" wordBreak="break-word">{controlsError}</Text>
+      {(controlsError || (readError?.needsResume && resume)) && createPortal(
+        <HStack gap={2} vAlign="center" wrap="wrap" className="session-controls-error">
+          {controlsError && <Text role="status" type="supporting" wordBreak="break-word">{controlsError}</Text>}
           {readError?.needsResume && resume
             ? <Button label="Resume session" size="sm" variant="ghost" isLoading={resuming}
                 isDisabled={loading || sending || changing} onClick={() => void resumeControls()} />
             : <Button label="Retry session controls" size="sm" variant="ghost" isLoading={loading}
                 isDisabled={changing || resuming} onClick={() => { void refreshControls.current?.(true); }} />}
-        </VStack>
-      )}
-      <VStack key="message" role="status" gap={1} className="session-controls-message">
-        {actionMessage && <Text type="supporting" data-error={actionMessage.error}>{actionMessage.text}</Text>}
-      </VStack>
+        </HStack>, feedbackHost)}
+      {createPortal(
+        <VStack role="status" gap={1} className="session-controls-message">
+          {actionMessage && <Text type="supporting" data-error={actionMessage.error}>{actionMessage.text}</Text>}
+        </VStack>, feedbackHost)}
     </VStack>
   );
 }
