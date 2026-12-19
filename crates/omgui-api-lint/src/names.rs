@@ -63,7 +63,10 @@ impl Names {
         } else if self.local.contains(&first) {
             format!("self::{first}")
         } else if let Some(full) = self.imports.get(&first) {
-            full.clone()
+            match full.split_once("::") {
+                Some((root, _)) if self.local.contains(root) => format!("self::{full}"),
+                _ => full.clone(),
+            }
         } else {
             first
         };
