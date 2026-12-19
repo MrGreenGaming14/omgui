@@ -87,7 +87,7 @@ toml_edit = { version = "0.25", features = ["serde"] }
 toml_parser = { version = "1" }
 toml_writer = { version = "1" }
 ttf-parser = { version = "0.25", features = ["gvar-alloc", "no-std-float"] }
-usvg = { version = "0.45", default-features = false, features = ["memmap-fonts", "system-fonts", "text"] }
+usvg = { version = "0.51", default-features = false, features = ["memmap-fonts", "system-fonts", "text"] }
 winnow = { version = "1" }
 yoke = { version = "0.8", features = ["derive"] }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
