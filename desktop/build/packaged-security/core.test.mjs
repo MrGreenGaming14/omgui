@@ -132,6 +132,24 @@ test('isolation directories are private and removed on teardown', async t => {
   await removeIsolation(isolation.root);
 });
 
+function hasExited(pid) {
+  if (process.platform === 'linux') {
+    try {
+      return parseLinuxStat(readFileSync(`/proc/${pid}/stat`, 'utf8'))?.state === 'Z';
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ESRCH') return true;
+      throw error;
+    }
+  }
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    if (error.code === 'ESRCH') return true;
+    throw error;
+  }
+}
+
 test('process timeouts kill the launched tree and leave no late output', async t => {
   const root = temporary(t);
   const gate = join(root, 'gate');
@@ -154,15 +172,22 @@ test('process timeouts kill the launched tree and leave no late output', async t
   for (let attempt = 0; attempt < 150 && !(existsSync(childReady) && existsSync(grandchildReady)); attempt += 1) await delay(10);
   assert.ok(existsSync(childReady), 'child did not start before timeout');
   assert.ok(existsSync(grandchildReady), 'grandchild did not start before timeout');
-  pids.push(Number(readFileSync(childReady, 'utf8')), Number(readFileSync(grandchildReady, 'utf8')));
-  await running;
-  for (const pid of pids) {
-    assert.throws(() => process.kill(pid, 0), error => error.code === 'ESRCH');
+  for (const file of [childReady, grandchildReady]) {
+    const pid = Number(readFileSync(file, 'utf8'));
+    assert.ok(Number.isSafeInteger(pid) && pid > 0);
+    pids.push(pid);
   }
+  await running;
   writeFileSync(gate, 'open');
   await delay(250);
   assert.equal(existsSync(childMarker), false);
   assert.equal(existsSync(grandchildMarker), false);
+  for (const pid of pids) assert.ok(hasExited(pid), `process ${pid} survived timeout`);
+  pids.length = 0;
+});
+
+test('the timeout probe rejects a live process', () => {
+  assert.equal(hasExited(process.pid), false);
 });
 
 test('process runner reports successful output and exit codes', async () => {
@@ -185,7 +210,8 @@ test('descendant traversal follows the process tree without loops', () => {
 });
 
 test('Linux stat parsing handles spaces and parentheses in process names', () => {
-  assert.deepEqual(parseLinuxStat('123 (render (er)) S 456 789 0 0'), { ppid: 456 });
+  assert.deepEqual(parseLinuxStat('123 (render (er)) S 456 789 0 0'), { ppid: 456, state: 'S' });
+  assert.deepEqual(parseLinuxStat('123 (worker) Z 1 789 0 0'), { ppid: 1, state: 'Z' });
   assert.equal(parseLinuxStat('malformed'), null);
   assert.equal(parseLinuxStat('1 () S x'), null);
 });

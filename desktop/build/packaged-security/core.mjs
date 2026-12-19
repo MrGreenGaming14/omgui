@@ -312,7 +312,7 @@ export function parseLinuxStat(text) {
   if (rest.length < 2) return null;
   const ppid = Number(rest[1]);
   if (!Number.isInteger(ppid)) return null;
-  return { ppid };
+  return { ppid, state: rest[0] };
 }
 
 export function readLinuxProcess(pid) {
