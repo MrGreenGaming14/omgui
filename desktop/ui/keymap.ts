@@ -1,3 +1,5 @@
+import {usesCommandModifier} from './platform';
+
 export type KeyModifier = 'primary' | 'ctrl' | 'alt' | 'shift' | 'meta';
 type ShortcutScope = 'workspace' | 'layout' | 'conversation';
 
@@ -110,10 +112,6 @@ interface MatchShortcutOptions {
   readonly sessionsPicker?: ShortcutDialog | null;
 }
 
-export function isMacPlatform(platform: string): boolean {
-  return /^(?:mac|darwin)/i.test(platform);
-}
-
 const keyLabels: Record<string, readonly [other: string, mac: string]> = {
   ArrowUp: ['Up', '↑'],
   ArrowDown: ['Down', '↓'],
@@ -141,7 +139,7 @@ function chordModifiers(chord: KeyChord, mac: boolean): number {
 }
 
 export function formatShortcut(keys: KeyChord, platform = ''): string {
-  const mac = isMacPlatform(platform);
+  const mac = usesCommandModifier(platform);
   const modifiers = chordModifiers(keys, mac);
 
   let out = '';
@@ -246,7 +244,7 @@ export function matchShortcut(event: ShortcutEvent, options: MatchShortcutOption
   if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) {
     return null;
   }
-  const mac = isMacPlatform(options.platform ?? '');
+  const mac = usesCommandModifier(options.platform ?? '');
   const modifiers = eventModifiers(event);
   let restrictedTarget: boolean | undefined;
   for (const entry of KEYMAP) {
@@ -296,7 +294,7 @@ export function parseShortcut(text: string): KeyChord | null {
 }
 
 export function sameShortcut(a: KeyChord, b: KeyChord, platform = ''): boolean {
-  const mac = isMacPlatform(platform);
+  const mac = usesCommandModifier(platform);
   return chordModifiers(a, mac) === chordModifiers(b, mac) &&
     (a.code && b.code ? a.code === b.code : a.key.toLowerCase() === b.key.toLowerCase());
 }
@@ -311,7 +309,7 @@ export function matchCustomShortcut<T>(
   options: MatchShortcutOptions = {},
 ): T | null {
   if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return null;
-  const mac = isMacPlatform(options.platform ?? '');
+  const mac = usesCommandModifier(options.platform ?? '');
   const modifiers = eventModifiers(event);
   if (KEYMAP.some(entry => matchesChord(event, modifiers, entry.keys, mac))) return null;
   const binding = bindings.find(candidate => matchesChord(event, modifiers, candidate.keys, mac));

@@ -1,5 +1,5 @@
 import { homedir, tmpdir } from "node:os";
-import { posix, win32 } from "node:path";
+import {absoluteDataDirectory, dataDirectoryPaths} from './platform';
 
 interface DataDirHost {
   platform: NodeJS.Platform;
@@ -18,22 +18,17 @@ function osHome(homeDir: () => string): string | undefined {
 }
 
 export function resolveDataDir({
-  platform = process.platform, env = process.env, homeDir = homedir, tempDir = tmpdir, cwd,
+  platform, env = process.env, homeDir = homedir, tempDir = tmpdir, cwd,
 }: Partial<DataDirHost> = {}): string {
-  const path = platform === "win32" ? win32 : posix;
-  function absoluteDir(value: string | undefined): string | undefined {
-    if (!value || !path.isAbsolute(value)) return undefined;
-    if (platform === "win32" && path.parse(value).root.length === 1) return undefined;
-    return value;
-  }
+  const path = dataDirectoryPaths(platform);
 
-  const xdg = absoluteDir(env.XDG_DATA_HOME);
+  const xdg = absoluteDataDirectory(path, env.XDG_DATA_HOME);
   if (xdg) return path.join(xdg, "omgui");
 
   const home = env.HOME || osHome(homeDir);
   if (home) return path.resolve(cwd ?? "", home, ".local", "share", "omgui");
 
-  const base = absoluteDir(env.APPDATA) ?? absoluteDir(tempDir());
+  const base = absoluteDataDirectory(path, env.APPDATA) ?? absoluteDataDirectory(path, tempDir());
   if (!base) throw new Error("No absolute omgui data directory is available");
   return path.join(base, "omgui");
 }

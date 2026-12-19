@@ -42,6 +42,11 @@
     "scenario traversal resolves relative URLs and createRequire helpers outside verification roots",
     "verification calls must use synchronized input, including in nested sources"
   ],
+  "tooling/lint/platform.test.ts": [
+    "desktop product layers reject platform branches outside their platform modules",
+    "platform lint catches OS names, path flavors, and Node platform access",
+    "platform modules, tooling, packaging, tests and verification scenarios are exempt"
+  ],
   "crates/omgui-api-lint/tests/spine.rs": [
     "declarations_and_local_exports_pass_and_only_implementation_edges_are_reported",
     "forbidden_items_report_source_lines_even_in_nested_and_conditional_modules",

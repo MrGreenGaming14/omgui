@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
+import {harnessRecovery} from './harnessRecovery';
+import {harnessConfigLocation} from './platform';
 
 const readyOmp = {id: 'omp', unavailableReason: null};
 const incompatibleOmp2 = {id: 'omp2', unavailableReason: "/bin/omp: doesn't stream omp2's DOM: Unknown command: set_dom_subscription"};

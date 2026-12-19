@@ -1,27 +1,12 @@
 import ts from 'typescript';
 import {references} from './imports.ts';
 import type {Problem} from './scan.ts';
+import {member, unwrap} from './syntax.ts';
 
 const scenario = /^(?:desktop\/features\/[^/]+\/verify|tooling\/driver\/fixtures)\/.+\.(?:[cm]?[jt]s|[jt]sx)$/;
 const implementation = /^tooling\/driver\/(?:ui|interactive[^/]*|window)\.mjs$/;
 const raw = ['mouseClick', 'insertText', 'sendInputEvent'];
 const editing = ['paste', 'pasteAndMatchStyle', 'copy', 'cut', 'selectAll', 'replace', 'delete', 'undo', 'redo', 'replaceMisspelling'];
-
-function unwrap(node: ts.Expression) {
-  while (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node) || ts.isAsExpression(node) ||
-    ts.isTypeAssertionExpression(node) || ts.isSatisfiesExpression(node)) node = node.expression;
-  return node;
-}
-
-function member(node: ts.Node) {
-  if (ts.isPropertyAccessExpression(node)) return node.name.text;
-  if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) return node.argumentExpression.text;
-  if (ts.isBindingElement(node)) {
-    const key = node.propertyName ?? node.name;
-    if (ts.isIdentifier(key) || ts.isStringLiteralLike(key)) return key.text;
-    if (ts.isComputedPropertyName(key) && ts.isStringLiteralLike(key.expression)) return key.expression.text;
-  }
-}
 
 type Role = 'contents' | 'ready' | 'sendCommand' | 'createRequire' | 'require' | Role[] | undefined;
 

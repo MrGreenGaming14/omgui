@@ -3,12 +3,14 @@ import {comments, rule} from './comments.ts';
 import type {Policy} from './imports.ts';
 import {importRules} from './imports.ts';
 import {scenarioSources} from './input.ts';
+import {checkPlatform, platformSource} from './platform.ts';
 
 export type Problem = [path: string, line: number, message: string];
 
 interface Options {
   comments: boolean;
   input?: boolean;
+  platform?: boolean;
   policy?: Policy;
   root: string;
 }
@@ -25,16 +27,18 @@ export function scan(paths: string[], read: (path: string) => string | undefined
       return;
     }
     const checkImports = imports?.sources.has(path);
-    if (!kind && !checkImports && !checkScenario) return;
+    const checkHost = options.platform && platformSource(path);
+    if (!kind && !checkImports && !checkScenario && !checkHost) return;
     const text = read(path);
     if (text === undefined) {
       problems.push([path, 0, 'not UTF-8 text']);
       return;
     }
-    const parse = checkImports || checkScenario || (kind === 'js' && (text.includes('//') || text.includes('/*')));
+    const parse = checkImports || checkScenario || checkHost || (kind === 'js' && (text.includes('//') || text.includes('/*')));
     const file = parse ? ts.createSourceFile(path, text, ts.ScriptTarget.Latest) : undefined;
     if (kind) comments(path, kind, text, file, problems);
     if (checkImports && file) imports?.check(file, problems);
+    if (checkHost && file) checkPlatform(file, problems);
     if (checkScenario && file && scenarios) scenarios.check(file, problems);
   }
   if (scenarios) for (const path of scenarios.sources) inspect(path, true);
