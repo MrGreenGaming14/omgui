@@ -6,7 +6,6 @@
     "features/user-tiles/renderer/client.ts",
     "features/user-tiles/renderer/userTileTemplates.ts",
     "features/user-tiles/renderer/wiring.ts",
-    "features/user-tiles/shared/api.ts",
     "features/user-tiles/shared/tileEvent.ts",
     "features/user-tiles/shared/wiring.ts",
     "features/user-tiles/verify/api.ts",
@@ -14,6 +13,9 @@
     "features/user-tiles/verify/user-tile.d.mts"
   ],
   "references": [
+    {
+      "path": "./tsconfig.project.feature.user-tiles.contracts.json"
+    },
     {
       "path": "./tsconfig.project.shared.json"
     },

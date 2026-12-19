@@ -35,7 +35,7 @@
       "path": "./tsconfig.project.feature.composer.contracts.json"
     },
     {
-      "path": "./tsconfig.project.feature.files.json"
+      "path": "./tsconfig.project.feature.files.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.preferences.json"

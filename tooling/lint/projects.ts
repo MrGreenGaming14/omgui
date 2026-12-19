@@ -33,7 +33,8 @@ function project(path: string) {
   if (path.startsWith('app/')) return 'app';
   if (path.startsWith('ui/')) return path === 'ui/slots.ts' ? 'slots' : 'ui';
   const feature = path.split('/')[1];
-  return `feature.${feature}${slotProviders.has(path) ? '.contracts' : ''}`;
+  if (path === `features/${feature}/shared/api.ts`) return `feature.${feature}.contracts`;
+  return `feature.${feature}${slotProviders.has(path) ? '.slots' : ''}`;
 }
 
 const projects = new Map<string, {files: string[]; dependencies: Set<string>}>();

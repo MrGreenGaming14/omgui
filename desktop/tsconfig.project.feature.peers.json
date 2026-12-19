@@ -7,11 +7,13 @@
     "features/peers/renderer/client.ts",
     "features/peers/renderer/peersModel.ts",
     "features/peers/renderer/wiring.ts",
-    "features/peers/shared/api.ts",
     "features/peers/shared/peers.ts",
     "features/peers/shared/wiring.ts"
   ],
   "references": [
+    {
+      "path": "./tsconfig.project.feature.peers.contracts.json"
+    },
     {
       "path": "./tsconfig.project.feature.transcript.json"
     },

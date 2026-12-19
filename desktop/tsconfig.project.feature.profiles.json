@@ -9,11 +9,13 @@
     "features/profiles/renderer/profilesModel.ts",
     "features/profiles/renderer/profilesStore.ts",
     "features/profiles/renderer/wiring.ts",
-    "features/profiles/shared/api.ts",
     "features/profiles/shared/profiles.ts",
     "features/profiles/shared/wiring.ts"
   ],
   "references": [
+    {
+      "path": "./tsconfig.project.feature.profiles.contracts.json"
+    },
     {
       "path": "./tsconfig.project.shared.json"
     },

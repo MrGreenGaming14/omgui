@@ -15,10 +15,12 @@
     "features/theme/renderer/themeStore.ts",
     "features/theme/renderer/thoughtStream.ts",
     "features/theme/renderer/wiring.ts",
-    "features/theme/shared/api.ts",
     "features/theme/shared/wiring.ts"
   ],
   "references": [
+    {
+      "path": "./tsconfig.project.feature.theme.contracts.json"
+    },
     {
       "path": "./tsconfig.project.shared.json"
     },

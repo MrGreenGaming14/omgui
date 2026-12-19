@@ -1,12 +1,7 @@
 {
   "extends": "./tsconfig.composite.json",
   "files": [
-    "features/tools/renderer/api.ts",
-    "features/tools/renderer/toolPreviewModel.ts"
+    "features/tools/shared/api.ts"
   ],
-  "references": [
-    {
-      "path": "./tsconfig.project.shared.json"
-    }
-  ]
+  "references": []
 }

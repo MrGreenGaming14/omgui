@@ -13,19 +13,19 @@
   ],
   "references": [
     {
-      "path": "./tsconfig.project.feature.files.json"
+      "path": "./tsconfig.project.feature.files.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.images.contracts.json"
     },
     {
-      "path": "./tsconfig.project.feature.sessions.contracts.json"
+      "path": "./tsconfig.project.feature.sessions.slots.json"
     },
     {
       "path": "./tsconfig.project.feature.surfaces.contracts.json"
     },
     {
-      "path": "./tsconfig.project.feature.tools.contracts.json"
+      "path": "./tsconfig.project.feature.tools.slots.json"
     },
     {
       "path": "./tsconfig.project.feature.transcript.contracts.json"

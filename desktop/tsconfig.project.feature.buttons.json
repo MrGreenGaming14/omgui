@@ -17,10 +17,13 @@
       "path": "./tsconfig.project.feature.profiles.json"
     },
     {
-      "path": "./tsconfig.project.feature.sessions.contracts.json"
+      "path": "./tsconfig.project.feature.profiles.contracts.json"
     },
     {
-      "path": "./tsconfig.project.feature.tiling.json"
+      "path": "./tsconfig.project.feature.sessions.slots.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.tiling.contracts.json"
     },
     {
       "path": "./tsconfig.project.shared.json"

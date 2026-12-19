@@ -13,11 +13,13 @@
     "features/jam/renderer/jamGraphLayout.ts",
     "features/jam/renderer/jamSession.ts",
     "features/jam/renderer/wiring.ts",
-    "features/jam/shared/api.ts",
     "features/jam/shared/jamLibrary.ts",
     "features/jam/shared/wiring.ts"
   ],
   "references": [
+    {
+      "path": "./tsconfig.project.feature.jam.contracts.json"
+    },
     {
       "path": "./tsconfig.project.shared.json"
     },

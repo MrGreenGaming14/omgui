@@ -17,19 +17,22 @@
       "path": "./tsconfig.project.feature.preferences.json"
     },
     {
-      "path": "./tsconfig.project.feature.projects.json"
+      "path": "./tsconfig.project.feature.projects.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.session-activity.json"
     },
     {
-      "path": "./tsconfig.project.feature.surfaces.contracts.json"
+      "path": "./tsconfig.project.feature.surfaces.slots.json"
     },
     {
       "path": "./tsconfig.project.feature.theme.json"
     },
     {
       "path": "./tsconfig.project.feature.tiling.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.tiling.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.transcript.json"
@@ -39,6 +42,9 @@
     },
     {
       "path": "./tsconfig.project.feature.voice.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.voice.contracts.json"
     },
     {
       "path": "./tsconfig.project.shared.json"

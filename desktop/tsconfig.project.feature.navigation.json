@@ -7,13 +7,13 @@
   ],
   "references": [
     {
-      "path": "./tsconfig.project.feature.projects.contracts.json"
+      "path": "./tsconfig.project.feature.projects.slots.json"
     },
     {
-      "path": "./tsconfig.project.feature.sessions.contracts.json"
+      "path": "./tsconfig.project.feature.sessions.slots.json"
     },
     {
-      "path": "./tsconfig.project.feature.usage.contracts.json"
+      "path": "./tsconfig.project.feature.usage.slots.json"
     },
     {
       "path": "./tsconfig.project.shared.json"
