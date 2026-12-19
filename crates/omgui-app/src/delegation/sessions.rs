@@ -1,9 +1,9 @@
 use std::{collections::HashMap, sync::Arc};
 
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_harness_api::{DeliveryError, NoticeAdmission, NoticeSender, Prompt, SessionState};
+use omgui_harness_api::{NoticeAdmission, NoticeSender, Prompt, SessionState};
 use omgui_harness_runtime::HarnessSession;
-use omgui_core_api::{Dom, ElementKind, JobStatus, Node, TurnStatus, attr};
+use omgui_core_api::{Dom, ElementKind, JobStatus, Node, TurnStatus};
 use omgui_core_api::NodeId;
 use omgui_util_api::error::Errc;
 
@@ -44,7 +44,6 @@ impl Sessions<'_> {
 }
 
 impl Session {
-    pub fn is_delegated(&self) -> bool { self.with_journal(|dom| dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some())) }
     pub fn live_harness(&self) -> Option<Arc<dyn HarnessSession>> { self.harness.clone().filter(|harness| harness.state() != SessionState::Closed) }
     pub fn with_journal<T>(&self, read: impl FnOnce(&Dom) -> T) -> T { self.writer.with_dom(read) }
     pub fn busy(&self) -> bool { self.sent || self.live_harness().is_some_and(|harness| harness.state() == SessionState::Running) }
@@ -165,25 +164,6 @@ pub fn reserve_notice(app: &mut Runtime, id: &SessionId) -> Result<NoticeSender,
     }
 }
 
-pub fn steer_notice(id: SessionId, prompt: Prompt, complete: impl FnOnce(&mut Runtime, &SessionId, bool) -> Effects + Send + 'static) -> Effects {
-    Effects::job(move |app| async move {
-        let rejected = match app.send_with_delivery(id.as_str(), prompt).await {
-            Ok(()) => false,
-            Err(error @ DeliveryError::Rejected(_)) => {
-                tracing::warn!(session = id.as_str(), error = %error.into_error(), "could not steer Jam notice");
-                true
-            }
-            Err(DeliveryError::Uncertain(error)) => {
-                app.orchestration_notice(error.to_string());
-                false
-            }
-        };
-        app.with_orchestration(|runtime| {
-            let effects = complete(runtime, &id, rejected);
-            runtime.launch(effects);
-        });
-    })
-}
 
 pub fn mark_sent(app: &mut Runtime, id: &str) {
     let turn = app.sessions().writer(id).and_then(|writer| writer.with_dom(|dom| turns(dom).next_back().map(|turn| turn.id)));

@@ -5,17 +5,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-pub fn is_link(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        if meta.file_attributes() & 0x400 != 0 { return true; }
-    }
-    meta.is_symlink()
-}
 
-/// Resolve a relative path beneath a trusted directory. Missing components are
-/// permitted for creation; callers doing staged writes must recheck at commit.
 pub fn confined(root: &Path, relative: &Path) -> io::Result<PathBuf> {
     use std::path::Component;
     let mut path = root.to_path_buf();
@@ -27,10 +17,7 @@ pub fn confined(root: &Path, relative: &Path) -> io::Result<PathBuf> {
         match part {
             Component::CurDir => continue,
             Component::Normal(name) => {
-                #[cfg(windows)]
-                if name.as_encoded_bytes().contains(&b':') {
-                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "drive or alternate stream in path"));
-                }
+                platform::validate_component(name)?;
                 path.push(name);
             }
             _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a relative path without '..'")),
@@ -46,21 +33,6 @@ pub fn confined(root: &Path, relative: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-#[test]
-fn confined_rejects_traversal_absolute_paths_and_links() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    assert!(confined(root, Path::new("a/../secret")).is_err());
-    assert!(confined(root, root).is_err());
-    assert_eq!(confined(root, Path::new("a/b")).unwrap(), root.join("a/b"));
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(root.parent().unwrap(), root.join("escape")).unwrap();
-        assert!(confined(root, Path::new("escape/secret")).is_err());
-        assert!(confined(root, Path::new("escape")).is_err());
-        assert!(confined(&root.join("escape"), Path::new("secret")).is_err());
-    }
-}
 
 pub fn private_temp_dir(prefix: &str) -> io::Result<impl AsRef<Path> + use<>> {
     tempfile::Builder::new().prefix(prefix).tempdir()

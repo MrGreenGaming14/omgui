@@ -128,7 +128,6 @@ impl Application {
         self.try_orchestration(|runtime| runtime.state.interop.extensions.services = Some(services))
     }
 
-    /// Origin and revision come from the installation source, never from extension code.
     pub fn install_extension(&self, manifest: Manifest, origin: Trust, revision: &str, approval: Option<&Approval>, transport: Box<dyn Transport>) -> Result<(), String> {
         let grants = registry::grants(&manifest, origin, revision, approval)?;
         let mut config = self.config().load().map_err(|e| e.to_string())?;
@@ -169,7 +168,6 @@ impl Application {
         })?
     }
 
-    /// The broker supplies the authenticated instance id, not a field of the RPC.
     pub fn extension_rpc(&self, id: &str, frame: Value) -> RpcResult {
         let request: Request<HostCall> = serde_json::from_value(frame).map_err(|e| e.to_string())?;
         let result = self.try_orchestration(|runtime| {

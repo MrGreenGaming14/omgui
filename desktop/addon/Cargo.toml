@@ -77,6 +77,7 @@ rustix = { version = "1", features = ["fs"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
 
 [dev-dependencies]
+omgui-base-api.workspace = true
 omgui-harness = { workspace = true, features = ["testing"] }
 omgui-napi = { path = "napi", features = ["testing"] }
 omgui-node-accounts = { path = "bindings/accounts", features = ["testing"] }

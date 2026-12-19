@@ -14,8 +14,6 @@ export function frameEntry(url: string, registry: ExtensionRegistry = extensionR
   }
 }
 
-// Entry files are self-contained JS, not arbitrary HTML. Only these two scripts
-// can run, and the extension receives no Electron preload or same-origin access.
 export function frameResponse(script: string, parent: string) {
   const nonce = randomBytes(24).toString('base64');
   const ancestor = parent.startsWith('file:') ? 'file:' : new URL(parent).origin;

@@ -5,8 +5,6 @@ const owner = 'profile-buttons';
 const surfaces = ['chat', 'composer', 'buttons'];
 export function buttonCommand(id: string) { return `${owner}.${id}`; }
 
-// One registry per loaded profile. Replacing the profile drops its command
-// bindings as a unit, without mutating saved bars, shortcuts or guarded steps.
 export function buttonExtension(profile: Pick<ActiveProfile, 'origin' | 'buttons' | 'slug'>) {
   const bindings = new Map<string, ProfileButton>();
   const permissions = new Set<Capability>(['commands.register']);
@@ -32,8 +30,6 @@ export function buttonExtension(profile: Pick<ActiveProfile, 'origin' | 'buttons
   registry.register(manifest, surfaces);
   return {
     manifest,
-    // prepare is the existing gesture-checked profilesPrepareButton IPC. It
-    // resolves the plan again from disk, never from a renderer action payload.
     dispatch<T>(name: string, prepare: (slug: string, id: string) => T): T {
       const button = bindings.get(name);
       if (!button || !registry.isGatedAction(name)) throw new Error(`Unavailable button command: ${name}`);

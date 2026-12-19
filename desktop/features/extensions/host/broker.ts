@@ -6,8 +6,6 @@ export function workerBroker(native: WorkerNative, dataDir: string, dialog: Dial
   checkFrame: (window: BrowserWindow, frame: WebFrameMain) => void) {
   let reviewing = false;
   return {
-    // Native code resolves the owner from the active profile and revalidates
-    // its revision and grants. Never accept authority in the posted frame.
     async rpc(_window: BrowserWindow, instance: string, revision: string, frame: string): Promise<RpcResponse> {
       return JSON.parse(await native.userTileRpc(dataDir, instance, revision, frame));
     },

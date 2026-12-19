@@ -155,12 +155,6 @@ impl Runtime<'_> {
     }
     pub fn launch(&self, effects: Effects) { effects.launch(self.handle); }
     pub fn notify(&self, text: impl Into<String>) { self.handle.orchestration_notice(text); }
-    pub fn report<T, E: std::fmt::Display>(&self, title: &str, result: Result<T, E>) -> Option<T> {
-        match result {
-            Ok(value) => Some(value),
-            Err(error) => { self.notify(format!("{title}: {error}")); None }
-        }
-    }
 }
 
 fn canonical_tool(name: &str) -> &str {
@@ -657,7 +651,6 @@ impl Application {
             runtime.state.admission.stopped = true;
             if let Some(resources) = &mut runtime.state.interop.resources { resources.shutdown(); }
             crate::extensions::shutdown(runtime);
-            runtime.state.admission.retain(|entry| matches!(entry, admission::Entry::Delegate { .. } | admission::Entry::Review(_)));
         });
     }
 

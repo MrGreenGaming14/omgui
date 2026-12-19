@@ -19,6 +19,10 @@ mod jam_actions;
 mod jam_board;
 mod jam_programs;
 mod jam_runner;
+mod parity_access;
+mod parity_board;
+mod parity_programs;
+mod parity_runner;
 mod snapshots;
 
 #[derive(Default)]
@@ -38,6 +42,15 @@ pub(super) struct TestHost {
     native: bool,
     pub(super) overrides: Value,
     denied: bool,
+    roles: Option<Vec<String>>,
+}
+
+fn test_agent(source: &str) -> RpcResult {
+    let agent = omgui_settings_api::front_matter::split_front_matter(source).map_err(|e| e.to_string())?;
+    let field = |name| agent.front.lines().filter_map(|line| line.split_once(':'))
+        .find_map(|(key, value)| (key == name).then(|| value.trim().trim_matches(['"', '\''])));
+    let model = field("model").and_then(|model| model.trim_matches(['[', ']']).split(',').next()).map(str::trim);
+    Ok(json!({"body": agent.body, "model": model, "effort": field("thinkingLevel")}))
 }
 
 impl Host for TestHost {
@@ -52,8 +65,19 @@ impl Host for TestHost {
                 _ if session.starts_with("worker-") => Ok(json!([session,"lead"])),
                 _ => Ok(json!([session])),
             },
-            HostCall::Agents { source: None, .. } => return Ok(json!({"defaults":{},"roles":[],"complete":false})),
-            HostCall::Agents { source: Some(source), .. } => return Ok(json!({"body":omgui_settings_api::front_matter::split_front_matter(&source).unwrap().body})),
+            HostCall::Agents { source: None, .. } => {
+                let mut defaults = json!({});
+                if let Ok(files) = std::fs::read_dir(self.cwd.join(".omp/agents")) {
+                    for entry in files {
+                        let path = entry.unwrap().path();
+                        if path.extension().is_some_and(|ext| ext == "md") {
+                            defaults[path.file_stem().unwrap().to_str().unwrap()] = test_agent(&std::fs::read_to_string(&path).unwrap())?;
+                        }
+                    }
+                }
+                return Ok(json!({"defaults":defaults,"roles":self.roles.as_deref().unwrap_or_default(),"complete":self.roles.is_some()}));
+            }
+            HostCall::Agents { source: Some(source), .. } => return test_agent(&source),
             HostCall::Context { .. } => return Ok(json!({"enabled":true,"limit":8,"cwd":self.cwd,"overrides":self.overrides})),
             HostCall::Admit { request, program, .. } => {
                 self.queue.retain(|q| q["request"] != request);
@@ -68,7 +92,7 @@ impl Host for TestHost {
             HostCall::Native { operation, args, .. } => {
                 if !self.native { return Err("native_worker_owner_unavailable".into()); }
                 if operation == "start" { self.launches.push(args); }
-                if operation == "cancel" { self.closed.push(args["attempt"].as_str().unwrap().into()); }
+                else if operation == "cancel" { self.closed.push(args["attempt"].as_str().unwrap().into()); }
             }
             HostCall::Interrupt { session, close: true } => self.closed.push(session),
             HostCall::Approval { action, .. } => {
@@ -101,12 +125,24 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
-    pub(super) fn new(dir: &Path) -> Self {
+    fn initialized(dir: &Path) -> Self {
         std::fs::create_dir_all(dir).unwrap();
         let app = Self { jam: RefCell::default(), host: RefCell::new(TestHost {
             data: dir.into(), cwd: dir.into(), overrides: json!({}), ..Default::default()
         }) };
         app.request(ExtensionCall::Initialize { protocol: PROTOCOL, manifest: Box::new(manifest()), grants: manifest().permissions, settings: json!({}) }).unwrap();
+        app
+    }
+
+    fn mounted(dir: &Path) -> Self {
+        let app = Self::initialized(dir);
+        let services = runtime::Services::open(&mut *app.host.borrow_mut(), Default::default()).unwrap();
+        app.jam.borrow_mut().active = Some((services, State::default()));
+        app
+    }
+
+    pub(super) fn new(dir: &Path) -> Self {
+        let app = Self::initialized(dir);
         app.request(ExtensionCall::Activate {}).unwrap();
         app
     }

@@ -12,7 +12,6 @@ function sendTheme(frame: HTMLIFrameElement) {
   frame.contentWindow?.postMessage({type: 'omgui:theme', tokens: Object.fromEntries(tokens.map(name => [name, style.getPropertyValue(name)]))}, '*');
 }
 
-// Bind the action to the mounted tile, not a frame-supplied owner or gesture.
 export async function dispatchFrameMessage(event: MessageEvent, source: Window | null, tile: string,
   registry: ExtensionRegistry, client: Pick<ExtensionSettingsApi, 'extensionFrameAction'>): Promise<RpcResponse | undefined> {
   if (!source || event.source !== source || event.origin !== 'null') return;

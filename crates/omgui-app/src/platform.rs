@@ -1,5 +1,19 @@
 use std::{fs::File, io, path::Path};
 
+pub(crate) fn shell(command: &str) -> (&'static str, Vec<std::ffi::OsString>) {
+    #[cfg(unix)]
+    { ("/bin/sh", vec!["-c".into(), command.into()]) }
+    #[cfg(windows)]
+    { ("cmd.exe", vec!["/d".into(), "/s".into(), "/c".into(), command.into()]) }
+}
+
+pub(crate) fn raw_arg(command: &mut tokio::process::Command, arg: Option<&str>) {
+    #[cfg(windows)]
+    if let Some(arg) = arg { command.raw_arg(arg); }
+    #[cfg(not(windows))]
+    let _ = (command, arg);
+}
+
 pub(crate) const RUST_ANALYZER: &str = if cfg!(windows) { "rust-analyzer.exe" } else { "rust-analyzer" };
 pub(crate) const RUSTUP: &str = if cfg!(windows) { "rustup.exe" } else { "rustup" };
 pub(crate) const BRIDGE: &str = if cfg!(windows) { "omgui-bridge.exe" } else { "omgui-bridge" };

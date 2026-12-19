@@ -4,6 +4,7 @@ use omgui_bus_api::NodeKey;
 use omgui_core_api::{Dom, Draft};
 use omgui_ext_api::{ExtensionHandle, InProcess};
 use omgui_session::library::Library;
+use omgui_settings::app::ConfigStore;
 use serde_json::json;
 
 struct LocalOnly;

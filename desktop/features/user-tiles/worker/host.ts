@@ -4,8 +4,6 @@ import type {WorkerCall} from '../shared/protocol';
 
 let sequence = 0;
 
-// The SES result has already crossed tileData's descriptor-only JSON copy.
-// The authoritative decoder is Request<HostCall> in the application host.
 export function hostCall(effect: Json, owner: string): WorkerCall {
   const id = ++sequence;
   const key = String(effect.req ?? effect.method ?? effect.effect);

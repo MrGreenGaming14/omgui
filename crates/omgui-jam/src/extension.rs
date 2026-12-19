@@ -189,21 +189,26 @@ Unless the board is on Full access, new program commands wait for the user's app
 
 fn first_prompt(app: &Runtime, parent: &str) -> Option<String> {
     let root = root_of(app, parent)?;
-    opening_prompt(app, &root, "")
+    opening_prompt(app, &root, "", None)
 }
 
-fn opening_prompt(app: &Runtime, root: &str, viewer: &str) -> Option<String> {
+fn opening_prompt(app: &Runtime, root: &str, viewer: &str, pending: Option<&crate::run::Start>) -> Option<String> {
     let board = app.services.boards.load(root).ok()?;
     let effective = runner::effective_settings(app, root, &board).ok()?;
     let mut text = String::new();
-    write_introduction(&mut text, &board, viewer, effective.jam.first_prompt_titles);
+    write_introduction(&mut text, &board, viewer, effective.jam.first_prompt_titles, pending);
     Some(text)
 }
 
-fn write_introduction(text: &mut String, board: &Board, viewer: &str, max_titles: usize) {
+fn write_introduction(text: &mut String, board: &Board, viewer: &str, max_titles: usize, pending: Option<&crate::run::Start>) {
     text.push_str(INSTRUCTIONS);
     text.push_str("\n\nVisible channels:");
     for channel in board.channels_for(viewer) { let _ = write!(text, " {}", channel.name); }
+    if let Some(start) = pending {
+        for name in [Some(start.main.as_str()), start.channel.as_deref().filter(|c| *c != start.main)].into_iter().flatten() {
+            if !board.can_see(viewer, name) { let _ = write!(text, " {name}"); }
+        }
+    }
     let mut titles = board.posts.iter().rev().filter(|post| board.can_see(viewer, &post.channel)).take(max_titles).peekable();
     if titles.peek().is_some() { text.push_str("\n\nCurrent board titles:"); }
     for row in titles {
@@ -269,7 +274,7 @@ fn prepare_send(app: &mut Runtime, session: &SessionId, prompt: &mut Prompt, mat
         let context = prompt.context.get_or_insert_with(String::new);
         if first {
             if !context.is_empty() { context.push_str("\n\n"); }
-            write_introduction(context, &board, id, effective.jam.first_prompt_titles);
+            write_introduction(context, &board, id, effective.jam.first_prompt_titles, None);
         }
         if design_graph {
             if !context.is_empty() { context.push_str("\n\n"); }
@@ -433,7 +438,7 @@ fn process(app: &mut Runtime, call: ExtensionCall) -> RpcResult {
             }
             "joined" => {
                 if let Some(root) = root_of(app,&session) && root != session {
-                    join_as(app, &root, &session, "worker")?;
+                    board::join(app, &root, &session)?;
                 }
                 return Ok(Value::Null);
             }

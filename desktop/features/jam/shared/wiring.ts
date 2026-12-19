@@ -1,4 +1,4 @@
-import {extensionRegistry} from '../../extensions/shared/api';
+import {extensionRegistry, type ExtensionManifest} from '../../extensions/shared/api';
 import manifest from './extension.json';
 import type {JamAction, JamApi} from './api';
 import {parseSessionId} from '../../../app/shared/sessionId';
@@ -86,4 +86,4 @@ const requests = {
     }),
 };
 
-export const jamExtension = {manifest, requests};
+export const jamExtension = {manifest: manifest as ExtensionManifest, requests};

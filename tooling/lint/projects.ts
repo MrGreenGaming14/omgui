@@ -10,9 +10,10 @@ const root = fileURLToPath(new URL('../../desktop/', import.meta.url));
 const write = process.argv.includes('--write');
 const paths = globSync('{app,features,ui}/**/*.{ts,tsx,mts,cts}', {cwd: root}).map(path => path.replaceAll('\\', '/')).sort();
 const imports = new Map(paths.map(path => [path, new Set<string>()]));
-const options = {moduleResolution: ts.ModuleResolutionKind.Bundler};
+const options = {moduleResolution: ts.ModuleResolutionKind.Bundler, resolveJsonModule: true};
 const cache = ts.createModuleResolutionCache(root, path => path, options);
 for (const [path, dependencies] of imports) {
+  if (path.endsWith('.json')) continue;
   const file = join(root, path);
   const source = ts.createSourceFile(path, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest);
   references(source, (_, specifier, __, url) => {
@@ -20,6 +21,9 @@ for (const [path, dependencies] of imports) {
     const {resolvedModule} = ts.resolveModuleName(specifier, file, options, ts.sys, cache);
     if (!resolvedModule) return;
     const target = relative(root, resolvedModule.resolvedFileName).replaceAll('\\', '/');
+    if (target.endsWith('.json') && /^(app|features|ui)\//.test(target) && !imports.has(target)) {
+      imports.set(target, new Set());
+    }
     if (imports.has(target)) dependencies.add(target);
   });
 }

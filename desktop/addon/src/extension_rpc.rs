@@ -1,5 +1,3 @@
-//! The renderer supplies an instance and a request, never an owner, a grant or
-//! a manifest. Resolve those again inside the profile transaction at dispatch.
 use std::{collections::{HashMap, VecDeque}, sync::{Arc, Mutex}};
 use napi::{Error, Result};
 use napi_derive::napi;
@@ -30,8 +28,6 @@ impl omgui_napi::Resource for Workers {
     }
 }
 
-// Orchestration calls are synchronous. Never re-enter the renderer or wait on
-// user code here: notifications are delivered with the next state read.
 struct Worker(Inbox);
 
 impl Transport for Worker {
@@ -110,11 +106,10 @@ async fn user_tile_rpc(data_dir: String, instance: String, revision: String, fra
     }).await
 }
 
-// Only the Electron broker can invoke this export, after its native review.
 #[napi]
 async fn user_tile_action(data_dir: String, instance: String, revision: String, session: String, cmd: String) -> Result<String> {
     omgui_napi::validate_session_id(&session)?;
-    dispatch(data_dir, instance, revision, |app, owner| {
+    dispatch(data_dir, instance, revision, move |app, owner| {
         app.extension_action(owner, owner.into(), format!("{owner}.exec"), json!({"session":session,"cmd":cmd}), true)
     }).await
 }
@@ -171,6 +166,12 @@ mod tests {
             let result: Value = serde_json::from_str(&list().await.unwrap()).unwrap();
             assert_eq!(result["id"], 8);
             assert!(result["result"].is_array());
+            assert!(user_tile_action(dir.into(), instance.into(), def.revision.clone(), "chat".into(), "pwd".into()).await.is_err());
+            retire_user_tile(dir.into(), def.manifest.id.clone()).await.unwrap();
+            let lease = Lease::acquire(dir.into()).await.unwrap();
+            assert!(lease.application().unwrap().extension_manifest(&def.manifest.id).is_err());
+            drop(lease);
+            assert!(list().await.is_ok());
             change("revoke").await.unwrap();
             assert!(list().await.is_err());
         }).await;

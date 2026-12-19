@@ -3137,6 +3137,7 @@ dependencies = [
  "napi-derive",
  "omgui-account-api",
  "omgui-app",
+ "omgui-base-api",
  "omgui-bus",
  "omgui-bus-api",
  "omgui-core",
@@ -3894,6 +3895,7 @@ dependencies = [
 name = "omgui-node-settings"
 version = "0.1.0"
 dependencies = [
+ "omgui-ext-api",
  "omgui-settings",
  "omgui-settings-api",
  "serde",

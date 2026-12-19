@@ -13,7 +13,6 @@ use crate::runtime::Lease;
 
 type StoreResult<T> = std::result::Result<T, String>;
 
-// This directory is deliberately outside every extension's writable storage.
 fn record(data: &Path, id: &str) -> StoreResult<PathBuf> {
     if !valid_id(id) { return Err("Invalid extension id".into()); }
     confined(data, &Path::new("extension-grants").join(id)).map_err(|e| e.to_string())
@@ -23,8 +22,6 @@ fn fingerprint(manifest: &Manifest, revision: &str) -> StoreResult<Vec<u8>> {
     if revision.is_empty() || manifest.version.is_empty() || manifest.manifest != 1 {
         return Err("Missing extension identity".into());
     }
-    // Include authenticated provenance, version, contributions and exact permission set,
-    // even when the source revision is unchanged.
     let bytes = serde_json::to_vec(&(manifest, revision)).map_err(|e| e.to_string())?;
     Ok(Sha256::digest(bytes).to_vec())
 }
@@ -118,8 +115,6 @@ pub(crate) async fn extension_set_enabled(data_dir: String, id: String, enabled:
 #[serde(rename_all = "camelCase")]
 enum Change { Get, Enable, Disable, Approve, Revoke }
 
-// Only Electron's main process supplies this descriptor, never IPC callers. Dynamic
-// workers check the record afresh when authenticating each broker invocation.
 #[napi]
 pub(crate) async fn extension_grant(data_dir: String, descriptor: String, revision: String, change: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
@@ -191,6 +186,21 @@ mod tests {
     use super::*;
     use serde_json::json;
     use omgui_napi::test_host::{response, with_workspace};
+
+    #[tokio::test]
+    async fn bundled_enablement_is_persisted_and_builtin_tiles_cannot_receive_frame_actions() {
+        with_workspace(async |dir| {
+            crate::runtime::test_host::install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
+            let list = async || response(extension_list(dir.into(), vec!["jam".into()]).await);
+            assert_eq!(list().await[0]["enabled"], true);
+            let denied = extension_frame_action(dir.into(), "jam".into(), "jam".into(), "jamLibrary".into(), "{}".into()).await.unwrap_err();
+            assert!(denied.reason.contains("Undeclared frame action"));
+            extension_set_enabled(dir.into(), "jam".into(), false).await.unwrap();
+            assert_eq!(list().await[0]["enabled"], false);
+            extension_set_enabled(dir.into(), "jam".into(), true).await.unwrap();
+            assert_eq!(list().await[0]["enabled"], true);
+        }).await;
+    }
 
     #[tokio::test]
     async fn enabling_a_local_extension_requires_consent_and_preserves_other_settings() {

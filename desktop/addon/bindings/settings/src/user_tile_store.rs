@@ -530,8 +530,6 @@ fn grant_revision(revision: &str, meta: &Metadata) -> String {
     hex(hash)
 }
 
-// The singular `session.read` grants only the filtered selected-session feed.
-// Never turn that consent into general access to the sessions RPCs.
 fn permission(name: &str) -> Option<Capability> {
     match name {
         "shell" => Some(Capability::ExecGated),
@@ -541,8 +539,6 @@ fn permission(name: &str) -> Option<Capability> {
 }
 
 fn extension(profile: &ActiveProfile, imported: bool, def: &TileDef) -> ext::Manifest {
-    // Scope both storage and identity to the profile. Legacy ids can be numeric
-    // or 64 bytes; don't truncate or rename the original layout/state keys.
     let mut hash = Sha256::new();
     hash.update(profile.dir.as_os_str().as_encoded_bytes());
     hash.update([0, u8::from(imported)]);
@@ -692,7 +688,6 @@ fn edit_definition(doc: &mut DocumentMut, input: &SaveInput, index: Option<usize
         if let Some(permissions) = &input.permissions {
             table.insert("capabilities", value(permissions.iter().map(String::as_str).collect::<Array>()));
         }
-        // The checkbox controls only the original selected-session feed.
         if let Some(caps) = table.get_mut("capabilities").and_then(Item::as_array_mut) {
             caps.retain(|cap| cap.as_str() != Some(SESSION_READ));
             if input.session_read { caps.push(SESSION_READ); }

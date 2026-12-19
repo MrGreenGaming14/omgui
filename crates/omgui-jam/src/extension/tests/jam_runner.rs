@@ -44,7 +44,13 @@ fn pressure_revision_cannot_launch_a_removed_node() {
     app.open();
     let graph = |name| format!("[[node]]\nid='{name}'\nprompt='{name}'\noutcomes=['ok']");
     app.graph(&graph("obsolete"));
+    assert_eq!(app.host.borrow().queue.len(), 1);
+    let id = app.latest().id;
+    app.update("lead", actions::JamAction::Pause { run: id.clone() }).unwrap();
     app.tool("lead","jam_graph_write",json!({"run":app.latest().id,"toml":graph("current")})).unwrap();
+    if !app.host.borrow().queue.is_empty() { app.admit(true); }
+    assert!(app.latest().nodes.iter().all(|node| node.session.is_none()));
+    app.update("lead", actions::JamAction::Resume { run: id }).unwrap();
     while !app.host.borrow().queue.is_empty() { app.admit(true); }
     let host = app.host.borrow();
     assert_eq!(host.launches.len(),1);
@@ -62,6 +68,8 @@ fn missing_done_is_prompted_once_then_raises_a_reviewable_incident() {
     let record = app.latest();
     assert_eq!(record.nodes[0].state,NodeState::Faulted);
     assert_eq!(record.incidents[0].kind,FaultKind::NoOutcome);
+    assert_eq!(record.status, RunStatus::Running);
+    assert!(record.incidents[0].resolution.is_none());
     assert_eq!(app.host.borrow().notices.iter().filter(|n| n.text.contains("ended its turn without reporting")).count(),1);
     let answer = |values: Value| app.hook("answer",json!({"request":format!("jam-incident:{}:1",record.id),"decision":record.incidents[0].card,"values":values,"by":"user"}));
     for values in [json!([]),json!(["other"]),json!(["Retry","Skip as ok"]),json!(["Skip as failed"])] {

@@ -456,7 +456,7 @@ async fn rename_preserves_project_files_and_live_and_closed_sessions() {
         digest_model: Some("digest-model".into()),
         folder: Some(folder.clone()),
         notes_in_context: true,
-        jam: [("model".into(), "@smol".into())].into(),
+        jam: [("model".into(), "@smol".into())].into_iter().collect(),
     };
     svc.create(from, &settings).unwrap();
     let note = "- original note\r\n";

@@ -14,7 +14,8 @@
     "features/jam/renderer/jamSession.ts",
     "features/jam/renderer/wiring.ts",
     "features/jam/shared/jamLibrary.ts",
-    "features/jam/shared/wiring.ts"
+    "features/jam/shared/wiring.ts",
+    "features/jam/shared/extension.json"
   ],
   "references": [
     {

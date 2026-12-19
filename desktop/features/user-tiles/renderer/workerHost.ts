@@ -1,7 +1,7 @@
 import type {Render, Result, WorkerCall} from '../shared/protocol';
 import {rpcResult, type RpcResponse} from '../../extensions/shared/api';
 
-export interface WorkerPort {
+interface WorkerPort {
   active(): boolean;
   session: string | null;
   rpc(frame: string): Promise<RpcResponse>;
@@ -42,8 +42,6 @@ export class WorkerHost {
     let persist = result.persist;
     let remaining = 64;
     let gesture = input.event?.kind === 'press' || input.event?.kind === 'submit';
-    // Meter each SES turn independently. Waiting for RPC/review must not hold
-    // the shared worker queue or count against another tile's deadline.
     const pending = result.calls;
     while (pending?.length) {
       if (!port?.active() || --remaining < 0) throw new Error('Tile RPC cancelled or limit exceeded');

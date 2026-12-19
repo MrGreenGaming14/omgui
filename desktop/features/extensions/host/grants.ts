@@ -17,8 +17,6 @@ export interface ExtensionSettingsNative {
 interface Source {descriptor: string; revision: string; generation: number}
 type Confirm = (window: BrowserWindow, state: ExtensionState) => Promise<boolean>;
 
-// Only main-process catalog code may register a descriptor. Nothing on the IPC
-// surface accepts a manifest, trust assertion, source path or set of grants.
 export class GrantStore {
   private readonly sources = new Map<string, Source>();
   private readonly states = new Map<string, ExtensionState>();
@@ -40,7 +38,6 @@ export class GrantStore {
     const generation = source.generation;
     const state: ExtensionState = JSON.parse(await this.native.extensionGrant(this.dataDir, source.descriptor, source.revision, change));
     if (this.sources.get(id) !== source) throw new Error('Extension changed while awaiting approval');
-    // A catalog read started before revocation must not publish the old grant.
     if (generation !== source.generation) return this.states.get(id)!;
     if (change !== 'get') source.generation++;
     const previous = this.states.get(id);

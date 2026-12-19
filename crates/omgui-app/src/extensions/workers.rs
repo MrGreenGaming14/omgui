@@ -1,9 +1,6 @@
 use super::*;
 
 impl Application {
-    /// Quiesce the old transport before activating a new revision. Command and
-    /// tool lookups enumerate registry entries, so removing the entry retires
-    /// its names too. A failed restart must not leave old grants live.
     pub fn replace_extension(&self, manifest: Manifest, origin: Trust, revision: &str,
         approval: Option<&Approval>, transport: Box<dyn Transport>) -> Result<(), String> {
         if manifest.trust != origin { return Err("extension provenance mismatch".into()); }

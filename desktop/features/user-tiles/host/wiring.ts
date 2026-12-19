@@ -16,8 +16,6 @@ export function registerUserTiles(handle: DesktopHandle, native: UserTilesNative
   closing: () => boolean, checkFrame: (window: BrowserWindow, frame: WebFrameMain) => void, workerBroker: WorkerBroker) {
   const broker = workerBroker(native, dataDir, dialog, closing, checkFrame);
   let current = new Map<string, UserTileDef>();
-  // Grant changes do not necessarily touch profile.toml. Keep a distinct
-  // renderer revision so every window observes the same enable/revoke event.
   let cached: UserTileCatalog | undefined;
   let nativeRevision: string | null = null;
   let generation = 0;

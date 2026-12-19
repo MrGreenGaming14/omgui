@@ -4,8 +4,6 @@ use crate::delegation::sessions;
 use omgui_ext_api::{Delivery, Message};
 use omgui_harness_api::DeliveryError;
 
-/// Composition-root services that require a host-owned UI/reviewer or a
-/// harness-native worker. Implementations must not re-enter orchestration.
 pub trait Services: Send + Sync {
     fn push_state(&self, owner: &str, tile: &str, state: Value) -> RpcResult;
     fn review(&self, owner: &str, session: &str, action: &Value) -> Result<String, String>;
@@ -55,7 +53,6 @@ impl Host for Broker<'_, '_> {
             }
             Admit { session, request, program } if bundled => {
                 app.state.admission.push(delegation::admission::Entry::Extension { owner: owner.clone(), session, request, program });
-                // The callback runs after the current transport request has returned.
                 app.launch(Effects::job(|app| async move {
                     app.with_orchestration(|runtime| {
                         let effects = delegation::admission::drive(runtime);
@@ -140,8 +137,6 @@ impl Host for Broker<'_, '_> {
                 let mut storage = self.entry.storage.locked();
                 let result = storage.call(call).map_err(|e| e.to_string())?;
                 if let Some(path) = storage.take_change() {
-                    // A write may be nested inside an extension call. Finish that
-                    // response before dispatching back down the same transport.
                     let owner = owner.clone();
                     app.launch(Effects::job(move |app| async move {
                         app.with_orchestration(|runtime| {

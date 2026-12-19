@@ -8,8 +8,6 @@ const globals = new Set([
   'Infinity', 'NaN', 'undefined', 'Array', 'Boolean', 'Error', 'JSON', 'Map', 'Math', 'Number', 'Object',
   'RegExp', 'Set', 'String', 'Symbol', 'parseFloat', 'parseInt', 'ui', 'fx', 'sub', 'host', '__tileMeter',
 ]);
-// Like fx.task, calls are inert data until returned by update(). Never expose
-// a Promise, port or callback from outside the compartment to the script.
 const catalog = harden({ui, fx, sub, host: {
   call(method: string, params: unknown) { return {effect: 'rpc', method, params}; },
 }});

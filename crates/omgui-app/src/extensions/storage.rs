@@ -25,8 +25,6 @@ impl Storage {
 
     pub(super) fn publish(&self, path: String) { let _ = self.changes.send(path); }
 
-    /// Only a preinstalled native manifest can request journal mounts. Validate both
-    /// sides before rename, including a target created by an interrupted activation.
     pub(super) fn mount(&self, schema: &Value) -> io::Result<Value> {
         let root = self.path(Path::new(""))?;
         fs::create_dir_all(&root)?;
@@ -43,7 +41,6 @@ impl Storage {
     }
 
     fn path(&self, relative: &Path) -> io::Result<PathBuf> {
-        // Check before joining: pushing an absolute path discards its prefix.
         if relative.has_root() || relative.components().any(|part| !matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -112,7 +109,6 @@ impl Storage {
 
 fn key_path(key: &str) -> io::Result<PathBuf> {
     if key.is_empty() || key.len() > 120 { return Err(io::ErrorKind::InvalidInput.into()); }
-    // Hex keys are injective even on a case-insensitive filesystem.
     let mut path = String::from(".kv/");
     for byte in key.bytes() {
         use std::fmt::Write as _;
@@ -151,7 +147,6 @@ fn migrate(source: &Path, target: &Path) -> io::Result<()> {
             tracing::warn!(?source, ?target, "extension migration skipped: destination occupied; retaining both copies");
             return Ok(());
         }
-        // remove_dir never removes contents, even if a writer raced the check.
         fs::remove_dir(target)?;
     }
     fs::rename(source, target)

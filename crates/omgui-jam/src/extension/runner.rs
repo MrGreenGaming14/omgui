@@ -156,14 +156,14 @@ pub(super) fn start_source(app: &mut Runtime, root: &str, source: &str, source_p
 
 pub(super) fn save_config(app: &Runtime, root: &str, name: &str, graph: &Graph, global: bool) -> Result<(), String> {
     let dir = if global { app.services.global.clone() } else {
-        settings_for_root(app, root)?.project_graph_dir().ok_or("The jam's root session has no working directory.")?
+        settings_for_root(app, root)?.project_graph_dir()?.ok_or("The jam's root session has no working directory.")?
     };
     crate::folder::save_as(graph, &dir, name)
 }
 
 pub(super) fn import_config(app: &Runtime, root: &str, zip: &Path) -> Result<String, String> {
     let board = app.services.boards.load(root).map_err(|e| e.to_string())?;
-    let dir = effective_settings(app, root, &board)?.project_graph_dir().ok_or("The jam's root session has no working directory.")?;
+    let dir = effective_settings(app, root, &board)?.project_graph_dir()?.ok_or("The jam's root session has no working directory.")?;
     crate::folder::import_zip(zip, &dir)
 }
 
@@ -319,6 +319,13 @@ fn effective(app: &Runtime, root: &str, overrides: &JamOverrides) -> Result<Effe
 }
 
 impl Effective {
+    fn project_graph_dir(&self) -> Result<Option<PathBuf>, String> {
+        self.cwd.as_ref().map(|cwd| {
+            let root = omgui_exec::paths::canonicalize(cwd)?;
+            omgui_fs::confined(&root, &self.jam.project_dir)
+        }).transpose().map_err(|e| e.to_string())
+    }
+
     fn config_roots(&self, app: &Runtime) -> Result<Roots, String> {
         let extra = self.jam.graph_dirs.iter().map(|dir| {
             if let Ok(relative) = dir.strip_prefix("~") {
@@ -331,7 +338,7 @@ impl Effective {
             }
         }).collect::<Result<_, _>>()?;
         Ok(Roots {
-            project: self.cwd.as_ref().map(|cwd| omgui_fs::confined(cwd, &self.jam.project_dir)).transpose().map_err(|e| e.to_string())?,
+            project: self.project_graph_dir()?,
             extra, global: app.services.global.clone(),
             bundled_agent: Some(|folder, name| bundled_source(folder, name).is_some()),
             max_depth: self.jam.max_depth, ..Roots::default()
@@ -583,7 +590,7 @@ pub(super) fn keys(app: &Runtime, root: &str) -> Vec<Key> {
 }
 
 pub(super) fn root_cwd(app: &Runtime, root: &str) -> Result<PathBuf, String> {
-    app.context(root)?["cwd"].as_str().map(PathBuf::from).ok_or_else(|| "The jam's root session has no working directory.".to_owned())
+    app.context(root)?["cwd"].as_str().filter(|cwd| !cwd.is_empty()).map(PathBuf::from).ok_or_else(|| "The jam's root session has no working directory.".to_owned())
 }
 
 impl Agents {
@@ -801,7 +808,8 @@ pub(super) fn launch_queued(app: &mut Runtime, key: &Key, path: &str, room: bool
         return Attempt::Retry(Effects::none());
     }
     let mut args = args;
-    append_prompt(&mut args, opening_prompt(app, &key.0, ""));
+    let (start, _) = self::run(app, key).unwrap().pending_agent(path).unwrap();
+    append_prompt(&mut args, opening_prompt(app, &key.0, "", Some(start)));
     let spawn = Spawn { session: key.0.clone(), by: "jam".into(), native: false,
         board_join: Some(BoardJoin { root: key.0.clone(), label: args["title"].as_str().unwrap_or("agent").into() }), args: args.clone() };
     match app.call(HostCall::Spawn(spawn)) {

@@ -113,7 +113,6 @@ fn decode(mut doc: Table) -> Result<Config> {
         Some(found) if found < CURRENT_VERSION => return fail(Errc::Unsupported, format!("there is no migration from config version {found} to {}", found + 1)),
         Some(_) => {}
     }
-    // Migrate before strict decoding so old keys cannot be emitted again by the unknown-key store.
     if let Some(legacy) = doc.remove("jam") {
         let Value::Table(legacy) = legacy else { return Err(invalid("jam", "expected a table")); };
         let mut target = &mut doc;

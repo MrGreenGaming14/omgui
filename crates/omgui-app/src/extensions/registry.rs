@@ -5,8 +5,6 @@ use tokio::sync::mpsc;
 use crate::delegation::Request;
 use super::{Extension, Installed};
 
-/// Only the host grant store constructs approvals. A manifest cannot attest to
-/// its own provenance, revision or user consent.
 #[derive(Clone, Debug)]
 pub struct Approval {
     pub id: String,

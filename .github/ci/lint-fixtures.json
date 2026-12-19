@@ -19,6 +19,7 @@
     "API cycles traverse private re-exports and type edges but exclude upstream APIs and local cycles",
     "a comment violation does not hide an import violation in the same file",
     "app shared contracts cannot depend on features and only composition entries can consume their APIs",
+    "bundled extensions may be listed at the three roots but never special-cased there or in consumers",
     "desktop/ui cannot import features even through per-consumer slot files",
     "directory imports and repository fixtures resolve on disk",
     "driver helpers are restricted to verification and tests, including the native test harness",

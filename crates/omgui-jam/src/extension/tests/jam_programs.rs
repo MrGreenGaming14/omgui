@@ -82,6 +82,31 @@ fn pressure_revalidates_permissions_and_deferred_faults_raise_incidents() {
     assert!(app.host.borrow().invocations.is_empty());
 }
 
+#[test]
+fn deferred_program_that_cannot_start_holds_its_run() {
+    for missing_directory in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Fixture::new(dir.path());
+        app.open();
+        app.boards().set_permissions("lead", "full").unwrap();
+        app.graph(&single("['./missing-jam-program']"));
+        assert_eq!(app.admit(false), "retry");
+        let queued = app.latest();
+        assert_eq!(queued.nodes[0].waiting.as_deref(), Some("host capacity"));
+        assert!(queued.incidents.is_empty());
+        if missing_directory { app.host.borrow_mut().cwd.clear(); }
+        app.admit(true);
+        let run = app.latest();
+        assert_eq!(run.status, RunStatus::Running);
+        assert_eq!(run.nodes[0].state, NodeState::Faulted);
+        assert!(run.nodes[0].waiting.is_none());
+        assert_eq!(run.incidents[0].kind, FaultKind::ProgramDidNotStart);
+        let detail = if missing_directory { "no working directory" } else { "missing-jam-program" };
+        assert!(run.incidents[0].detail.contains(detail), "{}", run.incidents[0].detail);
+        assert!(run.incidents[0].resolution.is_none());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn cancel_revokes_a_live_program_and_ignores_late_completion() {

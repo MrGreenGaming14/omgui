@@ -10,8 +10,6 @@ pub trait ExtensionHandle: Send + 'static {
     fn dispatch(&mut self, call: ExtensionCall, host: &mut dyn Host) -> RpcResult;
 }
 
-/// One ordered request stream per instance. Nested extension-to-host calls
-/// are serviced before the outer response, without sharing application state.
 pub trait Transport: Send {
     fn request(&mut self, frame: Value, host: &mut dyn Host) -> RpcResult;
 }
@@ -47,7 +45,6 @@ impl InProcess {
 
 impl Host for InProcess {
     fn call(&mut self, call: HostCall) -> RpcResult {
-        // A synchronous nested request cannot overlap another nested request.
         let frame = serde_json::to_value(Request { jsonrpc: JsonRpc::V2, id: 1, call }).map_err(|e| e.to_string())?;
         self.send.send(frame).map_err(|e| e.to_string())?;
         let frame = self.receive.recv().map_err(|e| e.to_string())?;

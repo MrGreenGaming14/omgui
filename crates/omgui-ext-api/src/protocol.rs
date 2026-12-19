@@ -92,7 +92,6 @@ pub enum Delivery { Sent, Queued, Blocked, Rejected, Uncertain }
 #[serde(rename_all = "camelCase")]
 pub struct Spawn {
     pub session: String,
-    /// Delegation arguments, decoded by the host's existing strict Delegate parser.
     pub args: Value,
     pub by: String,
     pub board_join: Option<BoardJoin>,
@@ -168,7 +167,6 @@ impl HostCall {
     }
 }
 
-/// The host executes exactly this reviewed command. Preserve native argv encoding.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Invocation {
     pub executable: std::path::PathBuf,

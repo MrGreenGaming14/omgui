@@ -11,6 +11,7 @@ use omgui_core_api::{ElementKind, attr};
 use omgui_harness::testing::ScriptedAdapter;
 use serde_json::json;
 use std::sync::Arc;
+mod parity_programs_tests;
 
 async fn desktop(dir: &str) -> SessionHandle {
     let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;

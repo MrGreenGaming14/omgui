@@ -14,8 +14,7 @@ pub(super) fn start(app: &Runtime, entry: &Installed, session: String, value: Va
         let cwd = delegation::session_tools::with_local_dom(app, &session, |dom| {
             dom.root()?.str_attr(omgui_core_api::attr::CWD).map(std::path::PathBuf::from)
         }).flatten().filter(|dir| dir.is_absolute()).ok_or("session working directory unavailable")?;
-        #[cfg(unix)] let (executable, args) = ("/bin/sh", vec!["-c".into(), command.into()]);
-        #[cfg(windows)] let (executable, args) = ("cmd.exe", vec!["/d".into(), "/s".into(), "/c".into(), command.into()]);
+        let (executable, args) = platform::shell(command);
         Invocation { executable: executable.into(), args, raw_arg: None, cwd, env: Vec::new(), timeout_ms: 600_000, label: entry.manifest.title.clone() }
     };
     let (cancel, stopped) = oneshot::channel();
@@ -50,8 +49,7 @@ pub(super) fn start(app: &Runtime, entry: &Installed, session: String, value: Va
 async fn process(invocation: &Invocation, status: &watch::Sender<Option<String>>) -> ProcessResult {
     let mut command = tokio::process::Command::new(&invocation.executable);
     command.no_window().args(&invocation.args);
-    #[cfg(windows)]
-    if let Some(raw_arg) = &invocation.raw_arg { command.raw_arg(raw_arg); }
+    platform::raw_arg(&mut command, invocation.raw_arg.as_deref());
     command.envs(invocation.env.iter().map(|(k, v)| (k, v))).current_dir(&invocation.cwd);
     let label = &invocation.label;
     let timeout_ms = invocation.timeout_ms;

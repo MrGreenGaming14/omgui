@@ -48,7 +48,7 @@ pub(super) fn launch(app: &mut Runtime, key: &Key, path: &str, mut args: Value) 
     if app.report("Can't save native jam worker intent", saved).is_none() {
         return Attempt::Done(advance(app, key, |run| run.native_failed(path, "run_record_unavailable")));
     }
-    append_prompt(&mut args, opening_prompt(app, &key.0, &member));
+    append_prompt(&mut args, opening_prompt(app, &key.0, &member, None));
     let tools: Vec<_> = super::super::board_specs().iter().map(|spec| spec.tool.name.as_str())
         .filter(|name| !matches!(*name, "jam_graph_write" | "jam_incident")).collect();
     let call = HostCall::Native { session: key.0.clone(), operation: "start".into(), args: json!({"delegate":args,"attempt":attempt_id,"member":member,"tools":tools}) };

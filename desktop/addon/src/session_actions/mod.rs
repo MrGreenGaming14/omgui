@@ -1,6 +1,6 @@
 mod launch;
-#[cfg(all(test, target_os = "linux"))]
-mod native_workers;
+#[cfg(test)]
+mod native_workers_tests;
 #[cfg(not(test))]
 mod node_send;
 mod session_activity;

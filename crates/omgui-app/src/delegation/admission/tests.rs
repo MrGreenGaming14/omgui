@@ -313,6 +313,85 @@ async fn pressure_shadow_reports_without_delaying_delegate() {
     app.shutdown().await.unwrap();
 }
 
+struct AdmissionProbe(std::sync::mpsc::Sender<String>);
+
+impl omgui_ext_api::ExtensionHandle for AdmissionProbe {
+    fn dispatch(&mut self, call: omgui_ext_api::ExtensionCall, host: &mut dyn omgui_ext_api::Host) -> omgui_ext_api::RpcResult {
+        use omgui_ext_api::{ExtensionCall, HostCall};
+        match call {
+            ExtensionCall::Initialize { protocol, .. } => Ok(json!({"protocol": protocol})),
+            ExtensionCall::Activate {} => {
+                for (request, program) in [("agent", false), ("program", true), ("program", true)] {
+                    host.call(HostCall::Admit { session: "parent".into(), request: request.into(), program })?;
+                }
+                Ok(Json::Null)
+            }
+            ExtensionCall::Hook { event, data, .. } if event == "admit" => {
+                if data["room"] != true { return Ok(json!("retry")); }
+                self.0.send(data["request"].as_str().unwrap().to_owned()).unwrap();
+                Ok(json!("launched"))
+            }
+            _ => Ok(Json::Null),
+        }
+    }
+}
+
+fn admission_probe(app: &Application) -> std::sync::mpsc::Receiver<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let transport = omgui_ext_api::InProcess::new(Box::new(AdmissionProbe(tx))).unwrap();
+    let manifest = serde_json::from_value(json!({
+        "manifest":1, "id":"probe", "version":"1", "title":"Probe", "enabledByDefault":true,
+        "trust":"bundled", "permissions":["sessions.spawn", "exec.gated"],
+        "contributes":{}, "entry":{"runtime":"native", "main":"probe"}
+    })).unwrap();
+    app.install_extension(manifest, omgui_ext_api::Trust::Bundled, "1", None, Box::new(transport)).unwrap();
+    rx
+}
+
+#[tokio::test]
+async fn extension_reservations_use_exact_program_and_session_budgets() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_app(dir.path());
+    sample(&app, PressureState::Normal, 1, false, false);
+    let budget = |current| Some(TaskBudget { current, limit: 768 });
+    task_sample(&app, budget(700), false);
+    let launched = admission_probe(&app);
+    for current in [700, 689] {
+        task_sample(&app, budget(current), true);
+        assert!(launched.try_recv().is_err());
+        app.with_orchestration(|runtime| {
+            let queue = &runtime.state.admission;
+            let counts = queue.status(queue.read()).queued;
+            assert_eq!((counts.extension_agents, counts.extension_programs), (1, 1));
+        });
+    }
+    task_sample(&app, budget(688), true);
+    assert_eq!(launched.try_recv().unwrap(), "program");
+    task_sample(&app, budget(577), true);
+    assert!(launched.try_recv().is_err());
+    task_sample(&app, budget(576), true);
+    assert_eq!(launched.try_recv().unwrap(), "agent");
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn extension_launches_share_the_recovery_sample_and_defer_impossible_limits_to_the_kernel() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_app(dir.path());
+    sample(&app, PressureState::Hold, 1, true, false);
+    task_sample(&app, Some(TaskBudget { current: 0, limit: 100 }), false);
+    let launched = admission_probe(&app);
+    sample(&app, PressureState::Hold, 1, true, true);
+    assert!(launched.try_recv().is_err());
+    sample(&app, PressureState::Watch, 2, true, true);
+    assert_eq!(launched.try_recv().unwrap(), "agent");
+    sample(&app, PressureState::Watch, 2, true, true);
+    assert!(launched.try_recv().is_err());
+    sample(&app, PressureState::Watch, 3, true, true);
+    assert_eq!(launched.try_recv().unwrap(), "program");
+    app.shutdown().await.unwrap();
+}
+
 #[test]
 fn task_budget_requires_exact_headroom_when_the_limit_can_fit_it() {
     let mut queue = Queue { task_reading: Some(None), ..Default::default() };
@@ -324,6 +403,20 @@ fn task_budget_requires_exact_headroom_when_the_limit_can_fit_it() {
     assert!(queue.has_task_room(PROGRAM_TASKS));
     queue.task_reading = Some(Some(TaskBudget { current: 1, limit: 192 }));
     assert!(!queue.has_task_room(SESSION_TASKS));
+}
+
+#[tokio::test]
+async fn task_budget_leaves_a_session_reservation_that_cannot_fit_to_the_kernel() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = application(dir.path(), false).await;
+    sample(&app, PressureState::Normal, 1, false, false);
+    task_sample(&app, Some(TaskBudget { current: 0, limit: 100 }), false);
+    let (_, args) = delegate_call(&app, "capacity", "claude");
+    let reply = tool(&app, "delegate", args).await;
+    let id = reply["id"].as_str().unwrap();
+    until(|| app.binding(id)).await;
+    assert_ne!(reply["status"], "queued");
+    app.shutdown().await.unwrap();
 }
 
 #[tokio::test]

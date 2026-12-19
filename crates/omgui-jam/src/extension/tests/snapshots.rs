@@ -306,7 +306,7 @@ outcomes = ["released"]
     drop(boards);
     drop(app);
 
-    let history = Fixture::new(directory.path());
+    let history = Fixture::mounted(directory.path());
     let worker = updated["members"].as_array_mut().unwrap().iter_mut().find(|m| m["id"] == "member").unwrap();
     worker["state"] = json!("idle");
     let reopened = snapshot(&history, "member");

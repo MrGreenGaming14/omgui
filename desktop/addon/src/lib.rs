@@ -5,6 +5,8 @@ mod extension_rpc;
 mod extensions;
 mod maintenance;
 mod network;
+#[cfg(test)] mod parity_access_tests;
+#[cfg(test)] mod parity_board_tests;
 mod platform;
 mod profile_actions;
 mod runtime;
@@ -33,7 +35,6 @@ impl omgui_app::extensions::Services for ExtensionServices {
     fn review(&self, owner: &str, session: &str, action: &serde_json::Value) -> Result<String, String> {
         if session.is_empty() { return Err("a session is required for execution".into()); }
         if owner == "jam" {
-            // Jam records the approved argv, environment, resolved paths and cwd on its board.
             let invocation: omgui_ext_api::Invocation = serde_json::from_value(action.clone()).map_err(|e| e.to_string())?;
             if !invocation.cwd.is_absolute() || !invocation.executable.is_absolute() || invocation.timeout_ms == 0 {
                 return Err("invalid reviewed program".into());

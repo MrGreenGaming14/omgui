@@ -122,12 +122,6 @@ impl Lease {
 
     pub async fn load_application(&self) -> Result<&AppHandle> { self.state.load(self).await }
 
-    pub async fn application_history<T: Send + 'static>(
-        self,
-        read: impl FnOnce(Option<&Application>) -> Result<T> + Send + 'static,
-    ) -> Result<T> {
-        blocking(move || read(self.state.history(&self)?.as_deref())).await
-    }
 
     pub async fn history<T: Send + 'static>(
         self,
