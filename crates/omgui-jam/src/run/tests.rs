@@ -199,7 +199,7 @@ fn run_store_leaves_state_unchanged_if_the_new_graph_cannot_be_written() {
 
 #[test]
 fn run_store_rejects_invalid_path_components() {
-    use omgui_util::error::Errc;
+    use omgui_util_api::error::Errc;
 
     let dir = tempfile::tempdir().unwrap();
     let store = RunStore::open(dir.path()).unwrap();

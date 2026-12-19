@@ -1,5 +1,5 @@
-use omgui_core::NodeId;
-use omgui_settings::app::JamOverrides;
+use omgui_core_api::NodeId;
+use omgui_settings_api::JamOverrides;
 use omgui_util::fs::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -23,7 +23,7 @@ pub struct ProjectSettings {
     pub folder: Option<PathBuf>,
     #[serde(default, rename = "ideas_in_context", skip_serializing_if = "std::ops::Not::not")]
     pub notes_in_context: bool,
-    #[serde(default, skip_serializing_if = "JamOverrides::is_empty")]
+    #[serde(default, skip_serializing_if = "omgui_settings::app::jam_overrides_empty")]
     pub jam: JamOverrides,
 }
 

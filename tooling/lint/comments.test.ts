@@ -106,8 +106,17 @@ test('only the exact GitHub CODEOWNERS file is recognized and its comments remai
   }
 });
 
+test('license exemptions do not extend to code or unrelated text files', () => {
+  assert.deepEqual(problems('LICENSE'), []);
+  assert.deepEqual(problems('LICENSE-MIT.txt', '# notice'), []);
+  assert.deepEqual(lines('LICENSE.ts', '// note'), [1]);
+  assert.deepEqual(lines('notes.txt', '# note'), [1]);
+  assert.match(problems('unknown')[0][2], /no comment rule/);
+});
+
 test('unknown file types fail closed', () => {
   assert.match(problems('crates/x/src/tile.rhai', '// x')[0][2], /no comment rule/);
+  assert.match(problems('desktop/assets/icon.icns')[0][2], /no comment rule/);
 });
 
 test('JSON must be strict', () => {

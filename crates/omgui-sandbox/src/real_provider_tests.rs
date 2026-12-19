@@ -2,6 +2,10 @@ use super::*;
 use crate::proto::ExecRequest;
 use crate::{StubClient, copy_in, copy_out};
 
+fn machine() -> Machine {
+    Machine { config: omgui_settings::app::default_sandbox(), stub: None, peers: None }
+}
+
 fn fixture(name: &str) -> PathBuf {
     let path = PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("Set {name} to an absolute disposable fixture path")));
     assert!(path.is_absolute() && path.is_file(), "{name}: {} is not an absolute regular file", path.display());
@@ -47,7 +51,7 @@ async fn exercise(machine: &Machine, kind: SandboxKind, name: &str) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires a real local Docker daemon, a local image, and an executable Linux sandbox stub"]
 async fn real_provider_docker() {
-    let mut machine = Machine { stub: Some(fixture("OMGUI_SANDBOX_STUB")), ..Default::default() };
+    let mut machine = Machine { stub: Some(fixture("OMGUI_SANDBOX_STUB")), ..machine() };
     machine.config.docker_image = std::env::var("OMGUI_TEST_DOCKER_IMAGE").expect("Set OMGUI_TEST_DOCKER_IMAGE to a locally available compatible image");
     let program = program("docker").expect("Docker CLI is required");
     let endpoint = docker_endpoint(&program).await.unwrap();
@@ -71,7 +75,7 @@ async fn check_vm(machine: Machine, kind: SandboxKind, raw_disk: &Path) {
 #[ignore = "requires qemu-system-x86_64 and a disposable raw Linux disk with a serial sandbox stub"]
 async fn real_provider_qemu() {
     let disk = fixture("OMGUI_TEST_VM_DISK");
-    let mut machine = Machine::default();
+    let mut machine = machine();
     machine.config.vm_disk = Some(disk.clone());
     if std::env::var_os("OMGUI_TEST_VM_KERNEL").is_some() {
         machine.config.vm_kernel = Some(fixture("OMGUI_TEST_VM_KERNEL"));
@@ -84,7 +88,7 @@ async fn real_provider_qemu() {
 #[ignore = "requires Firecracker, accessible KVM, an ELF Linux kernel, and a disposable serial-stub rootfs"]
 async fn real_provider_firecracker() {
     let disk = fixture("OMGUI_TEST_FIRECRACKER_ROOTFS");
-    let mut machine = Machine::default();
+    let mut machine = machine();
     machine.config.firecracker_kernel = Some(fixture("OMGUI_TEST_FIRECRACKER_KERNEL"));
     machine.config.firecracker_rootfs = Some(disk.clone());
     check_vm(machine, SandboxKind::Firecracker, &disk).await;

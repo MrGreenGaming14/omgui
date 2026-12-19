@@ -14,7 +14,6 @@ mod test_peers;
 
 pub use auth::{GrantDirection, GrantInfo};
 pub use discovery::{Availability, NearbyPeer, NearbySource};
-pub use omgui_settings::app::DEFAULT_PORT;
 pub use omgui_trust::KeySource;
 pub use node::{BuiltinTailscaleState, Endpoint, Node, NodeConfig, NodeEvent, NodeStatus, data_dir, local_protocols, resource_label};
 pub use peers_db::{DiscoverySource, PeerInfo};
@@ -28,8 +27,8 @@ pub use transport::{Stream, TransportKind};
 pub use omgui_net::NetdSlot;
 pub type NodeId = omgui_trust::PublicKey;
 
-use omgui_util::error::{Errc, Error};
+use omgui_util_api::error::{Errc, Error};
 
-pub(crate) fn protocol(msg: impl Into<String>) -> Error { Error::new(Errc::Protocol, msg) }
+pub(crate) fn protocol(msg: impl Into<String>) -> Error { omgui_util::error::err(Errc::Protocol, msg) }
 
-pub(crate) fn refused(msg: impl Into<String>) -> Error { Error::new(Errc::Rejected, msg) }
+pub(crate) fn refused(msg: impl Into<String>) -> Error { omgui_util::error::err(Errc::Rejected, msg) }

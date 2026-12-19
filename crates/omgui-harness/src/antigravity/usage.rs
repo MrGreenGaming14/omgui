@@ -14,7 +14,7 @@ pub(crate) struct Tokens {
     pub input: u64,
     pub output: u64,
     pub cache_read: u64,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub thinking: u64,
 }
 
@@ -120,7 +120,7 @@ struct Worker {
 
 enum Job {
     Turn(Turn),
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     Flush(Sender<()>),
 }
 
@@ -141,6 +141,7 @@ impl Worker {
             while let Ok(job) = jobs.recv() {
                 match job {
                     Job::Turn(turn) => state.report(turn),
+                    #[cfg(test)]
                     Job::Flush(done) => {
                         let _ = done.send(());
                     }
@@ -291,6 +292,7 @@ fn tokens(message: &[u8]) -> Result<Tokens, ()> {
             2 => tokens.input = value,
             3 => tokens.output = value,
             5 => tokens.cache_read = value,
+            #[cfg(test)]
             9 => tokens.thinking = value,
             _ => {}
         }

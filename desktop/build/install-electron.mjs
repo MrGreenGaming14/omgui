@@ -52,7 +52,7 @@ export function installElectron({script, delays = RETRY_DELAYS_MS, run, sleep = 
 }
 
 function defaultScript() {
-  const require = createRequire(new URL('../package.json', import.meta.url));
+  const require = createRequire(import.meta.url);
   return require.resolve('electron/install.js');
 }
 

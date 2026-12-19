@@ -1,4 +1,4 @@
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

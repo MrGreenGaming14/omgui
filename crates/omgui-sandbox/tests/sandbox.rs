@@ -1,12 +1,14 @@
 use async_trait::async_trait;
 use omgui_contracts_harness::{Adapter, Answer, Capabilities, HarnessSession, Prompt, SessionConfig, SessionState};
 use omgui_contracts_base::tools::{CallCtx, ToolSpec, call};
-use omgui_bus::{Authorize, NodeKey, Persist, SessionId, SessionWriter, WriterConfig};
-use omgui_core::{Dom, Draft, ElementKind, NodeId, Patch, PatchSink, SessionMode, Value, attr};
+use omgui_bus::{Authorize, Persist, SessionId, SessionWriter, WriterConfig};
+use omgui_bus_api::NodeKey;
+use omgui_core::{Dom, Draft, ElementKind, Patch, PatchSink, SessionMode, Value, attr};
+use omgui_core_api::NodeId;
 use omgui_sandbox::isolation::{apply_patch, patch_files};
 use omgui_sandbox::proto::ExecRequest;
 use omgui_sandbox::{Admission, Approvals, Channel, Machine, OpenJournal, PeerLink, Sandbox, SandboxEvent, SandboxKind, SandboxService, SandboxSpec, SandboxTaskResult, StubClient};
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Result};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -74,11 +76,11 @@ impl Authorize for AllowAll {
 }
 
 fn service() -> SandboxService {
-    let journal: OpenJournal = Arc::new(|id: &str| -> omgui_util::error::Result<Arc<SessionWriter>> {
+    let journal: OpenJournal = Arc::new(|id: &str| -> omgui_util_api::error::Result<Arc<SessionWriter>> {
         let key = NodeKey([1; 32]);
         Ok(Arc::new(SessionWriter::new(WriterConfig { session: SessionId::new(id), owner: key, local: key, dom: Dom::new(), persist: Box::new(NoPersist), authorize: Arc::new(AllowAll) })))
     });
-    SandboxService::new(omgui_settings::app::SandboxSettings::default(), journal).with_stub(Some(stub()))
+    SandboxService::new(omgui_settings::app::default_sandbox(), journal).with_stub(Some(stub()))
 }
 
 fn peer_service() -> SandboxService {
@@ -171,7 +173,7 @@ impl Adapter for Scripted {
         Ok(Box::new(Session { tools: config.host_tools, id: config.session_id, sink, calls, asks, hang, answered: Notify::new(), called, closed, log, edit }))
     }
     async fn resume(&self, _: SessionConfig, _: &Dom, _: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
-        Err(Error::new(Errc::Unsupported, "unexpected resume"))
+        Err(omgui_util::error::err(Errc::Unsupported, "unexpected resume"))
     }
 }
 
@@ -187,7 +189,7 @@ impl HarnessSession for Session {
             return Ok(());
         }
         let session_attrs = [(attr::ID, Value::Str(self.id.clone())), (attr::HARNESS, Value::Str("scripted".into())), (attr::NODE, Value::Str("host".into())), (attr::CREATED, Value::Int(0))];
-        let session = self.sink.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, session_attrs, "")).unwrap();
+        let session = self.sink.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, session_attrs, "")).unwrap();
         let attrs = [(attr::KIND, Value::Str("approval".into())), (attr::STATUS, Value::Str("waiting".into()))];
         self.sink.commit(Draft::insert(session.node, ElementKind::Decision, attrs, "Allow tool: sandbox_write")).unwrap();
         Ok(())
@@ -218,7 +220,7 @@ impl HarnessSession for Session {
 
 async fn connect(root: &Path) -> (StubClient, Sandbox) {
     let spec = SandboxSpec { name: "protocol-test".into(), workspace: root.into(), env: Vec::new(), options: Default::default() };
-    let machine = Machine { stub: Some(stub()), ..Machine::default() };
+    let machine = Machine { config: omgui_settings::app::default_sandbox(), stub: Some(stub()), peers: None };
     let mut sandbox = omgui_sandbox::start(&machine, SandboxKind::Local, spec).await.unwrap();
     let client = StubClient::connect(sandbox.channel.take().unwrap()).await.unwrap();
     (client, sandbox)
@@ -328,7 +330,7 @@ async fn an_admitted_run_is_rechecked_before_any_provider_starts() {
         lock_options: true,
         approvals: Approvals::Deny,
         check: Some(Arc::new(|ctx: &omgui_sandbox::CallCtx| {
-            if ctx.session_id == "parent" { Ok(()) } else { Err(Error::new(Errc::PermissionDenied, "the caller is not admitted")) }
+            if ctx.session_id == "parent" { Ok(()) } else { Err(omgui_util::error::err(Errc::PermissionDenied, "the caller is not admitted")) }
         })),
         cancel: None,
     };
@@ -337,7 +339,7 @@ async fn an_admitted_run_is_rechecked_before_any_provider_starts() {
 
     let denied = (spec.run)(CallCtx { session_id: "delegate".into(), ..Default::default() }, serde_json::json!({"task": "x", "kind": "local"}))
         .await.unwrap_err();
-    assert_eq!((denied.code, denied.msg.as_str()), (Errc::PermissionDenied, "the caller is not admitted"));
+    assert_eq!((denied.code, denied.message.as_str()), (Errc::PermissionDenied, "the caller is not admitted"));
     assert!(events.try_recv().is_err(), "a denied caller starts nothing and emits no run");
     assert_eq!(seen.load(Ordering::Relaxed), 0, "a denied caller never reaches the run lifecycle");
 
@@ -371,7 +373,7 @@ async fn cancellation_stops_the_worker_and_waits_for_its_teardown() {
     trigger.cancel();
 
     let error = tokio::time::timeout(std::time::Duration::from_secs(30), run).await.expect("the cancelled run ends").unwrap().unwrap_err();
-    assert_eq!(error.code, Errc::Cancelled, "{}", error.msg);
+    assert_eq!(error.code, Errc::Cancelled, "{}", error.message);
     tokio::time::timeout(std::time::Duration::from_secs(5), closed.notified()).await.expect("the worker session shut down before the call returned");
     let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
     assert!(matches!(event, SandboxEvent::Failed { .. }), "a cancelled run reports failure, not a finished patch: {event:?}");
@@ -434,11 +436,11 @@ async fn a_failed_run_is_reported() {
     let spec = service.host_tool(Arc::new(Scripted::default()), &template).unwrap();
     let ctx = CallCtx { session_id: "parent".into(), ..Default::default() };
     let error = (spec.run)(ctx.clone(), serde_json::json!({"task": "x", "kind": "local", "isolation": true})).await.unwrap_err();
-    assert!(error.msg.contains("isolation") && error.msg.contains("false"), "{error}");
+    assert!(error.message.contains("isolation") && error.message.contains("false"), "{error}");
     assert!(matches!(events.recv().await.unwrap(), SandboxEvent::Started(_)));
-    assert!(matches!(events.recv().await.unwrap(), SandboxEvent::Failed { error: reported, .. } if error.msg.contains(&reported)));
+    assert!(matches!(events.recv().await.unwrap(), SandboxEvent::Failed { error: reported, .. } if error.message.contains(&reported)));
     let error = (spec.run)(ctx, serde_json::json!({"task": "x", "kind": "firecracker"})).await.unwrap_err();
-    assert!(error.msg.contains("firecracker"), "{error}");
+    assert!(error.message.contains("firecracker"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -542,7 +544,7 @@ async fn omitted_isolation_refuses_non_git_workspaces_without_writing() {
         let error = call(std::slice::from_ref(&spec), CallCtx { session_id: "parent".into(), ..Default::default() }, "sandbox_task", args)
             .await.unwrap_err();
         assert_eq!(error.code, Errc::Unsupported);
-        assert!(error.msg.contains("isolation") && error.msg.contains("false") && error.msg.contains("OS containment"), "{}", error.msg);
+        assert!(error.message.contains("isolation") && error.message.contains("false") && error.message.contains("OS containment"), "{}", error.message);
         assert!(log.lock().unwrap().is_empty());
         assert_eq!(std::fs::read_to_string(workspace.path().join("kept.txt")).unwrap(), "kept\n");
         assert!(matches!(events.recv().await.unwrap(), SandboxEvent::Started(run) if run.isolated));
@@ -595,8 +597,8 @@ async fn copied_sandboxes_refuse_partial_copy_back_on_host_edits() {
         call(std::slice::from_ref(&spec), CallCtx { session_id: "parent".into(), ..Default::default() }, "sandbox_task",
             serde_json::json!({"task": "Conflict", "kind": "peer", "isolation": false, "options": {"peer": "peer-key"}})))
         .await.expect("the worker doesn't wait on nobody").unwrap_err();
-    assert_eq!(error.code, Errc::Conflict, "{}", error.msg);
-    assert!(error.msg.contains("tracked.txt changed on this machine during the run"), "{}", error.msg);
+    assert_eq!(error.code, Errc::Conflict, "{}", error.message);
+    assert!(error.message.contains("tracked.txt changed on this machine during the run"), "{}", error.message);
     assert_eq!(std::fs::read_to_string(workspace.path().join("tracked.txt")).unwrap(), "host edit\n");
     assert!(!workspace.path().join("other.txt").exists(), "copy-back must not apply other files after a conflict");
 }
@@ -627,7 +629,7 @@ async fn cancellation_does_not_copy_back_a_copied_workspace() {
     tokio::time::timeout(std::time::Duration::from_secs(30), called.notified()).await.expect("the guest write finished");
     trigger.cancel();
     let error = tokio::time::timeout(std::time::Duration::from_secs(30), run).await.expect("the cancelled run ends").unwrap().unwrap_err();
-    assert_eq!(error.code, Errc::Cancelled, "{}", error.msg);
+    assert_eq!(error.code, Errc::Cancelled, "{}", error.message);
     tokio::time::timeout(std::time::Duration::from_secs(5), closed.notified()).await.expect("the worker session shut down before the call returned");
     assert!(!workspace.path().join("guest.txt").exists(), "a cancelled run must not copy back");
     assert_eq!(std::fs::read_to_string(workspace.path().join("kept.txt")).unwrap(), "host\n");

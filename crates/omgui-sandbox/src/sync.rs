@@ -1,6 +1,7 @@
 use crate::client::StubClient;
 use crate::proto::ExecRequest;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::exec::NoWindow;
 use omgui_util::workload::{Owner, track_tokio};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -29,7 +30,7 @@ pub struct Manifest { files: BTreeMap<String, Stamp>, dirs: BTreeSet<String> }
 struct Stamp { len: u64, modified: Option<SystemTime> }
 
 fn invalid(message: impl Into<String>) -> Error {
-    Error::new(Errc::InvalidArgument, format!("isolation: {}", message.into()))
+    omgui_util::error::err(Errc::InvalidArgument, format!("isolation: {}", message.into()))
 }
 
 fn stamp(path: &Path) -> Option<Stamp> {
@@ -272,7 +273,7 @@ async fn unpack_checked(
     before_apply()?;
     apply(workspace, staging.path(), base).map_err(|mut error| {
         let kept = staging.keep();
-        error.msg = format!("{}; the sandbox's copy of the workspace is kept in {}", error.msg, kept.display());
+        error.message = format!("{}; the sandbox's copy of the workspace is kept in {}", error.message, kept.display());
         error
     })
 }
@@ -411,7 +412,7 @@ fn apply(workspace: &Path, staging: &Path, base: &Manifest) -> Result<()> {
     }
 
     if !problems.is_empty() {
-        return Err(Error::new(Errc::Conflict, format!("isolation: no sandbox changes were applied, because these conflict with this machine: {}", problems.join("; "))));
+        return Err(omgui_util::error::err(Errc::Conflict, format!("isolation: no sandbox changes were applied, because these conflict with this machine: {}", problems.join("; "))));
     }
 
     for action in actions {
@@ -444,7 +445,7 @@ fn apply(workspace: &Path, staging: &Path, base: &Manifest) -> Result<()> {
         }
     }
     if !problems.is_empty() {
-        return Err(Error::new(Errc::Conflict, format!("isolation: the other sandbox changes were applied, but these failed: {}", problems.join("; "))));
+        return Err(omgui_util::error::err(Errc::Conflict, format!("isolation: the other sandbox changes were applied, but these failed: {}", problems.join("; "))));
     }
     Ok(())
 }

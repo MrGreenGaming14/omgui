@@ -1,5 +1,6 @@
 use super::{CGROUP, Groups, MANAGER, Manager, Owner, field, number};
-use crate::{LockExt, workload::{PressureState, PressureStatus, pressure_status}};
+use crate::workload::{PressureState, PressureStatus, pressure_status};
+use crate::LockExt;
 use std::{fs, io, os::unix::{fs::FileExt, io::AsRawFd}, path::{Path, PathBuf}, process::Command, sync::{Arc, Mutex, LazyLock}, time::Duration};
 
 const MIB: u64 = 1024 * 1024;

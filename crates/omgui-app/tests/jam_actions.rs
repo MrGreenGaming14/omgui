@@ -4,9 +4,10 @@ mod common;
 use std::{collections::BTreeMap, fs, path::Path};
 
 use omgui_app::{Application, delegation::record_lineage, jam::JamAction};
-use omgui_bus::NodeKey;
+use omgui_bus_api::NodeKey;
 use omgui_contracts_base::delegation::AccessLevel;
-use omgui_core::{Draft, ElementKind, NodeId, PatchSink, attr};
+use omgui_core::{Draft, ElementKind, PatchSink, attr};
+use omgui_core_api::NodeId;
 use omgui_jam::{USER, graph::{Roots, load_source_at}, run::{Control, NodeState, Run, RunStatus, RunStore}};
 
 fn app(dir: &Path) -> Application {
@@ -15,7 +16,7 @@ fn app(dir: &Path) -> Application {
 
 fn archive(app: &Application, id: &str, parent: Option<(&str, NodeId)>) -> NodeId {
     let writer = app.library().create(id).unwrap().writer;
-    let root = writer.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+    let root = writer.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
         (attr::ID, omgui_core::Value::from(id)), (attr::HARNESS, "omp".into()), (attr::NODE, app.node().into()),
         (attr::CWD, app.data_dir().to_str().unwrap().into()), (attr::CREATED, 1_i64.into()),
     ], "")).unwrap().node;

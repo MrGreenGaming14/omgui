@@ -9,6 +9,7 @@ publish.workspace = true
 default = ["host"]
 host = [
     "dep:omgui-core",
+    "dep:omgui-core-api",
     "dep:omgui-bus",
     "dep:omgui-contracts-base",
     "dep:omgui-contracts-harness",
@@ -18,20 +19,22 @@ host = [
     "dep:tokio-util",
     "dep:tempfile",
     "dep:tar",
-    "dep:omgui-settings",
+    "dep:omgui-settings-api",
 ]
 vm = ["host"]
 ovnfs = ["host"]
 
 [dependencies]
 omgui-util.workspace = true
+omgui-util-api.workspace = true
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 serde.workspace = true
 omgui-core = { workspace = true, optional = true }
+omgui-core-api = { workspace = true, optional = true }
 omgui-bus = { path = "../omgui-bus", optional = true }
 omgui-contracts-base = { workspace = true, optional = true }
 omgui-contracts-harness = { workspace = true, optional = true }
-omgui-settings = { path = "../omgui-settings", optional = true }
+omgui-settings-api = { path = "../omgui-settings-api", optional = true }
 schemars = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
@@ -43,5 +46,7 @@ tar = { version = "0.4.46", default-features = false, optional = true }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+omgui-settings = { path = "../omgui-settings" }
+omgui-bus-api = { path = "../omgui-bus-api" }
 async-trait.workspace = true
 tempfile.workspace = true

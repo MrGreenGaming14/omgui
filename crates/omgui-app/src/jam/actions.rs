@@ -31,7 +31,7 @@ impl Application {
             let root = session_board_root(runtime, session)?.ok_or("No local session with that ID.")?;
             let boards = &runtime.services.boards;
             let run_store = &runtime.services.run_store;
-            let error = |error: omgui_util::error::Error| error.to_string();
+            let error = |error: omgui_util_api::error::Error| error.to_string();
             let effects = match action {
                 JamAction::Post { channel, title, body } => {
                     return boards.post(&root, USER, Some(&channel), &title, &body).map(drop).map_err(error);

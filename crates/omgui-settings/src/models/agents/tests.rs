@@ -97,7 +97,7 @@ fn routing_matches_editor_order_and_parse_failures() {
     assert!(rows.iter().map(|row| &row.path).eq(files.iter().map(|file| &file.path)));
     assert_eq!(broken.len(), 1);
     assert_eq!(broken[0].0, dir.join("bad.md"));
-    assert_eq!(broken[0].1.to_string(), errors[0].1.to_string());
+    assert_eq!(broken[0].1.message, errors[0].1.message);
 }
 
 #[test]

@@ -284,7 +284,7 @@ export async function exerciseSessionActivity(window, native, data, ui, requests
   }
 
   const start = () => native.startSession(data, 'omp', workspace(), undefined, project);
-  const send = async (id, prompt) => assert.equal((await native.send(data, id, prompt)).state, 'accepted');
+  const send = async (id, text) => assert.equal((await native.send({dataDir: data, id, text})).state, 'accepted');
   const settled = (id, previous, revision, description) => waitFor(async () => {
     const read = await timeline(id, revision);
     const turn = read.rows.findLast(row => row.kind === 'turn');

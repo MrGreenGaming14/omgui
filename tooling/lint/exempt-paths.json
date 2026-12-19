@@ -1,0 +1,15 @@
+{
+  "licensePrefixes": ["LICENSE"],
+  "paths": [
+    "(?:^|/)fixtures(?:/|$)",
+    "(?:^|/)Cargo\\.lock$",
+    "(?:^|/)package-lock\\.json$",
+    "(?:^|/)go\\.sum$",
+    "^crates/omgui-ci-features/Cargo\\.toml$",
+    "^AGENTS\\.md$",
+    "^README\\.md$",
+    "^SECURITY\\.md$",
+    "^\\.agents/skills/.+\\.md$"
+  ],
+  "binary": [".png", ".webp", ".gif", ".jpg", ".jpeg", ".ico", ".svg", ".ttf", ".woff", ".woff2", ".pptx", ".webm", ".mp4", ".bin", ".db", ".jsonl"]
+}

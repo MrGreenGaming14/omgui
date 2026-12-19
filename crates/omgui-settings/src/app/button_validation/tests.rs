@@ -38,20 +38,20 @@ fn button_validate_requires_a_valid_id_and_exactly_one_action() {
         ("script-file", &[], Some("x"), Some("x.rhai"), "only one"),
         ("blank-script", &[], Some("   "), None, "exactly one"),
     ] {
-        assert!(button(id, steps, script, file).validate().unwrap_err().contains(reason), "{id}");
+        assert!(validate_button(&button(id, steps, script, file)).unwrap_err().contains(reason), "{id}");
     }
-    assert_eq!(button("ok", steps, None, None).validate(), Ok(()));
+    assert_eq!(validate_button(&button("ok", steps, None, None)), Ok(()));
 }
 
 #[test]
 fn button_validate_rejects_nonportable_script_paths() {
-    assert_eq!(button("f", &[], None, Some("scripts/x.rhai")).validate(), Ok(()));
-    assert_eq!(button("f", &[], None, Some("deep/nested/x.rhai")).validate(), Ok(()));
+    assert_eq!(validate_button(&button("f", &[], None, Some("scripts/x.rhai"))), Ok(()));
+    assert_eq!(validate_button(&button("f", &[], None, Some("deep/nested/x.rhai"))), Ok(()));
     for file in [
         "", "/etc/evil.rhai", "x/../evil.rhai", "../evil.rhai", "./evil.rhai",
         r"C:\evil.rhai", r"C:evil.rhai", r"\\server\share\evil.rhai",
     ] {
-        let err = button("f", &[], None, Some(file)).validate().unwrap_err();
+        let err = validate_button(&button("f", &[], None, Some(file))).unwrap_err();
         assert!(err.contains("relative path inside scripts/"), "{file:?}: {err}");
     }
 }

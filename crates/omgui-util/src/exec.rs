@@ -10,7 +10,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Command;
 
 use crate::LockExt;
-use crate::error::{Error, Errc, Result};
+use omgui_util_api::error::{Errc, Result};
 
 pub fn retry_busy<T>(mut spawn: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut delay = Duration::from_millis(2);
@@ -120,37 +120,35 @@ pub fn which_in(program: &Path, path_var: Option<&OsStr>, pathext: Option<&OsStr
         .find_map(|dir| first_executable(&dir.join(program), pathext, true))
 }
 
-#[cfg_attr(not(windows), allow(unused_variables))]
+#[cfg(not(windows))]
+fn first_executable(base: &Path, _: Option<&OsStr>, _: bool) -> Option<PathBuf> {
+    is_executable(base).then(|| base.to_path_buf())
+}
+
+#[cfg(windows)]
 fn first_executable(base: &Path, pathext: Option<&OsStr>, searched: bool) -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        let has_ext = base.extension().is_some();
-        if has_ext && is_executable(base) {
-            return Some(base.to_path_buf());
-        }
-        if searched || !has_ext {
-            let exts = pathext
-                .map(|p| p.to_string_lossy().into_owned())
-                .filter(|p| !p.trim().is_empty())
-                .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_owned());
-            for ext in exts.split(';').map(str::trim).filter(|e| !e.is_empty()) {
-                let mut name = base.as_os_str().to_owned();
-                if !ext.starts_with('.') {
-                    name.push(".");
-                }
-                name.push(ext.to_ascii_lowercase());
-                let candidate = PathBuf::from(name);
-                if is_executable(&candidate) {
-                    return Some(candidate);
-                }
+    let has_ext = base.extension().is_some();
+    if has_ext && is_executable(base) {
+        return Some(base.to_path_buf());
+    }
+    if searched || !has_ext {
+        let exts = pathext
+            .map(|p| p.to_string_lossy().into_owned())
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_owned());
+        for ext in exts.split(';').map(str::trim).filter(|e| !e.is_empty()) {
+            let mut name = base.as_os_str().to_owned();
+            if !ext.starts_with('.') {
+                name.push(".");
+            }
+            name.push(ext.to_ascii_lowercase());
+            let candidate = PathBuf::from(name);
+            if is_executable(&candidate) {
+                return Some(candidate);
             }
         }
-        None
     }
-    #[cfg(not(windows))]
-    {
-        is_executable(base).then(|| base.to_path_buf())
-    }
+    None
 }
 
 pub fn is_executable(file: &Path) -> bool {
@@ -236,7 +234,7 @@ pub async fn probe_cli(exe: &Path, args: &[&str], timeout: Duration) -> io::Resu
 pub async fn run_checked(cmd: impl Into<crate::workload::Tracked>) -> Result<String> {
     let out = output(&mut cmd.into()).await?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    out.status.success().then_some(stdout).ok_or_else(|| Error::new(Errc::Io, format!("{}: {}", out.status, first_stderr(&out.stderr))))
+    out.status.success().then_some(stdout).ok_or_else(|| crate::error::err(Errc::Io, format!("{}: {}", out.status, first_stderr(&out.stderr))))
 }
 
 pub async fn output(cmd: &mut crate::workload::Tracked) -> io::Result<std::process::Output> {

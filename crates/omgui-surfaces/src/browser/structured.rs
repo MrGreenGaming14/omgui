@@ -3,7 +3,7 @@ use crate::browser::cdp;
 use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::accessibility::{AxNode, GetFullAxTreeParams};
 use chromiumoxide::cdp::browser_protocol::dom_snapshot::{CaptureSnapshotParams, DocumentSnapshot};
-use omgui_util::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 

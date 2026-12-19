@@ -1,5 +1,4 @@
 use super::*;
-use crate::error::Error;
 use std::{future::{pending, ready}, pin::pin, sync::atomic::{AtomicBool, Ordering}};
 use tokio::{sync::{OwnedSemaphorePermit, Semaphore, oneshot}, time::timeout};
 
@@ -172,7 +171,7 @@ async fn vivado_project_writer_is_exclusive_and_live_projects_share_a_seat_budge
     let seats = Arc::new(Semaphore::new(2));
     let pool = Pool::new(3, Duration::ZERO);
     let open = || async {
-        let seat = Arc::clone(&seats).try_acquire_owned().map_err(|_| Error::new(Errc::Busy, "No seat"))?;
+        let seat = Arc::clone(&seats).try_acquire_owned().map_err(|_| crate::error::err(Errc::Busy, "No seat"))?;
         Ok(Project { writer: Semaphore::new(1), _seat: seat })
     };
     let a = pool.acquire("a", open, |_| true).await.unwrap();

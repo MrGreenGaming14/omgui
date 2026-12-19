@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{HarnessSession, NativeWorkerConfig, NativeWorkerState, NativeWorkerStatus};
 use omgui_settings::app::Config;
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use tokio::sync::oneshot;
 
 use super::{Delegate, Effects, Isolation, Key, Runtime, Start, advance, drive, enroll, interop, opening_prompt, refuse, run, save};

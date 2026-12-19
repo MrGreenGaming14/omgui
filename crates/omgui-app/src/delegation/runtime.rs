@@ -8,12 +8,14 @@ use futures::FutureExt;
 use omgui_bus::{SessionId, SessionWriter};
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec, interop_tool, supports_session_subagent};
 use omgui_contracts_harness::{Adapter, Answer, AvailabilityStatus, Capabilities, Prompt, SessionConfig};
-use omgui_core::{Dom, JobStatus, NodeId, TurnStatus, attr};
+use omgui_core::{Dom, JobStatus, TurnStatus, attr};
+use omgui_core_api::NodeId;
 use omgui_jam::board::Boards;
 use omgui_jam::run::RunStore;
 use omgui_mcp::{HttpHost, ToolServer};
 use omgui_settings::app::{ConfigStore, ProjectTools};
-use omgui_util::{LockExt, error::{Errc, Error}};
+use omgui_util::LockExt;
+use omgui_util_api::error::Errc;
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -186,16 +188,16 @@ fn scope_interop_tool(tool: &mut ToolSpec, app: &Application, session: &str, pro
     tool.run = Arc::new(move |ctx: CallCtx, args: serde_json::Value| {
         let (weak, name, session, project, run) = (weak.clone(), name.clone(), session.clone(), project.clone(), Arc::clone(&run));
         async move {
-            let Some(app) = weak.upgrade() else { return Err(Error::new(Errc::Closed, "the application is closed")) };
+            let Some(app) = weak.upgrade() else { return Err(omgui_util::error::err(Errc::Closed, "the application is closed")) };
             let app = Application(app);
             if ctx.session_id != session {
-                return Err(Error::new(Errc::PermissionDenied, format!("tool `{name}` belongs to a different session")));
+                return Err(omgui_util::error::err(Errc::PermissionDenied, format!("tool `{name}` belongs to a different session")));
             }
-            let config = app.config().load().map_err(|_| Error::new(Errc::PermissionDenied, "tool settings are unavailable"))?;
+            let config = app.config().load().map_err(|_| omgui_util::error::err(Errc::PermissionDenied, "tool settings are unavailable"))?;
             let settings = config.project_tools(project.as_deref().unwrap_or_default());
             let disabled = omgui_mcp::session_disabled_tools(&settings);
             if interop_tool_disabled(&settings, &disabled, &name) {
-                return Err(Error::new(Errc::PermissionDenied, format!("tool `{name}` is disabled in this project")));
+                return Err(omgui_util::error::err(Errc::PermissionDenied, format!("tool `{name}` is disabled in this project")));
             }
             let output: ToolOutput = run(ctx, args).await?;
             Ok(output)
@@ -387,12 +389,12 @@ impl Application {
     pub fn set_interop_host(&self, host: Arc<HttpHost>) { self.0.orchestration.state.locked().interop.host = Some(host); }
     pub fn has_interop_host(&self) -> bool { self.0.orchestration.state.locked().interop.host.is_some() }
 
-    pub async fn ensure_interop_host(&self) -> omgui_util::error::Result<()> {
+    pub async fn ensure_interop_host(&self) -> omgui_util_api::error::Result<()> {
         self.start_orchestration();
         let _start = self.0.orchestration.host_start.lock().await;
         if !self.has_interop_host() {
             let host = HttpHost::start(vec![("loa".into(), self.interop_server())]).await
-                .map_err(|error| Error::new(Errc::Internal, error.to_string()))?;
+                .map_err(|error| omgui_util::error::err(Errc::Internal, error.to_string()))?;
             self.set_interop_host(Arc::new(host));
         }
         Ok(())
@@ -755,8 +757,9 @@ impl Application {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omgui_bus::NodeKey;
-    use omgui_core::{DecisionKind, DecisionStatus, Draft, ElementKind, PatchSink, Role, Value};
+    use omgui_bus_api::NodeKey;
+    use omgui_core::{DecisionStatus, Draft, ElementKind, PatchSink, Role, Value};
+    use omgui_core_api::DecisionKind;
     use omgui_harness::testing::ScriptedAdapter;
 
     #[tokio::test]

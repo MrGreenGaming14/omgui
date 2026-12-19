@@ -1,7 +1,8 @@
 use crate::app::schema::{Appearance, CURRENT_VERSION};
 use super::button_validation::valid_control_id;
-use super::{Stamp, invalid};
-use omgui_util::error::{Context, Errc, Error, Result, fail};
+use super::{Button, Stamp, TileDef, invalid};
+use omgui_util::error::{Context, fail};
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::fs::write_atomic;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -33,113 +34,12 @@ pub enum Place {
     Composer,
     Tile,
 }
-mod slash_path {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    use std::path::{Path, PathBuf};
-
-    pub fn serialize<S>(file: &Option<PathBuf>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        file.as_deref().map(slash).serialize(serializer)
-    }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<PathBuf>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        Option::<String>::deserialize(deserializer).map(|s| s.map(|s| PathBuf::from(s.replace('\\', "/"))))
-    }
-
-    fn slash(path: &Path) -> String {
-        path.components()
-            .map(|component| component.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/")
-    }
-
-    pub mod required {
-        use serde::{Deserialize, Deserializer, Serializer};
-        use std::path::{Path, PathBuf};
-
-        pub fn serialize<S: Serializer>(file: &Path, serializer: S) -> Result<S::Ok, S::Error> {
-            serializer.serialize_str(&super::slash(file))
-        }
-
-        pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
-            String::deserialize(deserializer).map(|s| PathBuf::from(s.replace('\\', "/")))
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Button {
-    pub id: String,
-    pub label: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub icon: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tooltip: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub keys: Option<String>,
-    #[serde(default)]
-    pub icon_only: bool,
-    #[serde(default)]
-    pub steps: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub script: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "slash_path")]
-    pub file: Option<PathBuf>,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bar {
     pub id: String,
     pub place: Place,
     pub buttons: Vec<String>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Instances {
-    #[default]
-    Single,
-    Multi,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ParamType {
-    String,
-    Number,
-    Bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ParamSpec {
-    pub r#type: ParamType,
-    pub label: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default: Option<serde_json::Value>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TileDef {
-    pub id: String,
-    pub api: u32,
-    pub title: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub icon: Option<String>,
-    #[serde(with = "slash_path::required")]
-    pub file: PathBuf,
-    #[serde(default)]
-    pub instances: Instances,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub params: BTreeMap<String, ParamSpec>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub capabilities: Vec<String>,
 }
 
 pub const PINNED_COMPOSER_BAR: &str = "pinned";
@@ -345,8 +245,8 @@ impl ProfileStore {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<(Profile, Vec<String>)> {
-        let text = std::str::from_utf8(bytes).map_err(|e| Error::new(Errc::Parse, format!("the profile isn't UTF-8: {e}")))?;
-        let mut doc: Table = text.parse().map_err(|e| Error::new(Errc::Parse, format!("the profile isn't valid TOML: {e}")))?;
+        let text = std::str::from_utf8(bytes).map_err(|e| omgui_util::error::err(Errc::Parse, format!("the profile isn't UTF-8: {e}")))?;
+        let mut doc: Table = text.parse().map_err(|e| omgui_util::error::err(Errc::Parse, format!("the profile isn't valid TOML: {e}")))?;
         if let Some(value) = doc.get("version") {
             match value.as_integer().and_then(|v| u32::try_from(v).ok()) {
                 None => return Err(invalid("version", format!("must be a non-negative integer, found {value}"))),
@@ -380,7 +280,7 @@ impl ProfileStore {
             current.version = CURRENT_VERSION;
             &current
         };
-        toml::to_string(profile).map_err(|e| Error::new(Errc::Internal, format!("can't serialize the profile: {e}")))
+        toml::to_string(profile).map_err(|e| omgui_util::error::err(Errc::Internal, format!("can't serialize the profile: {e}")))
     }
 
     pub fn save(&self, slug: &str, profile: &Profile) -> Result<()> {

@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde::ser::{SerializeStruct, Serializer};
 use sha2::{Digest as Sha256Digest, Sha256};
 
-use omgui_settings::app::{Button, TileDef};
+use omgui_settings_api::{ButtonSource, TileDefinition};
 use rhai::{Array, Dynamic, Engine, EvalAltResult, Position, Scope};
 
 use crate::steps::{is_nested_button, parse_step, resolve_script_file};
@@ -114,35 +114,34 @@ pub struct Context {
     pub draft: String,
 }
 
-pub fn compile(button: &Button, profile_dir: &Path) -> Result<Program, String> {
-    let has_steps = !button.steps.is_empty();
-    let script = button.script.as_deref().unwrap_or("");
-    let has_script = !script.trim().is_empty();
-    let has_file = button.file.is_some();
+pub fn compile(button: &impl ButtonSource, profile_dir: &Path) -> Result<Program, String> {
+    let steps = button.steps();
+    let script = button.script().unwrap_or("");
+    let file = button.file();
 
-    match (has_steps, has_script, has_file) {
-        (false, false, false) => Err("exactly one of steps, script, or file must be set".into()),
-        (true, true, _) | (true, _, true) | (_, true, true) => {
+    match (!steps.is_empty(), !script.trim().is_empty(), file) {
+        (false, false, None) => Err("exactly one of steps, script, or file must be set".into()),
+        (true, true, _) | (true, _, Some(_)) | (_, true, Some(_)) => {
             Err("only one of steps, script, or file may be set".into())
         }
-        (true, false, false) => {
-            check_action_limit(button.steps.len())?;
-            let mut actions = Vec::with_capacity(button.steps.len());
-            for step in &button.steps {
+        (true, false, None) => {
+            check_action_limit(steps.len())?;
+            let mut actions = Vec::with_capacity(steps.len());
+            for step in steps {
                 actions.push(parse_step(step)?);
             }
-            Ok(Program::Steps { actions, digest: digest(DigestMode::Steps, &button.id, button.steps.iter().map(String::as_bytes)) })
+            Ok(Program::Steps { actions, digest: digest(DigestMode::Steps, button.id(), steps.iter().map(String::as_bytes)) })
         }
-        (false, true, false) => {
+        (false, true, None) => {
             let ast = compile_script(script)?;
-            Ok(Program::Script { ast, digest: digest(DigestMode::Inline, &button.id, std::iter::once(script.as_bytes())) })
+            Ok(Program::Script { ast, digest: digest(DigestMode::Inline, button.id(), std::iter::once(script.as_bytes())) })
         }
-        (false, false, true) => {
-            let path = resolve_script_file(button.file.as_ref().expect("file present"), profile_dir)?;
+        (false, false, Some(file)) => {
+            let path = resolve_script_file(file, profile_dir)?;
             let src = std::fs::read_to_string(&path)
                 .map_err(|e| format!("cannot read script file {}: {e}", path.display()))?;
             let ast = compile_script(&src)?;
-            Ok(Program::Script { ast, digest: digest(DigestMode::File, &button.id, std::iter::once(src.as_bytes())) })
+            Ok(Program::Script { ast, digest: digest(DigestMode::File, button.id(), std::iter::once(src.as_bytes())) })
         }
     }
 }
@@ -176,9 +175,9 @@ const DIGEST_DOMAIN: &[u8] = b"omp-gui:script:v1";
 #[repr(u8)]
 enum DigestMode { Steps = 0, Inline = 1, File = 2, Tile = 3 }
 
-pub fn tile_digest(def: &TileDef, source: &[u8]) -> String {
+pub fn tile_digest(def: &impl TileDefinition, source: &[u8]) -> String {
     let canonical = toml::to_string(def).unwrap_or_else(|_| format!("{def:?}"));
-    digest(DigestMode::Tile, &def.id, [canonical.as_bytes(), source].into_iter())
+    digest(DigestMode::Tile, def.id(), [canonical.as_bytes(), source].into_iter())
 }
 
 fn digest<'a>(mode: DigestMode, id: &str, parts: impl ExactSizeIterator<Item = &'a [u8]>) -> String {

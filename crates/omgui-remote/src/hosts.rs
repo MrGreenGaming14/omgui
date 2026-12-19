@@ -1,11 +1,12 @@
 use omgui_util::RwLockExt;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use omgui_settings::app::RemoteHost;
+use omgui_settings_api::RemoteHost;
 
 use omgui_util::exec::NoWindow;
 use omgui_util::workload::{Owner, track};
@@ -75,7 +76,7 @@ impl HostRegistry {
 }
 
 pub(crate) fn refused(why: impl std::fmt::Display) -> Error {
-    Error::new(Errc::PermissionDenied, format!("refused by host limits: {why}"))
+    omgui_util::error::err(Errc::PermissionDenied, format!("refused by host limits: {why}"))
 }
 
 pub(crate) trait Limits {
@@ -163,11 +164,11 @@ impl OpenSshCli {
         let command = track(&mut command, Owner::Job("OpenSSH configuration".into()))?;
         let output = command.output();
         let output = output.map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => Error::new(
+            std::io::ErrorKind::NotFound => omgui_util::error::err(
                 Errc::NotFound,
                 format!("no OpenSSH client found (`{}` is not installed or not on PATH); install OpenSSH to use Remote hosts", self.program.display()),
             ),
-            _ => Error::new(Errc::InvalidArgument, format!("resolving {host}: {e}")),
+            _ => omgui_util::error::err(Errc::InvalidArgument, format!("resolving {host}: {e}")),
         })?;
         if !output.status.success() {
             return fail(Errc::InvalidArgument, format!("resolving {host}: ssh -G: {}", String::from_utf8_lossy(&output.stderr).trim()));
@@ -218,19 +219,23 @@ pub fn load(entries: &BTreeMap<String, RemoteHost>, ssh: &OpenSshCli) -> (Vec<Ho
     (hosts, failed)
 }
 
+pub fn remote_host(host: String) -> RemoteHost {
+    RemoteHost {
+        host,
+        user: None,
+        port: None,
+        proxy_jump: None,
+        allowed_paths: Vec::new(),
+        read_only: true,
+        commands: false,
+        auto_approve: false,
+    }
+}
+
 pub fn import_aliases(entries: &mut BTreeMap<String, RemoteHost>, ssh: &OpenSshCli) -> Vec<String> {
     let added: Vec<String> = ssh.aliases().into_iter().filter(|alias| !entries.contains_key(alias)).collect();
     entries.extend(added.iter().map(|alias| {
-        let entry = RemoteHost {
-            host: alias.clone(),
-            user: None,
-            port: None,
-            proxy_jump: None,
-            allowed_paths: Vec::new(),
-            read_only: true,
-            commands: false,
-            auto_approve: false,
-        };
+        let entry = remote_host(alias.clone());
         (alias.clone(), entry)
     }));
     added
@@ -249,7 +254,7 @@ fn chain(ssh: &OpenSshCli, host: &str, user: Option<&str>, port: Option<u16>, ju
     let list = jump.map(str::to_owned).or_else(|| resolved.proxy_jump.clone()).filter(|l| !l.eq_ignore_ascii_case("none"));
     let mut jumps = Vec::new();
     for (i, spec) in list.iter().flat_map(|l| l.split(',')).enumerate() {
-        let (h, u, p) = parse_jump(spec.trim()).map_err(|message| Error::new(Errc::InvalidArgument, format!("resolving {host}: {message}")))?;
+        let (h, u, p) = parse_jump(spec.trim()).map_err(|message| omgui_util::error::err(Errc::InvalidArgument, format!("resolving {host}: {message}")))?;
         if i == 0 {
             stack.push(key.clone());
             let (first, before) = chain(ssh, &h, u.as_deref(), p, None, stack)?;

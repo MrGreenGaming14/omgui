@@ -5,12 +5,13 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import ts from 'typescript';
 import {git} from '../verification/discovery-git.ts';
-import {scriptFile} from '../verification/discovery-tests.ts';
+import {scriptFile, testFilename} from '../verification/discovery-tests.ts';
 import {product} from '../verification/graph.ts';
 
 export const policy = '.github/ci/mutation-equivalents.json';
 
 export function language(path: string) {
+  if (path.startsWith('tooling/lint/') && path.endsWith('.ts') && !path.endsWith('.d.ts') && !testFilename.test(path)) return 'lint';
   if (scriptFile.test(path) && product(path) && !/\.d\.[cm]?ts$/.test(path)) return 'desktop';
   if (path.startsWith('netd/') && path.endsWith('.go') && !path.endsWith('_test.go')) return 'go';
   if (path.endsWith('.rs') && !/(?:^|\/)(?:tests?|benches|examples|fixtures)\/|(?:^|[/_])tests?\.rs$/.test(path)) return 'rust';
@@ -128,6 +129,7 @@ export function candidates(root: string, base: string, paths: Map<string, string
     }
     files.set(file, source);
     switch (kind) {
+      case 'lint':
       case 'desktop': desktop(file, source.toString(), lines.get(file), add); break;
       case 'go': go.push(file); break;
       case 'rust': rust.push('--file', file.replace(/[*?[\]{}\\]/g, '\\$&')); break;

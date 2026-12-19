@@ -52,7 +52,7 @@ async fn versions_quoting_and_running_programs() {
     assert!(which(&ok).as_deref() == Some(ok.as_path()) && which("sh").is_some());
     assert_eq!(probe_cli(&ok, &["1.2"], Duration::from_secs(5)).await.unwrap(), "v1.2\n");
     assert!(probe_cli(&bad, &[], Duration::from_secs(5)).await.unwrap_err().to_string().contains("bad flag"));
-    assert!(run_checked(Command::new(&bad)).await.unwrap_err().msg.contains("bad flag"));
+    assert!(run_checked(Command::new(&bad)).await.unwrap_err().message.contains("bad flag"));
     let tail = StderrTail::spawn(&b"a\nb\xff\nc"[..], 2);
     tokio::time::timeout(Duration::from_secs(5), tail.closed()).await.unwrap();
     assert_eq!(tail.joined(), "b\u{fffd}\nc");

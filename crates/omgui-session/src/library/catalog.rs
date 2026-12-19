@@ -1,11 +1,12 @@
 use super::Library;
 use omgui_bus::{Journal, JournalFingerprint, SessionId, SessionLineage, SessionWriter, Store};
-use omgui_contracts_base::session::{SessionSummary, TitleSource};
-use omgui_contracts_base::session_tree::TreeTurn;
+use omgui_contracts_harness::session::{SessionSummary, TitleSource};
+use omgui_contracts_harness::session_tree::TreeTurn;
 use serde::{Deserialize, Serialize};
-use omgui_core::{Dom, ElementKind, NodeId, attr};
+use omgui_core::{Dom, ElementKind, attr};
+use omgui_core_api::NodeId;
 use omgui_util::LockExt;
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 use std::collections::HashMap;
 use std::sync::{Arc, MutexGuard, Weak};
 

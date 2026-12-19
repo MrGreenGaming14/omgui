@@ -3,10 +3,12 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{Answer, HarnessSession};
-use omgui_core::{DecisionKind, DecisionStatus, DomWriter, Draft, ElementKind, Node, NodeId, PatchSink, Value, answer, attr};
+use omgui_core::{DecisionStatus, DomWriter, Draft, ElementKind, Node, PatchSink, Value, attr};
+use omgui_core_api::NodeId;
+use omgui_core_api::{DecisionKind, answer};
 use omgui_remote::{Action, Approval, Audit, HostKeyChange, Prompt, PromptQueue, PromptView, RemoteService, RemoteServiceConfig, host_name};
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result};
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
 
@@ -193,7 +195,7 @@ pub(crate) fn is_host_card(node: &Node) -> bool {
     node.kind == ElementKind::Decision && node.str_attr(attr::REQUEST_ID).is_some_and(|id| id.starts_with(REQUEST_PREFIX))
 }
 
-fn unavailable() -> Error { Error::new(Errc::Rejected, UNAVAILABLE) }
+fn unavailable() -> Error { omgui_util::error::err(Errc::Rejected, UNAVAILABLE) }
 
 fn raise(writer: &SessionWriter, prompt: &PromptView) -> Result<NodeId> {
     let parent = writer.with_dom(|dom| dom.root().map(|root| dom.children_of_kind(root.id, ElementKind::Turn).last().map_or(root.id, |turn| turn.id)))

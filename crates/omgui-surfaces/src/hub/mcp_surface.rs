@@ -5,13 +5,15 @@ use crate::pixels::png_size;
 use async_trait::async_trait;
 use bytes::Bytes;
 use omgui_contracts_base::surface::{
-    Document, Encoding, Frame, Input, InputEvent, MouseButton, Rect, Surface, SurfaceInfo, SurfaceMode, SurfaceUri,
+    Document, Encoding, Frame, Input, InputEvent, MouseButton, Rect, Surface, SurfaceInfo, SurfaceUri,
 };
+use omgui_core_api::SurfaceMode;
 use omgui_contracts_base::tools::{OutputBlock, ToolOutput};
 use omgui_mcp::Manager;
 use omgui_mcp::model::{Resource, ResourceContents};
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use omgui_util::time::now_us;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,7 +38,7 @@ pub(crate) fn declared_info(uri: SurfaceUri, resource: &Resource) -> SurfaceInfo
     let value = serde_json::to_value(resource).unwrap_or_default();
     let meta = value.get("_meta").and_then(|m| m.get(META_KEY)).and_then(|m| SurfaceMeta::deserialize(m).ok());
     let mime = resource.mime_type.clone();
-    match meta.and_then(|m| Some((SurfaceMode::parse(&m.mode)?, m))) {
+    match meta.and_then(|m| Some((m.mode.parse().ok()?, m))) {
         Some((mode, m)) => SurfaceInfo { uri, name: resource.name.clone(), width: m.width, height: m.height, mode, mime },
         None => SurfaceInfo {
             uri,
@@ -77,13 +79,13 @@ impl Shared {
     async fn screenshot(&self) -> Result<Bytes> {
         let output = self.call(SCREENSHOT, json!({ "uri": self.uri() })).await?;
         let image = output.blocks.into_iter().find_map(|b| if let OutputBlock::Image { data, .. } = b { Some(data) } else { None });
-        image.ok_or_else(|| Error::new(Errc::Protocol, format!("{SCREENSHOT} returned no image")))
+        image.ok_or_else(|| omgui_util::error::err(Errc::Protocol, format!("{SCREENSHOT} returned no image")))
     }
 
     async fn publish(&self) -> Result<()> {
         let input_seq = self.input_done.load(Ordering::Acquire);
         let png = self.screenshot().await?;
-        let (width, height) = png_size(&png).ok_or_else(|| Error::new(Errc::Protocol, format!("{SCREENSHOT} isn't a PNG")))?;
+        let (width, height) = png_size(&png).ok_or_else(|| omgui_util::error::err(Errc::Protocol, format!("{SCREENSHOT} isn't a PNG")))?;
         {
             let mut info = self.info.locked();
             (info.width, info.height) = (width, height);
@@ -213,7 +215,7 @@ impl Surface for McpSurface {
             ResourceContents::TextResourceContents { text, mime_type, .. } => Some((mime_type, Bytes::from(text))),
             _ => None,
         });
-        let (mime, data) = found.ok_or_else(|| Error::new(Errc::Protocol, format!("{} has no contents", info.uri)))?;
+        let (mime, data) = found.ok_or_else(|| omgui_util::error::err(Errc::Protocol, format!("{} has no contents", info.uri)))?;
         let mime = mime.or(info.mime).unwrap_or_else(|| "application/octet-stream".to_owned());
         Ok(Document { name: info.name, mime, data })
     }

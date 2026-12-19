@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 
 use omgui_contracts_base::surface::SurfaceUri;
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::exec::StderrTail;
 use omgui_util::workload::{Owner, track_tokio};
 use rmcp::model::{
@@ -86,15 +87,15 @@ pub fn surface_uri(resource: &Resource) -> Option<SurfaceUri> {
 }
 
 fn unknown(name: &str) -> Error {
-    Error::new(Errc::NotFound, format!("no server named `{name}`"))
+    omgui_util::error::err(Errc::NotFound, format!("no server named `{name}`"))
 }
 
 fn taken(name: &str) -> Error {
-    Error::new(Errc::AlreadyExists, format!("a server named `{name}` already exists"))
+    omgui_util::error::err(Errc::AlreadyExists, format!("a server named `{name}` already exists"))
 }
 
 fn service_failed(server: &str) -> impl FnOnce(rmcp::ServiceError) -> Error {
-    move |e| Error::new(Errc::Protocol, format!("server `{server}`: {e}"))
+    move |e| omgui_util::error::err(Errc::Protocol, format!("server `{server}`: {e}"))
 }
 
 #[derive(Clone)]
@@ -130,7 +131,7 @@ impl Shared {
     }
 
     fn peer(&self) -> Result<Peer<RoleClient>> {
-        self.peer.locked().clone().ok_or_else(|| Error::new(Errc::Closed, format!("server `{}` isn't running", self.name)))
+        self.peer.locked().clone().ok_or_else(|| omgui_util::error::err(Errc::Closed, format!("server `{}` isn't running", self.name)))
     }
 }
 
@@ -362,7 +363,7 @@ impl Supervisor {
                     }
                     message
                 }
-                Err(e) => e.msg,
+                Err(e) => e.message,
             };
             self.shared.set_status(Status::Error(failure));
             let delay = self.options.backoff.delay(attempt);
@@ -443,14 +444,15 @@ fn logged(server: &str, stderr: impl AsyncRead + Unpin + Send + 'static) -> impl
 }
 
 async fn connect<H: ClientHandler>(spec: &ServerSpec, handler: H, http: &reqwest::Client, timeout: Duration) -> Result<Connection<H>> {
-    let failed = |message: String| Error::new(Errc::Io, format!("couldn't connect to `{}`: {message}", spec.name));
+    let failed = |message: String| omgui_util::error::err(Errc::Io, format!("couldn't connect to `{}`: {message}", spec.name));
     let (serving, stderr) = match &spec.transport {
         McpTransport::Stdio { command: program, args, env } => {
             let mut command = omgui_util::exec::command_with_env(std::path::Path::new(program), env.iter());
             command.args(args);
             let command = track_tokio(command, Owner::Job(format!("MCP: {}", spec.name))).map_err(|e| failed(format!("can't run `{program}`: {e}")))?;
-            #[cfg_attr(not(any(unix, windows)), expect(unused_mut))]
-            let mut command = command.wrapped();
+            let command = command.wrapped();
+            #[cfg(any(unix, windows))]
+            let mut command = command;
             #[cfg(unix)]
             command.wrap(process_wrap::tokio::ProcessGroup::leader());
             #[cfg(windows)]
@@ -484,7 +486,7 @@ async fn connect<H: ClientHandler>(spec: &ServerSpec, handler: H, http: &reqwest
 }
 
 fn http_client() -> Result<reqwest::Client> {
-    let failed = |e: &dyn std::fmt::Display| Error::new(Errc::Internal, format!("building the HTTP client: {e}"));
+    let failed = |e: &dyn std::fmt::Display| omgui_util::error::err(Errc::Internal, format!("building the HTTP client: {e}"));
     let mut tls = omgui_util::tls::client_config()?;
     tls.alpn_protocols = vec![b"http/1.1".to_vec()];
     let builder = reqwest::Client::builder().tls_backend_preconfigured(tls).pool_max_idle_per_host(0);

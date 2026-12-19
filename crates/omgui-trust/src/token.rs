@@ -4,7 +4,8 @@ use crate::scope::{Action, KINDS, Request, SANDBOX, Scope, Target, folder_ancest
 use biscuit_auth::builder::{Fact, Term, fact, int, set, string};
 use biscuit_auth::error::{FailedCheck, Logic, Token as BiscuitError};
 use biscuit_auth::{AuthorizerBuilder, AuthorizerLimits, Biscuit, BiscuitBuilder, BlockBuilder};
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
@@ -50,12 +51,12 @@ impl Chain {
 
     pub fn expires_ms(&self) -> i64 { self.links.iter().map(|l| l.expires_ms).min().unwrap_or(i64::MIN) }
     pub fn parse(token: &[u8], root: &PublicKey) -> Result<Self> {
-        let bad = |e: String| Error::new(Errc::PermissionDenied, format!("the token doesn't parse or isn't signed by this node: {e}"));
-        let key = biscuit_auth::PublicKey::try_from(*root).map_err(|e| bad(e.msg))?;
+        let bad = |e: String| omgui_util::error::err(Errc::PermissionDenied, format!("the token doesn't parse or isn't signed by this node: {e}"));
+        let key = biscuit_auth::PublicKey::try_from(*root).map_err(|e| bad(e.message))?;
         let biscuit = Biscuit::from(token, key).map_err(|e| bad(e.to_string()))?;
         let mut links: Vec<Link> = Vec::new();
         for (block, (context, signer)) in biscuit.context().iter().zip(biscuit.external_public_keys()).enumerate() {
-            let broken = || Error::new(Errc::PermissionDenied, format!("block {block} isn't signed by the holder before it"));
+            let broken = || omgui_util::error::err(Errc::PermissionDenied, format!("block {block} isn't signed by the holder before it"));
             let context: BlockContext = context.as_deref().and_then(|c| serde_json::from_str(c).ok()).ok_or_else(broken)?;
             let holder = PublicKey::from_hex(&context.h).map_err(|_| broken())?;
             let issuer = match links.last() {
@@ -77,7 +78,7 @@ impl Chain {
     }
 }
 
-fn engine(e: BiscuitError) -> Error { Error::new(Errc::Internal, format!("biscuit: {e}")) }
+fn engine(e: BiscuitError) -> Error { omgui_util::error::err(Errc::Internal, format!("biscuit: {e}")) }
 
 pub(crate) fn mint(issuer: &NodeIdentity, grant: &GrantId, holder: &PublicKey, scopes: &[Scope], expires_ms: i64, reshare: bool) -> Result<Vec<u8>> {
     let mut builder = BiscuitBuilder::new();
@@ -120,7 +121,7 @@ pub(crate) fn token_scopes(token: &[u8], root: &PublicKey) -> Result<Vec<Scope>>
         let vars = kind.vars();
         let rights: Vec<Fact> = authorizer.query(format!("r({vars}$a) <- {}({vars}$a)", kind.right).as_str()).map_err(engine)?;
         for right in rights {
-            let malformed = || Error::new(Errc::Parse, format!("bad {} right {right}", kind.name));
+            let malformed = || omgui_util::error::err(Errc::Parse, format!("bad {} right {right}", kind.name));
             let (action, values) = right.predicate.terms.split_last().ok_or_else(malformed)?;
             let action = if let Term::Str(a) = action { Action::parse(a) } else { None }.ok_or_else(malformed)?;
             let resource = (kind.build)(values).ok_or_else(malformed)?;
@@ -189,7 +190,7 @@ pub struct VerifiedGrant {
 impl VerifiedGrant {
     pub fn chain(&self) -> &[Link] { &self.chain.links }
     pub fn expires_ms(&self) -> i64 { self.chain.expires_ms() }
-    fn expired(&self) -> Error { Error::new(Errc::PermissionDenied, format!("the token expired at {}", self.expires_ms())) }
+    fn expired(&self) -> Error { omgui_util::error::err(Errc::PermissionDenied, format!("the token expired at {}", self.expires_ms())) }
     fn live(&self, now_ms: i64) -> Result<()> { if now_ms >= self.expires_ms() { Err(self.expired()) } else { Ok(()) } }
 
     pub fn authorize(&self, request: &Request<'_>, now_ms: i64) -> Result<()> {
@@ -203,7 +204,7 @@ impl VerifiedGrant {
             Target::Sandbox => "sandbox",
             Target::Folder { .. } => "folder",
         };
-        let not_granted = || Error::new(Errc::PermissionDenied, format!("the grant has no `{action}` right on this {resource}"));
+        let not_granted = || omgui_util::error::err(Errc::PermissionDenied, format!("the grant has no `{action}` right on this {resource}"));
         let mut facts = vec![fact("action", &[string(action.as_str())]), fact("time_ms", &[int(now_ms)])];
         match request.target {
             Target::Session { session, turn } => {

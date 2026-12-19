@@ -4,7 +4,8 @@ pub mod configdoc;
 pub mod process;
 
 use omgui_contracts_account::UrlOpener;
-use omgui_util::error::{Context, Errc, Result, fail};
+use omgui_util::error::{Context, fail};
+use omgui_util_api::error::{Errc, Result};
 use std::path::Path;
 
 #[cfg(any(test, feature = "claude", feature = "codex"))]

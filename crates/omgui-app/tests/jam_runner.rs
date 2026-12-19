@@ -7,10 +7,12 @@ use omgui_app::{AppEvent, Application, delegation::OrchestrationEvent};
 use omgui_bus::{JournalOptions, Store};
 use omgui_contracts_base::{delegation::AccessLevel, tools::{CallCtx, ToolOutput}};
 use omgui_contracts_harness::{Adapter, Answer, Capabilities, Prompt};
-use omgui_core::{DecisionKind, DecisionStatus, Draft, ElementKind, NodeId, PatchSink, TurnStatus, attr};
+use omgui_core::{DecisionStatus, Draft, ElementKind, PatchSink, TurnStatus, attr};
+use omgui_core_api::NodeId;
+use omgui_core_api::DecisionKind;
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_jam::{USER, board::Boards, graph, run::{Control, FaultKind, NodeState, Resolution, Run, RunStatus, RunStore}};
-use omgui_settings::app::JamOverrides;
+use omgui_settings_api::JamOverrides;
 use serde_json::{Value, json};
 
 struct Jam {
@@ -130,7 +132,7 @@ fn waiting_incident_card(app: &Application, request: &str) -> Option<NodeId> {
         && node.str_attr(attr::REQUEST_ID).is_some_and(|id| id.starts_with("jam-incident:")));
     let card = waiting.next()?;
     assert!(waiting.next().is_none(), "only one incident is open");
-    assert_eq!(card.str_attr(attr::KIND), Some(DecisionKind::Question.as_str()));
+    assert_eq!(card.str_attr(attr::KIND), Some(DecisionKind::Question.into()));
     assert_eq!(card.str_attr(attr::REQUEST_ID), Some(request));
     Some(card.id)
 }

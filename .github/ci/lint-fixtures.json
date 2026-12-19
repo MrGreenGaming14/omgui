@@ -1,0 +1,52 @@
+{
+  "tooling/lint/comments.test.ts": [
+    "Go build directives, raw strings and module annotations",
+    "JSON must be strict",
+    "Lean rejects line, nested and documentation comments but not quoted delimiters",
+    "Rust raw strings, characters, lifetimes, nested blocks and docs",
+    "TLA models and configurations distinguish primed variables and strings from comments",
+    "TOML, CSS, Python and embedded HTML scripts and styles",
+    "TypeScript respects regex, templates, JSX, shebangs and legal notices",
+    "YAML literal blocks are data except workflow scripts",
+    "license exemptions do not extend to code or unrelated text files",
+    "only attached CI and formal theorem documentation is exempt from the Lean comment ban",
+    "prose documents are rejected outside fixtures",
+    "shell quotes, parameters, nested commands and heredocs",
+    "unknown file types fail closed"
+  ],
+  "tooling/lint/imports.test.ts": [
+    "API cycles traverse private re-exports and type edges but exclude upstream APIs and local cycles",
+    "a comment violation does not hide an import violation in the same file",
+    "app shared contracts cannot depend on features and only composition entries can consume their APIs",
+    "directory imports and repository fixtures resolve on disk",
+    "driver helpers are restricted to verification and tests, including the native test harness",
+    "dynamic imports, requires and literal URLs use syntax, not JSX text",
+    "feature APIs reject wildcard and default exports but private files may use them",
+    "feature APIs respect layers and type-only crossings",
+    "features can consume host contracts but not private host modules",
+    "features can consume public APIs and app shared contracts",
+    "missing relative targets and unowned files fail",
+    "only a layer api.ts is public, including for dynamic and type imports",
+    "only app entries and tests can use composition, which consumes public shared APIs",
+    "renderers and web consume UI, but only web can reuse the app renderer entry",
+    "runtime packages allow type imports and tests only",
+    "same-feature imports respect layers",
+    "wiring stays private to app composition and still respects layers"
+  ],
+  "tooling/lint/input.test.ts": [
+    "CDP command aliases reject input and dynamic commands but allow literal inspection",
+    "editing checks follow WebContents receivers through bindings, casts and indirect calls",
+    "input lint follows shared helpers and checks fixtures without banning string edits or DOM inspection",
+    "input lint ignores data, synchronized calls, and code outside verification",
+    "input provenance follows workbench helpers, arrays and reassignment, not local names",
+    "scenario traversal resolves relative URLs and createRequire helpers outside verification roots",
+    "verification calls must use synchronized input, including in nested sources"
+  ],
+  "crates/omgui-api-lint/tests/spine.rs": [
+    "declarations_and_local_exports_pass_and_only_implementation_edges_are_reported",
+    "forbidden_items_report_source_lines_even_in_nested_and_conditional_modules",
+    "manifests_reject_build_scripts_proc_macros_and_forbidden_edges",
+    "pure_vocabulary_impls_can_convert_and_format_declared_types",
+    "rejects_impure_methods_and_undeclared_types"
+  ]
+}

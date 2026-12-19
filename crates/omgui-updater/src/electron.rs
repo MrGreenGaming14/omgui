@@ -1,7 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use omgui_util::error::{Context, Errc, Error, Result};
+use omgui_util::error::Context;
+use omgui_util_api::error::{Errc, Result};
 use semver::Version;
 use serde::Deserialize;
 
@@ -14,7 +15,7 @@ struct Package {
 }
 
 pub(crate) fn executable(payload: &Path, version: &Version) -> Result<PathBuf> {
-    let invalid = |reason: &str| Error::new(Errc::Corrupt, format!("Electron release {version}: {reason}"));
+    let invalid = |reason: &str| omgui_util::error::err(Errc::Corrupt, format!("Electron release {version}: {reason}"));
     let suffix = std::env::consts::EXE_SUFFIX;
     let file = |name: &str, executable: bool| -> Result<PathBuf> {
         let path = omgui_util::fs::confine(payload, Path::new(name)).context(name)?;

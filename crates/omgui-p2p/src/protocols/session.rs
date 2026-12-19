@@ -4,12 +4,15 @@ use crate::projection::Projection;
 use crate::transport::{Connection, RecvHalf, SendHalf, Stream};
 use crate::wire::{self, Ack, Answer, Body, Drive, DriveResult, Envelope, Frame, ListSessions, Prompt, Seed, SessionEntry, SessionList, Subscribe, WireUpdate};
 use crate::{NodeId, protocol, refused};
-use omgui_bus::{Authorize, Event, Journal, NodeKey, Persist, Policy, SessionId, SessionWriter, Store, WriterConfig};
-use omgui_core::{Dom, Draft, ElementKind, NodeId as DomNodeId, Patch, attr};
-use omgui_trust::{Action, SessionFacts};
+use omgui_bus::{Authorize, Event, Journal, Persist, Policy, SessionId, SessionWriter, Store, WriterConfig};
+use omgui_bus_api::NodeKey;
+use omgui_core::{Dom, Draft, ElementKind, Patch, attr};
+use omgui_core_api::NodeId as DomNodeId;
+use omgui_trust::Action;
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
 use omgui_util::time::now_ms;
+use omgui_util_api::error::{Errc, Result};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -55,7 +58,7 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream) -> R
     let mut closed = conn.closed_watch();
     tokio::select! {
         biased;
-        _ = closed.wait_for(Option::is_some) => Err(Error::new(Errc::Cancelled, "session stream closed")),
+        _ = closed.wait_for(Option::is_some) => Err(omgui_util::error::err(Errc::Cancelled, "session stream closed")),
         result = serve_inner(&node, conn.remote(), &mut stream) => result,
     }
 }
@@ -65,7 +68,7 @@ async fn serve_inner(node: &Node, peer: NodeId, stream: &mut Stream) -> Result<(
     let request = wire::expect_idle::<Frame>(&mut stream.recv, limits.handshake_idle_timeout).await?.body;
     let lease = tokio::time::timeout(limits.handshake_idle_timeout, node.0.grants.challenge_leased(peer, stream))
         .await
-        .map_err(|_| Error::new(Errc::Timeout, "session challenge timed out"))??;
+        .map_err(|_| omgui_util::error::err(Errc::Timeout, "session challenge timed out"))??;
     match request {
         Some(Body::ListSessions(_)) => {
             send_idle(&mut stream.send, Body::SessionList(SessionList { sessions: visible(node, peer) }), limits.io_idle_timeout).await
@@ -145,7 +148,7 @@ async fn subscription(node: &Node, peer: NodeId, subscribe: Subscribe, stream: &
         return send_idle(tx, refusal(format!("no view grant on {}", subscribe.session)), io_limit).await;
     }
     let (dom, mut events) = writer.subscribe(Policy::every_patch(SUBSCRIBER_QUEUE));
-    let actions = SessionFacts::from_dom(&dom).map(|facts| access.session_actions(&key, &facts)).unwrap_or_default();
+    let actions = crate::sessions::session_facts(&dom).map(|facts| access.session_actions(&key, &facts)).unwrap_or_default();
     let (mut projection, seed) = Projection::seeded(dom, &allows, subscribe.supports_continuations, &actions)?;
     send_idle(tx, Body::Seed(seed), io_limit).await?;
     let (requests_tx, mut requests) = tokio::sync::mpsc::channel(16);
@@ -411,7 +414,7 @@ impl RemoteView {
         let mut in_flight = InFlight(Some(self));
         send_idle(&mut send_half, body, self.io_limit).await?;
         let reply = tokio::time::timeout(self.io_limit, rx).await
-            .map_err(|_| Error::new(Errc::Timeout, "remote call reply timed out"))?
+            .map_err(|_| omgui_util::error::err(Errc::Timeout, "remote call reply timed out"))?
             .map_err(|_| refused(self.ended().unwrap_or_else(|| "the view closed".into())))?;
         in_flight.0 = None;
         reply

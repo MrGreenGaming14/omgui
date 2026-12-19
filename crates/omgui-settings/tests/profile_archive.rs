@@ -1,5 +1,5 @@
 use omgui_settings::app::{ActivityBarPlacement, Appearance, Bar, Button, Layout, Origin, Place, Profile, ProfileStore, ThemeRef, TileDef, TileInstance, TilePresentation};
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use std::fs;
 use std::io::{Cursor, Write};
 use std::path::PathBuf;
@@ -103,10 +103,12 @@ fn export_import_round_trips_profile_fonts_and_scripts() {
 fn tile_defs_and_scripts_travel_but_instances_stay_home() {
     let (tmp_a, store_a) = store();
     let tile = TileDef {
-        id: "gh".into(), api: 1, title: "GitHub".into(), icon: None, file: "tiles/gh.rhai".into(),
-        instances: Default::default(), params: Default::default(), capabilities: vec!["shell".into()],
+        id: "gh".into(), api: 1, title: "GitHub".into(), file: "tiles/gh.rhai".into(),
+        icon: None, instances: Default::default(), params: Default::default(), capabilities: vec!["shell".into()],
     };
-    let missing = TileDef { id: "gone".into(), file: "gone.rhai".into(), ..tile.clone() };
+    let mut missing = tile.clone();
+    missing.id = "gone".into();
+    missing.file = "gone.rhai".into();
     let profile = Profile { tiles: vec![tile.clone(), missing], ..Profile::default() };
     let slug = store_a.create("Tiled", &profile).unwrap();
     let dir = store_a.dir(&slug);

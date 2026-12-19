@@ -1,7 +1,8 @@
 use super::*;
 use crate::auth::{Clock, Refuse};
 use crate::node::{Node, NodeConfig};
-use omgui_bus::{JournalOptions, NodeKey, Store};
+use omgui_bus::{JournalOptions, Store};
+use omgui_bus_api::NodeKey;
 use omgui_session::library::Library;
 #[cfg(any(target_os = "linux", windows))]
 use omgui_trust::Narrowing;
@@ -284,7 +285,7 @@ async fn list_refuses_data_release_when_grant_expires_or_is_revoked_before_reply
 
     let err = client_task.await.unwrap().unwrap_err();
     assert_eq!(err.code, Errc::Rejected);
-    assert!(err.msg.contains("no grant"), "{err:?}");
+    assert!(err.message.contains("no grant"), "{err:?}");
     assert!(task.await.unwrap().is_ok());
 
     let h = FolderHarness::new(1_000);
@@ -310,7 +311,7 @@ async fn list_refuses_data_release_when_grant_expires_or_is_revoked_before_reply
 
     let err = client_task.await.unwrap().unwrap_err();
     assert_eq!(err.code, Errc::Rejected);
-    assert!(err.msg.contains("no grant"), "{err:?}");
+    assert!(err.message.contains("no grant"), "{err:?}");
     assert!(task.await.unwrap().is_ok());
 }
 
@@ -342,7 +343,7 @@ async fn read_refuses_data_release_when_grant_expires_before_first_chunk_or_empt
 
         let err = client_task.await.unwrap().unwrap_err();
         assert_eq!(err.code, Errc::Rejected);
-        assert!(err.msg.contains("no grant"), "{err:?}");
+        assert!(err.message.contains("no grant"), "{err:?}");
         assert!(task.await.unwrap().is_ok());
     }
 }
@@ -475,7 +476,7 @@ async fn write_reports_busy_when_commit_admission_is_exhausted_after_upload() {
     );
     let err = result.unwrap_err();
     assert_eq!(err.code, Errc::Rejected);
-    assert!(err.msg.contains("blocking work"), "{err:?}");
+    assert!(err.message.contains("blocking work"), "{err:?}");
     assert!(task.await.unwrap().is_ok());
     assert_eq!(std::fs::read(h.share_dir.join("notes.txt")).unwrap(), b"original");
 }
@@ -512,7 +513,7 @@ async fn write_refuses_commit_when_grant_expires_or_revokes_without_partial_muta
 
     let err = client_task.await.unwrap().unwrap_err();
     assert_eq!(err.code, Errc::Rejected);
-    assert!(err.msg.contains("no grant"), "{err:?}");
+    assert!(err.message.contains("no grant"), "{err:?}");
     assert!(task.await.unwrap().is_ok());
     assert_eq!(std::fs::read(h.share_dir.join("notes.txt")).unwrap(), b"original");
 
@@ -832,7 +833,7 @@ async fn folder_list_enforces_frame_entry_and_byte_caps() {
     let task = h.spawn_server_with(h.guest_identity.public_key(), server, CancelToken::new(), hooks);
     let folder = h.folder();
     let err = h.client_request(&mut client, Op::List, &folder, "many", &[], |_| panic!("partial listing")).await.unwrap_err();
-    assert!(err.msg.contains("frame budget"), "{err:?}");
+    assert!(err.message.contains("frame budget"), "{err:?}");
     drop(client);
     assert!(task.await.unwrap().is_ok());
     assert_eq!(budget.used(), (0, 0));
@@ -844,7 +845,7 @@ async fn folder_list_enforces_frame_entry_and_byte_caps() {
     let task = h.spawn_server_with(h.guest_identity.public_key(), server, CancelToken::new(), hooks);
     let err = h.client_request(&mut client, Op::List, &folder, "many", &[], |_| Ok(true)).await.unwrap_err();
     assert_eq!(err.code, Errc::Rejected);
-    assert!(err.msg.contains("entries"), "{err:?}");
+    assert!(err.message.contains("entries"), "{err:?}");
     drop(client);
     assert!(task.await.unwrap().is_ok());
     assert_eq!(budget.used(), (0, 0));
@@ -856,7 +857,7 @@ async fn folder_list_enforces_frame_entry_and_byte_caps() {
     let task = h.spawn_server_with(h.guest_identity.public_key(), server, CancelToken::new(), hooks);
     let err = h.client_request(&mut client, Op::List, &folder, "many", &[], |_| Ok(true)).await.unwrap_err();
     assert_eq!(err.code, Errc::Rejected);
-    assert!(err.msg.contains("size limit"), "{err:?}");
+    assert!(err.message.contains("size limit"), "{err:?}");
     drop(client);
     assert!(task.await.unwrap().is_ok());
     assert_eq!(budget.used(), (0, 0));
@@ -915,7 +916,7 @@ async fn per_peer_memory_limit_isolates_unrelated_peers_and_reclaims_on_completi
     let task_a2 = h.spawn_server_with(h.guest_identity.public_key(), server_a2, CancelToken::new(), Hooks::with_budget(limits.clone(), Arc::clone(&budget)));
     let err = h.client_request(&mut client_a2, Op::Write, &folder, "blocked.bin", &[b'x'; 512], |_| Ok(true)).await.unwrap_err();
     assert_eq!(err.code, Errc::Rejected);
-    assert!(err.msg.contains("peer"), "{err:?}");
+    assert!(err.message.contains("peer"), "{err:?}");
     drop(client_a2);
     assert!(task_a2.await.unwrap().is_ok());
 
@@ -986,7 +987,7 @@ async fn detached_blocking_work_retains_owned_memory_reservation_until_finish() 
     let task2 = h.spawn_server_with(h.guest_identity.public_key(), server2, CancelToken::new(), Hooks::with_budget(limits.clone(), Arc::clone(&budget)));
     let err = h.client_request(&mut client2, Op::Write, &folder, "over.bin", &[b'x'; 128], |_| Ok(true)).await.unwrap_err();
     assert_eq!(err.code, Errc::Rejected);
-    assert!(err.msg.contains("peer"), "{err:?}");
+    assert!(err.message.contains("peer"), "{err:?}");
     drop(client2);
     assert!(task2.await.unwrap().is_ok());
 
@@ -1095,7 +1096,7 @@ async fn detached_blocking_jobs_are_bounded_per_peer_without_starving_unrelated_
     let task_a2 = h.spawn_server_with(h.guest_identity.public_key(), server_a2, CancelToken::new(), hooks_a2);
     let err = h.client_request(&mut client_a2, Op::Read, &folder, "empty.txt", &[], |_| Ok(true)).await.unwrap_err();
     assert_eq!(err.code, Errc::Rejected);
-    assert!(err.msg.contains("blocking work"), "{err:?}");
+    assert!(err.message.contains("blocking work"), "{err:?}");
     drop(client_a2);
     assert!(task_a2.await.unwrap().is_ok());
 
@@ -1130,19 +1131,19 @@ async fn unsupported_platform_folder_requests_fail_closed_without_mutating_files
     assert!(srv.is_ok());
     let err = listed.unwrap_err();
     assert_eq!(err.code, Errc::Rejected);
-    assert!(err.msg.contains("only supported on Linux and Windows"), "{err:?}");
+    assert!(err.message.contains("only supported on Linux and Windows"), "{err:?}");
 
     let (read, _, srv) = h.read("notes.txt", CancelToken::new(), None).await;
     assert!(srv.is_ok());
     let err = read.unwrap_err();
     assert_eq!(err.code, Errc::Rejected);
-    assert!(err.msg.contains("only supported on Linux and Windows"), "{err:?}");
+    assert!(err.message.contains("only supported on Linux and Windows"), "{err:?}");
 
     let (written, srv) = h.write("blocked.txt", b"denied", CancelToken::new(), None).await;
     assert!(srv.is_ok());
     let err = written.unwrap_err();
     assert_eq!(err.code, Errc::Rejected);
-    assert!(err.msg.contains("only supported on Linux and Windows"), "{err:?}");
+    assert!(err.message.contains("only supported on Linux and Windows"), "{err:?}");
     assert!(!h.share_dir.join("blocked.txt").exists());
     assert_eq!(std::fs::read(h.share_dir.join("notes.txt")).unwrap(), b"original");
 }

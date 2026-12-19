@@ -1,9 +1,10 @@
 use omgui_contracts_harness::{Prompt, SessionConfig, SessionState};
 use omgui_core::{
-    CallStatus, DecisionStatus, Dom, DomWriter, ElementKind as E, JobStatus, MessageStatus, NodeId, Role, SCHEMA_VERSION, TurnStatus,
+    CallStatus, DecisionStatus, Dom, DomWriter, ElementKind as E, JobStatus, MessageStatus, Role, SCHEMA_VERSION, TurnStatus,
     Value, attr,
 };
-use omgui_util::error::Result;
+use omgui_core_api::NodeId;
+use omgui_util_api::error::Result;
 use std::collections::HashMap;
 use std::hash::Hash;
 
@@ -49,7 +50,7 @@ impl<K: Hash + Eq> TurnLedger<K> {
     }
 
     pub fn from_dom(dom: &Dom) -> Self {
-        let session = dom.root().map_or(NodeId::DOCUMENT, |root| root.id);
+        let session = dom.root().map_or(omgui_core_api::DOCUMENT, |root| root.id);
         let turn = dom.children_of_kind(session, E::Turn).last().filter(|t| t.is_open_turn()).map(|turn| OpenTurn {
             node: turn.id,
             open: HashMap::new(),
@@ -146,5 +147,5 @@ pub fn insert_root(w: &DomWriter, harness: &str, config: &SessionConfig) -> Resu
     let optional = [(attr::PROJECT, &config.project), (attr::MODEL, &config.model), (attr::MODEL_ROLE, &config.model_role), (attr::EFFORT, &config.effort)];
     attrs.extend(optional.into_iter().filter_map(|(name, value)| Some((name, value.as_deref()?.into()))));
     attrs.extend(config.mode.map(|mode| (attr::MODE, mode.into())));
-    w.insert(NodeId::DOCUMENT, E::Session, attrs, "")
+    w.insert(omgui_core_api::DOCUMENT, E::Session, attrs, "")
 }

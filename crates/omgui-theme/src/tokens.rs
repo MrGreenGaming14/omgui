@@ -1,6 +1,6 @@
 use super::{AlphaRole, ColorRole, LayoutRole, LineRole, RadiusRole, SpaceRole, StyleState, TextRole, Variant};
 use super::{Corners, Interaction, Rail};
-use omgui_util::error::{Errc, Error};
+use omgui_util_api::error::{Errc, Error};
 use crate::model::font::{Family, Stretch, Style as FontStyle, Weight};
 use crate::model::{Border, Color, Font, Shadow};
 use std::collections::HashMap;
@@ -356,8 +356,8 @@ impl TokenSet {
     }
 
     pub fn apply(&mut self, key: &str, v: TokenValue) -> Result<(), Error> {
-        let bad = |why: &str| Error::new(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
-        let unknown = || Error::new(Errc::NotFound, format!("unknown theme key `{key}`"));
+        let bad = |why: &str| omgui_util::error::err(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
+        let unknown = || omgui_util::error::err(Errc::NotFound, format!("unknown theme key `{key}`"));
         let (kind, name) = key.split_once('.').ok_or_else(unknown)?;
         let num = |v: &TokenValue| match v {
             TokenValue::Number(n) if n.is_finite() => Ok(*n),
@@ -377,7 +377,7 @@ impl TokenSet {
                 };
                 let n = num(&v)?;
                 if !LINE_RANGE.contains(&n) {
-                    return Err(Error::new(Errc::InvalidArgument, format!("`{key}` must be within [0.8, 3.0]")));
+                    return Err(omgui_util::error::err(Errc::InvalidArgument, format!("`{key}` must be within [0.8, 3.0]")));
                 }
                 match role {
                     Some(r) => self.lines[r as usize] = n,
@@ -504,7 +504,7 @@ impl TokenSet {
                 match v {
                     toml::Value::Integer(i) => scales.push((k, *i as f32)),
                     toml::Value::Float(f) => scales.push((k, *f as f32)),
-                    other => errors.push(Error::new(Errc::InvalidArgument, format!("bad value for `{k}`: {other}"))),
+                    other => errors.push(omgui_util::error::err(Errc::InvalidArgument, format!("bad value for `{k}`: {other}"))),
                 }
             } else if k == "ground" || k.starts_with("ground.") {
                 let canonical = if k == "ground" { String::from("window.ground") } else { format!("window.ground{}", &k[6..]) };
@@ -542,14 +542,14 @@ impl TokenSet {
         for key in font_keys { declared(self, key); }
         for (k, value) in scales {
             if !(0.5..=3.0).contains(&value) {
-                errors.push(Error::new(Errc::InvalidArgument, format!("`{k}` must be within [0.5, 3.0]")));
+                errors.push(omgui_util::error::err(Errc::InvalidArgument, format!("`{k}` must be within [0.5, 3.0]")));
                 continue;
             }
             match k.as_str() {
                 "scale.text" => self.text_scale = value,
                 "scale.space" => self.space_scale = value,
                 _ => {
-                    errors.push(Error::new(Errc::NotFound, format!("unknown theme key `{k}`")));
+                    errors.push(omgui_util::error::err(Errc::NotFound, format!("unknown theme key `{k}`")));
                     continue;
                 }
             }
@@ -563,7 +563,7 @@ impl TokenSet {
                 toml::Value::Float(f) => Some((k, TokenValue::Number(*f as f32))),
                 toml::Value::Array(channels) if let Some(color) = color_array(channels) => Some((k, TokenValue::Color(color))),
                 other => {
-                    errors.push(Error::new(Errc::InvalidArgument, format!("bad value for `{k}`: {other}")));
+                    errors.push(omgui_util::error::err(Errc::InvalidArgument, format!("bad value for `{k}`: {other}")));
                     None
                 }
             })
@@ -590,13 +590,13 @@ impl TokenSet {
         } else if let Some(part) = key.strip_prefix("chat.") {
             self.apply_chat_key(part, v, errors);
         } else {
-            errors.push(Error::new(Errc::NotFound, format!("unknown theme key `{key}`")));
+            errors.push(omgui_util::error::err(Errc::NotFound, format!("unknown theme key `{key}`")));
         }
     }
 
     fn apply_window_key(&mut self, part: &str, v: &toml::Value, errors: &mut Vec<Error>) {
         let key = format!("window.{part}");
-        let bad = |why: &str| Error::new(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
+        let bad = |why: &str| omgui_util::error::err(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
         let num = |v: &toml::Value| match v {
             toml::Value::Integer(i) => Some(*i as f32),
             toml::Value::Float(f) => Some(*f as f32),
@@ -635,7 +635,7 @@ impl TokenSet {
                 Some(b) => self.window.glass = b,
                 None => errors.push(bad("expected a boolean")),
             },
-            _ => errors.push(Error::new(Errc::NotFound, format!("unknown theme key `{key}`"))),
+            _ => errors.push(omgui_util::error::err(Errc::NotFound, format!("unknown theme key `{key}`"))),
         }
     }
 
@@ -657,7 +657,7 @@ impl TokenSet {
 
     fn apply_ground_key(&mut self, part: &str, v: &toml::Value, folder: Option<&Path>, errors: &mut Vec<Error>) {
         let key = format!("window.ground.{part}");
-        let bad = |why: &str| Error::new(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
+        let bad = |why: &str| omgui_util::error::err(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
         let num = |v: &toml::Value| match v {
             toml::Value::Integer(i) => Some(*i as f32),
             toml::Value::Float(f) if (*f as f32).is_finite() => Some(*f as f32),
@@ -781,13 +781,13 @@ impl TokenSet {
                 if n < 0 { errors.push(bad("must be a non-negative integer")); return }
                 pat(self.ground.get_or_insert_with(GroundSpec::default)).seed = n as u64;
             }
-            _ => errors.push(Error::new(Errc::NotFound, format!("unknown theme key `{key}`"))),
+            _ => errors.push(omgui_util::error::err(Errc::NotFound, format!("unknown theme key `{key}`"))),
         }
     }
 
     fn apply_icon_key(&mut self, part: &str, v: &toml::Value, folder: Option<&Path>, errors: &mut Vec<Error>) {
         let key = format!("icon.{part}");
-        let bad = |why: &str| Error::new(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
+        let bad = |why: &str| omgui_util::error::err(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
         let num = |v: &toml::Value| match v {
             toml::Value::Integer(i) => Some(*i as f32),
             toml::Value::Float(f) => Some(*f as f32),
@@ -810,18 +810,18 @@ impl TokenSet {
                     "lucide" => self.icon.dir = None,
                     "custom" => match folder {
                         Some(f) => self.icon.dir = Some(f.join("icons")),
-                        None => errors.push(Error::new(Errc::InvalidArgument, "icon.set = \"custom\" needs a folder theme")),
+                        None => errors.push(omgui_util::error::err(Errc::InvalidArgument, "icon.set = \"custom\" needs a folder theme")),
                     },
                     _ => errors.push(bad("expected \"lucide\" or \"custom\"")),
                 }
             }
-            _ => errors.push(Error::new(Errc::NotFound, format!("unknown theme key `{key}`"))),
+            _ => errors.push(omgui_util::error::err(Errc::NotFound, format!("unknown theme key `{key}`"))),
         }
     }
 
     fn apply_motion_key(&mut self, part: &str, v: &toml::Value, errors: &mut Vec<Error>) {
         let key = format!("motion.{part}");
-        let bad = |why: &str| Error::new(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
+        let bad = |why: &str| omgui_util::error::err(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
         let num = |v: &toml::Value| match v {
             toml::Value::Integer(i) => Some(*i as f32),
             toml::Value::Float(f) => Some(*f as f32),
@@ -853,13 +853,13 @@ impl TokenSet {
                 if !(16..=500).contains(&n) { errors.push(bad("must be within [16, 500]")); return }
                 self.motion.frame_ms = n;
             }
-            _ => errors.push(Error::new(Errc::NotFound, format!("unknown theme key `{key}`"))),
+            _ => errors.push(omgui_util::error::err(Errc::NotFound, format!("unknown theme key `{key}`"))),
         }
     }
 
     fn apply_chat_key(&mut self, part: &str, v: &toml::Value, errors: &mut Vec<Error>) {
         let key = format!("chat.{part}");
-        let bad = |why: &str| Error::new(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
+        let bad = |why: &str| omgui_util::error::err(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
         match part {
             "thought_stream" => {
                 let Some(s) = v.as_str() else { errors.push(bad("expected \"omgui\", \"omp\", \"codex\" or \"claude\"")); return };
@@ -868,7 +868,7 @@ impl TokenSet {
                     None => errors.push(bad("expected \"omgui\", \"omp\", \"codex\" or \"claude\"")),
                 }
             }
-            _ => errors.push(Error::new(Errc::NotFound, format!("unknown theme key `{key}`"))),
+            _ => errors.push(omgui_util::error::err(Errc::NotFound, format!("unknown theme key `{key}`"))),
         }
     }
 
@@ -1115,8 +1115,8 @@ impl FontPatch<'_> {
 }
 
 fn font_entry<'a>(fonts: &mut Vec<(&'a str, FontPatch<'a>)>, key: &str, path: &'a str, v: &'a toml::Value) -> Result<(), Error> {
-    let bad = |why: &str| Error::new(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
-    let unknown = || Error::new(Errc::NotFound, format!("unknown theme key `{key}`"));
+    let bad = |why: &str| omgui_util::error::err(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
+    let unknown = || omgui_util::error::err(Errc::NotFound, format!("unknown theme key `{key}`"));
     let (role, field) = path.split_once('.').map_or((path, None), |(r, f)| (r, Some(f)));
     if role != "ui" && TextRole::parse(role).is_none() { return Err(unknown()) }
     let text = || v.as_str().ok_or_else(|| bad("expected a string"));

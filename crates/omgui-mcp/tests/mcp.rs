@@ -10,7 +10,7 @@ use omgui_mcp::import::{self, App, Outcome, Source};
 use omgui_mcp::model::{CallToolRequestParams, ResourceContents};
 use omgui_mcp::{Backoff, Event, Manager, Options, Registry, ServerSpec, Status, allow_all};
 use omgui_settings::app::{ConfigStore, ProjectTools};
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use serde_json::json;
 
 const ROLE_ENV: &str = "OMGUI_MCP_FAKE_SERVER";
@@ -30,9 +30,9 @@ fn main() {
             std::thread::sleep(Duration::from_secs(60));
             return;
         }
-        #[expect(clippy::zombie_processes)]
-        let child = std::process::Command::new(std::env::current_exe().unwrap()).env(DESCENDANT_ENV, "leaf").spawn().unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap()).env(DESCENDANT_ENV, "leaf").spawn().unwrap();
         std::fs::write(pid_file, child.id().to_string()).unwrap();
+        std::thread::spawn(move || child.wait().unwrap());
     }
     if std::env::var_os(ROLE_ENV).is_some() {
         return fake::serve_stdio();
@@ -279,7 +279,7 @@ async fn http_tool_server_filter_applies_to_discovery_and_invocation() {
     let tool = |name: &'static str| ToolSpec {
         name: name.into(), description: String::new(), input_schema: json!({"type": "object"}), read_only: false, destructive: false,
         run: Arc::new(move |ctx: CallCtx, _: serde_json::Value| Box::pin(async move {
-            Ok::<ToolOutput, omgui_util::error::Error>(ToolOutput::text(format!("{name}:{}", ctx.session_id)))
+            Ok::<ToolOutput, omgui_util_api::error::Error>(ToolOutput::text(format!("{name}:{}", ctx.session_id)))
         })),
     };
     let server = omgui_mcp::ToolServer::new(vec![tool("allowed"), tool("blocked")], "loa")
@@ -294,7 +294,7 @@ async fn http_tool_server_filter_applies_to_discovery_and_invocation() {
     assert_eq!(names, ["allowed"]);
     assert_eq!(call_text(&manager, "loa", "allowed", json!({})).await, "allowed:allowed");
     let error = manager.call_tool("loa", "blocked", None, &allow_all).await.unwrap_err();
-    assert!(error.msg.contains("unknown tool: blocked"), "{}", error.msg);
+    assert!(error.message.contains("unknown tool: blocked"), "{}", error.message);
     manager.shutdown().await;
 }
 

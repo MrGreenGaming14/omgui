@@ -1,9 +1,11 @@
 use std::sync::Arc;
 
 use omgui_contracts_harness::{DeliveryError, Feature, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionState, VerifiedRewindCheckpoint};
-use omgui_core::{Dom, MemorySink, Node, NodeId, PatchSink, attr};
+use omgui_core::{Dom, MemorySink, Node, PatchSink, attr};
+use omgui_core_api::NodeId;
 use omgui_session::{library::Live, plan, rewind::{self, Recovery, RewindDraft}};
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 
 use omgui_util::LockExt;
 use crate::{Application, launch_session};
@@ -38,21 +40,21 @@ impl Application {
 
     pub async fn rewind_native(&self, id: &str, node: NodeId, config: Option<SessionConfig>, installation: Option<(omgui_updater::Updater, String)>) -> Result<RewindFinished> {
         if self.library().live(id).is_none() { self.open_session(id)?; }
-        let slot = self.existing_slot(id).ok_or_else(|| Error::new(Errc::Closed, "rewind requires an open journal"))?;
+        let slot = self.existing_slot(id).ok_or_else(|| omgui_util::error::err(Errc::Closed, "rewind requires an open journal"))?;
         let _lane = slot.lane.write().await;
-        let live = self.library().live(id).ok_or_else(|| Error::new(Errc::Closed, "rewind requires an open journal"))?;
+        let live = self.library().live(id).ok_or_else(|| omgui_util::error::err(Errc::Closed, "rewind requires an open journal"))?;
         if live.writer.with_dom(rewind::has_recovery_state) { return fail(Errc::Busy, "The previous rewind still has recovery state"); }
         let dom = live.writer.with_dom(Dom::clone);
         let running = slot.binding();
         if dom.has_open_turn() || running.as_ref().is_some_and(|h| h.has_pending_input() || h.state() != SessionState::Idle) {
             return fail(Errc::Busy, "Wait for the current turn to finish before rewinding");
         }
-        let harness = dom.root().and_then(|root| root.str_attr(attr::HARNESS)).ok_or_else(|| Error::new(Errc::NotFound, "session has no recorded harness"))?;
+        let harness = dom.root().and_then(|root| root.str_attr(attr::HARNESS)).ok_or_else(|| omgui_util::error::err(Errc::NotFound, "session has no recorded harness"))?;
         let reg = self.require_adapter(harness)?;
         if !reg.adapter.capabilities().has(Feature::RewindInPlace) { return fail(Errc::Unsupported, "This harness cannot rewind the session in place"); }
         let target = target_user(&dom, node).filter(|target| reg.adapter.can_rewind_message(&dom, target.id)).map(|target| target.id)
-            .ok_or_else(|| Error::new(Errc::InvalidArgument, "The selected message cannot be rewound"))?;
-        let (index, text) = user_msg_pos(&dom, target).ok_or_else(|| Error::new(Errc::NotFound, "No user message at the selected turn"))?;
+            .ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, "The selected message cannot be rewound"))?;
+        let (index, text) = user_msg_pos(&dom, target).ok_or_else(|| omgui_util::error::err(Errc::NotFound, "No user message at the selected turn"))?;
         let operation = rewind::begin(&live, dom.seq(), target, &text)?;
         let binding = RewindBinding { session_id: id.to_owned(), operation_id: operation.to_string(), target };
         let recording = live.clone();
@@ -87,11 +89,11 @@ impl Application {
             RewindOutcome::Unchanged(error) => {
                 let checkpoint = rewind::checkpoint(&live).ok().flatten();
                 match rewind::reject(&live, operation) {
-                    Ok(()) => RewindFinished::Rejected { reason: error.msg, checkpoint },
-                    Err(error) => RewindFinished::Recover { retire: false, reason: Some(error.msg) },
+                    Ok(()) => RewindFinished::Rejected { reason: error.message, checkpoint },
+                    Err(error) => RewindFinished::Recover { retire: false, reason: Some(error.message) },
                 }
             }
-            RewindOutcome::Unknown(error) => RewindFinished::Recover { retire, reason: Some(error.msg) },
+            RewindOutcome::Unknown(error) => RewindFinished::Recover { retire, reason: Some(error.message) },
         })
     }
 
@@ -104,7 +106,7 @@ impl Application {
     }
 
     async fn deliver_inner(&self, id: &str, expected: Option<&Arc<dyn omgui_contracts_harness::HarnessSession>>, operation: NodeId, delivery: NodeId, mut input: RecoveredInput) -> Result<()> {
-        let slot = self.existing_slot(id).ok_or_else(|| Error::new(Errc::Closed, "recovered delivery requires an open journal"))?;
+        let slot = self.existing_slot(id).ok_or_else(|| omgui_util::error::err(Errc::Closed, "recovered delivery requires an open journal"))?;
         let _lane = slot.lane.read().await;
         let (running, live) = self.running_journal(id, &slot)?;
         crate::session::check_binding(&running, expected)?;
@@ -127,7 +129,7 @@ impl Application {
     }
 
     pub async fn send_recovered(&self, id: &str, prompt: omgui_contracts_harness::Prompt) -> Result<()> {
-        let live = self.library().live(id).ok_or_else(|| Error::new(Errc::Closed, "recovered delivery requires an open journal"))?;
+        let live = self.library().live(id).ok_or_else(|| omgui_util::error::err(Errc::Closed, "recovered delivery requires an open journal"))?;
         let Some(Recovery::Completed { operation, .. }) = rewind::recover(&live)? else {
             return fail(Errc::Conflict, "there is no recovered draft to send");
         };

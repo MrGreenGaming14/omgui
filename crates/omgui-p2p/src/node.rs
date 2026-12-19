@@ -8,14 +8,15 @@ use crate::protocols::{OverloadReply, PROTOCOLS, ProtocolState, ResourceLimits, 
 use crate::sessions::Sessions;
 use crate::transport::{BindOptions, Connection, Discovery, Net, OnDiscovery, Router, Stream, TransportKind};
 use crate::wire::{self, Control, GrantDelivery, GrantRevocation, Hello, ProtocolVersion};
-use crate::{DEFAULT_PORT, NetdSlot, NodeId};
+use crate::{NetdSlot, NodeId};
 use futures::FutureExt;
 use omgui_bus::SessionWriter;
 use omgui_session::library::Library;
-use omgui_settings::app::{TailscaleMode, TailscaleSettings};
+use omgui_settings_api::{DEFAULT_PORT, TailscaleMode, TailscaleSettings};
 use omgui_trust::{Action, GrantId, GrantSpec, GrantStore, KeySource, NodeIdentity, PublicKey, Resource, Scope};
 use omgui_util::LockExt;
-use omgui_util::error::{Context, Errc, Error, Result, fail};
+use omgui_util::error::{Context, fail};
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::exec::which;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -69,7 +70,7 @@ impl NodeConfig {
             bind: SocketAddr::from((Ipv4Addr::UNSPECIFIED, DEFAULT_PORT)),
             netd: NetdSlot::default(),
             mdns: true,
-            tailscale: TailscaleSettings::default(),
+            tailscale: omgui_settings_api::DEFAULT_TAILSCALE,
             name: name.into(),
             app_version: app_version.into(),
             presence_interval: Duration::from_secs(30),
@@ -115,7 +116,7 @@ pub enum NodeEvent {
     Changed,
     TailscaleChanged,
     PromptRequested { peer: NodeId, session: String, origin: Weak<SessionWriter>, text: String },
-    AnswerRequested { peer: NodeId, session: String, origin: Weak<SessionWriter>, decision: omgui_core::NodeId, values: Vec<String>, reason: Option<String> },
+    AnswerRequested { peer: NodeId, session: String, origin: Weak<SessionWriter>, decision: omgui_core_api::NodeId, values: Vec<String>, reason: Option<String> },
 }
 
 #[derive(Clone)]
@@ -141,9 +142,9 @@ struct State {
     tasks: Vec<JoinHandle<()>>,
 }
 
-fn timed_out(what: &str) -> Error { Error::new(Errc::Timeout, format!("{what} timed out")) }
+fn timed_out(what: &str) -> Error { omgui_util::error::err(Errc::Timeout, format!("{what} timed out")) }
 
-fn not_running() -> Error { Error::new(Errc::Closed, "the peer endpoint is not running") }
+fn not_running() -> Error { omgui_util::error::err(Errc::Closed, "the peer endpoint is not running") }
 
 fn unmapped(ip: IpAddr) -> IpAddr {
     match ip { IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4), ip => ip }
@@ -164,6 +165,7 @@ fn web_mode(mode: TailscaleMode, builtin: &BuiltinTailscaleState, system_install
         TailscaleMode::Builtin => fail(Errc::Unsupported, "Built-in Tailscale isn't connected; sign in from Peers to serve the web app"),
         TailscaleMode::System if system_installed => Ok("system"),
         TailscaleMode::System => fail(Errc::Unsupported, "tailscale is not installed; install it or choose built-in Tailscale in Peers"),
+        _ => fail(Errc::Unsupported, "Unsupported Tailscale mode"),
     }
 }
 
@@ -481,9 +483,10 @@ impl Node {
     pub async fn scan_tailscale(&self) -> Result<usize> {
         let mode = self.0.tailscale.lock().await.mode;
         let executable = match mode {
-            TailscaleMode::System => Some(which("tailscale").ok_or_else(|| Error::new(Errc::Unsupported, "tailscale is not installed"))?),
+            TailscaleMode::System => Some(which("tailscale").ok_or_else(|| omgui_util::error::err(Errc::Unsupported, "tailscale is not installed"))?),
             TailscaleMode::Builtin => None,
             TailscaleMode::Off => return fail(Errc::Unsupported, "Tailscale discovery is off"),
+            _ => return fail(Errc::Unsupported, "Unsupported Tailscale mode"),
         };
         let port = self.tailscale_port()?;
         let found = self.network()?.scan_tailscale(executable.as_deref(), port).await.map(|found| {
@@ -696,7 +699,7 @@ async fn resolve(address: &str) -> Result<Vec<SocketAddr>> {
     }
     let has_port = address.rsplit_once(':').is_some_and(|(_, port)| port.parse::<u16>().is_ok());
     let target = if has_port { address.to_owned() } else { format!("{address}:{DEFAULT_PORT}") };
-    let invalid = |reason: String| Error::new(Errc::InvalidArgument, format!("invalid address {address:?}: {reason}"));
+    let invalid = |reason: String| omgui_util::error::err(Errc::InvalidArgument, format!("invalid address {address:?}: {reason}"));
     let found: Vec<SocketAddr> = tokio::net::lookup_host(&target).await.map_err(|e| invalid(e.to_string()))?.collect();
     if found.is_empty() { Err(invalid("no addresses".into())) } else { Ok(found) }
 }

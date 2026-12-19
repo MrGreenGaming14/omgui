@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
 use omgui_app::{Application, session_controls::{LaunchChoices, Selection}};
-use omgui_bus::NodeKey;
+use omgui_bus_api::NodeKey;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Capabilities, ModelSwitch, Prompt, SessionConfig};
 use omgui_core::{ElementKind, attr};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_settings::app::ApprovalPreference;
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use serde_json::{Value, json};
 
 const MODES: &[&str] = &["always-ask", "write", "yolo"];

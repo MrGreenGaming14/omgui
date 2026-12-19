@@ -1,5 +1,5 @@
 use omgui_jam::run::Run;
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 
 use crate::delegation::Runtime;
 

@@ -1,4 +1,4 @@
-#[allow(unused_imports)]
+#[cfg(any(feature = "omp", feature = "claude", feature = "codex"))]
 use crate::kit::NativeCodec;
 pub use crate::kit::NativeSession;
 use std::io::Read;

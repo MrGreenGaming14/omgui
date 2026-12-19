@@ -1,10 +1,13 @@
 use crate::kit::{EndEvent, TurnLedger};
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::{
-    CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as K, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId, Role,
-    SCHEMA_VERSION, TextUpdate, TodoState, TurnStatus, Value, answer, attr, is_harness_root_todo,
+    CallStatus, DecisionStatus, Dom, DomWriter, ElementKind as K, JobKind, JobStatus, MessageKind, MessageStatus, Node, Role,
+    SCHEMA_VERSION, TextUpdate, TodoState, TurnStatus, Value, attr, is_harness_root_todo,
 };
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_core_api::NodeId;
+use omgui_core_api::{DecisionKind, answer};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, HashMap};
@@ -233,6 +236,12 @@ enum RequestKind {
     Question { index: usize, count: usize },
 }
 
+struct DecisionSpec<'a> {
+    attrs: Attrs<'a>,
+    text: &'a str,
+    kind: RequestKind,
+}
+
 struct Pending {
     request_id: String,
     kind: RequestKind,
@@ -308,7 +317,7 @@ fn todo_state(status: &str) -> Option<TodoState> {
 }
 
 fn unknown_decision(decision: NodeId) -> Error {
-    Error::new(Errc::NotFound, format!("unknown decision {decision}"))
+    omgui_util::error::err(Errc::NotFound, format!("unknown decision {decision}"))
 }
 
 impl<'a> ToolState<'a> {
@@ -362,7 +371,7 @@ impl Mapper {
         let optional = optional.into_iter().chain([(attr::EFFORT, config.effort.clone()), (attr::TITLE, title.clone()), (attr::NATIVE_ID, native), (X_OC, oc), (X_REVERT, revert.clone())]);
         attrs.extend(optional.filter_map(|(k, v)| Some((k, Value::Str(v?)))));
         attrs.extend(config.mode.map(|mode| (attr::MODE, mode.into())));
-        let root = w.at(created).insert(NodeId::DOCUMENT, K::Session, attrs, "")?;
+        let root = w.at(created).insert(omgui_core_api::DOCUMENT, K::Session, attrs, "")?;
         Ok(Self::new(root, config.model.clone(), native_id, session_oc, title, revert))
     }
 
@@ -639,7 +648,7 @@ impl Mapper {
     }
 
     pub(super) fn part_updated(&mut self, w: &DomWriter, part: &Json) -> Result<()> {
-        let protocol = |what: String| Error::new(Errc::Protocol, what);
+        let protocol = |what: String| omgui_util::error::err(Errc::Protocol, what);
         let id = str_at(part, "/id").ok_or_else(|| protocol("part without id".into()))?;
         let message = str_at(part, "/messageID").ok_or_else(|| protocol(format!("part {id} has no message")))?;
         let msg = self.messages.get(message).ok_or_else(|| protocol(format!("part {id} of unknown message {message}")))?;
@@ -750,7 +759,7 @@ impl Mapper {
     fn ext_part(&mut self, w: &DomWriter, id: &str, message: &str, part: &Json, turn: NodeId) -> Result<()> {
         let payload = without(part, EXT_FIELDS).to_string();
         let file = str_at(part, "/type") == Some("file");
-        let text = if file { omgui_contracts_base::session::FILE_PART_PLACEHOLDER } else { &payload };
+        let text = if file { omgui_contracts_harness::session::FILE_PART_PLACEHOLDER } else { &payload };
         if str_at(part, "/type") == Some("step-finish") && self.active() == Some(turn) {
             let tokens = ["input", "output", "reasoning", "cache/read", "cache/write"].map(|key| int_at(part, &format!("/tokens/{key}")).unwrap_or(0));
             self.current.steps.insert(id.to_owned(), (tokens, part.pointer("/cost").and_then(Json::as_f64).unwrap_or(0.0)));
@@ -869,8 +878,8 @@ impl Mapper {
         Ok(())
     }
 
-    #[expect(clippy::too_many_arguments)]
-    fn decide(&mut self, w: &DomWriter, request_id: &str, tool: Option<&ToolRef>, child: Option<&str>, mut attrs: Attrs, text: &str, kind: RequestKind) -> Result<()> {
+    fn decide(&mut self, w: &DomWriter, request_id: &str, tool: Option<&ToolRef>, child: Option<&str>, spec: DecisionSpec<'_>) -> Result<()> {
+        let DecisionSpec { mut attrs, text, kind } = spec;
         let running_child = child.and_then(|c| self.children.get(c)).and_then(|c| Some((c.call?, c.turn?)));
         let (parent, call, turn) = match running_child.or_else(|| tool.and_then(|t| self.calls.get(&t.call_id)).copied()) {
             Some((call, turn)) => (call, Some(call), Some(turn)),
@@ -898,7 +907,8 @@ impl Mapper {
         let session = (!request.always.is_empty()).then_some(answer::ALLOW_SESSION);
         let options = Value::List([Some(answer::ALLOW_ONCE), session, Some(answer::DENY)].into_iter().flatten().map(Into::into).collect());
         let attrs = vec![(attr::TITLE, title.into()), (attr::OPTIONS, options), (X_OC, oc.to_string().into())];
-        self.decide(w, &request.id, request.tool.as_ref(), child, attrs, &body, RequestKind::Permission)
+        let spec = DecisionSpec { attrs, text: &body, kind: RequestKind::Permission };
+        self.decide(w, &request.id, request.tool.as_ref(), child, spec)
     }
 
     fn question_asked(&mut self, w: &DomWriter, request: &QuestionRequest, child: Option<&str>) -> Result<()> {
@@ -911,7 +921,8 @@ impl Mapper {
             let mut attrs: Attrs = vec![(attr::OPTIONS, options), (attr::MULTI, q.multiple.unwrap_or(false).into()), (X_INDEX, i64::try_from(index).unwrap_or(i64::MAX).into())];
             attrs.extend((!q.header.is_empty()).then(|| (attr::TITLE, q.header.as_str().into())));
             attrs.extend(q.custom.map(|custom| (X_CUSTOM, custom.into())));
-            self.decide(w, &request.id, request.tool.as_ref(), child, attrs, &q.question, RequestKind::Question { index, count })?;
+            let spec = DecisionSpec { attrs, text: &q.question, kind: RequestKind::Question { index, count } };
+            self.decide(w, &request.id, request.tool.as_ref(), child, spec)?;
         }
         Ok(())
     }

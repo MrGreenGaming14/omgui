@@ -1,10 +1,11 @@
 use futures::FutureExt;
 use omgui_bus::SessionWriter;
-use omgui_core::{Dom, Draft, ElementKind, NodeId as DomNodeId, PatchSink, Value, attr};
+use omgui_core::{Dom, Draft, ElementKind, PatchSink, Value, attr};
+use omgui_core_api::NodeId as DomNodeId;
 use omgui_util::time::now_ms;
 use omgui_p2p::{AddedProtocol, DriveOutcome, Endpoint, GrantDirection, Node, NodeConfig, NodeEvent, NearbySource, Stream, TransportKind};
 use omgui_trust::{Action, GrantId, NodeIdentity, Resource, Scope};
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, UdpSocket};
@@ -33,7 +34,7 @@ fn seed(writer: &SessionWriter, id: &str, node: &Node, title: &str, prompt: &str
         (attr::TITLE, Value::from(title)),
         (attr::PROJECT, Value::from("/home/owner/secret-project")),
     ];
-    let root = writer.commit_at(Draft::insert(DomNodeId::DOCUMENT, ElementKind::Session, attrs, ""), ts).unwrap();
+    let root = writer.commit_at(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, ""), ts).unwrap();
     let turn = writer.commit_at(Draft::insert(root.node, ElementKind::Turn, std::iter::empty::<(&str, Value)>(), ""), ts).unwrap();
     writer.commit_at(Draft::insert(turn.node, ElementKind::Message, [(attr::ROLE, Value::from("user"))], prompt), ts).unwrap();
     turn.node
@@ -495,7 +496,7 @@ async fn folder_grants_list_read_and_write_only_inside_the_folder() {
     }
     assert!(g.list_folder(&owner_key, base.to_str().unwrap(), "").await.is_err(), "the folder above");
     let write = g.write_folder_file(&owner_key, &folder, "notes.txt", b"changed").await;
-    assert!(matches!(&write, Err(e) if e.code == Errc::Rejected && e.msg.contains("no grant")), "{write:?}");
+    assert!(matches!(&write, Err(e) if e.code == Errc::Rejected && e.message.contains("no grant")), "{write:?}");
 
     grant(&owner.node, g, Resource::Folder { path: folder.clone() }, Action::Write).await;
     eventually("the write grant at the guest", || g.shared_folders().first().is_some_and(|f| f.can_write)).await;
@@ -539,15 +540,15 @@ async fn folder_operations_fail_closed_on_unsupported_platforms() {
 
     let list_err = g.list_folder(&owner_key, &folder, "").await.unwrap_err();
     assert_eq!(list_err.code, Errc::Rejected);
-    assert!(list_err.msg.contains("only supported on Linux and Windows"), "{list_err:?}");
+    assert!(list_err.message.contains("only supported on Linux and Windows"), "{list_err:?}");
 
     let read_err = g.read_folder_file(&owner_key, &folder, "notes.txt").await.unwrap_err();
     assert_eq!(read_err.code, Errc::Rejected);
-    assert!(read_err.msg.contains("only supported on Linux and Windows"), "{read_err:?}");
+    assert!(read_err.message.contains("only supported on Linux and Windows"), "{read_err:?}");
 
     let write_err = g.write_folder_file(&owner_key, &folder, "blocked.txt", b"denied").await.unwrap_err();
     assert_eq!(write_err.code, Errc::Rejected);
-    assert!(write_err.msg.contains("only supported on Linux and Windows"), "{write_err:?}");
+    assert!(write_err.message.contains("only supported on Linux and Windows"), "{write_err:?}");
     assert!(!share.join("blocked.txt").exists());
     assert_eq!(std::fs::read(share.join("notes.txt")).unwrap(), b"hello");
 }
@@ -640,7 +641,7 @@ async fn folder_list_frame_and_entry_caps_work_end_to_end() {
         std::fs::write(wide.join(format!("item_{i}_{}.txt", "x".repeat(180))), b"data").unwrap();
     }
     let err = guest.node.list_folder(&owner_key, &folder, "wide").await.unwrap_err();
-    assert!(err.msg.contains("frame budget"), "{err:?}");
+    assert!(err.message.contains("frame budget"), "{err:?}");
 
     std::fs::remove_dir_all(wide).unwrap();
     std::fs::write(share.join("item_08_long_filename.txt"), b"overflow").unwrap();

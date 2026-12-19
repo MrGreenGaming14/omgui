@@ -1,5 +1,6 @@
 use omgui_contracts_account::CommandSpec;
-use omgui_util::error::{Context, Result};
+use omgui_util::error::Context;
+use omgui_util_api::error::Result;
 use omgui_util::workload::{Owner, track_tokio};
 use tokio::process::Child;
 
@@ -10,8 +11,12 @@ pub struct ProcessOutput {
     pub stderr: String,
 }
 
+pub(crate) fn command(spec: &CommandSpec) -> tokio::process::Command {
+    omgui_util::exec::command(&spec.program, &spec.args, &spec.env, spec.current_dir.as_deref())
+}
+
 pub async fn output(spec: &CommandSpec) -> Result<ProcessOutput> {
-    let command = spec.command();
+    let command = command(spec);
     let context = || format!("running {}", spec.program_name());
     let mut command = track_tokio(command, Owner::Job(format!("{} account command", spec.program_name()))).with_context(context)?;
     let out = omgui_util::exec::output(&mut command).await.with_context(context)?;
@@ -20,7 +25,7 @@ pub async fn output(spec: &CommandSpec) -> Result<ProcessOutput> {
 }
 
 pub fn spawn(spec: &CommandSpec) -> Result<Child> {
-    let command = spec.command();
+    let command = command(spec);
     let context = || format!("starting {}", spec.program_name());
     let mut command = track_tokio(command, Owner::Job(format!("{} sign-in", spec.program_name()))).with_context(context)?;
     crate::kit::proc::spawn(&mut command).with_context(context)

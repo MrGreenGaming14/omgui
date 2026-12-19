@@ -1,4 +1,4 @@
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 use omgui_core::{Dom, PatchSink};
 use std::path::{Path, PathBuf};
 

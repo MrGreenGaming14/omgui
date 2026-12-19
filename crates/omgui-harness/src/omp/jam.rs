@@ -2,7 +2,7 @@ use super::rpc::host_tool_result;
 use crate::kit::rpc;
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_contracts_harness::{NativeWorkerConfig, NativeWorkerState, NativeWorkerStatus};
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque, hash_map::Entry};
@@ -143,11 +143,11 @@ impl Launcher {
 
     async fn request(&self, op: Operation) -> Result<NativeWorkerStatus> {
         let (reply, response) = oneshot::channel();
-        let closed = || Error::new(Errc::Closed, "OMP jam launcher connection closed");
+        let closed = || omgui_util::error::err(Errc::Closed, "OMP jam launcher connection closed");
         tokio::time::timeout(REQUEST_TIMEOUT, async {
             self.requests.send((op, reply)).await.map_err(|_| closed())?;
             response.await.map_err(|_| closed())?
-        }).await.map_err(|_| Error::new(Errc::Timeout, "OMP did not answer the jam worker request"))?
+        }).await.map_err(|_| omgui_util::error::err(Errc::Timeout, "OMP did not answer the jam worker request"))?
     }
 }
 
@@ -164,11 +164,11 @@ struct Pending {
 }
 
 fn enqueue(id: &str, op: Operation, bindings: &mut Bindings) -> Result<(Frame, String, &'static str)> {
-    let encode = |request: &Request<'_>| Frame::encode(request).map_err(|err| Error::new(Errc::InvalidArgument, err.to_string()));
+    let encode = |request: &Request<'_>| Frame::encode(request).map_err(|err| omgui_util::error::err(Errc::InvalidArgument, err.to_string()));
     Ok(match op {
         Operation::Start(config, tools) => {
             let Entry::Vacant(slot) = bindings.entry(config.attempt_id) else {
-                return Err(Error::new(Errc::Conflict, "jam attempt already has a native worker binding"));
+                return Err(omgui_util::error::err(Errc::Conflict, "jam attempt already has a native worker binding"));
             };
             let frame = encode(&Request::Start {
                 id, attempt_id: slot.key(), prompt: &config.prompt, model: config.model.as_deref(), effort: config.effort.as_deref(),
@@ -218,7 +218,7 @@ async fn serve(mut read: BufReader<OwnedReadHalf>, mut write: OwnedWriteHalf, mu
                         {
                             *binding = None;
                         }
-                        let result = if unknown { Err(Error::new(Errc::NotFound, "OMP does not know this jam attempt")) } else { result.map_err(Error::from) };
+                        let result = if unknown { Err(omgui_util::error::err(Errc::NotFound, "OMP does not know this jam attempt")) } else { result.map_err(Error::from) };
                         let _ = request.reply.send(result);
                     }
                     Some("host_tool_call") => {
@@ -229,7 +229,7 @@ async fn serve(mut read: BufReader<OwnedReadHalf>, mut write: OwnedWriteHalf, mu
                         match call {
                             Ok(call) if tools.len() < MAX_IN_FLIGHT => {
                                 tools.spawn(async move {
-                                    let output = call.await.unwrap_or_else(|e| ToolOutput::error(e.msg));
+                                    let output = call.await.unwrap_or_else(|e| ToolOutput::error(e.message));
                                     tool_frame(&id, output)
                                 });
                             }
@@ -249,7 +249,7 @@ async fn serve(mut read: BufReader<OwnedReadHalf>, mut write: OwnedWriteHalf, mu
                     pending.retain(|_, req| !req.reply.is_closed());
                 }
                 if pending.len() >= MAX_IN_FLIGHT || outgoing.len() >= MAX_IN_FLIGHT {
-                    let _ = reply.send(Err(Error::new(Errc::Busy, "too many outstanding OMP jam launcher requests")));
+                    let _ = reply.send(Err(omgui_util::error::err(Errc::Busy, "too many outstanding OMP jam launcher requests")));
                     continue;
                 }
                 next_id += 1;

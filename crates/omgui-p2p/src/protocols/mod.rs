@@ -11,7 +11,7 @@ use crate::wire::{self, Envelope};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -102,10 +102,10 @@ impl PeerQuota {
     ) -> Result<()> {
         let peer_used = state.per_peer.get(&peer).copied().unwrap_or(0);
         if peer_used.checked_add(additional).is_none_or(|next| next > per_peer_limit) {
-            return Err(Error::new(Errc::Busy, format!("server busy; peer {resource} limit reached")));
+            return Err(omgui_util::error::err(Errc::Busy, format!("server busy; peer {resource} limit reached")));
         }
         if state.global_used.checked_add(additional).is_none_or(|next| next > global_limit) {
-            return Err(Error::new(Errc::Busy, format!("server busy; global {resource} limit reached")));
+            return Err(omgui_util::error::err(Errc::Busy, format!("server busy; global {resource} limit reached")));
         }
         state.global_used += additional;
         *state.per_peer.entry(peer).or_insert(0) += additional;
@@ -214,12 +214,12 @@ pub(crate) async fn open(node: &Node, peer: NodeId, label: &[u8], opening: &impl
     node.peer_connected(peer);
     let mut stream = tokio::time::timeout(timeout, conn.open_stream())
         .await
-        .map_err(|_| Error::new(Errc::Timeout, "opening the stream timed out"))??;
+        .map_err(|_| omgui_util::error::err(Errc::Timeout, "opening the stream timed out"))??;
     let handshake = async {
         wire::send_idle(&mut stream.send, opening, timeout).await?;
         tokio::time::timeout(timeout, node.0.grants.present(peer, &mut stream))
             .await
-            .map_err(|_| Error::new(Errc::Timeout, "presenting grants timed out"))??;
+            .map_err(|_| omgui_util::error::err(Errc::Timeout, "presenting grants timed out"))??;
         Ok::<(), Error>(())
     };
     if let Err(error) = handshake.await {
@@ -242,7 +242,7 @@ where F: Fn(Node, Connection, Stream) -> BoxFuture<'static, Result<()>> + Send +
                     Ok(permit) => permit,
                     Err(error) => {
                         let timeout = inner.config.limits.overload_reply_timeout;
-                        let _ = tokio::time::timeout(timeout, overload.send(&mut stream.send, &error.msg)).await;
+                        let _ = tokio::time::timeout(timeout, overload.send(&mut stream.send, &error.message)).await;
                         continue;
                     }
                 };
@@ -278,7 +278,7 @@ mod tests {
         let a2 = quota.try_reserve(peer_a, 1).unwrap();
         let err = quota.try_reserve(peer_a, 1).err().unwrap();
         assert_eq!(err.code, Errc::Busy);
-        assert!(err.msg.contains("peer"), "{err:?}");
+        assert!(err.message.contains("peer"), "{err:?}");
 
         let b1 = quota.try_reserve(peer_b, 1).unwrap();
         let b2 = quota.try_reserve(peer_b, 1).unwrap();

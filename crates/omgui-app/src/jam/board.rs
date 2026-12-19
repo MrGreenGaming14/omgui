@@ -46,7 +46,7 @@ pub struct GraphWriteArgs { pub(super) toml: String, pub(super) run: Option<Stri
 
 pub(super) fn handle(app: &Runtime, root: &str, caller: &str, op: Op) -> Result<String, String> {
     let boards = &app.services.boards;
-    let err = |error: omgui_util::error::Error| error.to_string();
+    let err = |error: omgui_util_api::error::Error| error.to_string();
     Ok(match op {
         Op::Titles(args) => {
             let board = boards.load(root).map_err(err)?;

@@ -1,6 +1,6 @@
 use omgui_core::{Dom, Draft, Patch, attr};
 use omgui_session::library::Library;
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -19,11 +19,11 @@ pub(crate) fn exclude_draft(dom: &Dom, excluded: bool) -> Option<Draft> {
 }
 
 pub(crate) fn not_found(session: &str) -> Error {
-    Error::new(Errc::NotFound, format!("session {session} not found"))
+    omgui_util::error::err(Errc::NotFound, format!("session {session} not found"))
 }
 
 pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(work).await?
+    tokio::task::spawn_blocking(work).await.map_err(omgui_util::error::join_error)?
 }
 
 #[derive(Clone)]

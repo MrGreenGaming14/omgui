@@ -6,8 +6,10 @@ pub use mapper::Omp2Mapper;
 use crate::kit::rpc::{id_key, v1_command, v1_result};
 use crate::kit::{Cmd, Dialect, Engine, Frame, Framing, Fut, Incoming, Probe, RpcError, Start};
 use omgui_contracts_harness::{Capabilities, DeliveryError, Feature, HarnessModel, ModelSwitch, Prompt, SessionConfig, unsupported};
-use omgui_core::{DecisionKind, SCHEMA_VERSION, SessionMode, TurnStatus};
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_core::{SCHEMA_VERSION, SessionMode, TurnStatus};
+use omgui_core_api::DecisionKind;
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use tokio::process::Command;
@@ -97,7 +99,7 @@ fn launch(command: &mut Command, config: &SessionConfig, start: &Start<'_>) -> R
 fn setup<'a>(e: Engine<Omp2Mapper>, _: &'a SessionConfig, _: &'a Start<'a>) -> Fut<'a, Option<String>> {
     Box::pin(async move {
         e.request("set_dom_subscription", json!({ "enabled": true })).await.map_err(|error| match error.code {
-            Errc::Rejected => Error::new(Errc::Unsupported, format!("doesn't stream omp2's DOM: {}", error.msg)),
+            Errc::Rejected => omgui_util::error::err(Errc::Unsupported, format!("doesn't stream omp2's DOM: {}", error.message)),
             _ => error,
         })?;
         Ok(e.request("get_state", json!({})).await?["sessionId"].as_str().map(str::to_owned))
@@ -159,7 +161,7 @@ async fn prompt_params(prompt: &Prompt) -> Result<Json> {
 }
 
 fn models(data: Json) -> Result<Vec<HarnessModel>> {
-    let models = Vec::<ModelEntry>::deserialize(&data["models"]).map_err(|e| Error::new(Errc::Protocol, format!("get_available_models: {e}")))?;
+    let models = Vec::<ModelEntry>::deserialize(&data["models"]).map_err(|e| omgui_util::error::err(Errc::Protocol, format!("get_available_models: {e}")))?;
     let efforts = |reasoning: bool| if reasoning { omgui_settings::models::selector::EFFORTS.map(str::to_owned).to_vec() } else { Vec::new() };
     Ok(models.into_iter().map(|m| HarnessModel { id: format!("{}/{}", m.provider, m.id), name: if m.name.is_empty() { m.id } else { m.name }, efforts: efforts(m.reasoning), provider: m.provider }).collect())
 }

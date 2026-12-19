@@ -119,7 +119,7 @@ fn object(root: &Path, relative: &str) -> Result<Option<Value>, String> {
         Ok(Some(value)) if value.is_object() => Ok(Some(value)),
         Ok(Some(_)) => Err(format!("{relative} is not a JSON object")),
         Ok(None) => Ok(None),
-        Err(err) => Err(format!("{relative}: {err}")),
+        Err(err) => Err(format!("{relative}: {err}", err = err.message)),
     }
 }
 

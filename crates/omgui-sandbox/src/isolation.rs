@@ -1,4 +1,5 @@
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::exec::NoWindow;
 use omgui_util::workload::{Owner, track};
 use std::fs;
@@ -6,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 fn error(message: impl Into<String>) -> Error {
-    Error::new(Errc::Io, format!("isolation: {}", message.into()))
+    omgui_util::error::err(Errc::Io, format!("isolation: {}", message.into()))
 }
 
 fn output(cmd: &mut Command) -> Result<Vec<u8>> {

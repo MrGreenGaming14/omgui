@@ -6,9 +6,12 @@ use crate::sync;
 use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{Adapter, Answer, Prompt, SessionConfig};
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
-use omgui_settings::app::SandboxSettings;
-use omgui_core::{Dom, Draft, ElementKind, NodeId, Op, Patch, PatchSink, Role, TextUpdate, answer, attr};
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_settings_api::SandboxSettings;
+use omgui_core::{Dom, Draft, ElementKind, Op, Patch, PatchSink, Role, TextUpdate, attr};
+use omgui_core_api::NodeId;
+use omgui_core_api::answer;
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -280,9 +283,9 @@ impl SandboxService {
 fn default_isolation() -> bool { true }
 
 fn isolation_refusal(error: Error) -> Error {
-    Error::new(Errc::Unsupported, format!(
+    omgui_util::error::err(Errc::Unsupported, format!(
         "isolation needs a Git repository and a usable checkout: {}; set `isolation: false` to write directly to the workspace, or run in a Git repository. Checkout isolation is separate from OS containment",
-        error.msg
+        error.message
     ))
 }
 
@@ -390,7 +393,7 @@ impl Task {
         let checkout = if args.isolation {
             let cwd = self.template.cwd.clone();
             let created = tokio::task::spawn_blocking(move || IsolatedCheckout::create(&cwd)).await
-                .map_err(|e| Error::new(Errc::Io, format!("creating isolated checkout: {e}")))?;
+                .map_err(|e| omgui_util::error::err(Errc::Io, format!("creating isolated checkout: {e}")))?;
             Some(created.map_err(isolation_refusal)?)
         } else {
             None
@@ -408,10 +411,10 @@ impl Task {
         let (copied, channel) = (sandbox.mode == WorkspaceMode::Copied, sandbox.channel.take());
         let result = async {
             self.check_cancel()?;
-            let channel = channel.ok_or_else(|| Error::new(Errc::Closed, "the sandbox stub disconnected"))?;
+            let channel = channel.ok_or_else(|| omgui_util::error::err(Errc::Closed, "the sandbox stub disconnected"))?;
             let client = Arc::new(self.interruptible(async {
                 tokio::time::timeout(std::time::Duration::from_secs(90), StubClient::connect(channel)).await
-                    .map_err(|_| Error::new(Errc::Io, format!("{}: no sandbox stub handshake within 90 s", args.kind)))?
+                    .map_err(|_| omgui_util::error::err(Errc::Io, format!("{}: no sandbox stub handshake within 90 s", args.kind)))?
             }).await?);
             let base = if copied { Some(self.interruptible(sync::copy_in(&client, workspace)).await?) } else { None };
             let harness_dir = tempfile::tempdir()?;
@@ -436,7 +439,7 @@ impl Task {
         let stopped = sandbox.stop().await;
         let closed = if let Some(checkout) = checkout {
             tokio::task::spawn_blocking(move || checkout.close()).await
-                .map_err(|e| Error::new(Errc::Io, format!("removing isolated checkout: {e}")))?
+                .map_err(|e| omgui_util::error::err(Errc::Io, format!("removing isolated checkout: {e}")))?
         } else {
             Ok(())
         };

@@ -25,7 +25,7 @@ async fn unpack_keeps_git_and_refuses_escapes() {
     header.set_cksum();
     escape.append(&header, &b"new"[..]).unwrap();
     let error = unpack(&workspace, &escape.into_inner().unwrap(), &base).await.unwrap_err();
-    assert_eq!(error.code, Errc::InvalidArgument, "{}", error.msg);
+    assert_eq!(error.code, Errc::InvalidArgument, "{}", error.message);
     assert!(!root.path().join("new.txt").exists());
 }
 
@@ -92,7 +92,7 @@ fn apply_keeps_host_edits_and_reports_them() {
 
     let error = apply(&workspace, &staging, &base).unwrap_err();
     assert_eq!(error.code, Errc::Conflict);
-    assert!(error.to_string().contains("changed.txt changed on this machine during the run"), "{error}");
+    assert!(error.message.contains("changed.txt changed on this machine during the run"), "{error}", error = error.message);
     assert_eq!(std::fs::read_to_string(workspace.join("changed.txt")).unwrap(), "host!");
 }
 
@@ -147,13 +147,13 @@ fn apply_handles_file_and_directory_replacements() {
 #[test]
 fn broad_workspaces_are_refused() {
     let error = refuse_broad(&std::env::temp_dir()).unwrap_err();
-    assert!(error.to_string().contains("the temp folder"), "{error}");
+    assert!(error.message.contains("the temp folder"), "{error}", error = error.message);
     assert!(refuse_broad(tempfile::tempdir().unwrap().path()).is_ok());
     let root = Path::new(if cfg!(windows) { r"C:\" } else { "/" });
     assert!(refuse_broad(root).is_err());
     if let Some(home) = omgui_util::fs::home() {
         let error = refuse_broad(&home).unwrap_err();
-        assert!(error.to_string().contains("your home folder"), "{error}");
+        assert!(error.message.contains("your home folder"), "{error}", error = error.message);
     }
 }
 
@@ -164,7 +164,7 @@ fn oversized_workspaces_are_refused() {
         std::fs::write(root.path().join(name), name).unwrap();
     }
     let error = manifest(root.path(), Limits { files: 2, bytes: u64::MAX }).unwrap_err();
-    assert!(error.to_string().contains("holds more than 2 files"), "{error}");
+    assert!(error.message.contains("holds more than 2 files"), "{error}", error = error.message);
 }
 
 #[test]
