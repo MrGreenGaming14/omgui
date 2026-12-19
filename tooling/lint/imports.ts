@@ -61,6 +61,7 @@ export function references(file: ts.SourceFile, check: (line: number, name: stri
 }
 
 const featureBoundary = /^desktop\/features\/[^/]+\/(?:renderer|host|shared|native|verify)\/(?:api|wiring)\.ts$/;
+const sharedFeatureApi = /^desktop\/features\/[^/]+\/shared\/api\.ts$/;
 const entry = /^desktop\/app\/(?:host\/(?:main|preload|webActions)\.ts|renderer\/(?:index|bootstrap)\.tsx|web\/main\.tsx)$/;
 
 const composition = 'desktop/app/composition';
@@ -187,6 +188,9 @@ export function importRules(root: string, paths: string[], policy: Policy) {
         return;
       }
       const other = feature(target);
+      if (other && other === owner && sharedFeatureApi.test(path)) {
+        report(line, `shared-api-leaf: shared/api.ts must be standalone; cannot import ${target}`);
+      }
       if (other && other !== owner) {
         if (owner && !test) {
           let edges = graph.get(owner);
@@ -195,6 +199,8 @@ export function importRules(root: string, paths: string[], policy: Policy) {
         }
         if (name === 'desktop/app/shared') {
           report(line, `app-shared: app/shared cannot import ${target}`);
+        } else if (name === 'desktop/ui' && !path.startsWith('desktop/ui/slots/')) {
+          report(line, `ui-no-features: desktop/ui cannot import ${target}`);
         } else if (name.startsWith('desktop/app/') && name !== composition && !entry.test(path)) {
           report(line, `app-composition: only app entry files may import ${target}`);
         } else if (!featureBoundary.test(target) || (target.endsWith('/wiring.ts') && name !== composition && !entry.test(path))) {

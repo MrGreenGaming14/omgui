@@ -120,7 +120,7 @@ import('../../beta/shared/nested/api');
 type X = import('../../beta/shared/model').X;
 export {x} from '../../beta/shared/api.ts';`,
     [`${renderer}/private.ts`]: '',
-    [`${shared}/api.ts`]: "export {x, type X} from './model';",
+    [`${shared}/api.ts`]: 'export const x = 1; export type X = number;',
     [`${shared}/nested/api.ts`]: '',
     [`${shared}/model.ts`]: '',
   });
@@ -134,8 +134,8 @@ export type * from './model';
 export default class Demo {}
 export {x as default} from './model';
 export {default as demo, type X} from './model';`;
-  const api = `${shared}/api.ts`;
-  const {problems} = check({[api]: exports, [`${shared}/private.ts`]: exports, [`${shared}/model.ts`]: ''});
+  const api = `${renderer}/api.ts`;
+  const {problems} = check({[api]: exports, [`${renderer}/private.ts`]: exports, [`${renderer}/model.ts`]: ''});
   assert.deepEqual(problems, [1, 2, 3, 4].map(line => [api, line, 'api-named-exports: feature APIs require named exports']));
 });
 
@@ -293,4 +293,29 @@ test('a comment violation does not hide an import violation in the same file', t
   const {root, policy} = fixture(t);
   const result = scan([path], () => "// note\nimport 'node:fs';", {comments: true, policy, root});
   assert.deepEqual(result.problems, [[path, 1, 'comment: // note'], [path, 2, "renderer cannot import runtime package 'node:fs'"]]);
+});
+
+test('shared feature APIs stay standalone leaf contracts without internal re-exports', t => {
+  const {check} = fixture(t);
+  const api = `${shared}/api.ts`;
+  const {problems} = check({
+    [api]: "import type {Id} from '../../../app/shared/api';\nexport {x} from './model';",
+    [`${shared}/model.ts`]: 'export const x = 1;',
+    'desktop/app/shared/api.ts': 'export type Id = string;',
+  });
+  assert.deepEqual(problems, [[api, 2, `shared-api-leaf: shared/api.ts must be standalone; cannot import ${shared}/model.ts`]]);
+});
+
+test('desktop/ui cannot import features outside dedicated per-consumer slot files', t => {
+  const {check} = fixture(t);
+  const {problems} = check({
+    'desktop/ui/widget.ts': "import type {X} from '../features/beta/shared/api';",
+    'desktop/ui/slots.ts': "import type {X} from '../features/beta/shared/api';",
+    'desktop/ui/slots/alpha.ts': "import type {X} from '../../features/beta/shared/api';",
+    [`${shared}/api.ts`]: 'export type X = string;',
+  });
+  assert.deepEqual(problems, [
+    ['desktop/ui/slots.ts', 1, `ui-no-features: desktop/ui cannot import ${shared}/api.ts`],
+    ['desktop/ui/widget.ts', 1, `ui-no-features: desktop/ui cannot import ${shared}/api.ts`],
+  ]);
 });

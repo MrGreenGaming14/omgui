@@ -10,12 +10,13 @@ fn package(root: &Path, name: &str, manifest: &str, source: &str) {
     fs::write(dir.join("src/lib.rs"), source).unwrap();
 }
 
-fn workspace(budget: usize) -> TempDir {
+fn workspace(edges: &[&str]) -> TempDir {
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join("Cargo.toml"), "[workspace]\nmembers = ['omgui-*']\nresolver = '3'\n").unwrap();
     let lint = root.path().join("crates/omgui-api-lint");
     fs::create_dir_all(&lint).unwrap();
-    fs::write(lint.join("implementation-edges.txt"), budget.to_string()).unwrap();
+    let content = if edges.is_empty() { String::new() } else { format!("{}\n", edges.join("\n")) };
+    fs::write(lint.join("implementation-edges.txt"), content).unwrap();
     root
 }
 
@@ -28,7 +29,7 @@ fn lint(root: &Path, success: bool) -> (String, String) {
 
 #[test]
 fn declarations_and_local_exports_pass_and_only_implementation_edges_are_reported() {
-    let temp = workspace(1);
+    let temp = workspace(&["omgui-client -> omgui-store"]);
     let root = temp.path();
     package(root, "omgui-util-api", "", "pub struct Id(pub u64);");
     package(root, "omgui-data-api", "[dependencies]\nomgui-util-api = {path='../omgui-util-api'}\nserde = {version='1', features=['derive']}", r#"
@@ -50,31 +51,54 @@ pub trait Reader { type Error; fn read(&self) -> Result<Rows, Self::Error>; }
     package(root, "omgui-client", deps, "fn open() {}");
     package(root, "omgui-app-node", deps, "fn wire() {}");
     let (summary, _) = lint(root, true);
-    assert_eq!(summary, "Implementation edges: 1 (budget: 1)\nomgui-client -> omgui-store\n");
+    assert_eq!(summary, "Implementation edges: 1 (allowed: 1)\nomgui-client -> omgui-store\n");
 }
 
 #[test]
-fn normal_edges_must_match_the_ratcheted_budget() {
-    let temp = workspace(1);
+fn normal_edges_must_match_the_explicit_allowlist_and_cannot_swap() {
+    let temp = workspace(&["omgui-client -> omgui-store"]);
     let root = temp.path();
     package(root, "omgui-store", "", "");
     package(root, "omgui-utils", "", "");
     let deps = "[dev-dependencies]\nomgui-store = {path='../omgui-store'}\n[build-dependencies]\nomgui-utils = {path='../omgui-utils'}";
     package(root, "omgui-client", deps, "");
     let (_, errors) = lint(root, false);
-    assert!(errors.contains("lower the implementation edge budget from 1 to 0"), "{errors}");
+    assert!(errors.contains("stale implementation edge: remove omgui-client -> omgui-store"), "{errors}");
 
     package(root, "omgui-client", "[dependencies]\nomgui-store = {path='../omgui-store'}", "");
     lint(root, true);
-    package(root, "omgui-store", "[dependencies]\nomgui-utils = {path='../omgui-utils'}", "");
-    let (summary, errors) = lint(root, false);
-    assert!(errors.contains("2 normal implementation edges exceed budget 1"), "{errors}");
-    assert!(summary.contains("omgui-store -> omgui-utils"), "{summary}");
+
+    package(root, "omgui-client", "[dependencies]\nomgui-utils = {path='../omgui-utils'}", "");
+    let (_, errors) = lint(root, false);
+    assert!(errors.contains("unexpected implementation edge: omgui-client -> omgui-utils"), "{errors}");
+    assert!(errors.contains("stale implementation edge: remove omgui-client -> omgui-store"), "{errors}");
+}
+
+#[test]
+fn forbidden_boundary_edges_are_rejected_even_if_allowlisted() {
+    let temp = workspace(&[
+        "omgui-harness-claude -> omgui-harness",
+        "omgui-node-sessions -> omgui-app",
+        "omgui-node-sessions -> omgui-harness",
+    ]);
+    let root = temp.path();
+    package(root, "omgui-app", "", "");
+    package(root, "omgui-harness", "", "");
+    package(root, "omgui-harness-claude", "[dependencies]\nomgui-harness = {path='../omgui-harness'}", "");
+    package(root, "omgui-node-sessions", "[dependencies]\nomgui-app = {path='../omgui-app'}\nomgui-harness = {path='../omgui-harness'}", "");
+    let (_, errors) = lint(root, false);
+    for expected in [
+        "forbidden boundary edge: omgui-harness-claude -> omgui-harness",
+        "forbidden boundary edge: omgui-node-sessions -> omgui-app",
+        "forbidden boundary edge: omgui-node-sessions -> omgui-harness",
+    ] {
+        assert!(errors.contains(expected), "missing {expected} in {errors}");
+    }
 }
 
 #[test]
 fn forbidden_items_report_source_lines_even_in_nested_and_conditional_modules() {
-    let temp = workspace(0);
+    let temp = workspace(&[]);
     let root = temp.path();
     let cases = [
         ("unsafe fn free() {}", "unsafe functions"),
@@ -109,7 +133,7 @@ fn forbidden_items_report_source_lines_even_in_nested_and_conditional_modules() 
 
 #[test]
 fn manifests_reject_build_scripts_proc_macros_and_forbidden_edges() {
-    let temp = workspace(0);
+    let temp = workspace(&[]);
     let root = temp.path();
     package(root, "omgui-util-api", "[dependencies]\nomgui-data-api = {path='../omgui-data-api'}", "");
     package(root, "omgui-store", "", "");
@@ -131,7 +155,7 @@ const ERROR: &str = "pub struct Error { code: Errc, message: String }\npub enum 
 
 #[test]
 fn pure_vocabulary_impls_can_convert_and_format_declared_types() {
-    let temp = workspace(0);
+    let temp = workspace(&[]);
     let root = temp.path();
     let forms = r#"
 use core::{convert::From as Convert, fmt::Display, error::Error as StdError};
@@ -175,7 +199,7 @@ impl std::fmt::Display for Message {
 
 #[test]
 fn helpers_constructors_and_extension_traits_need_no_dependencies() {
-    let temp = workspace(0);
+    let temp = workspace(&[]);
     let root = temp.path();
     package(root, "omgui-data-api", "", r#"
 pub struct Error(String);
@@ -201,7 +225,7 @@ impl<T, E: std::fmt::Display> Context<T> for Result<T, E> {
 
 #[test]
 fn vocabulary_macros_can_generate_types_used_by_inherent_methods() {
-    let temp = workspace(0);
+    let temp = workspace(&[]);
     package(temp.path(), "omgui-data-api", "", r#"
 macro_rules! schema {
     ($name:ident { $($variant:ident => $wire:literal),+ }) => {
@@ -224,7 +248,7 @@ impl Draft {
 
 #[test]
 fn rejects_impure_methods_and_undeclared_types() {
-    let temp = workspace(0);
+    let temp = workspace(&[]);
     let root = temp.path();
     package(root, "omgui-util-api", "", "struct Error; impl Error { fn run() { unsafe {} } }");
     package(root, "omgui-data-api", "", "use third_party::Value as External;\npub struct Data(External);\npub trait Read { fn read() -> vendor::Data; }\nimpl From<serde_json::Error> for Data { fn from(_: serde_json::Error) -> Self { Self } }");

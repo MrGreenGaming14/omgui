@@ -34,10 +34,17 @@ struct Target {
     src_path: PathBuf,
 }
 
-const EDGE_BUDGET: &str = "crates/omgui-api-lint/implementation-edges.txt";
+const EDGE_ALLOWLIST: &str = "crates/omgui-api-lint/implementation-edges.txt";
 
 fn api(name: &str) -> bool {
     name.starts_with("omgui-") && name.ends_with("-api")
+}
+
+fn forbidden_edge(from: &str, to: &str) -> bool {
+    (from.starts_with("omgui-node-") && matches!(to, "omgui-app" | "omgui-harness"))
+        || (from.starts_with("omgui-harness-")
+            && !matches!(from, "omgui-harness-runtime" | "omgui-harness-api")
+            && to == "omgui-harness")
 }
 
 impl Package {
@@ -112,28 +119,55 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let implementations: BTreeSet<_> = workspace.packages.iter()
         .filter(|pkg| pkg.implementation()).map(|pkg| pkg.name.as_str()).collect();
     let mut edges = BTreeSet::new();
+    let mut manifests = std::collections::BTreeMap::new();
     for pkg in &workspace.packages {
         if api(&pkg.name) {
             pkg.check(&workspace.packages, &mut problems);
         } else if implementations.contains(pkg.name.as_str()) {
             for dep in &pkg.dependencies {
                 if dep.kind.is_none() && pkg.name != dep.name && implementations.contains(dep.name.as_str()) {
-                    edges.insert((&pkg.name, &dep.name));
+                    let edge = format!("{} -> {}", pkg.name, dep.name);
+                    if forbidden_edge(&pkg.name, &dep.name) {
+                        problems.report(&pkg.manifest_path, 1, format!("forbidden boundary edge: {edge}"));
+                    }
+                    manifests.entry(edge.clone()).or_insert_with(|| pkg.manifest_path.clone());
+                    edges.insert(edge);
                 }
             }
         }
     }
-    let path = problems.root.join(EDGE_BUDGET);
-    let budget: usize = std::fs::read_to_string(&path)?.trim().parse()?;
-    let count = edges.len();
-    println!("Implementation edges: {count} (budget: {budget})");
-    if count > budget {
-        problems.report(&path, 1, format!("{count} normal implementation edges exceed budget {budget}; remove {} edge(s)", count - budget));
-    } else if count < budget {
-        problems.report(&path, 1, format!("lower the implementation edge budget from {budget} to {count}"));
+    let path = problems.root.join(EDGE_ALLOWLIST);
+    let mut allowed = BTreeSet::new();
+    let mut previous: Option<&str> = None;
+    let raw = std::fs::read_to_string(&path)?;
+    for (index, line) in raw.lines().enumerate() {
+        let entry = line.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let Some((from, to)) = entry.split_once(" -> ") else {
+            problems.report(&path, index + 1, format!("invalid implementation edge entry: {entry}"));
+            continue;
+        };
+        if forbidden_edge(from, to) {
+            problems.report(&path, index + 1, format!("forbidden boundary edge: {entry}"));
+        }
+        if previous.is_some_and(|prev| entry <= prev) {
+            problems.report(&path, index + 1, format!("implementation edges must be strictly sorted and unique: {entry}"));
+        }
+        previous = Some(entry);
+        allowed.insert(entry.to_owned());
     }
-    for (from, to) in edges {
-        println!("{from} -> {to}");
+    println!("Implementation edges: {} (allowed: {})", edges.len(), allowed.len());
+    for edge in edges.difference(&allowed) {
+        let manifest = manifests.get(edge).map(PathBuf::as_path).unwrap_or(&path);
+        problems.report(manifest, 1, format!("unexpected implementation edge: {edge}"));
+    }
+    for edge in allowed.difference(&edges) {
+        problems.report(&path, 1, format!("stale implementation edge: remove {edge}"));
+    }
+    for edge in &edges {
+        println!("{edge}");
     }
     if problems.messages.is_empty() {
         return Ok(ExitCode::SUCCESS);
