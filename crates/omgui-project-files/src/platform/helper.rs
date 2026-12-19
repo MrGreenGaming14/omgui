@@ -49,7 +49,7 @@ fn run(request: &Request) -> String {
     ask(request).unwrap_or_else(|_| UNAVAILABLE.to_owned())
 }
 
-fn helper_path() -> io::Result<PathBuf> {
+pub(super) fn helper_path() -> io::Result<PathBuf> {
     match env::var_os(HELPER_ENV).map(PathBuf::from) {
         Some(path) if path.is_absolute() => Ok(path),
         Some(_) => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{HELPER_ENV} must be absolute"))),

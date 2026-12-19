@@ -7,8 +7,9 @@ use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use omgui_project_files::diff::{DiffError, DiffKind, DiffSession, read_limited};
 use omgui_project_files::sandbox;
 use rustix::fs::{Mode, OFlags, getpath, open, openat, rename};
 use rustix::io::Errno;
@@ -158,4 +159,68 @@ fn confined_child() {
         };
         println!("confined {name}={outcome}");
     }
+}
+
+fn diff_session(root: &Path) -> DiffSession {
+    DiffSession::open_with_helper(Path::new(env!("CARGO_BIN_EXE_omgui-files")), root).unwrap()
+}
+
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(5)
+}
+
+fn names(entries: Vec<omgui_project_files::diff::DiffEntry>) -> BTreeMap<String, DiffKind> {
+    entries.into_iter().map(|entry| (entry.name, entry.kind)).collect()
+}
+
+#[test]
+fn a_diff_session_opens_regular_files_only_and_never_a_fifo() {
+    let (_temp, base) = fixture();
+    let writer = BlockedWriter::start(&base.join("project/pipe"));
+    let session = diff_session(&base.join("project"));
+    assert_eq!(names(session.list(vec![], 10, soon()).unwrap()), BTreeMap::from([
+        ("docs".to_owned(), DiffKind::Directory),
+        ("inside.txt".to_owned(), DiffKind::File),
+        ("out.txt".to_owned(), DiffKind::Link),
+        ("pipe".to_owned(), DiffKind::Special),
+    ]));
+    let file = session.open_file(vec!["docs".into(), "f.txt".into()], soon()).unwrap().unwrap();
+    assert_eq!(read_limited(&file, 100).unwrap(), b"Project doc");
+    assert!(session.open_file(vec!["missing".into()], soon()).unwrap().is_none());
+    assert!(session.directory(vec!["docs".into()], soon()).unwrap());
+    assert!(!session.directory(vec!["absent".into()], soon()).unwrap());
+    for refused in [vec!["pipe"], vec!["out.txt"], vec!["..", "outside", "secret.txt"]] {
+        let segments = refused.iter().map(|&name| name.to_owned()).collect();
+        assert!(matches!(session.open_file(segments, soon()), Err(DiffError::Refused(_))), "{refused:?}");
+    }
+    assert!(matches!(session.directory(vec!["out.txt".into()], soon()), Err(DiffError::Refused(_))));
+    assert!(session.directory(vec![], soon()).unwrap(), "refusals leave the session usable");
+    drop(session);
+    assert!(writer.still_blocked(), "the diff helper released the FIFO's writer");
+}
+
+#[test]
+fn diff_listings_count_special_entries_against_the_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    fs::create_dir(root.join("a")).unwrap();
+    fs::write(root.join("a/file"), "").unwrap();
+    for fifo in ["a/one", "a/two"] {
+        assert!(Command::new("mkfifo").arg(root.join(fifo)).status().unwrap().success());
+    }
+    let session = diff_session(&root);
+    let listed = names(session.list(vec!["a".into()], 3, soon()).unwrap());
+    assert_eq!(listed.values().filter(|&&kind| kind == DiffKind::Special).count(), 2);
+    let error = session.list(vec!["a".into()], 2, soon()).unwrap_err();
+    assert!(matches!(&error, DiffError::Refused(message) if message.contains("traversal limit")), "{error:?}");
+    assert_eq!(session.list(vec!["missing".into()], 2, soon()).unwrap(), vec![]);
+}
+
+#[test]
+fn a_redirected_root_is_refused_as_a_root_not_reported_as_a_helper_failure() {
+    let (_temp, base) = fixture();
+    symlink(base.join("project"), base.join("linked")).unwrap();
+    let session = diff_session(&base.join("linked"));
+    assert!(matches!(session.directory(vec![], soon()), Err(DiffError::RootRefused(_))));
+    assert!(matches!(session.list(vec![], 10, soon()), Err(DiffError::RootRefused(_))), "the refusal is kept");
 }
