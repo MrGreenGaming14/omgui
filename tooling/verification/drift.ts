@@ -71,7 +71,7 @@ function inventory(root: string, catalog: Catalog, files: Iterable<string>, carg
       const id = `${pkg.name}:${target.name}`;
       const check: CheckKey = ['rust', id, kind];
       add(check, null, target.file);
-      for (const path of cargo.fixtures(target.file, integration)) {
+      for (const path of cargo.fixtures(target.file)) {
         if (!contains(root, path)) continue;
         edge('rust-fixture', path, id);
         index(fixtures, path, check);
