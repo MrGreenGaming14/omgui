@@ -19,6 +19,8 @@ function subscribe(notify: () => void) {
   return () => { listeners.delete(notify); };
 }
 
+const snapshot = () => current;
+
 export function useGlowSettings() {
-  return useSyncExternalStore(subscribe, () => current);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }

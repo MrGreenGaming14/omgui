@@ -34,6 +34,7 @@
     "features/files/shared/projectFiles.test.ts",
     "features/files/shared/transcriptFileLink.test.ts",
     "features/images/host/local-image.test.ts",
+    "features/images/renderer/ImageInspector.test.tsx",
     "features/images/shared/png.test.ts",
     "features/jam/renderer/jamGraphLayout.test.ts",
     "features/jam/renderer/jamSession.test.ts",
@@ -44,6 +45,7 @@
     "features/peers/renderer/peersModel.test.ts",
     "features/peers/shared/peers.test.ts",
     "features/preferences/host/projectGrants.test.ts",
+    "features/preferences/renderer/composerGlowSettings.test.tsx",
     "features/preferences/shared/preferences.test.ts",
     "features/process-manager/host/processManager.test.ts",
     "features/process-manager/renderer/processManagerModel.test.ts",
@@ -63,6 +65,7 @@
     "features/session-activity/renderer/useSessionTimeline.test.ts",
     "features/session-activity/shared/sessionActivity.test.ts",
     "features/session-controls/renderer/ModelMarks.test.tsx",
+    "features/session-controls/renderer/SessionControls.test.ts",
     "features/session-controls/renderer/draftModel.test.ts",
     "features/session-controls/renderer/modelIdentity.test.ts",
     "features/session-controls/renderer/sessionCatalog.test.ts",
@@ -81,6 +84,7 @@
     "features/surfaces/shared/surfaces.test.ts",
     "features/terminal/host/projectTerminal.test.ts",
     "features/terminal/host/terminalActions.test.ts",
+    "features/terminal/renderer/TerminalPanel.test.tsx",
     "features/terminal/renderer/terminalPalette.test.ts",
     "features/theme/host/theme.test.ts",
     "features/theme/host/themeChrome.test.ts",
@@ -92,6 +96,7 @@
     "features/tiling/shared/detachedGesture.test.ts",
     "features/tiling/shared/detachedView.test.ts",
     "features/tools/host/toolsPlans.test.ts",
+    "features/tools/renderer/ToolsPanel.test.tsx",
     "features/tools/renderer/toolPreviewModel.test.ts",
     "features/tools/renderer/toolsModel.test.ts",
     "features/tools/shared/tools.test.ts",
@@ -174,6 +179,9 @@
     },
     {
       "path": "./tsconfig.project.feature.preferences.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.preferences.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.process-manager.json"
