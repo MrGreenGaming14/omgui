@@ -7,10 +7,12 @@ import type {SessionLaunchChoices} from '../../features/session-controls/shared/
 import type {WebAccessApi} from '../../features/web/shared/wiring';
 import type {Tile} from '../../features/tiling/shared/api';
 import type {
-  DeliveryOutcome, HarnessChoice, PromptFile, SendOutcome, SessionChanges, SessionRow, SessionStartResult,
+  DeliveryOutcome, HarnessChoice, OmguiApi, PromptFile, SendOutcome, SessionChanges, SessionRow, SessionStartResult,
   Transcript,
 } from '../shared/api';
 import type {FeatureApi} from './features';
+
+export type AsyncApi = Omit<OmguiApi, 'host' | 'onHarnessesChanged' | 'webAccess' | 'fastRefresh' | 'watchSessionChanges' | 'onNotesCloseRequested' | 'authorizeTileWindow'>;
 
 declare module '../shared/api' {
   interface OmguiApi extends FeatureApi {

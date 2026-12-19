@@ -1,6 +1,4 @@
-import type {OmguiApi, SessionChanges} from './api';
-
-export type AsyncApi = Omit<OmguiApi, 'host' | 'onHarnessesChanged' | 'webAccess' | 'fastRefresh' | 'watchSessionChanges' | 'onNotesCloseRequested' | 'authorizeTileWindow'>;
+import type {SessionChanges} from './api';
 
 const MAX_NODE_ID = '18446744073709551615';
 

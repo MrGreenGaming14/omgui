@@ -183,14 +183,11 @@ export const domainScreensRequests = {
   modelsCatalog: request('modelsCatalog', 0, (): [] => []),
   modelsRefresh: request('modelsRefresh', 0, (): [] => []),
   modelsSettings: request('modelsSettings', 0, (): [] => []),
-  modelsSettingsStamp: {
-    channel: 'omgui:modelsSettingsStamp' as const,
-    parse(args: readonly unknown[]): [string | null] {
-      if (args.length > 1) throw new TypeError('modelsSettingsStamp expects at most 1 argument');
-      const [project = null] = args;
-      return [project === null ? null : parseProjectName(project)];
-    },
-  },
+  modelsSettingsStamp: request('modelsSettingsStamp', null, (args): [string | null] => {
+    if (args.length > 1) throw new TypeError('modelsSettingsStamp expects at most 1 argument');
+    const [project = null] = args;
+    return [project === null ? null : parseProjectName(project)];
+  }),
   modelsEdit: request('modelsEdit', 2, ([revision, change]): [string, ModelSettingsChange] => [digest(revision), modelChange(change)]),
   agentDefinitions: request('agentDefinitions', 1, ([value]): [AgentTarget] => [target(value)]),
   agentDefinitionDraft: request('agentDefinitionDraft', 2, ([value, agent]): [AgentTarget, AgentRef] => [target(value), ref(agent)]),
