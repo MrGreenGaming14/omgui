@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {existsSync, mkdtempSync, readFileSync, rmSync, statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
+import ts from 'typescript';
 import {discover} from './catalog.ts';
 import type {Catalog} from './catalog.ts';
 import {cargoWorkspace} from './discovery-cargo.ts';
@@ -11,10 +12,12 @@ import {consumersOf} from './graph.ts';
 import {platforms} from './platforms.ts';
 
 const policy = '.github/ci/verification-removals.json';
+const fixtures = '.github/ci/lint-fixtures.json';
 
 type System = 'desktop' | 'rust';
 type CheckKey = [system: System, id: string, kind: string];
-type RemovalKey = ['obligation', ...CheckKey, platform: string | null] | ['coverage', input: string, ...CheckKey];
+type RemovalKey = ['obligation', ...CheckKey, platform: string | null] | ['coverage', input: string, ...CheckKey]
+  | ['lint-fixture', suite: string, id: string];
 type Obligation = {system: System; id: string; kind: string; platform: string | null; file: string};
 type Edge = {kind: string; from: string; to: string; detail?: string};
 type Justification = {key: RemovalKey; reason: string};
@@ -171,6 +174,37 @@ function renames(root: string, base: string, missing: string[], files: Map<strin
   return renamed;
 }
 
+function lintFixtures(root: string, paths: string[]) {
+  const suites: Record<string, string[]> = {};
+  for (const path of paths) {
+    if (!path.startsWith('tooling/lint/') && !path.startsWith('crates/omgui-api-lint/')) continue;
+    if (!contains(root, path)) continue;
+    if (/^tooling\/lint\/.+\.test\.ts$/.test(path)) {
+      const source = ts.createSourceFile(path, readFileSync(join(root, path), 'utf8'), ts.ScriptTarget.Latest);
+      const ids: string[] = [];
+      for (const node of source.statements) {
+        if (!ts.isExpressionStatement(node) || !ts.isCallExpression(node.expression)) continue;
+        const {expression, arguments: [id]} = node.expression;
+        if (!ts.isIdentifier(expression) || expression.text !== 'test') continue;
+        if (!id || !ts.isStringLiteralLike(id) || !id.text.trim() || ids.includes(id.text)) {
+          throw new Error(`${path}: lint tests need unique literal case names`);
+        }
+        ids.push(id.text);
+      }
+      suites[path] = ids.sort();
+    } else if (path.startsWith('crates/omgui-api-lint/')) {
+      if (path.includes('/fixtures/')) (suites['omgui-api-lint'] ??= []).push(path);
+      else if (path.endsWith('.rs')) {
+        const text = readFileSync(join(root, path), 'utf8');
+        const ids = [...text.matchAll(/#\s*\[\s*test\s*\]\s*(?:#\[[^\]]+\]\s*)*fn\s+(\w+)/g)].map(match => match[1]);
+        if (ids.length) suites[path] = ids.sort();
+      }
+    }
+  }
+  suites['omgui-api-lint']?.sort();
+  return suites;
+}
+
 function justifications(root: string) {
   const entries = json<unknown>(root, policy, []);
   if (!Array.isArray(entries)) throw new Error(`${policy}: expected [{key, reason}]`);
@@ -178,9 +212,10 @@ function justifications(root: string) {
   for (const entry of entries) {
     const key: unknown = entry?.key;
     const reason: unknown = entry?.reason;
-    if (!Array.isArray(key) || key.length !== 5 ||
-      !(key[0] === 'obligation' && key.slice(1, 4).every(part => typeof part === 'string' && part) && (key[4] === null || typeof key[4] === 'string') ||
-        key[0] === 'coverage' && key.slice(1).every(part => typeof part === 'string' && part)) ||
+    if (!Array.isArray(key) ||
+      !(key.length === 5 && key[0] === 'obligation' && key.slice(1, 4).every(part => typeof part === 'string' && part) && (key[4] === null || typeof key[4] === 'string') ||
+        (key.length === 5 && key[0] === 'coverage' || key.length === 3 && key[0] === 'lint-fixture') &&
+        key.slice(1).every(part => typeof part === 'string' && part)) ||
       typeof reason !== 'string' || !reason.trim() || result.has(JSON.stringify(key))) {
       throw new Error(`${policy}: invalid or duplicate removal justification ${JSON.stringify(entry)}`);
     }
@@ -250,6 +285,19 @@ export function drift(root: string, catalog: Catalog, base: string) {
     const prior = justifications(snapshotRoot);
     const current = justifications(root);
     const violations: string[] = [];
+    const cases = lintFixtures(root, currentFiles);
+    const recorded = json<Record<string, string[]>>(root, fixtures, {});
+    const baseline = json<Record<string, string[]>>(snapshotRoot, fixtures, {});
+    for (const [suite, ids] of Object.entries(baseline)) {
+      for (const id of ids) {
+        if (!cases[suite]?.includes(id)) removal(['lint-fixture', suite, id], `Removed lint case ${suite}: ${id}`);
+      }
+    }
+    for (const suite of new Set([...Object.keys(cases), ...Object.keys(recorded)])) {
+      if (JSON.stringify(cases[suite]) !== JSON.stringify(recorded[suite])) {
+        violations.push(`${fixtures}: expected ${suite} to list ${JSON.stringify(cases[suite] ?? [])}`);
+      }
+    }
     const requiredJustifications = [];
     const justifiedRemovals: Justification[] = [];
     for (const [encoded, change] of removals) {
