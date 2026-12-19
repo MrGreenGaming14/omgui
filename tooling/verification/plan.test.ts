@@ -240,7 +240,8 @@ test('product edits reach feature scenarios without imports and shared host edit
 test('desktop planning separates a native file edit, native dependencies, runtime reach and addon canaries', t => {
   const {root, base, commit} = repository(t, {
     'Cargo.toml': workspace(true),
-    ...pkg('native_dep'),
+    ...pkg('native_dep', '', 'pub mod platform;'),
+    'crates/native_dep/src/platform.rs': '',
     'desktop/addon/Cargo.toml': manifest('addon') + '[dependencies]\nnative_dep = { path = "../../crates/native_dep" }\n',
     'desktop/addon/src/lib.rs': '',
     ...desktop(),
@@ -256,7 +257,7 @@ test('desktop planning separates a native file edit, native dependencies, runtim
   const ui = commit({[product]: 'export const screen = 2;'});
   assert.deepEqual(plan(root, imported, ui, pr).desktop.map(row => [row.platform, row.typecheck, row.unit_files, row.bundle, row.runtime_files]),
     [['linux', true, [unit], true, scenarios('linux')]]);
-  const addon = commit({'crates/native_dep/src/lib.rs': 'pub const EDIT: bool = cfg!(unix);'});
+  const addon = commit({'crates/native_dep/src/platform.rs': 'pub const EDIT: bool = cfg!(unix);'});
   assert.deepEqual(plan(root, ui, addon, pr).desktop.map(row => [row.platform, row.native, row.runtime_files]),
     platforms.map(({platform}) => [platform, 'full', platform === 'linux' ? [canary] : []]));
   const importer = commit({[otherNative]: `import './${linuxNative.split('/').pop()}';`});
