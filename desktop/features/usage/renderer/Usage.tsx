@@ -1,12 +1,17 @@
+import {client} from './client';
 import {useEffect, useId, useRef, useState, useSyncExternalStore, type SVGProps} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack, StackItem} from '@astryxdesign/core/Layout';
 import {ProgressBar} from '@astryxdesign/core/ProgressBar';
 import {Text} from '@astryxdesign/core/Text';
-import {USAGE_REFRESH_MS, type SessionUsage, type UsageAccount, type UsageLimit, type UsageMode, type UsageProvider, type UsageReport} from '../shared/usage';
-import {isStale, percent, reportedAge, resetCaption, selectedAccount, usageAccounts, usagePeaks, usageWindows, type UsagePeaks, type UsageSelection} from './usageModel';
-import type {UsageSummaryProps} from './api';
+import {USAGE_REFRESH_MS} from '../shared/usage';
+import type {SessionUsage, UsageAccount, UsageLimit, UsageMode, UsageProvider, UsageReport} from '../shared/api';
+import {
+  isStale, percent, reportedAge, resetCaption, selectedAccount, usageAccounts, usagePeaks, usageWindows,
+  type UsagePeaks,
+} from './usageModel';
+import type {UsageSelection, UsageSummaryProps} from './api';
 import './usage.css';
 
 interface Reading {
@@ -50,7 +55,7 @@ function refresh(mode: UsageMode, force = false) {
   const work = async () => {
     let result: UsageReport;
     try {
-      result = await window.omgui.usageReport(mode, force);
+      result = await client().usageReport(mode, force);
     } catch {
       result = {generatedAt: null, providers: [], showSummary: snapshot[mode].current?.showSummary ?? true, reportError: 'Could not read usage.'};
     }
@@ -85,7 +90,7 @@ async function redeem(ticket: string) {
   if (snapshot.spending) return;
   update({spending: ticket, resetError: undefined});
   try {
-    await window.omgui.usageRedeemReset(ticket);
+    await client().usageRedeemReset(ticket);
   } catch {
     update({resetError: 'Could not use a reset. Refresh usage before trying again.'});
   } finally {
@@ -262,7 +267,7 @@ function SessionTotals({session, revision}: {session: string | null; revision: n
   useEffect(() => {
     if (!session) return;
     let active = true;
-    void window.omgui.sessionUsage(session).then(
+    void client().sessionUsage(session).then(
       usage => { if (active) setReading({id: session, revision, usage}); },
       () => { if (active) setReading({id: session, revision, error: true}); },
     );

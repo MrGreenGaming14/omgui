@@ -1,5 +1,5 @@
-import {jamRequests, type JamReviews, type JamSnapshot} from '../shared/jam';
-import type {JamLibraryResult} from '../shared/jamLibrary';
+import {jamRequests} from '../shared/wiring';
+import type {JamReviews, JamSnapshot, JamLibraryResult} from '../shared/api';
 import type {DesktopHandle} from '../../../app/host/api';
 
 export interface JamNative {

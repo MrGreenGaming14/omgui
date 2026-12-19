@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type {ProfileLayout} from '../../profiles/shared/api';
-import {
-  BUILTIN_TILES, decodeLayout, defaultLayout, findNode, isBuiltinTile, LEGACY_TILE_IDS, MAX_LAYOUT_TILES, parseLayout,
-  type LayoutState, type Pane, type Split, type Tile, type Tree,
-} from '../shared/layout';
+import {BUILTIN_TILES, isBuiltinTile, LEGACY_TILE_IDS, type LayoutState, type Pane, type Split, type Tile, type Tree} from '../shared/api';
+import {decodeLayout, defaultLayout, findNode, MAX_LAYOUT_TILES} from '../shared/layout';
+import {parseLayout} from '../shared/wiring';
 import {TILE_CATALOG} from './catalog';
 import {adjacentPaneInDirection, reducer, revealTileAction, updateLayout, visibleTiles, type LayoutAction} from './model';
 import {electronLayoutToProfileLayout, profileLayoutForSave, profileLayoutToElectronLayout, profileTabToTile} from './profileLayout';

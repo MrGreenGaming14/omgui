@@ -7,7 +7,7 @@ import {Token} from '@astryxdesign/core/Token';
 import type {Transcript} from '../../../app/shared/api';
 import {useSlots} from '../../../app/shared/slots';
 import {FileChipIcon} from '../../../ui/FileChipIcon';
-import {formatFileSize} from '../shared/promptFiles';
+import {formatFileSize} from '../shared/api';
 import {activeImages} from './promptDraft';
 import {useComposer} from './composerContext';
 

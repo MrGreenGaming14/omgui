@@ -1,138 +1,18 @@
-import {parseTranscript} from '../../transcript/shared/api';
+import type {Permission, StatusLine, PeersNode, PeersTailscale, FolderEntry, PeersScreen, PeersSnapshot, GrantRequest} from './api';
+import {text, int, type Json, record, flag, isInt} from '../../../app/shared/validation';
 import {parseSessionId} from '../../../app/shared/sessionId';
-import {requestsFor} from '../../../app/shared/request';
-import type {Transcript} from '../../../app/shared/api';
-import {flag, int, isInt, type Json, record, text} from '../../../app/shared/validation';
 
 export const PEERS_REFRESH_MS = 2_000;
 export const REMOTE_SESSION_REFRESH_MS = 1_000;
 
-const MAX_TEXT = 4_096;
+export const MAX_TEXT = 4_096;
 const MAX_ROWS = 4_096;
-const MAX_KEY = 128;
-const MAX_FILE_TEXT = 16 * 1024 * 1024;
+export const MAX_KEY = 128;
+export const MAX_FILE_TEXT = 16 * 1024 * 1024;
 export const MAX_GRANT_HOURS = 24 * 365 * 10;
-
-export type Tone = 'ok' | 'warn' | 'danger' | 'faint';
-export interface StatusLine { text: string; tone: Tone }
-export type TailscaleMode = 'off' | 'system' | 'builtin';
-type BuiltinState = 'stopped' | 'starting' | 'needs_login' | 'running' | 'error';
-export type Permission = 'view' | 'suggest' | 'drive' | 'fork';
 export const PERMISSIONS: readonly Permission[] = ['view', 'suggest', 'drive', 'fork'];
-export type Relation = 'current' | 'behind' | 'ahead' | 'version unknown';
-
-export type PeersNode =
-  | {running: false; startError: string | null; notice: string | null}
-  | {
-      running: true; startError: string | null; notice: string | null;
-      key: string; name: string; appVersion: string; keySource: string;
-      endpoint: StatusLine; lan: StatusLine; listening: boolean;
-    };
-
-export interface PeersTailscale {
-  mode: TailscaleMode;
-  hostname: string;
-  sshRouting: boolean;
-  applying: boolean;
-  notice: string | null;
-  systemDetected: boolean;
-  ready: boolean;
-  builtin: StatusLine & {state: BuiltinState; hasAuthUrl: boolean};
-  system: StatusLine;
-  systemOff: boolean;
-}
-
-export interface PeerRow {
-  key: string; name: string; source: string; online: boolean; lastSeenMs: number | null; lastSeen: string;
-  appVersion: string; relation: Relation; transport: string; protocol: string; hasAddress: boolean;
-}
-export interface NearbyRow {
-  key: string; name: string; source: string; seenMs: number; lastSeen: string; appVersion: string; relation: Relation;
-}
-export interface RemoteSessionRow {
-  peer: string; peerName: string; id: string; title: string; harness: string; access: string;
-  canDrive: boolean; canFork: boolean; online: boolean;
-}
-export interface SharedFolderRow { peer: string; peerName: string; path: string; canWrite: boolean; online: boolean }
-export interface GrantRow {
-  id: string; peer: string; peerName: string; direction: 'given' | 'received'; summary: string; reshare: boolean; ended: boolean;
-}
-export interface ResourceRow {
-  key: string; label: string; permissions: Permission[]; initial: Permission; prompt: boolean; ssh: boolean;
-}
-export interface FolderEntry { name: string; dir: boolean; size: number }
-
-export type PeersScreen =
-  | {kind: 'panel'}
-  | {
-      kind: 'folder'; id: string; peer: string; peerName: string; folder: string; canWrite: boolean; path: string;
-      entries: FolderEntry[]; file: {path: string; size: number; binary: boolean} | null;
-    }
-  | {
-      kind: 'remote'; id: string; peer: string; peerName: string; session: string; title: string;
-      canDrive: boolean; canFork: boolean; notice: string | null;
-    };
-
-export interface PeersSnapshot {
-  now: number;
-  node: PeersNode;
-  tailscale: PeersTailscale;
-  peers: PeerRow[];
-  nearby: NearbyRow[];
-  remoteSessions: RemoteSessionRow[];
-  sharedFolders: SharedFolderRow[];
-  grants: GrantRow[];
-  resources: ResourceRow[];
-  screen: PeersScreen;
-}
 
 export const CHOSEN_FOLDER = 'folder';
-
-export interface PickedFolder {token: string; folder: string}
-
-export interface GrantRequest {
-  peer: string;
-  resource: string;
-  permission: Permission;
-  ttlHours: number;
-  reshare: boolean;
-  futureSessions: boolean;
-  sshConfirmed: boolean;
-}
-
-export interface PeersApi {
-  peersSnapshot(): Promise<PeersSnapshot>;
-  peersCheckPresence(): Promise<PeersSnapshot>;
-  peersRestartNode(): Promise<PeersSnapshot>;
-  peersAddPeer(key: string, address: string): Promise<PeersSnapshot>;
-  peersAddNearby(key: string): Promise<PeersSnapshot>;
-  peersRenamePeer(key: string, name: string): Promise<PeersSnapshot>;
-  peersRemovePeer(key: string): Promise<PeersSnapshot>;
-  peersCopyKey(key: string): Promise<void>;
-  peersChooseFolder(): Promise<PickedFolder | null>;
-  peersIssueGrant(grant: GrantRequest): Promise<PeersSnapshot>;
-  peersRenewGrant(id: string): Promise<PeersSnapshot>;
-  peersRevokeGrant(id: string): Promise<PeersSnapshot>;
-  peersScanTailnet(): Promise<{found: number; snapshot: PeersSnapshot}>;
-  peersSetTailscaleMode(mode: TailscaleMode): Promise<PeersSnapshot>;
-  peersSaveTailscaleSettings(hostname: string, sshRouting: boolean): Promise<PeersSnapshot>;
-  peersSubmitTailscaleAuthKey(authKey: string): Promise<PeersSnapshot>;
-  peersTailscaleLogout(): Promise<PeersSnapshot>;
-  peersOpenTailscaleLogin(): Promise<void>;
-  peersCopyTailscaleLogin(): Promise<void>;
-  peersOpenFolder(peer: string, folder: string): Promise<PeersSnapshot>;
-  peersListFolder(screen: string, path: string): Promise<PeersSnapshot>;
-  peersOpenFolderFile(screen: string, path: string): Promise<PeersSnapshot>;
-  peersFolderFileText(screen: string, path: string): Promise<string | null>;
-  peersSaveFolderFile(screen: string, path: string, content: string): Promise<PeersSnapshot>;
-  peersCloseFolderFile(screen: string): Promise<PeersSnapshot>;
-  peersCloseScreen(screen: string): Promise<PeersSnapshot>;
-  peersOpenRemoteSession(peer: string, session: string): Promise<PeersSnapshot>;
-  peersRemoteTranscript(screen: string): Promise<Transcript>;
-  peersSendRemotePrompt(screen: string, text: string): Promise<void>;
-  peersAnswerRemoteDecision(screen: string, decision: string, values: string[], reason: string): Promise<void>;
-  peersForkRemoteSession(peer: string, session: string): Promise<{sessionId: string; snapshot: PeersSnapshot}>;
-}
 
 function optionalText(value: unknown, label: string): string | null {
   return value === null || value === undefined ? null : text(value, label);
@@ -142,7 +22,7 @@ function count(value: unknown, label: string): number {
   return int(value, 0, Number.MAX_SAFE_INTEGER, label);
 }
 
-function oneOf<T extends string>(value: unknown, options: readonly T[], label: string): T {
+export function oneOf<T extends string>(value: unknown, options: readonly T[], label: string): T {
   if (!options.includes(value as T)) throw new TypeError(`Invalid ${label}`);
   return value as T;
 }
@@ -235,7 +115,7 @@ function parseScreen(value: unknown): PeersScreen {
   }
 }
 
-function screenId(value: unknown, label = 'Peers screen'): string {
+export function screenId(value: unknown, label = 'Peers screen'): string {
   if (typeof value !== 'string' || !/^[1-9][0-9]{0,19}$/.test(value)) throw new TypeError(`Invalid ${label}`);
   return value;
 }
@@ -307,9 +187,7 @@ export function parseFolderFileText(value: unknown): string | null {
   return value === null || value === undefined ? null : text(value, 'file text', MAX_FILE_TEXT);
 }
 
-export {parseTranscript as parseRemoteTranscript};
-
-function arg(value: unknown, label: string, max: number, {empty = false, trim = false} = {}): string {
+export function arg(value: unknown, label: string, max: number, {empty = false, trim = false} = {}): string {
   if (typeof value !== 'string' || value.length > max || /[\u0000-\u001f\u007f]/.test(value) ||
       (!empty && !(trim ? value.trim() : value))) {
     throw new TypeError(`Invalid ${label}`);
@@ -353,68 +231,3 @@ export function parseGrantRequest(value: unknown): GrantRequest {
     sshConfirmed: flag(grant.sshConfirmed, 'SSH confirmation'),
   };
 }
-
-function grantId(value: unknown): string {
-  const id = arg(value, 'grant id', MAX_KEY);
-  if (/\s/.test(id)) throw new TypeError('Invalid grant id');
-  return id;
-}
-
-const none = (): [] => [];
-
-const request = requestsFor<PeersApi>();
-
-export const peersRequests = {
-  peersSnapshot: request('peersSnapshot', 0, none),
-  peersCheckPresence: request('peersCheckPresence', 0, none),
-  peersRestartNode: request('peersRestartNode', 0, none),
-  peersAddPeer: request('peersAddPeer', 2, ([key, address]): [string, string] =>
-    [parsePeerKey(key), arg(address, 'address', 512, {empty: true})]),
-  peersAddNearby: request('peersAddNearby', 1, ([key]): [string] => [parsePeerKey(key)]),
-  peersRenamePeer: request('peersRenamePeer', 2, ([key, name]): [string, string] =>
-    [parsePeerKey(key), arg(name, 'peer name', 128, {trim: true})]),
-  peersRemovePeer: request('peersRemovePeer', 1, ([key]): [string] => [parsePeerKey(key)]),
-  peersCopyKey: request('peersCopyKey', 1, ([key]): [string] => [parsePeerKey(key)]),
-  peersChooseFolder: request('peersChooseFolder', 0, none),
-  peersIssueGrant: request('peersIssueGrant', 1, ([grant]): [GrantRequest] => [parseGrantRequest(grant)]),
-  peersRenewGrant: request('peersRenewGrant', 1, ([id]): [string] => [grantId(id)]),
-  peersRevokeGrant: request('peersRevokeGrant', 1, ([id]): [string] => [grantId(id)]),
-  peersScanTailnet: request('peersScanTailnet', 0, none),
-  peersSetTailscaleMode: request('peersSetTailscaleMode', 1, ([mode]): [TailscaleMode] =>
-    [oneOf(mode, ['off', 'system', 'builtin'] as const, 'Tailscale mode')]),
-  peersSaveTailscaleSettings: request('peersSaveTailscaleSettings', 2, ([hostname, sshRouting]): [string, boolean] =>
-    [arg(hostname, 'Tailscale hostname', 63, {empty: true}), flag(sshRouting, 'Tailscale SSH routing')]),
-  peersSubmitTailscaleAuthKey: request('peersSubmitTailscaleAuthKey', 1, ([key]): [string] =>
-    [arg(key, 'Tailscale auth key', 512, {trim: true})]),
-  peersTailscaleLogout: request('peersTailscaleLogout', 0, none),
-  peersOpenTailscaleLogin: request('peersOpenTailscaleLogin', 0, none),
-  peersCopyTailscaleLogin: request('peersCopyTailscaleLogin', 0, none),
-  peersOpenFolder: request('peersOpenFolder', 2, ([peer, folder]): [string, string] =>
-    [parsePeerKey(peer), arg(folder, 'shared folder', MAX_TEXT)]),
-  peersListFolder: request('peersListFolder', 2, ([screen, path]): [string, string] =>
-    [screenId(screen, 'folder screen'), parseFolderPath(path)]),
-  peersOpenFolderFile: request('peersOpenFolderFile', 2, ([screen, path]): [string, string] =>
-    [screenId(screen, 'folder screen'), parseFolderPath(path, {file: true})]),
-  peersFolderFileText: request('peersFolderFileText', 2, ([screen, path]): [string, string] =>
-    [screenId(screen, 'folder screen'), parseFolderPath(path, {file: true})]),
-  peersSaveFolderFile: request('peersSaveFolderFile', 3, ([screen, path, content]): [string, string, string] => {
-    if (typeof content !== 'string' || content.length > MAX_FILE_TEXT) throw new TypeError('Invalid file content');
-    return [screenId(screen, 'folder screen'), parseFolderPath(path, {file: true}), content];
-  }),
-  peersCloseFolderFile: request('peersCloseFolderFile', 1, ([screen]): [string] => [screenId(screen, 'folder screen')]),
-  peersCloseScreen: request('peersCloseScreen', 1, ([screen]): [string] => [screenId(screen)]),
-  peersOpenRemoteSession: request('peersOpenRemoteSession', 2, ([peer, session]): [string, string] =>
-    [parsePeerKey(peer), arg(session, 'remote session', 256)]),
-  peersRemoteTranscript: request('peersRemoteTranscript', 1, ([screen]): [string] => [screenId(screen, 'remote screen')]),
-  peersSendRemotePrompt: request('peersSendRemotePrompt', 2, ([screen, text]): [string, string] => {
-    if (typeof text !== 'string' || !text.trim() || text.length > 256 * 1024) throw new TypeError('Enter a message to send');
-    return [screenId(screen, 'remote screen'), text];
-  }),
-  peersAnswerRemoteDecision: request('peersAnswerRemoteDecision', 4, ([screen, decision, values, reason]): [string, string, string[], string] => {
-    if (!Array.isArray(values) || values.length > 64) throw new TypeError('Invalid answer');
-    if (typeof reason !== 'string' || reason.length > 64 * 1024) throw new TypeError('Invalid answer');
-    return [screenId(screen, 'remote screen'), arg(decision, 'decision', MAX_KEY), values.map(value => text(value, 'answer', 64 * 1024)), reason];
-  }),
-  peersForkRemoteSession: request('peersForkRemoteSession', 2, ([peer, session]): [string, string] =>
-    [parsePeerKey(peer), arg(session, 'remote session', 256)]),
-};

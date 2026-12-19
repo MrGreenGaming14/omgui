@@ -1,3 +1,4 @@
+import {client} from './client';
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
@@ -7,16 +8,8 @@ import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/Segment
 import {Tab, TabList} from '@astryxdesign/core/TabList';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import {
-  SURFACE_FRAME_WAIT_MS,
-  SURFACES_WAIT_MS,
-  type SurfaceDocument,
-  type SurfaceEntry,
-  type SurfaceOffer,
-  type SurfacePage,
-  type SurfacesApi,
-  type SurfacesSnapshot,
-} from '../shared/surfaces';
+import {SURFACE_FRAME_WAIT_MS, SURFACES_WAIT_MS} from '../shared/surfaces';
+import type {SurfaceDocument, SurfaceEntry, SurfaceOffer, SurfacePage, SurfacesApi, SurfacesSnapshot} from '../shared/api';
 import {
   activeSurface, browserNote, captureNote, followSurfaces, InputQueue, kindLabel, LAUNCHER, linkAt, modifiers,
   mouseButton, nextZoom, placement, tabLabel, toSurface, wheelDelta, ZOOM,
@@ -62,7 +55,7 @@ export function SurfacesTile(props: SurfacesTileProps) {
 }
 
 function SurfacesPane({sessionId, isVisible, isDetached, api, request, onActive}: SurfacesTileProps) {
-  const backend = api ?? window.omgui;
+  const backend = api ?? client();
   const compactOverlay = useCompact() && !isDetached;
   const root = useRef<HTMLElement>(null);
   const [snapshot, setSnapshot] = useState<SurfacesSnapshot | null>(null);
@@ -224,7 +217,7 @@ function Launcher({api, sessionId, snapshot, pending, error, run}: {
           color={capture.warning ? undefined : 'secondary'}>{capture.text}</Text>}
       </VStack>
 
-      {window.omgui.host === 'desktop' && <VStack as="section" aria-label="Document" gap={2}>
+      {client().host === 'desktop' && <VStack as="section" aria-label="Document" gap={2}>
         <Heading level={3}>Document</Heading>
         <HStack gap={2} align="center" wrap="wrap">
           <Button label="Open a file…" size="sm" variant="secondary" isDisabled={busy}

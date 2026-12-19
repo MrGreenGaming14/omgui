@@ -1,17 +1,14 @@
+import {client} from './client';
+import type {TerminalViewProps} from './api';
 import {Fragment, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
-import {assertTerminalCommand, terminalOutputLimit, type TerminalSnapshot} from '../shared/projectTerminal';
+import {assertTerminalCommand, terminalOutputLimit, type TerminalSnapshot} from '../shared/api';
 import {terminalRuns} from './terminalPalette';
 
 const pollMs = 200;
-
-export interface TerminalViewProps {
-  text: string;
-  label: string;
-}
 
 export function TerminalOutput({text, label}: TerminalViewProps) {
   const runs = useMemo(() => terminalRuns(text), [text]);
@@ -47,7 +44,7 @@ export function TerminalPanel({session, project}: {session: string; project: str
   const [output, setOutput] = useState(emptyOutput);
   const active = useRef<Request | null>(null);
   const commandInput = useRef<HTMLTextAreaElement>(null);
-  const api = window.omgui;
+  const api = client();
 
   useLayoutEffect(() => () => {
     const request = active.current;

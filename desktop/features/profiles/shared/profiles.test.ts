@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {isValidControlId, isValidProfileSlug, type ProfileButton, type ProfileLayout, type ProfilesSnapshot} from './api';
 import {
-  isValidControlId, isValidProfileSlug, parsePreparedButton, parseProfileButtonContext, parseProfileCreateResult,
-  parseProfileLayout, parseProfilesSnapshot, profilesRequests, type ProfileButton, type ProfileLayout,
-  type ProfilesSnapshot,
+  parsePreparedButton, parseProfileButtonContext, parseProfileCreateResult, parseProfileLayout,
+  parseProfilesSnapshot,
 } from './profiles';
+import {profilesRequests} from './wiring';
 
 const layout: ProfileLayout = {
   main: {

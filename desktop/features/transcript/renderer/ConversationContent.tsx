@@ -1,5 +1,6 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
+import {client} from './client';
 import {useSlots} from '../../../app/shared/slots';
 
 import {createContext, isValidElement, memo, type ReactNode, type SVGProps, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState} from 'react';
@@ -34,7 +35,7 @@ function probeImage(session: string, target: string, path: string): Promise<Loca
   const key = `${session}\0${path}`;
   const pending = pendingProbes.get(key);
   if (pending) return pending;
-  const request = window.omgui.probeSessionImage(session, target).finally(() => { pendingProbes.delete(key); });
+  const request = client().probeSessionImage(session, target).finally(() => { pendingProbes.delete(key); });
   pendingProbes.set(key, request);
   return request;
 }
@@ -75,7 +76,7 @@ function ImageReference({session, target, description}: {session: string; target
     return <Text as="span" type="inherit" ref={control}>
       <SurfaceReference session={session} target={{kind: 'file', value: path}} description={description}
         fallback={<ImageInspector label={`Open ${label}`} alt={description || name}
-          load={() => window.omgui.readSessionImage(session, target)} />} />
+          load={() => client().readSessionImage(session, target)} />} />
     </Text>;
   }
   return <>

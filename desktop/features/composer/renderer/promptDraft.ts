@@ -1,5 +1,6 @@
-import type {OmguiApi, PromptFile, SendOutcome} from '../../../app/shared/api';
-import {parseSend} from '../shared/send';
+import type {ComposerApi} from '../shared/api';
+import type {PromptFile, SendOutcome} from '../../../app/shared/api';
+import {parseSend} from '../shared/wiring';
 import type {BusySendMode} from '../../preferences/shared/api';
 import {
   hasPngSignature, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES,
@@ -206,7 +207,7 @@ export function restoreDraft(sent: Draft, unsent?: Draft): Draft {
 }
 
 export async function sendDraft({session, draft, mode, turn, send}: {
-  session: string; draft: Draft; mode?: BusySendMode; turn?: string; send: OmguiApi['send'];
+  session: string; draft: Draft; mode?: BusySendMode; turn?: string; send: ComposerApi['send'];
 }): Promise<SendOutcome> {
   if (session.startsWith('peer:') && (draft.files.length || activeImages(draft).length)) {
     return {state: 'rejected', message: 'File attachments are only supported in local sessions.'};
@@ -235,7 +236,7 @@ export async function sendDraft({session, draft, mode, turn, send}: {
       return {state: 'rejected', message: 'An attached file could not be read. Remove it or attach it again.'};
     }
   }
-  let args: Parameters<OmguiApi['send']>;
+  let args: Parameters<ComposerApi['send']>;
   try {
     args = parseSend([session, draft.text, images, mode, files, turn]);
   } catch (error) {

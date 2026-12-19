@@ -1,4 +1,6 @@
-import type {DeliveryOutcome, OmguiApi, Transcript} from '../../../app/shared/api';
+import type {SessionActionResult} from './api';
+import type {ComposerApi} from '../shared/api';
+import type {DeliveryOutcome, Transcript} from '../../../app/shared/api';
 import type {BusySendMode} from '../../preferences/shared/api';
 import type {DraftStore} from './draftStore';
 import {outgoingMessage, type Outgoing} from './outgoing';
@@ -6,7 +8,6 @@ import {hasDraftContent, sendDraft, type Draft} from './promptDraft';
 
 type SessionKey = string | null;
 type QueuedAction = 'edit' | 'cancel';
-export type SessionActionResult = true | string;
 type Feedback = {message: string; failed?: boolean};
 type Submission = {receipt: string; draft: Draft; withdrawal?: {action: QueuedAction; navigation: number}};
 interface Operation {
@@ -25,7 +26,7 @@ export function explain(message: string, error: unknown) {
 }
 
 export function createSessionOperations({api, drafts, transcripts, navigation, focusEditor, invalidateHistory}: {
-  api: Pick<OmguiApi, 'send' | 'awaitDelivery' | 'withdrawQueuedMessage' | 'interrupt' | 'reconnectSession'>;
+  api: ComposerApi;
   drafts: Pick<DraftStore, 'take' | 'restore' | 'setError'>;
   transcripts: {
     getSnapshot(): {id: string | null; data?: Pick<Transcript, 'messages'>};

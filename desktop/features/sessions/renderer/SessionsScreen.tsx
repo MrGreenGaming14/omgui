@@ -1,3 +1,4 @@
+import {client} from './client';
 import {useMemo, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
@@ -7,10 +8,11 @@ import {ListItem} from '@astryxdesign/core/List';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {SessionRow} from '../../../app/shared/api';
 import {errorMessage} from '../../../app/shared/errorMessage';
-import type {SessionExportFormat} from '../shared/sessions';
-import {sessionTitle, type HistoryState} from './history';
+import type {SessionExportFormat} from '../shared/api';
+import {sessionTitle} from './history';
+import type {HistoryState, SessionAction} from './api';
 import {HistoryList, ListHeader, ListNotice, PinButton, useHistoryList} from '../../../ui/HistoryList';
-import {SessionActionDialog, type SessionAction} from './SessionActionDialog';
+import {SessionActionDialog} from './SessionActionDialog';
 import {
   canExportNativeSession,
   filterSessions,
@@ -74,11 +76,11 @@ export function SessionsScreen({
     setNotice(undefined);
     try {
       if (target) {
-        const result = await window.omgui.exportSession(target.id, target.format);
+        const result = await client().exportSession(target.id, target.format);
         if (result) setNotice({message: `Exported to ${result.path}`});
         return;
       }
-      const result = await window.omgui.importSession();
+      const result = await client().importSession();
       if (!result) return;
       setNotice({message: `Imported session ${result.id}.`});
       onRefresh();

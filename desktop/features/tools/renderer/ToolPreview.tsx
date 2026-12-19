@@ -1,3 +1,4 @@
+import type {ToolPreviewProps} from './api';
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import {Fragment, memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
@@ -273,10 +274,6 @@ function ToolViewport({label, live, children}: {label: string; live: boolean; ch
 }
 
 const previewLabels = {command: 'Command', edit: 'Changes', write: 'File content', text: 'Tool output'};
-
-export type ToolPreviewProps = (TranscriptActivityPreview | {kind: 'text'; output: string}) & {
-  live: boolean; animateInitially: boolean;
-};
 
 export const ToolPreview = memo(function ToolPreview(props: ToolPreviewProps) {
   const label = previewLabels[props.kind];

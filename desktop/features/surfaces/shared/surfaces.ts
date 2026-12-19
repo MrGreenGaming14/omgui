@@ -1,158 +1,39 @@
+import {plainText, isPlainRecord, int} from '../../../app/shared/validation';
+import type {
+  SurfacePreviewTarget, BrowserCapture, SurfaceModifiers, SurfaceButton, SurfaceInput, SurfacePreview,
+  SurfaceMode, SurfaceOffer, SurfaceEntry, SurfacesSnapshot, SurfaceFrame, SurfaceLink, SurfaceDocument,
+} from './api';
 import {hasPngSignature} from '../../../app/shared/attachments';
-import {requestsFor} from '../../../app/shared/request';
-import {parseSessionId} from '../../../app/shared/sessionId';
-import {int, isPlainRecord, plainText} from '../../../app/shared/validation';
 
 export const SURFACES_WAIT_MS = 25_000;
 export const SURFACE_FRAME_WAIT_MS = 10_000;
-const MAX_SURFACES_WAIT_MS = 30_000;
 const MAX_URI = 512;
 const MAX_URL = 8_192;
 const MAX_PATH = 4_096;
 const SURFACE_PREVIEW_MAX_EDGE = 640;
 const MAX_PREVIEW_BYTES = 2 * 1024 * 1024;
-const MAX_ADDRESS = 255;
-const MAX_PASSWORD = 1_024;
 const MAX_KEY = 64;
 const MAX_TEXT = 4_096;
 const MAX_TEXT_FIELD = 4_096;
 const MAX_EDGE = 8_192;
 const MAX_SCROLL = 100_000;
-const MAX_PAGES = 100_000;
-const MAX_LINKS = 512;
+export const MAX_PAGES = 100_000;
+export const MAX_LINKS = 512;
 const MAX_SURFACES = 512;
 const MAX_REVISION = 32;
-const MIN_PAGE_SCALE = 0.05;
-const MAX_PAGE_SCALE = 8;
-
-export const SURFACE_DOCUMENT_EXTENSIONS = ['pdf', 'xlsx', 'xlsm', 'docx', 'pptx', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'] as const;
-export const SURFACE_HTML_EXTENSIONS = ['html', 'htm', 'xhtml'] as const;
-
-export type SurfaceMode = 'pixel' | 'document';
-export type BrowserCapture = 'screencast' | 'virtualDisplay';
-
-export interface SurfaceEntry {
-  uri: string;
-  name: string;
-  server: string;
-  mode: SurfaceMode;
-  width: number;
-  height: number;
-  shared: boolean;
-  version: number;
-  problem: string | null;
-}
-
-export interface SurfaceOffer {
-  uri: string;
-  name: string;
-  server: string;
-  mode: SurfaceMode;
-  width: number;
-  height: number;
-}
-
-export interface SurfacesSnapshot {
-  revision: string;
-  browser: {label: string; sandbox: boolean} | null;
-  capture: BrowserCapture;
-  virtualDisplayUnavailable: string | null;
-  capturePending: boolean;
-  open: SurfaceEntry[];
-  available: SurfaceOffer[];
-}
-
-export interface SurfaceFrame {
-  generation: number;
-  width: number;
-  height: number;
-  mime: 'image/png' | 'image/jpeg' | '';
-  data: Uint8Array | null;
-  problem: string | null;
-}
-
-export interface SurfaceLink {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  page: number | null;
-  url: string | null;
-}
-
-export interface SurfacePage {
-  width: number;
-  height: number;
-  links: SurfaceLink[];
-}
-
-export interface SurfaceDocument {
-  version: number;
-  format: string;
-  pages: SurfacePage[];
-}
-
-export interface SurfacePreview {
-  data: Uint8Array;
-  width: number;
-  height: number;
-  pages: number;
-  uri: string | null;
-}
-
-export type SurfacePreviewTarget = {kind: 'file' | 'surface' | 'url'; value: string};
-
-export interface SurfaceModifiers {
-  shift: boolean;
-  ctrl: boolean;
-  alt: boolean;
-  meta: boolean;
-}
-
-export type SurfaceButton = 'left' | 'middle' | 'right' | 'back' | 'forward';
-
-export type SurfaceInput =
-  | {kind: 'mouseMove'; x: number; y: number}
-  | {kind: 'mouseButton'; x: number; y: number; button: SurfaceButton; pressed: boolean; modifiers: SurfaceModifiers}
-  | {kind: 'scroll'; x: number; y: number; dx: number; dy: number; modifiers: SurfaceModifiers}
-  | {kind: 'key'; key: string; code: string; pressed: boolean; modifiers: SurfaceModifiers}
-  | {kind: 'text'; text: string}
-  | {kind: 'resize'; width: number; height: number};
-
-export interface SurfacesApi {
-  surfacesSnapshot(sessionId: string | null, revision: string | null, waitMs: number): Promise<SurfacesSnapshot | null>;
-  surfacesOpenUrl(sessionId: string | null, url: string): Promise<SurfaceEntry>;
-  surfacesOpenFile(sessionId: string | null): Promise<SurfaceEntry | null>;
-  surfacesPreview(sessionId: string, target: SurfacePreviewTarget): Promise<SurfacePreview | null>;
-  surfacesOpenSessionFile(sessionId: string, path: string): Promise<SurfaceEntry>;
-  surfacesConnect(sessionId: string | null, address: string, password: string): Promise<SurfaceEntry>;
-  surfacesOpenAvailable(sessionId: string | null, uri: string): Promise<SurfaceEntry>;
-  surfacesClose(sessionId: string | null, uri: string): Promise<void>;
-  surfacesSetCapture(capture: BrowserCapture): Promise<void>;
-  surfacesFrame(sessionId: string | null, uri: string, generation: number | null, waitMs: number): Promise<SurfaceFrame | null>;
-  surfacesRelease(sessionId: string | null, uri: string): Promise<void>;
-  surfacesInput(sessionId: string | null, uri: string, input: SurfaceInput): Promise<void>;
-  surfacesDocument(sessionId: string | null, uri: string): Promise<SurfaceDocument>;
-  surfacesPage(sessionId: string | null, uri: string, version: number, page: number, scale: number): Promise<Uint8Array>;
-  surfacesOpenLink(sessionId: string | null, uri: string, version: number, page: number, link: number): Promise<void>;
-}
 
 function nullableText(value: unknown, max: number, label: string): string | null {
   return value === null || value === undefined ? null : plainText(value, max, label);
 }
 
-function finite(value: unknown, min: number, max: number, label: string): number {
+export function finite(value: unknown, min: number, max: number, label: string): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
     throw new TypeError(`Invalid ${label}`);
   }
   return value;
 }
 
-function parseSurfaceSession(value: unknown): string | null {
-  return value === null ? null : parseSessionId(value);
-}
-
-function parseSurfaceUri(value: unknown): string {
+export function parseSurfaceUri(value: unknown): string {
   const uri = plainText(value, MAX_URI, 'surface');
   if (!/^surface:\/\/[^/]+\/.+$/u.test(uri)) throw new TypeError('Invalid surface');
   return uri;
@@ -168,7 +49,7 @@ export function parseSurfaceUrl(value: unknown): string {
   return url;
 }
 
-function parseSurfaceSessionPath(value: unknown): string {
+export function parseSurfaceSessionPath(value: unknown): string {
   const path = plainText(value, MAX_PATH, 'file path');
   if (!path || path.trim() !== path) throw new TypeError('Invalid file path');
   if (/^[a-z][a-z0-9+.-]+:\/\//iu.test(path) || /^(file|data|javascript|about|chrome|mailto):/iu.test(path) ||
@@ -196,30 +77,7 @@ export function parseSurfacePreviewTarget(value: unknown): SurfacePreviewTarget 
   }
 }
 
-function parseSurfaceAddress(value: unknown): string {
-  const address = plainText(value, MAX_ADDRESS, 'VNC address').trim();
-  if (!address || /\s/u.test(address)) throw new TypeError('Enter the VNC server as host:port');
-  return address;
-}
-
-function parsePassword(value: unknown): string {
-  if (typeof value !== 'string' || value.length > MAX_PASSWORD || value.includes('\0')) {
-    throw new TypeError('Invalid VNC password');
-  }
-  return value;
-}
-
-function parseWait(value: unknown): number {
-  return int(value, 0, MAX_SURFACES_WAIT_MS, 'wait');
-}
-
-function parseRevision(value: unknown): string | null {
-  if (value === null) return null;
-  if (typeof value !== 'string' || !/^[0-9]{1,32}$/u.test(value)) throw new TypeError('Invalid surfaces revision');
-  return value;
-}
-
-function parseCapture(value: unknown): BrowserCapture {
+export function parseCapture(value: unknown): BrowserCapture {
   if (value === 'screencast' || value === 'virtualDisplay') return value;
   throw new TypeError('Invalid browser capture');
 }
@@ -307,42 +165,6 @@ export function parseSurfacePreview(value: unknown): SurfacePreview | null {
     uri: uri === null || uri === undefined ? null : parseSurfaceUri(uri),
   };
 }
-
-const surfaceRequest = requestsFor<SurfacesApi>();
-
-function surfaceArgs([session, uri]: readonly unknown[]): [string | null, string] {
-  return [parseSurfaceSession(session), parseSurfaceUri(uri)];
-}
-
-export const surfacesRequests = {
-  surfacesSnapshot: surfaceRequest('surfacesSnapshot', 3, ([session, revision, wait]): [string | null, string | null, number] =>
-    [parseSurfaceSession(session), parseRevision(revision), parseWait(wait)]),
-  surfacesOpenUrl: surfaceRequest('surfacesOpenUrl', 2, ([session, url]): [string | null, string] =>
-    [parseSurfaceSession(session), parseSurfaceUrl(url)]),
-  surfacesOpenFile: surfaceRequest('surfacesOpenFile', 1, ([session]): [string | null] => [parseSurfaceSession(session)]),
-  surfacesPreview: surfaceRequest('surfacesPreview', 2, ([session, target]): [string, SurfacePreviewTarget] =>
-    [parseSessionId(session), parseSurfacePreviewTarget(target)]),
-  surfacesOpenSessionFile: surfaceRequest('surfacesOpenSessionFile', 2, ([session, path]): [string, string] =>
-    [parseSessionId(session), parseSurfaceSessionPath(path)]),
-  surfacesConnect: surfaceRequest('surfacesConnect', 3, ([session, address, password]): [string | null, string, string] =>
-    [parseSurfaceSession(session), parseSurfaceAddress(address), parsePassword(password)]),
-  surfacesOpenAvailable: surfaceRequest('surfacesOpenAvailable', 2, surfaceArgs),
-  surfacesClose: surfaceRequest('surfacesClose', 2, surfaceArgs),
-  surfacesSetCapture: surfaceRequest('surfacesSetCapture', 1, ([capture]): [BrowserCapture] => [parseCapture(capture)]),
-  surfacesFrame: surfaceRequest('surfacesFrame', 4, ([session, uri, generation, wait]): [string | null, string, number | null, number] =>
-    [parseSurfaceSession(session), parseSurfaceUri(uri),
-      generation === null ? null : int(generation, 0, Number.MAX_SAFE_INTEGER, 'frame generation'), parseWait(wait)]),
-  surfacesRelease: surfaceRequest('surfacesRelease', 2, surfaceArgs),
-  surfacesInput: surfaceRequest('surfacesInput', 3, ([session, uri, input]): [string | null, string, SurfaceInput] =>
-    [parseSurfaceSession(session), parseSurfaceUri(uri), parseSurfaceInput(input)]),
-  surfacesDocument: surfaceRequest('surfacesDocument', 2, surfaceArgs),
-  surfacesPage: surfaceRequest('surfacesPage', 5, ([session, uri, version, page, scale]): [string | null, string, number, number, number] =>
-    [parseSurfaceSession(session), parseSurfaceUri(uri), int(version, 0, 0xFFFF_FFFF, 'document version'),
-      int(page, 0, MAX_PAGES - 1, 'page'), finite(scale, MIN_PAGE_SCALE, MAX_PAGE_SCALE, 'page scale')]),
-  surfacesOpenLink: surfaceRequest('surfacesOpenLink', 5, ([session, uri, version, page, link]): [string | null, string, number, number, number] =>
-    [parseSurfaceSession(session), parseSurfaceUri(uri), int(version, 0, 0xFFFF_FFFF, 'document version'),
-      int(page, 0, MAX_PAGES - 1, 'page'), int(link, 0, MAX_LINKS - 1, 'link')]),
-};
 
 function parseMode(value: unknown): SurfaceMode {
   if (value === 'pixel' || value === 'document') return value;

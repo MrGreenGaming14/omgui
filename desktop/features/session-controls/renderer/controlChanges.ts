@@ -1,4 +1,5 @@
-import type {SessionControlSelection} from '../shared/sessionControls';
+import {client} from './client';
+import type {SessionControlSelection} from '../shared/api';
 
 type Listener = (changing: boolean, catalog: boolean) => void;
 
@@ -31,4 +32,4 @@ export function createControlChanges(save: (id: string, selection: SessionContro
   };
 }
 
-export const controlChanges = createControlChanges((id, selection) => window.omgui.sessionControlsSet(id, selection));
+export const controlChanges = createControlChanges((id, selection) => client().sessionControlsSet(id, selection));

@@ -1,7 +1,8 @@
+import {client} from './client';
 import {errorMessage} from '../../../app/shared/errorMessage';
 import {useEffect, useState, useSyncExternalStore} from 'react';
 import {BAR_PLACE_LABELS} from './profilesModel';
-import type {BarEditInput, CreateProfileInput, ProfileBar, ProfileButton, ProfileLayout, ProfilesSnapshot, SaveButtonInput} from '../shared/profiles';
+import type {BarEditInput, CreateProfileInput, ProfileBar, ProfileButton, ProfileLayout, ProfilesSnapshot, SaveButtonInput} from '../shared/api';
 
 type ProfilesState = {snapshot?: ProfilesSnapshot; error?: string; loading: boolean; busy: boolean};
 
@@ -65,7 +66,7 @@ export function createProfilesStore(read: () => Promise<ProfilesSnapshot>): Prof
 let shared: ProfilesStore | undefined;
 
 function profilesStore(): ProfilesStore {
-  return shared ??= createProfilesStore(() => window.omgui.profilesSnapshot());
+  return shared ??= createProfilesStore(() => client().profilesSnapshot());
 }
 
 export function useProfiles(): ProfilesState {
@@ -85,8 +86,8 @@ export async function activateProfile(slug: string, currentLayout: () => Profile
   const store = profilesStore();
   if (store.getState().snapshot?.activeSlug === slug) return;
   const outgoing = currentLayout();
-  if (outgoing) await window.omgui.profilesSaveLayout(outgoing);
-  const next = await window.omgui.profilesSwitch(slug);
+  if (outgoing) await client().profilesSaveLayout(outgoing);
+  const next = await client().profilesSwitch(slug);
   store.set(next);
   return next;
 }
@@ -113,7 +114,7 @@ export function useProfileManagement() {
 
   function createProfile(input: CreateProfileInput, created: (slug: string) => void | Promise<void>) {
     return mutate(async commit => {
-      const result = await window.omgui.profilesCreate(input);
+      const result = await client().profilesCreate(input);
       commit(result.snapshot);
       await created(result.createdSlug);
       return `Created profile ${result.createdSlug}${input.chatFirstPreview ? ' — select Switch to try it' : ''}.`;
@@ -128,7 +129,7 @@ export function useProfileEditor() {
 
   function saveButton(input: SaveButtonInput, saved: (button: ProfileButton, bars: ProfileBar[]) => void) {
     return mutate(async commit => {
-      const next = await window.omgui.profilesSaveButton(input);
+      const next = await client().profilesSaveButton(input);
       commit(next);
       const button = next.active?.buttons.find(candidate => candidate.id === input.button.id);
       if (button && next.active) saved(button, next.active.bars);
@@ -138,7 +139,7 @@ export function useProfileEditor() {
 
   function deleteButton(id: string, deleted: () => void) {
     return mutate(async commit => {
-      commit(await window.omgui.profilesDeleteButton(id));
+      commit(await client().profilesDeleteButton(id));
       deleted();
       return `Deleted button “${id}”.`;
     });
@@ -146,7 +147,7 @@ export function useProfileEditor() {
 
   function editBar(input: BarEditInput, edited?: () => void) {
     return mutate(async commit => {
-      commit(await window.omgui.profilesSaveBar(input));
+      commit(await client().profilesSaveBar(input));
       edited?.();
       switch (input.kind) {
         case 'add': return `Added bar “${input.id}”.`;

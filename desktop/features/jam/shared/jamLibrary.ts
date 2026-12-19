@@ -1,14 +1,6 @@
-import {parseSessionId} from '../../../app/shared/sessionId';
-import type {JamApi} from './jam';
+import type {JamLibraryRequest, JamApi} from './api';
 import {requestsFor} from '../../../app/shared/request';
-
-export type JamLibraryRequest =
-  | {kind: 'list'}
-  | {kind: 'open'; name: string}
-  | {kind: 'save'; from: string; name: string; source: string}
-  | {kind: 'run'; name: string; source: string};
-
-export interface JamLibraryResult {names: string[]; source?: string}
+import {parseSessionId} from '../../../app/shared/sessionId';
 
 function configName(value: unknown): string {
   if (typeof value !== 'string' || !value.trim() || value === '.' || value === '..' || /[\0/\\:\uD800-\uDFFF]/u.test(value)) {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {parseProjectOverview, parseProjectSummaries, projectsRequests} from './projects';
+import {parseProjectOverview, parseProjectSummaries} from './projects';
+import {projectsRequests} from './wiring';
 
 test('project request parsers validate names, settings edits, new projects and context toggles', () => {
   assert.deepEqual(projectsRequests.listProjects.parse([]), []);

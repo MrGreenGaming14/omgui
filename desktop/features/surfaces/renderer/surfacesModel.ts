@@ -1,6 +1,4 @@
-import type {
-  SurfaceButton, SurfaceEntry, SurfaceInput, SurfaceLink, SurfaceModifiers, SurfaceMode, SurfacesSnapshot,
-} from '../shared/surfaces';
+import type {SurfaceButton, SurfaceEntry, SurfaceInput, SurfaceLink, SurfaceModifiers, SurfaceMode, SurfacesSnapshot} from '../shared/api';
 
 export const LAUNCHER = 'launcher';
 const TAB_LABEL_CHARS = 18;

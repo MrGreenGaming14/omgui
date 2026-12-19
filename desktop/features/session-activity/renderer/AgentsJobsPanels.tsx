@@ -1,3 +1,4 @@
+import {client} from './client';
 import {useSlots} from '../../../app/shared/slots';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
@@ -10,12 +11,7 @@ import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/Segment
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {FullOutputRef, Transcript} from '../../../app/shared/api';
-import type {
-  AgentItem,
-  AgentPresence,
-  AgentTranscriptPayload,
-  BackgroundJobItem,
-} from '../shared/sessionActivity';
+import type {AgentItem, AgentPresence, AgentTranscriptPayload, BackgroundJobItem} from '../shared/api';
 import {isLatestNotice, isNotice, latestToolIndex} from '../../transcript/renderer/api';
 import {
   AGENT_TAIL_LINES,
@@ -177,7 +173,7 @@ function TranscriptPreview({sessionId, agent, refreshVersion}: {
     let timer: number | undefined;
     async function read() {
       try {
-        const messages = await window.omgui.sessionAgentTranscriptPreview(sessionId, nodeId);
+        const messages = await client().sessionAgentTranscriptPreview(sessionId, nodeId);
         if (!active) return;
         setPreview(messages);
         setError(undefined);
@@ -462,7 +458,7 @@ function LiveAgentsContent({sessionId, shown, onSelectSession}: LiveAgentsProps)
     const request = ++transcriptRequest.current;
     setTranscriptModal({title: agent.fullTitle ?? agent.title, loading: true});
     try {
-      const payload = await window.omgui.sessionAgentTranscript(sessionId, agent.nodeId);
+      const payload = await client().sessionAgentTranscript(sessionId, agent.nodeId);
       if (request !== transcriptRequest.current) return;
       setTranscriptModal({title: payload.title, loading: false, payload});
     } catch (cause) {
@@ -560,10 +556,10 @@ function LiveAgentsContent({sessionId, shown, onSelectSession}: LiveAgentsProps)
               onOpenSession={onSelectSession}
               onOpenTranscript={openTranscript}
               onDetach={nodeId => void runNodeAction(nodeId, 'detach', async () => {
-                const detachedId = await window.omgui.sessionAgentDetach(sessionId, nodeId);
+                const detachedId = await client().sessionAgentDetach(sessionId, nodeId);
                 if (detachedId && canNavigate.current) onSelectSession(detachedId);
               })}
-              onStop={nodeId => void runNodeAction(nodeId, 'stop', () => window.omgui.sessionJobStop(sessionId, nodeId))}
+              onStop={nodeId => void runNodeAction(nodeId, 'stop', () => client().sessionJobStop(sessionId, nodeId))}
             />
           ))}
         </VStack>
@@ -711,7 +707,7 @@ function BackgroundJobsContent({sessionId, shown}: BackgroundJobsProps) {
     setActionError(undefined);
     setStoppingIds(prev => new Set(prev).add(nodeId));
     try {
-      await window.omgui.sessionJobStop(sessionId, nodeId);
+      await client().sessionJobStop(sessionId, nodeId);
       refresh();
     } catch (cause) {
       setActionError(errorMessage(cause));

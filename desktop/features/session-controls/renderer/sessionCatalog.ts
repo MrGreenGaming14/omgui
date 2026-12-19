@@ -1,4 +1,4 @@
-import type {SessionControlState} from '../shared/sessionControls';
+import type {SessionControlState} from '../shared/api';
 import {missingOmpDefault} from './draftModel';
 import {modelErrorText} from './modelError';
 

@@ -2,16 +2,10 @@ import type {BrowserWindow} from 'electron';
 import {stat} from 'node:fs/promises';
 import {parseSessionId} from '../../../app/shared/sessionId';
 import {
-  parseAgentTranscriptPayload,
-  parseAgentTranscriptPreview,
-  parseBtwRecord,
-  parseBtwSnapshot,
-  parseHarnessesOverview,
-  parseRewindResult,
-  parseSessionActivitySnapshot,
-  parseSessionTreeSnapshot,
-  sessionActivityRequests,
+  parseAgentTranscriptPayload, parseAgentTranscriptPreview, parseBtwRecord, parseBtwSnapshot,
+  parseHarnessesOverview, parseRewindResult, parseSessionActivitySnapshot, parseSessionTreeSnapshot,
 } from '../shared/sessionActivity';
+import {sessionActivityRequests} from '../shared/wiring';
 import {parseTimelineUpdate} from '../shared/sessionTimeline';
 import type {DesktopHandle} from '../../../app/host/api';
 

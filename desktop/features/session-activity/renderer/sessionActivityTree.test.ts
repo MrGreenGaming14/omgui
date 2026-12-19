@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {ActivityRow} from '../shared/sessionTimeline';
+import type {ActivityRow} from '../shared/api';
 import {activityWindow, buildActivityTree, moveActivityFocus, relocateActivityAnchor} from './sessionActivityTree';
 
 function row(id: number, kind: ActivityRow['kind'], fields: Partial<ActivityRow> = {}): ActivityRow {

@@ -1,4 +1,4 @@
-import type {NotesCloseAnswer} from '../shared/notes';
+import type {NotesCloseAnswer} from '../shared/api';
 
 type CloseIntent = 'close' | 'quit' | 'restore';
 

@@ -1,3 +1,4 @@
+import {client} from './client';
 import {useSlots} from '../../../app/shared/slots';
 import {createContext, useCallback, useContext, useSyncExternalStore, type ReactNode, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
@@ -8,7 +9,7 @@ import {ComposerIcon} from '../../../ui/ComposerIcons';
 import type {VoiceSignal} from '../../composer/renderer/api';
 import {useGlowSettings} from '../../preferences/renderer/api';
 import {Text} from '@astryxdesign/core/Text';
-import type {VoicePhase, VoiceStatus} from '../shared/voice';
+import type {VoicePhase, VoiceStatus} from '../shared/api';
 import {createVoiceTranscriptStore, type VoiceTranscriptStore} from './liveVoiceTranscript';
 import {VoicePeer} from './voicePeer';
 import './liveVoice.css';
@@ -80,7 +81,7 @@ function SessionVoice({session, controlsHost, after, transcriptReady, onSignal, 
 
   const refreshAvailable = useCallback(() => {
     const read = ++availabilityRead.current;
-    void window.omgui.voiceAvailable(session).then(
+    void client().voiceAvailable(session).then(
       supported => { if (read === availabilityRead.current) setAvailable(supported); },
       () => { if (read === availabilityRead.current) setAvailable(false); },
     );
@@ -110,7 +111,7 @@ function SessionVoice({session, controlsHost, after, transcriptReady, onSignal, 
     clearTimeout(capture.timer);
     let update: VoiceStatus | null | undefined;
     try {
-      update = await window.omgui.voiceStop(session, capture.token);
+      update = await client().voiceStop(session, capture.token);
     } finally {
       await capture.reading;
       publish(capture, update, true);
@@ -152,7 +153,7 @@ function SessionVoice({session, controlsHost, after, transcriptReady, onSignal, 
 
   function read(capture: Capture) {
     const muteRevision = capture.muteRevision;
-    capture.reading = window.omgui.voiceStatus(session, capture.token).then(update => {
+    capture.reading = client().voiceStatus(session, capture.token).then(update => {
       const ended = !update || update.phase === 'ended';
       publish(capture, update, ended && !capture.stopping);
       if (active.current !== capture || capture.stopping) return;
@@ -200,9 +201,9 @@ function SessionVoice({session, controlsHost, after, transcriptReady, onSignal, 
         capture.peer = new VoicePeer(problem => void end(capture, problem));
         const offer = await capture.peer.offer();
         if (active.current !== capture || capture.stopping) return;
-        await window.omgui.voiceStart(session, capture.token, offer);
+        await client().voiceStart(session, capture.token, offer);
       } else {
-        await window.omgui.voiceStart(session, capture.token);
+        await client().voiceStart(session, capture.token);
       }
       if (active.current === capture && !capture.stopping) read(capture);
     } catch (error) {
@@ -219,7 +220,7 @@ function SessionVoice({session, controlsHost, after, transcriptReady, onSignal, 
     try {
       if (!status.muted) capture.peer?.setMuted(true);
       capture.muteRevision++;
-      await window.omgui.voiceMute(session, capture.token, !status.muted);
+      await client().voiceMute(session, capture.token, !status.muted);
     } catch (error) {
       const problem = message(error, 'Could not change live voice mute.');
       if (capture.peer && !status.muted) void end(capture, problem);

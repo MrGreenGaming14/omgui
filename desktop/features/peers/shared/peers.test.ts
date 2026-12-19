@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
   CHOSEN_FOLDER, isPeerKeyShape, parseFolderFileText, parseFolderPath, parseGrantRequest, parsePeersFork,
-  parsePeersScan, parsePeersSnapshot, parsePeerKey, PERMISSIONS, type PeersSnapshot,
+  parsePeersScan, parsePeersSnapshot, parsePeerKey, PERMISSIONS,
 } from './peers';
+import type {PeersSnapshot} from './api';
 
 const key = 'a'.repeat(64);
 const other = 'b'.repeat(64);

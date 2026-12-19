@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {
-  allowsDetachedGesture, createDetachedGestureGrants, DETACHED_GESTURE_ACTIONS, DETACHED_GESTURE_MS,
-} from './detachedGesture';
+import {allowsDetachedGesture, DETACHED_GESTURE_ACTIONS} from './wiring';
+import {createDetachedGestureGrants, DETACHED_GESTURE_MS} from './detachedGesture';
 
 function clock() {
   let at = 1_000;

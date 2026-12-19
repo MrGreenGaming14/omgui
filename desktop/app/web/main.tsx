@@ -1,7 +1,7 @@
 import {createOmguiBridge, createSessionChangesBridge} from '../composition/bridge';
 import {bridgeRequests, requests} from '../composition/ipc';
 import {webProtocol} from '../composition/web';
-import type {OmguiApi} from '../shared/api';
+import type {OmguiApi} from '../composition/api';
 import {allowsDetachedGesture} from '../../features/tiling/shared/wiring';
 import {createNotesUnloadGuard} from '../../features/notes/renderer/wiring';
 import {webActions} from './api';

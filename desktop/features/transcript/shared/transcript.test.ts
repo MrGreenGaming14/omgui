@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {parseTranscript} from './transcript';
+import {parseTranscript} from './api';
 
 test('transcript files retain safe display metadata without exposing host paths or raw bytes', () => {
   const safe = { name: 'deck.ppt', kind: 'Legacy PowerPoint (.ppt)', bytes: 128 };

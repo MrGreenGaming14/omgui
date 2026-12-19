@@ -1,3 +1,4 @@
+import {client} from './client';
 import {useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
@@ -6,7 +7,7 @@ import {Markdown} from '@astryxdesign/core/Markdown';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import type {BtwRecord, BtwSnapshot} from '../shared/sessionActivity';
+import type {BtwRecord, BtwSnapshot} from '../shared/api';
 import {
   btwUnavailableMessage,
   canAskBtw,
@@ -18,7 +19,7 @@ import {
 import {errorMessage} from '../../../app/shared/errorMessage';
 import './sessionActivity.css';
 
-const loadBtw = (id: string) => window.omgui.sessionBtw(id);
+const loadBtw = (id: string) => client().sessionBtw(id);
 
 function pollBtw(snapshot: BtwSnapshot | undefined): number | undefined {
   if (snapshot?.available && snapshot.bound) return isBtwBusy(snapshot) ? 350 : 1_800;
@@ -50,7 +51,7 @@ function SideQuestionsContent({sessionId, shown}: SideQuestionsProps) {
     setActionError(undefined);
     setAskingTarget(targetKey);
     try {
-      const record = await window.omgui.sessionBtwAsk(sessionId, prompt.trim(), recordId);
+      const record = await client().sessionBtwAsk(sessionId, prompt.trim(), recordId);
       if (recordId === null) {
         setQuestion('');
       } else {
@@ -77,7 +78,7 @@ function SideQuestionsContent({sessionId, shown}: SideQuestionsProps) {
     setActionError(undefined);
     setCancellingId(record.id);
     try {
-      await window.omgui.sessionBtwCancel(sessionId, record.id);
+      await client().sessionBtwCancel(sessionId, record.id);
       refresh();
     } catch (cause) {
       setActionError(errorMessage(cause));

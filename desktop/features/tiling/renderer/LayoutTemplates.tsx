@@ -7,7 +7,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import type {ProfileLayoutTile} from '../../profiles/shared/api';
 import {useProfileEditor} from '../../profiles/renderer/api';
-import {isBuiltinTile, type BuiltinTile} from '../shared/layout';
+import {isBuiltinTile, type BuiltinTile} from '../shared/api';
 import {TILE_CATALOG} from './catalog';
 
 const pane = (tile: BuiltinTile): ProfileLayoutTile => ({tabs: [tile], active: 0});

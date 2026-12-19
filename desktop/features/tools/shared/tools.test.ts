@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {hostPromptAnswer, toolsRequests} from './tools';
+import {hostPromptAnswer} from './tools';
+import {toolsRequests} from './wiring';
 
 const prompts = toolsRequests.toolsHostPrompts;
 const answer = toolsRequests.toolsAnswerHostPrompt;

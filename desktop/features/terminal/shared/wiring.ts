@@ -1,14 +1,7 @@
-import {parseProjectName} from '../../../app/shared/projectName';
 import {parseSessionId} from '../../../app/shared/sessionId';
 import {requestsFor} from '../../../app/shared/request';
-import {assertTerminalCommand, type TerminalSnapshot} from './projectTerminal';
-
-export interface TerminalApi {
-  terminalStart(session: string, handle: string, project: string): Promise<TerminalSnapshot>;
-  terminalRead(session: string, handle: string): Promise<TerminalSnapshot>;
-  terminalSubmit(session: string, handle: string, command: string): Promise<void>;
-  terminalStop(session: string, handle: string): Promise<void>;
-}
+import {type TerminalApi, assertTerminalCommand} from './api';
+import {parseProjectName} from '../../../app/shared/projectName';
 
 function terminalTarget([session, handle]: readonly unknown[]): [string, string] {
   if (typeof handle !== 'string' || handle.length !== 36 ||

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {WorkloadGroup, WorkloadPressure, WorkloadSnapshot} from '../shared/processManager';
+import type {WorkloadGroup, WorkloadPressure, WorkloadSnapshot} from '../shared/api';
 import {
   computeCpuPercent,
   defaultSortDirection,

@@ -1,8 +1,8 @@
 import {dialog, type BrowserWindow} from 'electron';
 import {projectGrants} from './projectGrants';
 import {realpath} from 'node:fs/promises';
-import {preferencesRequests as requests, type ConfiguredTools, type DocumentRow, type RoleInventory,
-  type PreferencesDocument, type PreferencesSettings} from '../shared/preferences';
+import {preferencesRequests as requests} from '../shared/wiring';
+import type {ConfiguredTools, DocumentRow, RoleInventory, PreferencesDocument, PreferencesSettings} from '../shared/api';
 import type {DesktopHandle} from '../../../app/host/api';
 
 export interface PreferencesNative {

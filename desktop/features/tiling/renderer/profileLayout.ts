@@ -1,7 +1,6 @@
-import {
-  adjacentPane, decodeLayout, findNode, LEGACY_TILE_IDS, MAX_RATIO, MIN_RATIO, parseUserTileInstance, resolveTileId,
-  type LayoutState, type Pane, type Tile, type Tree,
-} from '../shared/layout';
+import {adjacentPane, decodeLayout, findNode, MAX_RATIO, MIN_RATIO} from '../shared/layout';
+import {LEGACY_TILE_IDS, resolveTileId, type LayoutState, type Pane, type Tile, type Tree} from '../shared/api';
+import {parseUserTileInstance} from '../../user-tiles/shared/api';
 import type {ProfileHiddenStack, ProfileLayout, ProfileLayoutTile} from '../../profiles/shared/api';
 import type {LayoutSnapshot} from './model';
 

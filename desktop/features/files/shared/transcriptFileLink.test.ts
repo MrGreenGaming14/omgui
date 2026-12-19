@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {parseTranscriptFileLink} from './transcriptFileLink';
+import {parseTranscriptFileLink} from './api';
 
 test('project file links accept relative names and percent-decode once', () => {
   assert.deepEqual(parseTranscriptFileLink('README'), ['README']);

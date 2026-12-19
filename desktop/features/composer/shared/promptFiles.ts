@@ -37,9 +37,3 @@ export function describePromptFileType(name: string): string {
       return CODE_OR_TEXT_EXTENSIONS.has(ext) ? 'Code / text' : 'File reference';
   }
 }
-
-export function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-}

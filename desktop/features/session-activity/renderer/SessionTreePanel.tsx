@@ -1,3 +1,4 @@
+import {client} from './client';
 import {useState, type CSSProperties} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
@@ -5,12 +6,12 @@ import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import type {RewindResult, SessionTreeRow} from '../shared/sessionActivity';
+import type {RewindResult, SessionTreeRow} from '../shared/api';
 import {errorMessage} from '../../../app/shared/errorMessage';
 import {toggleSessionCollapsed, usePanelNavigationGuard, useSessionSnapshot, visibleTreeRows} from './sessionActivityModel';
 import './sessionActivity.css';
 
-const loadTree = (id: string) => window.omgui.sessionTree(id);
+const loadTree = (id: string) => client().sessionTree(id);
 
 interface SessionTreeProps {
   sessionId: string | null;
@@ -39,7 +40,7 @@ function SessionTreeContent({sessionId, shown, onSelectSession, onForked, onRewo
     setStatusMessage(undefined);
     setBusyRowId(row.rowId);
     try {
-      const forkedId = await window.omgui.sessionTreeFork(sessionId, row.turnNodeId);
+      const forkedId = await client().sessionTreeFork(sessionId, row.turnNodeId);
       if (canNavigate.current) onForked(forkedId);
       refresh();
     } catch (cause) {
@@ -55,7 +56,7 @@ function SessionTreeContent({sessionId, shown, onSelectSession, onForked, onRewo
     setStatusMessage(undefined);
     setBusyRowId(row.rowId);
     try {
-      const result = await window.omgui.sessionTreeRewind(sessionId, row.turnNodeId);
+      const result = await client().sessionTreeRewind(sessionId, row.turnNodeId);
       setConfirmRewind(undefined);
       if (canNavigate.current) onRewound(sessionId, result);
       if (result.status === 'recovery') {

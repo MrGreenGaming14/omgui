@@ -1,9 +1,11 @@
+import {client} from './client';
+import type {DiffPanelProps} from './api';
 import {useEffect, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {CodeBlock} from '@astryxdesign/core/CodeBlock';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
-import type {ProjectDiff, ProjectDiffFile} from '../shared/projectDiff';
+import type {ProjectDiff, ProjectDiffFile} from '../shared/api';
 
 function ChangeCounts({added, removed}: {added: number; removed: number}) {
   return <HStack gap={2}>
@@ -32,12 +34,6 @@ function ChangedFiles({files, untracked}: {files?: ProjectDiffFile[]; untracked?
   </VStack>;
 }
 
-export interface DiffPanelProps {
-  session: string;
-  project: string;
-  mobile?: boolean;
-}
-
 export function DiffPanel({session, project, mobile}: DiffPanelProps) {
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<ProjectDiff | {status: 'error'; message: string}>();
@@ -45,7 +41,7 @@ export function DiffPanel({session, project, mobile}: DiffPanelProps) {
   useEffect(() => {
     let cancelled = false;
     setResult(undefined);
-    void window.omgui.projectDiff(session, project).then(diff => {
+    void client().projectDiff(session, project).then(diff => {
       if (!cancelled) setResult(diff);
     }, error => {
       if (!cancelled) setResult({status: 'error', message: error instanceof Error ? error.message : String(error)});

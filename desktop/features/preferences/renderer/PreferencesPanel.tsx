@@ -1,3 +1,5 @@
+import {client} from './client';
+import type {ModelRolesProps} from './api';
 import {useSlots} from '../../../app/shared/slots';
 import {useDomainResource} from '../../../ui/useDomainResource';
 import {useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject} from 'react';
@@ -7,19 +9,23 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {Switch} from '@astryxdesign/core/Switch';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import {splitSelectors} from '../shared/api';
+import {
+  splitSelectors, type BusySendMode, type ComposerGlowSettings, type DocumentKey, type DocumentRow,
+  type DocumentTab, type InteropLimits, type RoleInventory, type PreferencesDocument, type PreferencesProject,
+  type PreferencesSettings, type Selectors, type SettingEdit,
+} from '../shared/api';
 import {publishGlowSettings} from './composerGlowSettings';
 import {remoteFeed} from '../../../ui/remoteFeed';
 import {chooseProjectFolder} from './chooseProjectFolder';
-import {CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN,
-  CHAT_TEXT_SIZE_STEP, MAX_RULE_BYTES, parseInteropLimit, type BusySendMode, type ComposerGlowSettings, type DocumentKey, type DocumentRow,
-  type DocumentTab, type InteropLimits, type RoleInventory, type PreferencesDocument, type PreferencesProject,
-  type PreferencesSettings, type Selectors, type SettingEdit} from '../shared/preferences';
+import {
+  CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN,
+  CHAT_TEXT_SIZE_STEP, MAX_RULE_BYTES, parseInteropLimit,
+} from '../shared/preferences';
 import './preferences.css';
 
 const utf8 = new TextEncoder();
-const settingsFeed = remoteFeed(() => window.omgui.preferencesSettings(), 'focus');
-const rolesFeed = remoteFeed<RoleInventory | null>(previous => window.omgui.preferencesModelRoles(previous?.revision ?? null));
+const settingsFeed = remoteFeed(() => client().preferencesSettings(), 'focus');
+const rolesFeed = remoteFeed<RoleInventory | null>(previous => client().preferencesModelRoles(previous?.revision ?? null));
 let chosenProject: PreferencesProject | null = null;
 let appliedChatSize: number | undefined;
 let requestedChatSize: number | undefined;
@@ -37,7 +43,7 @@ export async function stepChatTextSize(direction: 1 | -1): Promise<void> {
     do {
       size = requestedChatSize;
       const started = settingsFeed.version;
-      const settings = await window.omgui.preferencesEditSetting({kind: 'chatTextSize', value: size});
+      const settings = await client().preferencesEditSetting({kind: 'chatTextSize', value: size});
       if (!settings) return;
       await settingsFeed.commit(started, settings);
     } while (requestedChatSize !== size);
@@ -133,7 +139,7 @@ function RuleEditor({document, documentKey, path, project, onSaved, onBack}: {
     setError(undefined);
     setNotice(undefined);
     try {
-      const saved = await window.omgui.preferencesEditRule(project, {key: documentKey, revision, text: next});
+      const saved = await client().preferencesEditRule(project, {key: documentKey, revision, text: next});
       if (saved) {
         onSaved(saved);
         setDraft(undefined);
@@ -169,7 +175,7 @@ function OpenDocument({selection, project, onChanged, onBack}: {
   selection: DocumentRow; project: string | null; onChanged: () => void; onBack: () => void;
 }) {
   const {key, path} = selection;
-  const fetch = useCallback(() => window.omgui.preferencesReadDocument(project, key), [project, key]);
+  const fetch = useCallback(() => client().preferencesReadDocument(project, key), [project, key]);
   const {value, setValue, error, reload} = useDomainResource(fetch);
   const editable = key.kind === 'rules' || key.kind === 'instructions';
   return <>
@@ -216,7 +222,7 @@ function DocumentConfigs({tab, chatRules}: {tab: DocumentTab; chatRules?: ChatRu
   const [pickError, setPickError] = useState<string>();
   const [selection, setSelection] = useState<DocumentRow>();
   const [creating, setCreating] = useState(false);
-  const fetch = useCallback(() => window.omgui.preferencesDocuments(project?.token ?? null, tab), [project, tab]);
+  const fetch = useCallback(() => client().preferencesDocuments(project?.token ?? null, tab), [project, tab]);
   const {value, error, reload} = useDomainResource(fetch);
   async function chooseProject() {
     setPicking(true);
@@ -245,7 +251,7 @@ function DocumentConfigs({tab, chatRules}: {tab: DocumentTab; chatRules?: ChatRu
       <Actions>
         {project && <Button variant="ghost" size="sm" label="Show global files only" isDisabled={picking}
           onClick={() => {chosenProject = null; setProject(null);}} />}
-        {window.omgui.host === 'desktop' && <Button variant="secondary" size="sm" label={project ? 'Change project folder…' : 'Choose project folder…'} isDisabled={picking} onClick={() => void chooseProject()} />}
+        {client().host === 'desktop' && <Button variant="secondary" size="sm" label={project ? 'Change project folder…' : 'Choose project folder…'} isDisabled={picking} onClick={() => void chooseProject()} />}
         {tab === 'rules' && <Button variant="secondary" size="sm" label="New rule" isDisabled={picking} onClick={() => setCreating(true)} />}
         <Button variant="ghost" size="sm" label="Refresh" isDisabled={picking} onClick={reload} />
       </Actions>
@@ -267,8 +273,6 @@ const emptySelectors: Selectors = {candidates: [], fallbacks: []};
 function newRoleDraft(target: string) {
   return {target, before: emptySelectors, candidates: '', fallbacks: ''};
 }
-
-export type ModelRolesProps = {settingsStamp?: string};
 
 export function ModelRoles({settingsStamp}: ModelRolesProps) {
   const [value, setValue] = useState<RoleInventory | null>();
@@ -313,7 +317,7 @@ export function ModelRoles({settingsStamp}: ModelRolesProps) {
     setSaveError(undefined);
     try {
       const after = {candidates: splitSelectors(draft.candidates), fallbacks: splitSelectors(draft.fallbacks)};
-      await window.omgui.preferencesEditModelRole({target: draft.target, role, before: draft.before, after});
+      await client().preferencesEditModelRole({target: draft.target, role, before: draft.before, after});
       setValue(undefined);
       void rolesFeed.refresh();
       setNotice('Model role saved.');
@@ -386,7 +390,7 @@ function useSettingsEditor() {
     setFeedback({field});
     try {
       const started = settingsFeed.version;
-      const next = await window.omgui.preferencesEditSetting(edit);
+      const next = await client().preferencesEditSetting(edit);
       if (next) {
         void settingsFeed.commit(started, next);
         setFeedback({field, notice: saved});
@@ -707,13 +711,13 @@ function WindowSettings() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   useEffect(() => {
-    void window.omgui.backgroundMode().then(setEnabled, cause => setError(String(cause)));
+    void client().backgroundMode().then(setEnabled, cause => setError(String(cause)));
   }, []);
   async function change(next: boolean) {
     setSaving(true);
     setError(undefined);
     try {
-      await window.omgui.setBackgroundMode(next);
+      await client().setBackgroundMode(next);
       setEnabled(next);
     } catch (cause) {
       setError(String(cause));
@@ -730,14 +734,14 @@ function WindowSettings() {
     <VStack className="preferences-setting-row">
       <Text as="p" type="supporting">Quit stops all work and closes every window.</Text>
       <Button size="sm" label="Quit app" isDisabled={saving}
-        onClick={() => void window.omgui.quitApp().catch(cause => setError(String(cause)))} />
+        onClick={() => void client().quitApp().catch(cause => setError(String(cause)))} />
     </VStack>
     <Notice error={error} />
   </VStack>;
 }
 
 function FastRefreshSettings({busy}: {busy: boolean}) {
-  const refresh = window.omgui.fastRefresh;
+  const refresh = client().fastRefresh;
   const [switching, setSwitching] = useState(false);
   const [error, setError] = useState<string>();
   if (!refresh) return null;
@@ -785,12 +789,12 @@ function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance'
     <Heading level={2}>{tab}</Heading>
     <Text as="p" type="supporting">
       {tab === 'General'
-        ? window.omgui.host === 'desktop' ? 'Window behavior, default harness and message delivery.' : 'Default harness and message delivery.'
+        ? client().host === 'desktop' ? 'Window behavior, default harness and message delivery.' : 'Default harness and message delivery.'
         : 'Cross-harness delegation and app-managed rules.'}
     </Text>
     <VStack gap={3} width="100%" className="preferences-groups" aria-busy={busy}>
       {tab === 'General' ? <>
-        {window.omgui.host === 'desktop' && <WindowSettings />}
+        {client().host === 'desktop' && <WindowSettings />}
         <VStack as="section" gap={3} className="preferences-group">
           <Heading level={3}>Sessions</Heading>
           <VStack className="preferences-setting-row">
@@ -938,7 +942,7 @@ export function PreferencesPanel({page, initialConfig = 'Model roles', initialSe
       {page === 'Configs'
         ? configsGroups.map(group => <NavGroup<ConfigsTab> key={group.label} label={group.label} items={group.items} active={config} onSelect={setConfig} />)
         : settingsGroups.map(group => <NavGroup<SettingsTab> key={group.label} label={group.label}
-          items={window.omgui.webAccess ? group.items : group.items.filter(item => item !== 'Web app')} active={settings} onSelect={selectSettings} />)}
+          items={'webAccess' in client() ? group.items : group.items.filter(item => item !== 'Web app')} active={settings} onSelect={selectSettings} />)}
     </nav>
     <section ref={contentRef} className="preferences-content" aria-label={activeTab} tabIndex={0}>
       {page === 'Settings' ? <Settings tab={settings} appearanceGuard={appearanceGuard} /> : config === 'Model roles' ? <ModelRoles /> : config === 'Tools & MCP' ? <Tools />

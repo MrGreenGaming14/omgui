@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {
-  DETACHED_DOCUMENT_RESOURCE_TYPES, DETACHED_DOCUMENT_URL, detachedDocumentCSP, isDetachedDocumentResourceType,
-} from './detachedView';
+import {DETACHED_DOCUMENT_RESOURCE_TYPES} from './api';
+import {DETACHED_DOCUMENT_URL, isDetachedDocumentResourceType} from './wiring';
+import {detachedDocumentCSP} from './detachedView';
 
 test('detached documents allow only approved styles, fonts and images from the application origin', () => {
   assert.equal(DETACHED_DOCUMENT_URL, 'about:blank');

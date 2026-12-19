@@ -1,7 +1,8 @@
 import type {BrowserWindow} from 'electron';
 import {randomBytes} from 'node:crypto';
 import {parseProjectName} from '../../../app/shared/projectName';
-import {parseProjectOverview, parseProjectSummaries, projectsRequests} from '../shared/projects';
+import {parseProjectOverview, parseProjectSummaries} from '../shared/projects';
+import {projectsRequests} from '../shared/wiring';
 import type {DesktopHandle} from '../../../app/host/api';
 
 export interface ProjectsNative {

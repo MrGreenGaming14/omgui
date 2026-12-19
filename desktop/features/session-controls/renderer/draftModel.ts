@@ -1,4 +1,4 @@
-import type {SessionControlState} from '../shared/sessionControls';
+import type {SessionControlState} from '../shared/api';
 import type {SessionLaunchChoices} from '../../sessions/shared/api';
 
 export function missingOmpDefault(harness: string | null, catalogError?: string | null) {

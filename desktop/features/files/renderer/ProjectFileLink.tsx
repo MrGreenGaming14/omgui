@@ -1,15 +1,10 @@
-import {useState, type ReactNode} from 'react';
+import type {ProjectFileLinkProps} from './api';
+import {useState} from 'react';
 import {createPortal} from 'react-dom';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Link} from '@astryxdesign/core/Link';
 import {ProjectFilePreview} from './FilesPanel';
-
-export interface ProjectFileLinkProps {
-  session: string;
-  path: string[];
-  children: ReactNode;
-}
 
 export function ProjectFileLink({session, path, children}: ProjectFileLinkProps) {
   const [ownerDocument, setOwnerDocument] = useState<Document | null>(null);

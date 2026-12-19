@@ -10,7 +10,7 @@ import {Selector} from '@astryxdesign/core/Selector';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import type {ThemeEdit, ThemeSnapshot} from '../shared/theme';
+import type {ThemeEdit, ThemeSnapshot} from '../shared/api';
 import {useLiveTheme} from './liveTheme';
 import {thoughtStreamKey, thoughtStreamMode, type ThoughtStreamMode} from './thoughtStream';
 import {availableThemeId, contrastRatio, dependentThemes, isUserTheme, keyGroups, recipeKeys, recipeStates} from './themeAppearanceModel';

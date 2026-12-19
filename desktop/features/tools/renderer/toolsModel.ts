@@ -1,8 +1,8 @@
 import {hostPathError} from '../shared/tools';
 import type {
-  Availability, Capability, PeerRow, PluginAction, PluginActionKind, PluginDetails, PluginHarness, PluginRow, ProviderStatus,
-  RemoteHostRow, SandboxRun, ServerRow, ToolGroup, ToolRow,
-} from '../shared/tools';
+  Availability, Capability, PeerRow, PluginAction, PluginActionKind, PluginDetails, PluginHarness, PluginRow,
+  ProviderStatus, RemoteHostRow, SandboxRun, ServerRow, ToolGroup, ToolRow,
+} from '../shared/api';
 
 export type ToolsSection = 'builtin' | 'plugins' | 'servers' | 'hosts' | 'peers';
 export type Tone = 'ok' | 'muted' | 'warn' | 'danger';

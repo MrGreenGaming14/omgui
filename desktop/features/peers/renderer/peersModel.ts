@@ -1,4 +1,5 @@
-import {isPeerKeyShape, MAX_GRANT_HOURS, type GrantRequest, type Permission, type ResourceRow} from '../shared/peers';
+import {isPeerKeyShape, MAX_GRANT_HOURS} from '../shared/peers';
+import type {GrantRequest, Permission, ResourceRow} from '../shared/api';
 
 export type PeerSort = 'name' | 'online' | 'seen' | 'version';
 export const PEER_SORTS: readonly {value: PeerSort; label: string}[] = [

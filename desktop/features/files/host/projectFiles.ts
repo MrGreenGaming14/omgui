@@ -1,4 +1,4 @@
-import type {ProjectDirectoryResult, ProjectFileResult, ProjectFileSearchResult} from '../shared/projectFiles';
+import type {ProjectDirectoryResult, ProjectFileResult, ProjectFileSearchResult} from '../shared/api';
 
 export interface ProjectFilesNative {
   projectFiles(root: string, segments: string[], read: boolean): Promise<string>;

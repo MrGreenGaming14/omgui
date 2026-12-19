@@ -1,3 +1,4 @@
+import type {ThoughtStreamPolicy} from './api';
 import type {TranscriptActivity} from '../../../app/shared/api';
 
 export const thoughtStreamKey = 'chat.thought_stream';
@@ -20,17 +21,6 @@ function visibleActivity(mode: ThoughtStreamMode, role: string, activity?: Trans
     }
   }
   return activity ?? (role === 'reasoning' ? thought : tool);
-}
-
-export interface ThoughtStreamPolicy {
-  readonly key: string;
-  readonly expandAll: boolean;
-  readonly expandLatest: boolean;
-  readonly groupHistory: boolean;
-  readonly rotateWords: boolean;
-  readonly simpleWorking: boolean;
-  readonly anchorPolicy: ThoughtStreamPolicy;
-  show(role: string, activity?: TranscriptActivity): TranscriptActivity | null | undefined;
 }
 
 function policy(mode: ThoughtStreamMode): ThoughtStreamPolicy {

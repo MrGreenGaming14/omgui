@@ -11,3 +11,7 @@ export type WebAccessApi = {
   copy(): Promise<void>;
   subscribe(listener: () => void): () => void;
 };
+
+export interface WebApi {
+  readonly webAccess?: WebAccessApi;
+}

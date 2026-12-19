@@ -3,9 +3,10 @@ import {EventEmitter} from 'node:events';
 import {test} from 'node:test';
 import type {BrowserWindow} from 'electron';
 import type {Request} from '../../../app/shared/request';
-import type {VoiceStatus} from '../shared/voice';
+import type {VoiceStatus} from '../shared/api';
 import type {DesktopHandle} from '../../../app/host/api';
-import {registerVoice, type VoiceNative} from './voice';
+import {registerVoice} from './voice';
+import type {VoiceNative} from './api';
 
 function harness(native: VoiceNative) {
   const handlers = new Map<string, (window: BrowserWindow, ...args: unknown[]) => Promise<unknown>>();

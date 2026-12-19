@@ -1,30 +1,4 @@
-export interface ActivityRow {
-  id: string;
-  kind: 'turn' | 'model' | 'call' | 'job' | 'decision' | 'error' | 'compaction';
-  turn?: string;
-  parent?: string;
-  chat?: string;
-  ancestors: string[];
-  label: string;
-  status?: string;
-  started?: number;
-  ended?: number;
-  durationMs?: number;
-  detail?: string;
-  covers?: string[];
-  context?: {used?: number; window?: number; estimated?: boolean};
-  usageGroup?: string;
-  usage?: {mode: 'step' | 'cumulative'; input?: number; output?: number; total?: number; cacheRead?: number; cacheWrite?: number};
-}
-
-export interface TimelineUpdate {
-  revision: string;
-  reset: boolean;
-  rows: ActivityRow[];
-  removed: string[];
-  live: boolean;
-  harness: string;
-}
+import type {ActivityRow, TimelineUpdate} from './api';
 
 export function compareActivityIds(a: string, b: string): number {
   return a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);

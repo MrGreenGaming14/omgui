@@ -1,5 +1,6 @@
+import {client} from './client';
 import {useMemo, useSyncExternalStore} from 'react';
-import type {JamAction, JamApi, JamReviews, JamSnapshot} from '../shared/jam';
+import type {JamAction, JamApi, JamReviews, JamSnapshot} from '../shared/api';
 
 type State<T> = {detail: string | null; snapshot?: T; error?: string};
 const empty = {detail: null};
@@ -103,12 +104,12 @@ function useFeed<T extends {revision: string}>(id: string, feeds: Map<string, Ja
 }
 
 export function useJamSession(id: string) {
-  return useFeed(id, sessions, window.omgui);
+  return useFeed(id, sessions, client());
 }
 
 const reviewFeed: Feed<JamReviews> = {
-  jamSnapshot: (id, revision, _detail, waitMs) => window.omgui.jamReviews(id, revision, waitMs),
-  jamAction: (id, action) => window.omgui.jamAction(id, action),
+  jamSnapshot: (id, revision, _detail, waitMs) => client().jamReviews(id, revision, waitMs),
+  jamAction: (id, action) => client().jamAction(id, action),
 };
 
 export interface JamReviewFeed {

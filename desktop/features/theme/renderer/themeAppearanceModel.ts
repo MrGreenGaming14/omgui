@@ -1,4 +1,4 @@
-import type {ThemeSnapshot} from '../shared/theme';
+import type {ThemeSnapshot} from '../shared/api';
 
 const builtIns = {system: true, light: true, dark: true, 'omgui-aurora-glass': true};
 export const isUserTheme = (id: string) => !Object.hasOwn(builtIns, id);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {domainScreensRequests} from './domainScreens';
+import {domainScreensRequests} from './wiring';
 
 const revision = 'd'.repeat(64);
 const endpoint = {id: 'lab', api: 'openai-completions', baseUrl: 'http://localhost:1234/v1', models: ['team/model']};

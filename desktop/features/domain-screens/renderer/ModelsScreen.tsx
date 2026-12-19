@@ -1,3 +1,4 @@
+import {client} from './client';
 import {useSlots} from '../../../app/shared/slots';
 import {useDomainResource, type PollTarget} from '../../../ui/useDomainResource';
 import {useCallback, useId, useRef, useState} from 'react';
@@ -11,15 +12,15 @@ import {splitSelectors} from '../../preferences/shared/api';
 import {Feedback, loadCatalog, ResourceStatus, useApplyModel, type SessionTarget} from './domainScreenControls';
 import {ComposerIcon} from '../../../ui/ComposerIcons';
 import {PlusIcon} from '../../../ui/SidebarIcons';
-import type {CustomProvider, HarnessDefault, ModelOverride, ModelSettings, ModelSettingsChange} from '../shared/domainScreens';
+import type {CustomProvider, HarnessDefault, ModelOverride, ModelSettings, ModelSettingsChange} from '../shared/api';
 
-const loadSettings = () => window.omgui.modelsSettings();
-const settingsStamp = () => window.omgui.modelsSettingsStamp();
+const loadSettings = () => client().modelsSettings();
+const settingsStamp = () => client().modelsSettingsStamp();
 
 function CurrentSelection({session, screen, error, notice}: {
   session: string; screen: PollTarget; error?: string; notice?: string;
 }) {
-  const read = useCallback(() => window.omgui.sessionControls(session, 'omp', false), [session]);
+  const read = useCallback(() => client().sessionControls(session, 'omp', false), [session]);
   const active = useDomainResource(read, screen);
   const problem = error ?? active.error;
   return <>
@@ -35,7 +36,7 @@ function Catalog({search, setSearch, ...target}: SessionTarget & {
   const load = useCallback(async () => {
     if (force.current) {
       force.current = false;
-      await window.omgui.modelsRefresh();
+      await client().modelsRefresh();
       invalidateModelCatalog();
     }
     return loadCatalog();
@@ -310,7 +311,7 @@ function Settings({screen, providers, editor, edit, view}: {
     setBusy(true);
     setMessage({});
     try {
-      const saved = await window.omgui.modelsEdit(revision, action);
+      const saved = await client().modelsEdit(revision, action);
       if (!saved) return false;
       resource.setValue(saved);
       invalidateModelCatalog(saved.stamp);

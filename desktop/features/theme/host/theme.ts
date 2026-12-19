@@ -1,5 +1,6 @@
 import type {BrowserWindow, Rectangle, Size} from 'electron';
-import {themeRequests, type ThemeSnapshot} from '../shared/theme';
+import {themeRequests} from '../shared/wiring';
+import type {ThemeSnapshot} from '../shared/api';
 import type {DesktopHandle} from '../../../app/host/api';
 import {supportsSystemBackdrop, supportsWindowOpacity, usesTitleBarOverlay} from './platform';
 import {windowTheme, type WindowTheme} from './themeChrome';

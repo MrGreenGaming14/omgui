@@ -1,3 +1,5 @@
+import {client} from './client';
+import type {SessionActionDialogProps} from './api';
 import {useEffect, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
@@ -5,19 +7,10 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Selector} from '@astryxdesign/core/Selector';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import type {SessionRow} from '../../../app/shared/api';
 import {sessionTitle} from './history';
-
-export type SessionAction = {kind: 'rename' | 'move' | 'delete'; row: SessionRow};
 
 const noProject = '\0';
 const actionNames = {rename: 'Rename session', move: 'Move to project', delete: 'Delete session'};
-
-export interface SessionActionDialogProps {
-  action: SessionAction;
-  onClose: () => void;
-  onChanged: (kind: SessionAction['kind'], id: string) => void;
-}
 
 export function SessionActionDialog({action: {kind, row}, onClose, onChanged}: SessionActionDialogProps) {
   const session = sessionTitle(row);
@@ -33,7 +26,7 @@ export function SessionActionDialog({action: {kind, row}, onClose, onChanged}: S
   useEffect(() => {
     if (kind !== 'move') return;
     let active = true;
-    void window.omgui.listNoteProjects().then(found => {
+    void client().listNoteProjects().then(found => {
       if (active) setProjects(found);
     }, () => {
       if (active) setLoadError(true);
@@ -53,9 +46,9 @@ export function SessionActionDialog({action: {kind, row}, onClose, onChanged}: S
     setPending(true);
     setError(undefined);
     try {
-      if (kind === 'rename') await window.omgui.renameSession(row.id, title);
-      else if (kind === 'move') await window.omgui.moveSession(row.id, project === noProject ? null : project);
-      else await window.omgui.deleteSession(row.id);
+      if (kind === 'rename') await client().renameSession(row.id, title);
+      else if (kind === 'move') await client().moveSession(row.id, project === noProject ? null : project);
+      else await client().deleteSession(row.id);
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error));
       setPending(false);

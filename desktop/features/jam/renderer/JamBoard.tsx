@@ -9,7 +9,7 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 import {Text} from '@astryxdesign/core/Text';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import {Lock, Plus} from 'lucide-react';
-import type {JamAction, JamSnapshot} from '../shared/jam';
+import type {JamAction, JamSnapshot} from '../shared/api';
 import {utf8Length} from '../../../app/shared/validation';
 import './jamBoard.css';
 

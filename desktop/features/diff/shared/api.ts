@@ -1,3 +1,7 @@
+export interface DiffApi {
+  projectDiff(session: string, project: string): Promise<ProjectDiff>;
+}
+
 export type ProjectDiff =
   | {status: 'not-repository' | 'clean'}
   | {status: 'changed'; staged: DiffGroup; unstaged: DiffGroup; untracked: string[]};

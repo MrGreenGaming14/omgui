@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {SurfaceEntry, SurfaceInput, SurfacesSnapshot} from '../shared/surfaces';
+import type {SurfaceEntry, SurfaceInput, SurfacesSnapshot} from '../shared/api';
 import {
   activeSurface, browserNote, captureNote, followSurfaces, InputQueue, LAUNCHER, linkAt, nextZoom, placement, tabLabel,
   toSurface, wheelDelta,

@@ -1,6 +1,8 @@
+import {client} from './client';
 import {createContext, createElement, useContext, useLayoutEffect, useState, useSyncExternalStore, type ReactNode} from 'react';
 import {useTranscriptChanges} from '../../sessions/renderer/api';
-import {createTranscriptStore, type TranscriptRead, type TranscriptStore} from './transcriptModel';
+import {createTranscriptStore, type TranscriptStore} from './transcriptModel';
+import type {TranscriptRead} from './api';
 
 const Selection = createContext<TranscriptStore | null>(null);
 
@@ -27,7 +29,7 @@ export function useLiveTranscript() {
 }
 
 export function useDelegatedTranscript(id: string) {
-  const [store] = useState(() => createTranscriptStore(session => window.omgui.transcript(session)));
+  const [store] = useState(() => createTranscriptStore(session => client().transcript(session)));
   useSelection(store, id);
   const selected = useSyncExternalStore(store.subscribe, store.getSnapshot);
   return {read: currentRead(store, selected, id), retry: store.refresh};

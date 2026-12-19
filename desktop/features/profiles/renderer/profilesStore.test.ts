@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {ProfilesSnapshot} from '../shared/profiles';
+import type {ProfilesSnapshot} from '../shared/api';
 import {createProfilesStore} from './profilesStore';
 
 function snapshot(slug: string): ProfilesSnapshot {

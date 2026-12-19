@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {
   MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_FILE_NAME_BYTES, MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES,
 } from '../../../app/shared/attachments';
-import {parseSend} from './send';
+import {parseSend} from './wiring';
 
 const session = 'session-id';
 

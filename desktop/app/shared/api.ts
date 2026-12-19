@@ -140,10 +140,16 @@ export type DeliveryOutcome =
 
 export type SendOutcome = Exclude<DeliveryOutcome, {state: 'withdrawn'}> | {state: 'queued'; receipt: string; rowId: string};
 
-export interface OmguiApi {}
+export interface HostApi {
+  readonly host: 'desktop' | 'web';
+}
 
-declare global {
-  interface Window {
-    readonly omgui: OmguiApi;
-  }
+export interface WorkspaceApi {
+  listSessions(): Promise<SessionRow[]>;
+  watchSessionChanges(listener: (changes: SessionChanges | null) => void): () => void;
+  listSessionPins(): Promise<string[]>;
+  setSessionPinned(id: string, pinned: boolean): Promise<void>;
+  listProjectPins(): Promise<string[]>;
+  setProjectPinned(project: string, pinned: boolean): Promise<void>;
+  answer(id: string, decision: string, values: string[], reason: string): Promise<void>;
 }

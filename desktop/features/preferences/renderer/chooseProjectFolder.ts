@@ -1,3 +1,4 @@
+import {client} from './client';
 export function chooseProjectFolder() {
-  return window.omgui.preferencesChooseProject();
+  return client().preferencesChooseProject();
 }

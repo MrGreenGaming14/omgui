@@ -1,6 +1,6 @@
 import {getIconRegistry, registerIcons, type IconName} from '@astryxdesign/core/Icon';
 import {cloneElement, isValidElement, type ReactElement} from 'react';
-import type {ThemeSnapshot} from '../shared/theme';
+import type {ThemeSnapshot} from '../shared/api';
 import {hex, length, number, paintRecipes, type Declarations} from './themeRecipes';
 
 type Values = ThemeSnapshot['values'];

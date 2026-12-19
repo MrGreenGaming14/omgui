@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {parseSessionUsage, usageRequests} from './usage';
+import {parseSessionUsage} from './usage';
+import {usageRequests} from './wiring';
 
 const session = 'a'.repeat(32);
 

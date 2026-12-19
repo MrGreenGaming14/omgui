@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {lstat, mkdir, rename, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import type {WebServerState, WebState, WebStatus} from '../shared/webAccess';
+import type {WebServerState, WebState, WebStatus} from '../shared/api';
 
 interface WebRuntime {
   state(): WebServerState;

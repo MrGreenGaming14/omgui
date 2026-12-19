@@ -1,4 +1,3 @@
-import type {OmguiApi} from '../shared/api';
 import type {IpcRegistry} from '../shared/features';
 import {createStore, type WebClient} from './connection';
 
@@ -11,7 +10,7 @@ export interface ProjectChoice {
 export const projectChoice = createStore<ProjectChoice | null>(null);
 
 const LAYOUT_KEY = 'omgui:web:layout';
-type NotesCloseAnswer = Parameters<OmguiApi['answerNotesClose']>[1];
+type NotesCloseAnswer = ReturnType<IpcRegistry['requests']['answerNotesClose']['parse']>[1];
 
 interface WebActions extends IpcRegistry {
   allowsDetachedGesture(tile: string, action: string): boolean;

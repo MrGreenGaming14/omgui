@@ -1,3 +1,4 @@
+import {client} from './client';
 import {useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
@@ -72,7 +73,7 @@ export function useButtonRunner(
     let plan: PreparedButton | undefined;
     try {
       const controls = host();
-      const prepared = await window.omgui.profilesPrepareButton(slug, button.id, context());
+      const prepared = await client().profilesPrepareButton(slug, button.id, context());
       plan = prepared;
       if (running.current !== runState) return;
       const analysis = analyzePreparedButton(prepared);
@@ -91,7 +92,7 @@ export function useButtonRunner(
       }
       let actions = analysis.actions;
       if (prepared.origin === 'imported') {
-        plan = await window.omgui.profilesConfirmButton(prepared.id);
+        plan = await client().profilesConfirmButton(prepared.id);
         if (running.current !== runState) return;
         const confirmed = analyzePreparedButton(plan);
         if (!confirmed.runnable) throw new Error(confirmed.reason);
@@ -101,12 +102,12 @@ export function useButtonRunner(
       await executeMappedActions(actions, {
         ...controls,
         notify: text => toast({body: text}),
-        runShell: index => window.omgui.profilesRunButtonShell(planId, index),
+        runShell: index => client().profilesRunButtonShell(planId, index),
       });
     } catch (error) {
       toast({body: `Button “${button.label}”: ${errorMessage(error)}`, type: 'error'});
     } finally {
-      if (plan) void window.omgui.profilesFinishButton(plan.id).catch(() => {});
+      if (plan) void client().profilesFinishButton(plan.id).catch(() => {});
       if (running.current === runState) running.current = undefined;
     }
   }, [context, host, slug, toast]);
