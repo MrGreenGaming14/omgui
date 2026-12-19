@@ -1,6 +1,6 @@
 [package]
 name = "omgui-core-api"
-description = "Session DOM snapshots, schema, node IDs, patches and sink contracts"
+description = "Session DOM snapshots, schema, node IDs, patches, sink contracts and writer facade"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

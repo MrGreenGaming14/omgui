@@ -7,7 +7,7 @@ use bytes::Bytes;
 use omgui_surface_stream::{Document, Frame, Surface};
 use omgui_base_api::surface::{Encoding, Input, InputEvent, MouseButton, Rect, SurfaceInfo, SurfaceUri};
 use omgui_core_api::SurfaceMode;
-use omgui_tools::{OutputBlock, ToolOutput};
+use omgui_tools_api::{OutputBlock, ToolOutput};
 use omgui_mcp::Manager;
 use omgui_mcp::model::{Resource, ResourceContents};
 use omgui_util_api::LockExt;

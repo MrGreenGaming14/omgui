@@ -23,7 +23,7 @@ fn approved(decision: &Decision) -> bool {
 #[test]
 fn writes_and_reads_inside_the_workspace_are_approved_and_escapes_ask() {
     let dir = tempfile::tempdir().unwrap();
-    let root = omgui_fs::canonicalize(dir.path()).unwrap();
+    let root = omgui_paths::canonicalize(dir.path()).unwrap();
     std::fs::create_dir_all(root.join("src")).unwrap();
     let policy = pinned(AccessLevel::Edits, None);
     for name in ["read_file", "write_file", "edit_file"] {
@@ -40,7 +40,7 @@ fn writes_and_reads_inside_the_workspace_are_approved_and_escapes_ask() {
 #[test]
 fn read_only_reuses_workspace_checks_and_denies_all_non_read_tools() {
     let dir = tempfile::tempdir().unwrap();
-    let root = omgui_fs::canonicalize(dir.path()).unwrap();
+    let root = omgui_paths::canonicalize(dir.path()).unwrap();
     let policy = pinned(AccessLevel::ReadOnly, Some(&["git status".into()]));
     let inside = root.join("inside.txt");
     std::fs::write(&inside, "read me").unwrap();
@@ -60,7 +60,7 @@ fn read_only_reuses_workspace_checks_and_denies_all_non_read_tools() {
 #[test]
 fn ask_and_undelegated_sessions_never_auto_approve() {
     let dir = tempfile::tempdir().unwrap();
-    let root = omgui_fs::canonicalize(dir.path()).unwrap();
+    let root = omgui_paths::canonicalize(dir.path()).unwrap();
     for policy in [Policy::for_config(&SessionConfig::default()), pinned(AccessLevel::Ask, None)] {
         assert_eq!(file(&policy, &root, "write_file", root.join("a.txt")), Decision::AskUser);
         assert_eq!(command(&policy, "cargo test"), Decision::AskUser);
@@ -70,7 +70,7 @@ fn ask_and_undelegated_sessions_never_auto_approve() {
 #[test]
 fn the_deepest_existing_ancestor_is_canonicalized() {
     let dir = tempfile::tempdir().unwrap();
-    let root = omgui_fs::canonicalize(dir.path()).unwrap();
+    let root = omgui_paths::canonicalize(dir.path()).unwrap();
     std::fs::create_dir_all(root.join("src")).unwrap();
     let policy = pinned(AccessLevel::Edits, None);
     let mixed = format!("{}/src\\missing\\new.txt", root.display());
@@ -82,7 +82,7 @@ fn the_deepest_existing_ancestor_is_canonicalized() {
 #[test]
 fn a_symlink_out_of_the_workspace_asks() {
     let dir = tempfile::tempdir().unwrap();
-    let root = omgui_fs::canonicalize(dir.path()).unwrap();
+    let root = omgui_paths::canonicalize(dir.path()).unwrap();
     let outside = tempfile::tempdir().unwrap();
     let link = root.join("link");
     if link_dir(outside.path(), &link).is_err() {
@@ -97,7 +97,7 @@ fn a_symlink_out_of_the_workspace_asks() {
 #[test]
 fn a_hard_link_asks() {
     let dir = tempfile::tempdir().unwrap();
-    let root = omgui_fs::canonicalize(dir.path()).unwrap();
+    let root = omgui_paths::canonicalize(dir.path()).unwrap();
     let original = root.join("original.txt");
     std::fs::write(&original, "kept").unwrap();
     if std::fs::hard_link(&original, root.join("link.txt")).is_err() {
@@ -112,7 +112,7 @@ fn a_hard_link_asks() {
 #[test]
 fn locations_must_agree_with_the_written_path() {
     let dir = tempfile::tempdir().unwrap();
-    let root = omgui_fs::canonicalize(dir.path()).unwrap();
+    let root = omgui_paths::canonicalize(dir.path()).unwrap();
     let policy = pinned(AccessLevel::Edits, None);
     let args = json!({ "Path": root.join("src").join("new.txt").to_string_lossy() });
     let same = json!([{ "path": root.join("src").join("new.txt").to_string_lossy() }]);
@@ -136,7 +136,7 @@ fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
 #[test]
 fn windows_path_forms_resolve_like_the_shell_would() {
     let dir = tempfile::tempdir().unwrap();
-    let root = omgui_fs::canonicalize(dir.path()).unwrap();
+    let root = omgui_paths::canonicalize(dir.path()).unwrap();
     std::fs::create_dir_all(root.join("src")).unwrap();
     let policy = pinned(AccessLevel::Edits, None);
     let upper = format!("{}\\SRC\\NEW.TXT", root.to_string_lossy().to_uppercase());
@@ -150,7 +150,7 @@ fn windows_path_forms_resolve_like_the_shell_would() {
 #[test]
 fn remote_paths_ask_by_syntax_before_any_probe() {
     let dir = tempfile::tempdir().unwrap();
-    let root = omgui_fs::canonicalize(dir.path()).unwrap();
+    let root = omgui_paths::canonicalize(dir.path()).unwrap();
     let policy = pinned(AccessLevel::Edits, None);
     for path in [
         r"\\no-such-server-omgui\share\x.txt",
@@ -214,7 +214,7 @@ fn git_operands_outside_the_workspace_and_short_abbreviations_ask() {
 #[test]
 fn windows_aliases_ask() {
     let dir = tempfile::tempdir().unwrap();
-    let root = omgui_fs::canonicalize(dir.path()).unwrap();
+    let root = omgui_paths::canonicalize(dir.path()).unwrap();
     std::fs::create_dir_all(root.join("src")).unwrap();
     let policy = pinned(AccessLevel::Edits, None);
     let base = root.join("src");
@@ -385,7 +385,7 @@ fn powershell_forms_ask() {
 #[test]
 fn edits_never_approve_commands_and_mcp_tools_never_do() {
     let dir = tempfile::tempdir().unwrap();
-    let root = omgui_fs::canonicalize(dir.path()).unwrap();
+    let root = omgui_paths::canonicalize(dir.path()).unwrap();
     assert_eq!(command(&pinned(AccessLevel::Edits, None), "cargo test"), Decision::AskUser);
     let args = json!({ "Path": root.join("a.txt").to_string_lossy() });
     let full = pinned(AccessLevel::Full, None);

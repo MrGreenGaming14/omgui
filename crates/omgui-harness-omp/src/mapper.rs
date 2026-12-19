@@ -1,13 +1,13 @@
-use omgui_session_view::editor_files::JournalPrompt;
+use omgui_journal::editor_files::JournalPrompt;
 use super::HARNESS;
 use super::rpc::{AgentRunUpdate, AskAnswer, AskQuestion, AssistantEvent, CompactionResult, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentProgress, UiRequest, UiResponse, task_run_results};
 use super::todo::{self, CurrentTodos};
-use omgui_harness::kit::TurnLedger;
-use omgui_session_view::agent_run::RunDetails;
-use omgui_session_view::session_activity::omp_bash_spill;
+use omgui_codec::ledger::TurnLedger;
+use omgui_journal::agent_run::RunDetails;
+use omgui_journal::output::omp_bash_spill;
 use omgui_harness_api::{Answer, Prompt, SessionState};
 use omgui_core_api::schema::native_attr;
-use omgui_core::DomWriter;
+use omgui_core_api::writer::DomWriter;
 use omgui_core_api::{CallStatus, DecisionStatus, Draft, ElementKind as K, IntoAttrs, JobStatus, MessageKind, MessageStatus, Role, TextUpdate, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::mem::take;
 use std::sync::Arc;
 
-use omgui_session_view::commands::{COMMANDS, commands_key};
+use omgui_journal::commands::{COMMANDS, commands_key};
 pub(super) const X_API: &str = "x-omgui-host-omp-api";
 pub(super) const X_NARRATION: &str = "x-omgui-host-omp-narration";
 pub(super) const X_THINKING_SIGNATURE: &str = "x-omgui-host-omp-thinking-signature";

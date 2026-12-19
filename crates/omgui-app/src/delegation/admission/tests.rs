@@ -3,7 +3,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
 use omgui_bus_api::NodeKey;
 use omgui_base_api::delegation::AccessLevel;
-use omgui_tools::CallCtx;
+use omgui_tools_api::CallCtx;
 use omgui_harness_api::{Answer, Capabilities, LaunchReviewFile, Prompt};
 use omgui_harness_runtime::SessionConfig;
 use omgui_core_api::{CallStatus, DecisionStatus, Dom, Draft, ElementKind, PatchSink, TurnStatus, Value, attr};
@@ -598,7 +598,7 @@ async fn task_budget_does_not_gate_native_workers() {
         async fn wait_idle(&self) -> Result<()> { self.0.wait_idle().await }
         async fn shutdown(&self) -> Result<()> { self.0.shutdown().await }
         fn native_worker_access(&self) -> &'static [AccessLevel] { &[AccessLevel::ReadOnly] }
-        async fn start_native_worker(&self, config: NativeWorkerConfig, _: Vec<omgui_tools::ToolSpec>) -> Result<NativeWorkerStatus> {
+        async fn start_native_worker(&self, config: NativeWorkerConfig, _: Vec<omgui_tools_api::ToolSpec>) -> Result<NativeWorkerStatus> {
             self.native_worker_status(&config.attempt_id).await
         }
         async fn native_worker_status(&self, _: &str) -> Result<NativeWorkerStatus> {

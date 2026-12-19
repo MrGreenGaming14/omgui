@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use omgui_bus::SessionWriter;
 use omgui_harness_api::Answer;
 use omgui_harness_runtime::HarnessSession;
-use omgui_core::DomWriter;
+use omgui_core_api::writer::DomWriter;
 use omgui_core_api::{DecisionStatus, Draft, ElementKind, Node, PatchSink, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};

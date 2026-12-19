@@ -7,9 +7,9 @@ pub(crate) const NETD: &str = if cfg!(windows) { "omgui-netd.exe" } else { "omgu
 
 pub(crate) fn daemon_tree(cmd: &mut process_wrap::tokio::CommandWrap) {
     #[cfg(windows)]
-    omgui_exec::exec::job_tree(cmd);
+    omgui_workload::process::job_tree(cmd);
     #[cfg(unix)]
-    { omgui_exec::exec::tree(cmd); cmd.wrap(process_wrap::tokio::KillOnDrop); }
+    { omgui_workload::process::tree(cmd); cmd.wrap(process_wrap::tokio::KillOnDrop); }
 }
 
 pub(crate) fn stderr_tail(stderr: Option<tokio::process::ChildStderr>) -> Result<Option<StderrTail>> {

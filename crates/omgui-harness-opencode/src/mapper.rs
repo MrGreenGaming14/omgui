@@ -1,8 +1,9 @@
-use omgui_session_view::editor_files::JournalPrompt;
-use omgui_harness::kit::{EndEvent, TurnLedger};
+use omgui_journal::editor_files::JournalPrompt;
+use omgui_codec::ledger::{EndEvent, TurnLedger};
 use omgui_harness_api::{Answer, Prompt, SessionState};
 use omgui_harness_runtime::SessionConfig;
-use omgui_core::{DomWriter, is_harness_root_todo};
+use omgui_core_api::writer::DomWriter;
+use omgui_journal::todo::is_harness_root_todo;
 use omgui_core_api::{CallStatus, DecisionStatus, Dom, ElementKind as K, JobKind, JobStatus, MessageKind, MessageStatus, Node, Role, SCHEMA_VERSION, TextUpdate, TodoState, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
@@ -758,7 +759,7 @@ impl Mapper {
     fn ext_part(&mut self, w: &DomWriter, id: &str, message: &str, part: &Json, turn: NodeId) -> Result<()> {
         let payload = without(part, EXT_FIELDS).to_string();
         let file = str_at(part, "/type") == Some("file");
-        let text = if file { omgui_session_view::session::FILE_PART_PLACEHOLDER } else { &payload };
+        let text = if file { omgui_journal::shared::FILE_PART_PLACEHOLDER } else { &payload };
         if str_at(part, "/type") == Some("step-finish") && self.active() == Some(turn) {
             let tokens = ["input", "output", "reasoning", "cache/read", "cache/write"].map(|key| int_at(part, &format!("/tokens/{key}")).unwrap_or(0));
             self.current.steps.insert(id.to_owned(), (tokens, part.pointer("/cost").and_then(Json::as_f64).unwrap_or(0.0)));

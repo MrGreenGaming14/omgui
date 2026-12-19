@@ -6,7 +6,9 @@ use omgui_harness_api::{Feature, HarnessModel, ModelSelection, ModelSwitch, Sess
 use omgui_harness_runtime::{HarnessSession, SessionConfig};
 use omgui_core_api::{Dom, Draft, Node, PatchSink, SessionMode, Value, attr};
 use omgui_harness_omp::{HARNESS as OMP, account::{OmpLaunch, OmpService}};
-use omgui_settings::{app::ApprovalPreference, models::{config::{OmpConfig, RoleAssignment}, files::{OmpFiles, OmpFilesResolver as _}, rpc::OmpRpc as _}};
+use omgui_settings::app::ApprovalPreference;
+use omgui_model_config::{config::{OmpConfig, RoleAssignment}, files::OmpFilesResolver as _, rpc::OmpRpc as _};
+use omgui_settings_api::OmpFiles;
 use omgui_util_api::LockExt as _;
 use omgui_util_api::error::{Errc, Result, fail};
 
@@ -50,7 +52,7 @@ fn check_model(reg: &RegisteredAdapter, model: &str) -> Result<()> {
     if reg.adapter.capabilities().model_switch == ModelSwitch::Never {
         return fail(Errc::Unsupported, "This harness does not offer model switching");
     }
-    if reg.adapter.harness() == OMP && omgui_settings::models::selector::ModelRef::split(model).is_none() {
+    if reg.adapter.harness() == OMP && omgui_settings_api::selector::ModelRef::split(model).is_none() {
         return fail(Errc::InvalidArgument, "Choose a provider/model from the OMP catalog");
     }
     Ok(())
@@ -125,7 +127,7 @@ async fn omp_roles(launch: &OmpLaunch, locate: bool, resolved: Option<OmpFiles>)
         OmpLaunch { cwd: None, ..launch.clone() }.resolve().await?
     } else {
         let path = std::env::var_os("PI_CODING_AGENT_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from)
-            .or_else(|| omgui_fs::home().map(|home| home.join(".omp/agent")))
+            .or_else(|| omgui_paths::home().map(|home| home.join(".omp/agent")))
             .ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, "Can't locate OMP's agent folder"))?;
         OmpFiles::new(path)
     };

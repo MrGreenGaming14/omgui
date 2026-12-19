@@ -7,7 +7,7 @@ async fn codex_plugins_split_installed_and_available_listings() {
     std::fs::create_dir(&cwd).unwrap();
     std::fs::write(cwd.join("installed.json"), br#"{"installed":[{"pluginId":"review@team","name":"review","marketplaceName":"team","version":"1.0"}],"available":[]}"#).unwrap();
     std::fs::write(cwd.join("available.json"), br#"{"installed":[],"available":[{"pluginId":"review@other","name":"review","marketplaceName":"other"}]}"#).unwrap();
-    let program = omgui_harness::account_support::fake_program(dir.path(), "codex-list", r#"
+    let program = omgui_backend::account_support::fake_program(dir.path(), "codex-list", r#"
 case "$*" in
   'plugin list --json') cat installed.json ;;
   'plugin list --available --json') printf 'Warning: failed to list remote marketplace plugins\n' >&2; cat available.json ;;
@@ -27,7 +27,7 @@ esac
 async fn codex_available_failures_stay_out_of_the_installed_listing() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("fixture.json"), br#"{"installed":[{"pluginId":"review@team","name":"review","marketplaceName":"team","version":"1.0"}],"available":[]}"#).unwrap();
-    let program = omgui_harness::account_support::fake_program(dir.path(), "codex-available-fails", r#"
+    let program = omgui_backend::account_support::fake_program(dir.path(), "codex-available-fails", r#"
 case "$*" in
   'plugin list --json') cat fixture.json ;;
   *) echo 'error: marketplace download failed' >&2; exit 3 ;;
@@ -45,7 +45,7 @@ esac
 #[tokio::test]
 async fn codex_plugins_reports_an_old_binary_instead_of_an_empty_catalog() {
     let dir = tempfile::tempdir().unwrap();
-    let program = omgui_harness::account_support::fake_program(dir.path(), "old-codex", "echo 'error: unrecognized subcommand plugin' >&2\nexit 2");
+    let program = omgui_backend::account_support::fake_program(dir.path(), "old-codex", "echo 'error: unrecognized subcommand plugin' >&2\nexit 2");
     let installed_rows = installed("codex", &program, dir.path()).await;
     assert_eq!(installed_rows.notices, ["This Codex version does not support JSON plugin discovery."]);
 }
@@ -96,7 +96,7 @@ fn installed_codex_bundles_are_found_in_its_cache_and_fill_the_row() {
         ],"available":[]}"#, false).unwrap();
     codex_bundles(&mut listing.rows, dir.path());
     let github = &listing.rows[0];
-    assert_eq!(github.local.as_deref(), Some(omgui_fs::canonicalize(&bundle).unwrap().as_path()));
+    assert_eq!(github.local.as_deref(), Some(omgui_paths::canonicalize(&bundle).unwrap().as_path()));
     assert_eq!((github.description.as_deref(), github.publisher.as_deref()), (Some("Inspect repositories."), Some("OpenAI")));
     assert_eq!((github.homepage.as_deref(), github.category.as_deref()), (Some("https://github.com/"), Some("Developer Tools")));
     assert_eq!(listing.rows[1].local, None, "a bundle missing from the cache stays unknown");

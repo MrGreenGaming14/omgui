@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -9,6 +9,8 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Command;
 
+use omgui_program::{is_path_var, resolve, resolve_in};
+use omgui_workload::process::NoWindow;
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Result};
 
@@ -28,18 +30,6 @@ pub fn retry_busy<T>(mut spawn: impl FnMut() -> io::Result<T>) -> io::Result<T> 
 
 pub use crate::platform::exec::*;
 
-pub fn which(program: impl AsRef<Path>) -> Option<PathBuf> {
-    which_in(program.as_ref(), std::env::var_os("PATH").as_deref(), std::env::var_os("PATHEXT").as_deref())
-}
-
-
-pub fn resolve(program: &Path) -> PathBuf { resolve_in(program, None) }
-
-pub fn resolve_in(program: &Path, path_var: Option<&OsStr>) -> PathBuf {
-    let process_path = std::env::var_os("PATH");
-    which_in(program, path_var.or(process_path.as_deref()), std::env::var_os("PATHEXT").as_deref()).unwrap_or_else(|| program.to_path_buf())
-}
-
 pub fn command(program: &Path, args: &[String], env: &[(String, String)], current_dir: Option<&Path>) -> Command {
     let mut command = Command::new(resolve(program));
     command.no_window().args(args).envs(env.iter().map(|(k, v)| (k, v)));
@@ -54,19 +44,6 @@ pub fn command_with_env<K: AsRef<str> + AsRef<OsStr>, V: AsRef<OsStr>>(program: 
     let mut command = Command::new(resolve_in(program, path_var.as_deref()));
     command.envs(env);
     command
-}
-
-
-pub fn which_in(program: &Path, path_var: Option<&OsStr>, pathext: Option<&OsStr>) -> Option<PathBuf> {
-    if program.as_os_str().is_empty() {
-        return None;
-    }
-    if program.components().count() > 1 || program.has_root() {
-        return first_executable(program, pathext, false);
-    }
-    std::env::split_paths(path_var?)
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .find_map(|dir| first_executable(&dir.join(program), pathext, true))
 }
 
 
@@ -96,7 +73,7 @@ pub async fn probe_cli(exe: &Path, args: &[&str], timeout: Duration) -> io::Resu
     let mut command = Command::new(exe);
     command.args(args);
     let name = exe.file_name().unwrap_or(exe.as_os_str()).to_string_lossy();
-    let mut command = crate::workload::track_tokio(command, crate::workload::Owner::Job(format!("{name} version probe")))?;
+    let mut command = omgui_workload::track_tokio(command, omgui_workload::Owner::Job(format!("{name} version probe")))?;
     match tokio::time::timeout(timeout, output(&mut command)).await {
         Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, format!("`{shown}` didn't answer {}", args.join(" ")))),
         Ok(Err(err)) => Err(io::Error::new(err.kind(), format!("`{shown}` didn't run: {err}"))),
@@ -107,13 +84,13 @@ pub async fn probe_cli(exe: &Path, args: &[&str], timeout: Duration) -> io::Resu
     }
 }
 
-pub async fn run_checked(cmd: impl Into<crate::workload::Tracked>) -> Result<String> {
+pub async fn run_checked(cmd: impl Into<omgui_workload::Tracked>) -> Result<String> {
     let out = output(&mut cmd.into()).await?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     out.status.success().then_some(stdout).ok_or_else(|| omgui_util_api::error::err(Errc::Io, format!("{}: {}", out.status, first_stderr(&out.stderr))))
 }
 
-pub async fn output(cmd: &mut crate::workload::Tracked) -> io::Result<std::process::Output> {
+pub async fn output(cmd: &mut omgui_workload::Tracked) -> io::Result<std::process::Output> {
     cmd.command_mut().no_window().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     retry_busy(|| cmd.spawn())?.wait_with_output().await
 }

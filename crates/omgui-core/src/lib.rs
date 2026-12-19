@@ -1,8 +1,6 @@
 mod dom;
 pub mod schema;
 pub mod sink;
-mod todo;
-pub mod writer;
 pub mod xml;
 
 #[cfg(test)]
@@ -10,8 +8,6 @@ mod tests;
 
 pub use dom::DomEdit;
 pub use sink::MemorySink;
-pub use todo::{current_todos, is_harness_root_todo, latest_todos, omp_root_todos};
-pub use writer::DomWriter;
 
 use omgui_util_api::error::{Errc, Error, Result};
 

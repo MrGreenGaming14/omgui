@@ -4,8 +4,8 @@ mod platform;
 pub(crate) use platform::is_link;
 use platform::{Cleanup, NativeId, native_id, ovnfs_binary};
 use omgui_util_api::error::{Errc, Error, Result, fail};
-use omgui_exec::exec::NoWindow;
-use omgui_exec::workload::{Owner, track};
+use omgui_workload::process::NoWindow;
+use omgui_workload::{Owner, track};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -43,7 +43,7 @@ fn git(dir: &Path) -> Command {
 
 fn toplevel(dir: &Path) -> Result<PathBuf> {
     let out = output(git(dir).args(["rev-parse", "--show-toplevel"]))?;
-    Ok(omgui_fs::canonicalize(String::from_utf8_lossy(&out).trim_end())?)
+    Ok(omgui_paths::canonicalize(String::from_utf8_lossy(&out).trim_end())?)
 }
 
 struct Backend {
@@ -84,7 +84,7 @@ pub struct CheckoutIdentity {
 
 impl CheckoutIdentity {
     pub fn capture(workspace: &Path) -> Result<Self> {
-        let workspace = omgui_fs::canonicalize(workspace)?;
+        let workspace = omgui_paths::canonicalize(workspace)?;
         let root = toplevel(&workspace)?;
         Ok(Self { workspace_id: native_id(&workspace)?, root_id: native_id(&root)?, workspace, root })
     }
@@ -112,7 +112,7 @@ pub(crate) struct IsolatedCheckout {
 
 impl IsolatedCheckout {
     pub(crate) fn create(workspace: &Path) -> Result<Self> {
-        let source = omgui_fs::canonicalize(workspace)?;
+        let source = omgui_paths::canonicalize(workspace)?;
         let repo = toplevel(&source)?;
         let relative = source.strip_prefix(&repo).map_err(|e| error(e.to_string()))?;
         let name = omgui_id::unique("omgui-sandbox");
@@ -183,7 +183,7 @@ pub(crate) fn remove_entry(path: &Path) -> std::io::Result<()> {
 }
 
 fn overlay(source: &Path, checkout: &Path) -> Result<()> {
-    let boundary = omgui_fs::canonicalize(source)?;
+    let boundary = omgui_paths::canonicalize(source)?;
     let files = output(git(source).args(["ls-files", "--cached", "--others", "--exclude-standard", "-z"]))?;
     for path in files.split(|b| *b == 0).filter(|path| !path.is_empty()) {
         let path = platform::git_path(path)?;

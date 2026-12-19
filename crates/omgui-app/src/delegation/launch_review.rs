@@ -1,6 +1,6 @@
 use omgui_bus::{SessionId, SessionWriter};
 use omgui_harness_api::{Answer, LaunchReviewFile, Prompt, same_launch_review};
-use omgui_core::DomWriter;
+use omgui_core_api::writer::DomWriter;
 use omgui_core_api::{DecisionStatus, Draft, ElementKind, JobStatus, PatchSink, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};

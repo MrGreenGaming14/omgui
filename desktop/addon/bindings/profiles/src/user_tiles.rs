@@ -275,7 +275,7 @@ impl Write for ViewBytes {
 mod tests {
     use super::*;
     use omgui_node_runtime::test_host::{install_local, response, with_workspace};
-    use omgui_core::DomWriter;
+    use omgui_core_api::writer::DomWriter;
     use omgui_core_api::{TurnStatus, Value as Attr};
 
     const INSTANCE: &str = "user:memo:00000000-0000-4000-8000-000000000001";

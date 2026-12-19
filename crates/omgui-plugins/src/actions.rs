@@ -1,5 +1,5 @@
 use crate::platform::{kill_tree, spawn_child};
-use omgui_harness::platform::take_output;
+use omgui_rpc::platform::take_output;
 use super::{Action, ActionKind, Capability, Installed, Outcome, Plugin, Preview};
 use std::path::{Component, Path};
 use std::time::Duration;
@@ -177,7 +177,7 @@ pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, St
             let source = marketplace_source(&action.target, cwd)?;
             Ok(Preview {
                 action,
-                program: omgui_exec::exec::resolve(program),
+                program: omgui_program::resolve(program),
                 args: vec!["plugin".into(), "marketplace".into(), "add".into(), source.clone()],
                 cwd: cwd.to_owned(),
                 effects: vec![
@@ -229,7 +229,7 @@ pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, St
             };
             Ok(Preview {
                 action,
-                program: omgui_exec::exec::resolve(program),
+                program: omgui_program::resolve(program),
                 args: vec!["plugin".into(), verb(kind).into(), id, "--scope".into(), scope],
                 cwd: cwd.to_owned(),
                 effects,
@@ -287,7 +287,7 @@ pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, St
             args.push("--json".into());
             Ok(Preview {
                 action,
-                program: omgui_exec::exec::resolve(program),
+                program: omgui_program::resolve(program),
                 args,
                 cwd: cwd.to_owned(),
                 effects,
@@ -316,7 +316,7 @@ pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, St
             };
             Ok(Preview {
                 action,
-                program: omgui_exec::exec::resolve(program),
+                program: omgui_program::resolve(program),
                 args: vec!["plugin".into(), verb.into(), id, "--json".into()],
                 cwd: cwd.to_owned(),
                 effects,
@@ -369,7 +369,7 @@ fn marketplace_source(raw: &str, cwd: &Path) -> Result<String, String> {
     }
     if source.starts_with('~') {
         if let Some(rest) = source.strip_prefix("~/").or_else(|| source.strip_prefix("~\\")) {
-            let home = omgui_fs::home().ok_or_else(|| "Cannot locate the home directory for `~`.".to_owned())?;
+            let home = omgui_paths::home().ok_or_else(|| "Cannot locate the home directory for `~`.".to_owned())?;
             return local_dir(&home.join(rest), source);
         }
         return Err(format!("`{source}` is not a marketplace source. Use ~/directory, not `~` or `~user`."));
@@ -467,7 +467,7 @@ pub async fn run(preview: Preview) -> Outcome {
     }
     {
         if preview.action().harness == "claude" {
-            let config = omgui_fs::home().map(|home| omgui_harness::kit::native::tool_home("CLAUDE_CONFIG_DIR", &home, ".claude"));
+            let config = omgui_paths::home().map(|home| omgui_paths::tool_home("CLAUDE_CONFIG_DIR", &home, ".claude"));
             return run_claude(preview, config.as_deref()).await;
         }
     }
@@ -669,7 +669,7 @@ fn codex_row_installed(row: &serde_json::Value) -> bool {
 async fn verify_marketplace(
     preview: &Preview, paths: Option<super::omp::MarketplacePaths>, outcome: &mut Outcome,
 ) -> Result<String, String> {
-    let paths = paths.or_else(|| omgui_fs::home().and_then(|home| super::omp::marketplace_paths(&home).ok()))
+    let paths = paths.or_else(|| omgui_paths::home().and_then(|home| super::omp::marketplace_paths(&home).ok()))
         .ok_or("Cannot locate omp's configuration directory.")?;
     let before = super::omp::marketplace_names(&paths).map_err(not_run)?;
     let (note, _) = outcome.execute_action(preview).await?;
@@ -915,11 +915,11 @@ fn claude_is_match(entry: &serde_json::Value, id: &str, scope: &str, cwd: &Path)
 fn claude_project(entry: &serde_json::Value, cwd: &Path) -> bool {
     let Some(project) = entry.get("projectPath").and_then(serde_json::Value::as_str) else { return false };
     let project = Path::new(project);
-    omgui_fs::canonicalize(project).unwrap_or_else(|_| project.to_owned()) == cwd
+    omgui_paths::canonicalize(project).unwrap_or_else(|_| project.to_owned()) == cwd
 }
 
 fn claude_entry<'a>(list: &'a serde_json::Value, id: &str, scope: &str, cwd: &Path) -> Result<Option<&'a serde_json::Value>, String> {
-    let cwd = omgui_fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+    let cwd = omgui_paths::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
     let mut matches = list.as_array().into_iter().flatten().filter(|entry| claude_is_match(entry, id, scope, &cwd));
     let Some(first) = matches.next() else { return Ok(None) };
     if matches.next().is_some() {
@@ -939,7 +939,7 @@ fn install_owned(entry: &serde_json::Value) -> String {
 }
 
 fn claude_other_scopes(list: &serde_json::Value, id: &str, scope: &str, cwd: &Path) -> Vec<String> {
-    let cwd = omgui_fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+    let cwd = omgui_paths::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
     let mut rows: Vec<String> = list.as_array().into_iter().flatten().filter(|entry| {
         entry.get("id").and_then(serde_json::Value::as_str) == Some(id) && !claude_is_match(entry, id, scope, &cwd)
     }).map(install_owned).collect();

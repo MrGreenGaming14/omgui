@@ -3,8 +3,10 @@ mod platform;
 
 use omgui_settings_api::SandboxSettings;
 use omgui_util_api::error::{Errc, Error, Result, fail};
-use omgui_exec::exec::{NoWindow, run_checked, shell_quote, which};
-use omgui_exec::workload::{Owner, track_tokio};
+use omgui_workload::process::NoWindow;
+use omgui_exec::exec::{run_checked, shell_quote};
+use omgui_program::which;
+use omgui_workload::{Owner, track_tokio};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -180,7 +182,7 @@ static PROVIDERS: &[Provider] = &[
         describe: |_| "this machine; no OS-level containment; changes use an isolated Git checkout unless isolation is false".into(),
         probe: |m| now(match m.stub {
             Some(_) if !platform::shell_available() => (Unavailable, NO_SH.into()),
-            Some(stub) if omgui_exec::exec::is_executable(&stub) => (Ready, format!("Runs on this machine without OS isolation; checkout preference: {}", crate::isolation::backend_name())),
+            Some(stub) if omgui_program::is_executable(&stub) => (Ready, format!("Runs on this machine without OS isolation; checkout preference: {}", crate::isolation::backend_name())),
             _ => (Unavailable, NO_STUB.into()),
         }),
         start: |m, spec| Box::pin(local_start(m, spec)),
@@ -305,7 +307,7 @@ async fn bounded_command(command: Command, label: &str) -> Result<String> {
     command_deadline(command, label).await
 }
 
-async fn command_deadline(command: impl Into<omgui_exec::workload::Tracked>, label: &str) -> Result<String> {
+async fn command_deadline(command: impl Into<omgui_workload::Tracked>, label: &str) -> Result<String> {
     tokio::time::timeout(Duration::from_secs(5), run_checked(command)).await
         .map_err(|_| omgui_util_api::error::err(Errc::Io, format!("{label} did not respond within 5 s")))?
 }
@@ -341,7 +343,7 @@ fn valid_image(image: &str) -> bool {
 async fn docker_probe(m: Machine) -> (Availability, String) {
     if !platform::DOCKER_SUPPORTED { return (Unavailable, "Docker sandboxes currently need a Linux host and a native Linux stub".into()); }
     let Some(program) = which("docker") else { return (Unavailable, "Docker is not installed".into()) };
-    if m.stub.as_ref().is_none_or(|stub| !omgui_exec::exec::is_executable(stub)) { return (Unavailable, NO_STUB.into()); }
+    if m.stub.as_ref().is_none_or(|stub| !omgui_program::is_executable(stub)) { return (Unavailable, NO_STUB.into()); }
     if !valid_image(&m.config.docker_image) { return (NotConfigured, "Set a valid Docker image name".into()); }
     let check = async {
         let endpoint = docker_endpoint(&program).await?;
@@ -395,7 +397,7 @@ async fn docker_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     let endpoint = docker_endpoint(&program).await?;
     let mut cmd = docker_cmd(&program, &endpoint);
     let network = if spec.options.network.unwrap_or(m.config.docker_network) { "bridge" } else { "none" };
-    let stub = omgui_fs::canonicalize(stub)?;
+    let stub = omgui_paths::canonicalize(stub)?;
     let source = stub.to_str().ok_or_else(|| omgui_util_api::error::err(Errc::InvalidArgument, "Docker stub path must be UTF-8"))?;
     let mount = format!("type=bind,\"src={}\",dst={MOUNTED_STUB},readonly", source.replace('"', "\"\""));
     cmd.args(["create", "--pull=never", "--rm", "-i", "--name", &spec.name, "--network", network, "--workdir", "/workspace", "--mount"])
@@ -437,7 +439,7 @@ async fn docker_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
 }
 
 fn ssh_hosts(config: &SandboxSettings) -> Vec<String> {
-    match (&config.ssh_hosts[..], omgui_fs::home()) {
+    match (&config.ssh_hosts[..], omgui_paths::home()) {
         ([], Some(home)) => omgui_ssh::aliases(&home.join(".ssh/config")),
         (hosts, _) => hosts.to_vec(),
     }

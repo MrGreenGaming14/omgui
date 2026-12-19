@@ -1,6 +1,6 @@
 [package]
 name = "omgui-harness"
-description = "Shared session engine, transport and harness support"
+description = "Harness test fixtures, transcript probes and scripted adapters"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -10,33 +10,19 @@ testing = ["dep:proptest"]
 
 [dependencies]
 omgui-base-api.workspace = true
-omgui-account-api.workspace = true
-omgui-harness-api.workspace = true
-omgui-harness-runtime.workspace = true
-omgui-session-view.workspace = true
-omgui-tools.workspace = true
-proptest = { workspace = true, optional = true }
-omgui-exec.workspace = true
-omgui-fs.workspace = true
-omgui-util-api.workspace = true
-omgui-core.workspace = true
 omgui-core-api.workspace = true
+omgui-harness-api.workspace = true
+omgui-codec.workspace = true
+omgui-core.workspace = true
+omgui-harness-runtime.workspace = true
+omgui-journal.workspace = true
+omgui-tools-api.workspace = true
+omgui-util-api.workspace = true
+proptest = { workspace = true, optional = true }
 async-trait.workspace = true
-base64 = { version = "0.23" }
-serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-thiserror.workspace = true
-toml_edit = "0.25"
 tokio.workspace = true
-tracing.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
-[target.'cfg(windows)'.dependencies]
-process-wrap = { version = "10", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "creation-flags"] }
 
 [dev-dependencies]
-futures.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
+omgui-session-view.workspace = true

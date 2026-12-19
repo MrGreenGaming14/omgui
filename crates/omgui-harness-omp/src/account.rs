@@ -1,20 +1,21 @@
 use super::OmpProgram;
 use super::rpc::{self as wire, Command, RpcClient, SpawnOptions};
-use omgui_harness::account_support::process;
-use omgui_harness::kit::rpc::RpcError;
+use omgui_backend::account_support::process;
+use omgui_rpc::rpc::RpcError;
 use async_trait::async_trait;
 use omgui_account_api::{CommandSpec, LoginControl, LoginKind, LoginUpdate, ModelSettings, SignInMethod, SignInState, UrlOpener};
-use omgui_harness_runtime::account::{HarnessAccount, LoginStrategy};
+use omgui_account_runtime::{HarnessAccount, LoginStrategy};
 use omgui_harness_api::unsupported;
-use omgui_settings::models::config::OmpConfig;
-use omgui_settings::models::files::{OmpFiles, OmpFilesResolver, SettingsValidator};
-use omgui_settings::models::login::OmpProviderAccount;
-use omgui_settings::models::rpc::{LoginProvider, LogoutAccount, ModelInfo, OmpRpc};
-use omgui_settings::models::selector::{Selector, THINKING_LEVELS};
+use omgui_model_config::config::OmpConfig;
+use omgui_settings_api::OmpFiles;
+use omgui_model_config::files::{OmpFilesResolver, SettingsValidator};
+use omgui_models::login::OmpProviderAccount;
+use omgui_model_config::rpc::{LoginProvider, LogoutAccount, ModelInfo, OmpRpc};
+use omgui_settings_api::selector::{Selector, THINKING_LEVELS};
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Context, Errc, Error, Result, fail};
-use omgui_exec::exec::NoWindow;
-use omgui_exec::workload::{Owner, track};
+use omgui_workload::process::NoWindow;
+use omgui_workload::{Owner, track};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
@@ -39,7 +40,7 @@ impl Default for OmpLaunch {
 impl OmpLaunch {
     fn agent_dir(&self) -> Result<PathBuf> {
         let executable = self.executable.path();
-        let mut command = std::process::Command::new(omgui_exec::exec::resolve(&executable));
+        let mut command = std::process::Command::new(omgui_program::resolve(&executable));
         command.no_window();
         command.args(["config", "path"]).envs(self.env.iter().cloned()).stdin(std::process::Stdio::null());
         if let Some(cwd) = &self.cwd {

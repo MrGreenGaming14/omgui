@@ -1,11 +1,13 @@
 use super::{HARNESS, canonical, str_at};
-use omgui_harness::kit::rpc::id_key;
-use omgui_harness::kit::{EndEvent, TurnLedger, insert_root};
-use omgui_session_view::activity_timeline::{USAGE_MODE, UsageMode};
+use omgui_rpc::rpc::id_key;
+use omgui_codec::ledger::{EndEvent, TurnLedger};
+use omgui_harness_runtime::insert_root;
+use omgui_journal::usage::{USAGE_MODE, UsageMode};
 use omgui_harness_api::{Answer, Prompt, SessionState};
 use omgui_harness_runtime::SessionConfig;
 use omgui_core_api::schema::TEXT;
-use omgui_core::{DomWriter, is_harness_root_todo};
+use omgui_core_api::writer::DomWriter;
+use omgui_journal::todo::is_harness_root_todo;
 use omgui_core_api::{CallStatus, DecisionStatus, Dom, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, Role, TextUpdate, TodoState, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
@@ -190,7 +192,7 @@ impl Mapper {
                 _ => {}
             }
         }
-        omgui_harness::kit::ledger::cancel_stale(dom, w)?;
+        omgui_codec::ledger::cancel_stale(dom, w)?;
         Ok(mapper)
     }
 
@@ -270,7 +272,7 @@ impl Mapper {
         match id {
             Some(id) => match REQUESTS.iter().find(|(name, _)| *name == method) {
                 Some((_, handler)) => handler(self, id, params, w),
-                None => Ok(Some(Reply::Error { id, code: omgui_harness::kit::jsonrpc::METHOD_NOT_FOUND, message: format!("{method} isn't supported") })),
+                None => Ok(Some(Reply::Error { id, code: omgui_rpc::jsonrpc::METHOD_NOT_FOUND, message: format!("{method} isn't supported") })),
             },
             None if self.state() == SessionState::Closed => Ok(None),
             None => match NOTIFICATIONS.iter().find(|(name, _)| *name == method) {

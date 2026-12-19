@@ -6,7 +6,7 @@ use omgui_harness_api::{ContextDelivery, Feature, Prompt};
 use omgui_harness_runtime::{HarnessSession, SessionConfig};
 use omgui_core_api::{Dom, ElementKind, attr};
 use omgui_core_api::NodeId;
-use omgui_session_view::commands::{latest_omp_commands, latest_acp_commands};
+use omgui_journal::commands::{latest_omp_commands, latest_acp_commands};
 use omgui_projects::Summarizers;
 use omgui_session::hooks::{self, Advisor, SMALL_MODEL, TurnHooks};
 use omgui_settings::app::{InteropSettings, SessionHook};
@@ -29,7 +29,7 @@ impl Application {
 
     fn rules(&self, cwd: &Path) -> Option<String> {
         let home = self.0.session_services.locked().as_ref().map(|(home, _)| home.clone());
-        let home = home.or_else(omgui_fs::home).unwrap_or_default();
+        let home = home.or_else(omgui_paths::home).unwrap_or_default();
         hooks::rules_context(&hooks::discover_rules(cwd, &home))
     }
 
@@ -148,9 +148,10 @@ fn native_command(dom: &Dom, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omgui_core::{DomWriter, MemorySink};
+    use omgui_core_api::writer::DomWriter;
+    use omgui_core::MemorySink;
     use omgui_harness_omp::HARNESS;
-    use omgui_session_view::commands::COMMANDS;
+    use omgui_journal::commands::COMMANDS;
     use omgui_harness_acp as acp;
     use serde_json::json;
 

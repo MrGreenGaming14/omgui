@@ -16,7 +16,7 @@ pub use schema::{
     ActiveProject, Appearance, ApprovalPreference, BrowserCapture, BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, CHAT_TEXT_SIZE_STEP, CURRENT_VERSION, ColorScheme, Config, DecisionDefault, Discovery, HarnessSettings, InteropHarness, InteropSettings,
     ComposerGlowPalette, ComposerGlowSettings, ComposerGlowSource,
     JAM_MAX_DEPTH, JamSettings, default_sandbox, jam_overrides_empty,
-    McpServer, NetworkSettings, ProjectTools, Relay, SessionHook, SurfaceSettings, ThemeRef, UnattendedSettings, UpdateChannel, UpdaterSettings, valid_chat_text_size,
+    McpServer, NetworkSettings, Relay, SessionHook, SurfaceSettings, ThemeRef, UnattendedSettings, UpdateChannel, UpdaterSettings, valid_chat_text_size,
 };
 
 use std::path::{Path, PathBuf};

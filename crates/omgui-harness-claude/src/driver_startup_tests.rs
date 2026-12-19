@@ -2,7 +2,8 @@
 
 use super::*;
 use omgui_account_api::McpServerSpec;
-use omgui_core::{DomWriter, MemorySink};
+use omgui_core_api::writer::DomWriter;
+use omgui_core::MemorySink;
 
 #[tokio::test]
 async fn boot_and_mcp_timeouts_distinguish_stages_and_retry_only_registration() {

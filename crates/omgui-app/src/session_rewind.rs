@@ -70,7 +70,11 @@ impl Application {
                 let sink: Arc<dyn PatchSink> = Arc::new(MemorySink::from_dom(dom.clone()));
                 let adapter = reg.adapter.as_ref();
                 let source = &dom;
-                launch_session(installation, config, |config| async move { adapter.resume_for_rewind(config, source, sink).await.map(Arc::from) }).await
+                launch_session(installation, |executable| async move {
+                    let mut config = config;
+                    if executable.is_some() { config.executable = executable; }
+                    adapter.resume_for_rewind(config, source, sink).await.map(Arc::from)
+                }).await
             }
         };
         let outcome = match &running {

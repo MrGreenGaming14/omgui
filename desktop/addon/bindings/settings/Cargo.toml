@@ -5,6 +5,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-model-config.workspace = true
+omgui-paths.workspace = true
+omgui-settings-api = { path = "../../../../crates/omgui-settings-api" }
 omgui-harness-api.workspace = true
 omgui-harness-runtime.workspace = true
 napi.workspace = true
@@ -31,4 +34,3 @@ omgui-app-node = { path = "../.." }
 omgui-core-api.workspace = true
 omgui-node-accounts = { path = "../accounts", features = ["testing"] }
 omgui-node-runtime = { path = "../runtime", features = ["testing"] }
-omgui-settings-api = { path = "../../../../crates/omgui-settings-api" }

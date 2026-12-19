@@ -196,7 +196,7 @@ async fn authenticated_full_session_only_and_revocation_closes_live_transport() 
 #[tokio::test]
 async fn failed_mux_never_starts_a_private_analyzer() {
     #[cfg(target_os = "linux")]
-    if workload::pressure_status().enforce {
+    if omgui_workload::pressure_status().enforce {
         let name = std::any::type_name_of_val(&failed_mux_never_starts_a_private_analyzer);
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", name.split_once("::").unwrap().1, "--nocapture"])
@@ -230,7 +230,7 @@ fn key(service: &LanguageServers, root: &Path) -> Arc<Key> {
 #[test]
 fn pressure_and_task_headroom_block_cold_starts() {
     assert!(check_budget(false, None).is_ok());
-    let tasks = workload::TaskBudget { current: 1020, limit: 1024 };
+    let tasks = omgui_workload::TaskBudget { current: 1020, limit: 1024 };
     assert_eq!(check_budget(false, Some(tasks)).unwrap_err().code, Errc::Busy);
     assert_eq!(check_budget(true, None).unwrap_err().code, Errc::Busy);
 }
@@ -247,7 +247,7 @@ async fn one_restart_after_crash_and_no_cold_launch_on_hold() {
     std::fs::write(root.join("Cargo.toml"), "[package]\nname = 'restart'\nversion = '0.1.0'\nedition = '2021'\n").unwrap();
     std::fs::create_dir(root.join("src")).unwrap();
     std::fs::write(root.join("src/lib.rs"), "pub fn test() {}").unwrap();
-    let resources = Resources::new(omgui_exec::exec::which("omp").unwrap(), executable, Scope::Environment(None));
+    let resources = Resources::new(omgui_program::which("omp").unwrap(), executable, Scope::Environment(None));
     let service = &resources.service;
     let key = key(service, root);
     let hold = || check_budget(true, None);

@@ -9,6 +9,15 @@ publish.workspace = true
 testing = ["omgui-harness/testing"]
 
 [dependencies]
+omgui-workload.workspace = true
+omgui-account-api.workspace = true
+omgui-codec.workspace = true
+omgui-journal.workspace = true
+omgui-model-config.workspace = true
+omgui-paths.workspace = true
+omgui-program.workspace = true
+omgui-rpc.workspace = true
+omgui-tools-api.workspace = true
 omgui-base-api.workspace = true
 omgui-harness-api.workspace = true
 omgui-harness-runtime.workspace = true
@@ -20,7 +29,7 @@ omgui-bus = { path = "../omgui-bus" }
 omgui-bus-api = { path = "../omgui-bus-api" }
 omgui-core.workspace = true
 omgui-core-api.workspace = true
-omgui-harness.workspace = true
+omgui-harness = { workspace = true, optional = true }
 omgui-harness-omp.workspace = true
 omgui-harness-acp.workspace = true
 omgui-harness-claude.workspace = true
@@ -54,7 +63,6 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-omgui-account-api.workspace = true
 rmcp = { version = "3.11", default-features = false, features = ["client", "server"] }
 omgui-harness = { workspace = true, features = ["testing"] }
 zip = { version = "9.7", default-features = false, features = ["deflate"] }

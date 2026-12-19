@@ -1,7 +1,7 @@
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use omgui_core_api::NodeId;
-use omgui_exec::workload::{PressureState, PressureStatus, TaskBudget, pressure_status, task_budget};
+use omgui_workload::{PressureState, PressureStatus, TaskBudget, pressure_status, task_budget};
 use omgui_harness_api::workspace::{LaunchAdmissionStatus, LaunchQueueCounts};
 
 use super::{Delegate, Effects, Runtime, jam, launch_review};

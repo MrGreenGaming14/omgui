@@ -3,6 +3,7 @@ pub mod patch;
 pub mod schema;
 pub mod sink;
 pub mod value;
+pub mod writer;
 
 pub use dom::{Dom, Node};
 pub use patch::{Attrs, Draft, Op, Patch};

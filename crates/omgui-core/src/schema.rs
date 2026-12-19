@@ -1,23 +1,6 @@
 use crate::fail;
-use omgui_core_api::{ElementKind, Value, attr, schema::{ElementSpec, EXTENSION_PREFIX, TEXT, native_attr}};
+use omgui_core_api::{ElementKind, Value, schema::{ElementSpec, EXTENSION_PREFIX, TEXT}};
 use omgui_util_api::error::{Errc, Result};
-
-pub fn is_host_only_attr(name: &str) -> bool {
-    matches!(name, attr::NATIVE_ID | attr::EDITOR_FILES | attr::PENDING_REWIND | attr::RUN_DETAILS | attr::APP_CONTEXT)
-        || native_attr::contains(name) || name.starts_with("x-omgui-host-")
-}
-
-pub fn is_host_only_field(kind: ElementKind, name: &str) -> bool {
-    is_host_only_attr(name) || (name == attr::ID && matches!(kind, ElementKind::Turn | ElementKind::Message))
-}
-
-pub fn is_shared_field(kind: ElementKind, name: &str, whole_session: bool) -> bool {
-    match kind {
-        ElementKind::Session => matches!(name, attr::ID | attr::SCHEMA | attr::HARNESS | attr::NODE | attr::CREATED)
-            || (whole_session && name == attr::TITLE),
-        _ => !is_host_only_field(kind, name),
-    }
-}
 
 fn unknown(spec: &ElementSpec, name: &str) -> Result<()> {
     match spec.open || name.starts_with(EXTENSION_PREFIX) {

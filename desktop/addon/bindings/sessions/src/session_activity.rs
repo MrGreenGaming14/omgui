@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_session_view::agent_run::transcript_ref;
+use omgui_journal::agent_run::transcript_ref;
 use omgui_session_view::session_activity::{attr_of, job_kind, job_label};
 use omgui_session_view::activity_timeline::TimelineUpdate;
 use omgui_harness_api::{Availability, AvailabilityStatus, Feature};
@@ -610,7 +610,7 @@ mod tests {
         let data_dir = dir.path().to_str().unwrap().to_owned();
         let app = Lease::acquire(data_dir.clone()).await.unwrap().open_history().unwrap();
         let journal = app.library().create("shared").unwrap();
-        let w = omgui_core::DomWriter::new(&*journal.writer).at(1);
+        let w = omgui_core_api::writer::DomWriter::new(&*journal.writer).at(1);
         let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, "shared".into()), (attr::HARNESS, "omp".into()),
             (attr::NODE, "local".into()), (attr::CREATED, omgui_core_api::Value::Int(1)),
@@ -633,7 +633,7 @@ mod tests {
         let data_dir = dir.path().to_str().unwrap().to_owned();
         let app = Lease::acquire(data_dir.clone()).await.unwrap().open_history().unwrap();
         let journal = app.library().create("source").unwrap();
-        let w = omgui_core::DomWriter::new(&*journal.writer).at(10);
+        let w = omgui_core_api::writer::DomWriter::new(&*journal.writer).at(10);
         let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, "source".into()), (attr::HARNESS, "codex".into()),
             (attr::NODE, "local".into()), (attr::CREATED, omgui_core_api::Value::Int(1)),

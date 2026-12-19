@@ -12,7 +12,7 @@ use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
 use omgui_harness_api::{Capabilities, Feature, ModelSelection, ModelSwitch, SessionState};
 use omgui_core_api::{Dom, Draft, ElementKind, Node, PatchSink, Value, attr};
 use omgui_core_api::NodeId;
-use omgui_settings::models::selector::Selector;
+use omgui_settings_api::selector::Selector;
 use omgui_util_api::error::{Errc, Error, Result, fail};
 
 fn no_session() -> Error {

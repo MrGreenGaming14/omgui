@@ -1,7 +1,8 @@
 use omgui_base_api::surface::{Encoding, Input, InputEvent, Modifiers, MouseButton};
 use omgui_surface_stream::Frame;
 use omgui_core_api::SurfaceMode;
-use omgui_tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec, call};
+use omgui_tools_api::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
+use omgui_tools::call;
 use omgui_mcp::{Manager, ServerSpec, Status, allow_all};
 use omgui_surfaces::docs::Fonts;
 use omgui_surfaces::pixels::RgbaImage;

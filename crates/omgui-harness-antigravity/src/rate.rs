@@ -1,4 +1,5 @@
-use omgui_harness::kit::{LaunchGuard, RpcError};
+use omgui_engine::LaunchGuard;
+use omgui_rpc::rpc::RpcError;
 use async_trait::async_trait;
 use omgui_util_api::error::{Errc, Result, fail};
 use omgui_time::format_iso_ms;
@@ -31,7 +32,7 @@ pub fn default_dir() -> PathBuf {
             "AGY_RATE_DIR must be an absolute path (/..., C:/..., C:\\..., //server/...); using the default Antigravity state folder"
         );
     }
-    resolve_dir(override_dir, omgui_fs::home())
+    resolve_dir(override_dir, omgui_paths::home())
 }
 
 fn absolute_text(text: &str) -> bool {

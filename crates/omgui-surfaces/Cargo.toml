@@ -6,12 +6,15 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-workload.workspace = true
+omgui-paths.workspace = true
+omgui-program.workspace = true
+omgui-tools-api.workspace = true
 omgui-base-api.workspace = true
 omgui-account-api.workspace = true
 omgui-harness-runtime.workspace = true
 omgui-tools.workspace = true
 omgui-surface-stream.workspace = true
-omgui-exec.workspace = true
 omgui-fs.workspace = true
 omgui-task.workspace = true
 omgui-util-api.workspace = true
@@ -49,6 +52,7 @@ x11rb = { version = "0.13", features = ["randr"] }
 image = { version = "0.25.10", default-features = false, features = ["ico"] }
 
 [dev-dependencies]
+omgui-exec.workspace = true
 proptest.workspace = true
 rust_xlsxwriter = "0.103"
 tokio = { workspace = true, features = ["full"] }

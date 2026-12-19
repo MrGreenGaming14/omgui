@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use futures::FutureExt;
 use omgui_mcp::bridge::{OmpBridgeConfig, SERVER_NAME};
-use omgui_tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
+use omgui_tools_api::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
 use omgui_harness_omp::rpc::{Command, Event, Events, Incoming, PromptAck, RpcClient, SessionState, SpawnOptions};
 use omgui_util_api::error::fail;
 use omgui_util_api::error::{Errc, Error, Result};

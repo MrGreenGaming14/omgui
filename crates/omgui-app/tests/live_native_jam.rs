@@ -7,7 +7,7 @@ use omgui_core_api::{Dom, Draft};
 use omgui_harness_omp::{OmpAdapter, OmpAdapterConfig, OMP_APPROVAL_MODES};
 use omgui_jam::run::{NodeState, RunStatus};
 use omgui_session::library::Library;
-use omgui_exec::workload::{self, Protection};
+use omgui_workload::{Protection};
 use omgui_util_api::error::{Errc, Result, fail};
 use std::{
     collections::HashSet,
@@ -27,7 +27,7 @@ impl Authorize for Local {
 struct Stop;
 impl Drop for Stop {
     fn drop(&mut self) {
-        workload::shutdown();
+        omgui_workload::shutdown();
     }
 }
 
@@ -49,7 +49,7 @@ async fn siblings_report_under_distinct_members_and_fan_out_once() {
     std::os::unix::fs::symlink(real, d.join("real")).unwrap();
     fs::write(&wrapper, "#!/bin/sh\nbase=${0%/*}\ncase \" $* \" in *' --mode rpc '*|*' --mode rpc-ui '*|*' --mode=rpc '*|*' --mode=rpc-ui '*) echo $$ >> \"$base/launches\";; esac\nexec \"$base/real\" \"$@\"\n").unwrap();
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
-    let Protection::Active(_) = workload::init() else {
+    let Protection::Active(_) = omgui_workload::init() else {
         panic!("needs delegated cgroup")
     };
     let _stop = Stop;
@@ -119,7 +119,7 @@ to = 'consume'
     let (mut tasks, mut bytes, mut concurrent) = (0, 0, 0);
     let record = loop {
         let r = app.jam_run(&root, &run).unwrap();
-        let s = workload::snapshot().total;
+        let s = omgui_workload::snapshot().total;
         tasks = tasks.max(s.tasks);
         bytes = bytes.max(s.memory);
         concurrent = concurrent.max(

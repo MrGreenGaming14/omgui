@@ -6,16 +6,18 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-workload.workspace = true
+omgui-codec.workspace = true
+omgui-engine.workspace = true
+omgui-journal.workspace = true
+omgui-paths.workspace = true
+omgui-rpc.workspace = true
 omgui-base-api.workspace = true
 omgui-account-api.workspace = true
 omgui-harness-api.workspace = true
 omgui-harness-runtime.workspace = true
-omgui-session-view.workspace = true
-omgui-harness.workspace = true
 omgui-exec.workspace = true
-omgui-fs.workspace = true
 omgui-util-api.workspace = true
-omgui-core.workspace = true
 omgui-core-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,4 +25,5 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+omgui-core.workspace = true
 tempfile.workspace = true

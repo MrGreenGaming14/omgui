@@ -1,6 +1,6 @@
 use base64::Engine as _;
-use omgui_tools::{CallCtx, ToolOutput, ToolSpec};
-use omgui_harness::kit::rpc::RpcError;
+use omgui_tools_api::{CallCtx, ToolOutput};
+use omgui_rpc::rpc::RpcError;
 use omgui_harness_omp::rpc::{AssistantEvent, CancellationResult, Command, Event, Events, Incoming, PromptAck, RpcClient, SessionState, SpawnOptions, SubagentStatus, UiRequest, UiResponse};
 use omgui_harness::testing::{FakeProcess, handshake_v2};
 use serde_json::{Value, json};
@@ -115,7 +115,7 @@ async fn events_ui_requests_and_host_tools_flow_in_order_until_exit() {
     );
     let (_dir, omp, mut opts) = fake(&script);
     let search = |ctx: CallCtx, args: Value| async move { Ok::<_, omgui_util_api::error::Error>(ToolOutput::text(format!("{}:{}", ctx.session_id, args["q"].as_str().unwrap_or_default()))) };
-    opts.host_tools = vec![ToolSpec::typed("project_search", "Search the project", search)];
+    opts.host_tools = vec![omgui_tools::typed("project_search", "Search the project", search)];
     opts.ctx = CallCtx { session_id: "s1".into(), ..Default::default() };
     let (client, mut events) = RpcClient::spawn(opts).await.unwrap();
     assert_eq!(next(&mut events).await, Incoming::Event(Event::AgentStart));

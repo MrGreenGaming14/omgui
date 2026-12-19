@@ -1,9 +1,9 @@
-use omgui_session_view::editor_files::MessageAttachments;
-use omgui_session_view::editor_files::JournalPrompt;
+use omgui_journal::editor_files::MessageAttachments;
+use omgui_journal::editor_files::JournalPrompt;
 use super::*;
 use omgui_bus::Store;
 use omgui_harness_api::{DraftAttachments, Prompt};
-use omgui_core::schema::is_host_only_field;
+use omgui_core_api::schema::is_host_only_field;
 use omgui_core_api::Value;
 use omgui_trust::PublicKey;
 
@@ -81,7 +81,7 @@ fn peer_forks_keep_todo_series_through_seed_live_updates_and_rewind() {
 #[test]
 fn projected_opencode_fork_exports_the_shared_conversation() {
     use omgui_core::MemorySink;
-    use omgui_harness::kit::NativeCodec;
+    use omgui_codec::native::NativeCodec;
     use omgui_harness_opencode::OpenCodeNative;
     use serde_json::Value as Json;
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../omgui-harness/fixtures/opencode/native.json");
@@ -127,7 +127,7 @@ fn legacy_native_file_parts_and_checkpoints_are_private_on_seed_updates_and_rece
         assert!(!format!("{patch:?}").contains("private-"));
         view.apply(&Patch::try_from(patch).unwrap()).unwrap();
     }
-    assert_eq!(view.get(file.node).unwrap().text, omgui_session_view::session::FILE_PART_PLACEHOLDER);
+    assert_eq!(view.get(file.node).unwrap().text, omgui_journal::shared::FILE_PART_PLACEHOLDER);
     view.apply(&accepted(&mut projection, &update, &|_, _, _| true).unwrap()).unwrap();
     assert!(accepted(&mut projection, &lineage, &|_, _, _| true).is_none());
     let mut replica = Dom::new();
@@ -183,7 +183,7 @@ fn local_attachments_stay_out_of_seed_and_live_patches_and_older_peer_replicas()
 }
 #[test]
 fn legacy_omp_subagent_session_paths_stay_private_while_delegated_links_survive() {
-    use omgui_session_view::agent_run::{Activity, RunDetails, RunTool};
+    use omgui_journal::agent_run::{Activity, RunDetails, RunTool};
     let mut source = Dom::new();
     let root_attrs = [(attr::ID, "s".into()), (attr::NODE, "owner".into()), (attr::HARNESS, "omp".into()), (attr::CREATED, Value::Int(1))];
     let root = source.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, root_attrs, ""), 1).unwrap().node;

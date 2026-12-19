@@ -14,7 +14,7 @@ fn preview_accepts_every_documented_marketplace_source() {
         assert!(preview.command().contains("plugin marketplace add"));
     }
     let local = plan("./local", dir.path()).unwrap();
-    let resolved = omgui_fs::canonicalize(dir.path().join("local")).unwrap();
+    let resolved = omgui_paths::canonicalize(dir.path().join("local")).unwrap();
     assert_eq!(local.args().last().unwrap(), &resolved.to_string_lossy().to_string());
     assert!(local.effects()[0].contains("user profile"));
     assert_eq!(local.warnings().len(), 1);
@@ -24,9 +24,9 @@ fn preview_accepts_every_documented_marketplace_source() {
 #[test]
 fn preview_resolves_the_program_once_at_plan_time() {
     let dir = tempfile::tempdir().unwrap();
-    let program = omgui_harness::account_support::fake_program(dir.path(), "fake-omp-program", "exit 0");
+    let program = omgui_backend::account_support::fake_program(dir.path(), "fake-omp-program", "exit 0");
     let planned = preview(Action { harness: "omp".into(), kind: ActionKind::AddMarketplace, target: "owner/repo".into(), scope: None }, &program, dir.path()).unwrap();
-    assert_eq!(planned.program(), omgui_exec::exec::resolve(&program));
+    assert_eq!(planned.program(), omgui_program::resolve(&program));
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn claude_preview_builds_the_exact_scoped_command() {
         assert!(!planned.command().contains("--accept-command"));
         assert!(!planned.command().contains("--yes"));
         assert_eq!(planned.reload(), Some(RELOAD_CLAUDE));
-        assert_eq!(planned.program(), omgui_exec::exec::resolve(program));
+        assert_eq!(planned.program(), omgui_program::resolve(program));
     }
     let install = claude_scoped(ActionKind::Install, "code-review@team", Some("project"), dir.path()).unwrap();
     let settings = dir.path().join(".claude").join("settings.json");
@@ -223,7 +223,7 @@ mod omp_run {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("marketplaces.json"), br#"{"version":1,"marketplaces":[]}"#).unwrap();
         let body = format!("printf '%s' '{{\"version\":1,\"marketplaces\":[{{\"name\":\"team\"}}]}}' > '{}'", registry(dir.path()));
-        let program = omgui_harness::account_support::fake_program(dir.path(), "fake-omp-add", &body);
+        let program = omgui_backend::account_support::fake_program(dir.path(), "fake-omp-add", &body);
         let outcome = run_with(run_plan(&program, dir.path()), Some(paths(dir.path()))).await;
         assert!(outcome.ok, "{}", outcome.summary);
         assert_eq!(outcome.summary, "Added marketplace team.");
@@ -234,7 +234,7 @@ mod omp_run {
     async fn success_without_a_new_marketplace_is_a_failure() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("marketplaces.json"), br#"{"version":1,"marketplaces":[]}"#).unwrap();
-        let program = omgui_harness::account_support::fake_program(dir.path(), "fake-omp-noop", "exit 0");
+        let program = omgui_backend::account_support::fake_program(dir.path(), "fake-omp-noop", "exit 0");
         let outcome = run_with(run_plan(&program, dir.path()), Some(paths(dir.path()))).await;
         assert!(!outcome.ok);
         assert_eq!(outcome.summary, "omp reported success but no new marketplace was registered.");
@@ -244,7 +244,7 @@ mod omp_run {
     async fn a_nonzero_exit_reports_the_stderr() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("marketplaces.json"), br#"{"version":1,"marketplaces":[]}"#).unwrap();
-        let program = omgui_harness::account_support::fake_program(dir.path(), "fake-omp-fail", "printf 'boom\\n' >&2\nexit 1");
+        let program = omgui_backend::account_support::fake_program(dir.path(), "fake-omp-fail", "printf 'boom\\n' >&2\nexit 1");
         let outcome = run_with(run_plan(&program, dir.path()), Some(paths(dir.path()))).await;
         assert!(!outcome.ok);
         assert_eq!(outcome.code, Some(1));
@@ -280,7 +280,7 @@ fi
     fn fake(dir: &Path, name: &str, state: &str, body: &str) -> std::path::PathBuf {
         std::fs::write(dir.join("state"), state).unwrap();
         let list = LIST.replace("@@STATE@@", &state_path(dir));
-        omgui_harness::account_support::fake_program(dir, name, &format!("{list}\n{body}"))
+        omgui_backend::account_support::fake_program(dir, name, &format!("{list}\n{body}"))
     }
 
     fn plan(kind: ActionKind, scope: &str, program: &Path, cwd: &Path) -> Preview {
@@ -347,7 +347,7 @@ printf '%s\tproject\t1.0.1\t2026-01-02T00:00:00Z\t\n' 'code-review@team' >> '{pa
     }
 
     fn scripted(dir: &Path, name: &str, list: &str) -> std::path::PathBuf {
-        omgui_harness::account_support::fake_program(dir, name, &format!("if [ \"$2\" = list ]; then\nprintf '%s\\n' '{list}'\nexit 0\nfi\nexit 0"))
+        omgui_backend::account_support::fake_program(dir, name, &format!("if [ \"$2\" = list ]; then\nprintf '%s\\n' '{list}'\nexit 0\nfi\nexit 0"))
     }
 
     #[tokio::test]
@@ -408,7 +408,7 @@ printf '%s\tproject\t1.0.1\t2026-01-02T00:00:00Z\t\n' 'code-review@team' >> '{pa
     async fn a_truncated_list_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let body = "if [ \"$2\" = list ]; then\n  awk 'BEGIN{for(i=0;i<1100000;i++)printf \" \"}'\n  exit 0\nfi\nexit 0";
-        let program = omgui_harness::account_support::fake_program(dir.path(), "fake-omp-huge-list", body);
+        let program = omgui_backend::account_support::fake_program(dir.path(), "fake-omp-huge-list", body);
         let outcome = run_with(plan(ActionKind::Install, "project", &program, dir.path()), None).await;
         assert!(!outcome.ok);
         assert!(outcome.summary.contains("more than 1 MiB"), "{}", outcome.summary);
@@ -442,7 +442,7 @@ fi
     fn fake(dir: &Path, name: &str, state: &str, body: &str) -> std::path::PathBuf {
         std::fs::write(dir.join("state"), state).unwrap();
         let list = LIST.replace("@@STATE@@", &state_path(dir));
-        omgui_harness::account_support::fake_program(dir, name, &format!("{list}\n{body}"))
+        omgui_backend::account_support::fake_program(dir, name, &format!("{list}\n{body}"))
     }
 
     fn plan(kind: ActionKind, scope: &str, program: &Path, cwd: &Path) -> Preview {
@@ -452,7 +452,7 @@ fi
     fn result(json: &str) -> String { format!("printf '%s\\n' '{json}'") }
 
     fn scripted(dir: &Path, name: &str, list: &str) -> std::path::PathBuf {
-        omgui_harness::account_support::fake_program(dir, name, &format!("if [ \"$2\" = list ]; then\nprintf '%s\\n' '{list}'\nexit 0\nfi\nexit 0"))
+        omgui_backend::account_support::fake_program(dir, name, &format!("if [ \"$2\" = list ]; then\nprintf '%s\\n' '{list}'\nexit 0\nfi\nexit 0"))
     }
 
     fn project(dir: &Path) -> String { dir.to_string_lossy().replace('\\', "/") }
@@ -710,7 +710,7 @@ async fn failed_readback_keeps_the_successful_commands_evidence() {
             printf 'added\n'
         fi
     "#;
-    let program = omgui_harness::account_support::fake_program(dir.path(), "fake-codex-readback", script);
+    let program = omgui_backend::account_support::fake_program(dir.path(), "fake-codex-readback", script);
     let action = Action { harness: "codex".into(), kind: ActionKind::Install, target: "review@team".into(), scope: Some("user".into()) };
     let outcome = run(preview(action, &program, dir.path()).unwrap()).await;
     assert!(!outcome.ok);
@@ -745,7 +745,7 @@ fi
     fn fake(dir: &Path, name: &str, state: &str, body: &str) -> std::path::PathBuf {
         std::fs::write(dir.join("state"), state).unwrap();
         let list = LIST.replace("@@STATE@@", &state_path(dir));
-        omgui_harness::account_support::fake_program(dir, name, &format!("{list}\n{body}"))
+        omgui_backend::account_support::fake_program(dir, name, &format!("{list}\n{body}"))
     }
 
     fn plan(kind: ActionKind, scope: &str, program: &Path, cwd: &Path) -> Preview {
@@ -794,7 +794,7 @@ fi
         assert_eq!(install.effects()[2], "omp, Claude Code and other harnesses are not changed.");
         assert_eq!(install.warnings(), [TRUSTED.to_owned(), CODEX_SIGN_IN.to_owned()].as_slice());
         assert_eq!(install.reload(), Some(RELOAD_CODEX));
-        assert_eq!(install.program(), omgui_exec::exec::resolve(Path::new("/opt/codex")));
+        assert_eq!(install.program(), omgui_program::resolve(Path::new("/opt/codex")));
 
         let remove = codex_planned(ActionKind::Remove, "code-review@team", Some("user"), dir.path()).unwrap();
         let expected: Vec<String> = ["plugin", "remove", "code-review@team", "--json"].iter().map(|word| word.to_string()).collect();
@@ -888,7 +888,7 @@ fi
     async fn an_unrecognized_list_is_a_failure() {
         let dir = tempfile::tempdir().unwrap();
         let body = "if [ \"$2\" = list ]; then\nprintf '%s\\n' '{\"available\":[]}'\nexit 0\nfi\nexit 0";
-        let program = omgui_harness::account_support::fake_program(dir.path(), "fake-codex-shape", body);
+        let program = omgui_backend::account_support::fake_program(dir.path(), "fake-codex-shape", body);
         let outcome = run_codex(plan(ActionKind::Install, "user", &program, dir.path())).await;
         assert!(!outcome.ok);
         assert_eq!(outcome.summary, "Not run: Unrecognized Codex plugin list output.");
@@ -898,7 +898,7 @@ fi
     async fn a_truncated_list_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let body = "if [ \"$2\" = list ]; then\n  awk 'BEGIN{for(i=0;i<1100000;i++)printf \" \"}'\n  exit 0\nfi\nexit 0";
-        let program = omgui_harness::account_support::fake_program(dir.path(), "fake-codex-huge", body);
+        let program = omgui_backend::account_support::fake_program(dir.path(), "fake-codex-huge", body);
         let outcome = run_codex(plan(ActionKind::Install, "user", &program, dir.path())).await;
         assert!(!outcome.ok);
         assert_eq!(outcome.summary, "Not run: `codex plugin list --json` printed more than 1 MiB of output.");
@@ -915,7 +915,7 @@ fi
         ] {
             let dir = tempfile::tempdir().unwrap();
             let script = format!("if [ \"$2\" = list ]; then\nprintf '%s\\n' '{list}'\nexit 0\nfi\nexit 0");
-            let program = omgui_harness::account_support::fake_program(dir.path(), "fake-codex-malformed", &script);
+            let program = omgui_backend::account_support::fake_program(dir.path(), "fake-codex-malformed", &script);
             let outcome = run_codex(plan(ActionKind::Install, "user", &program, dir.path())).await;
             assert!(!outcome.ok, "{list}");
             assert_eq!(outcome.summary, "Not run: Unrecognized Codex plugin list output.", "{list}");
@@ -926,7 +926,7 @@ fi
     async fn trailing_junk_after_the_json_is_a_failure() {
         let dir = tempfile::tempdir().unwrap();
         let body = "if [ \"$2\" = list ]; then\nprintf '%s\\n' '{\"installed\":[]}'\nprintf 'WARNING: after\\n'\nexit 0\nfi\nexit 0";
-        let program = omgui_harness::account_support::fake_program(dir.path(), "fake-codex-trailing", body);
+        let program = omgui_backend::account_support::fake_program(dir.path(), "fake-codex-trailing", body);
         let outcome = run_codex(plan(ActionKind::Install, "user", &program, dir.path())).await;
         assert!(!outcome.ok);
         assert!(outcome.summary.starts_with("Not run: `codex plugin list --json` printed unreadable JSON: "), "{}", outcome.summary);
@@ -939,7 +939,7 @@ fi
         let list = r#"{"installed":[{"pluginId":"code-review@team","installed":false}]}"#;
         let body = format!("touch '{}'", marker.to_string_lossy().replace('\\', "/"));
         let script = format!("if [ \"$2\" = list ]; then\nprintf '%s\\n' '{list}'\nexit 0\nfi\n{body}");
-        let program = omgui_harness::account_support::fake_program(dir.path(), "fake-codex-not-installed", &script);
+        let program = omgui_backend::account_support::fake_program(dir.path(), "fake-codex-not-installed", &script);
         let outcome = run_codex(plan(ActionKind::Remove, "user", &program, dir.path())).await;
         assert!(!outcome.ok);
         assert_eq!(outcome.summary, "code-review@team is not installed in Codex.");
@@ -954,7 +954,7 @@ fi
         let after = dir.path().join("after.json");
         std::fs::write(&after, r#"{"installed":[{"pluginId":"code-review@team","name":"code-review","marketplaceName":"team","version":"1.0.1","installed":true}]}"#).unwrap();
         let (state, after) = (state.to_string_lossy().replace('\\', "/"), after.to_string_lossy().replace('\\', "/"));
-        let program = omgui_harness::account_support::fake_program(
+        let program = omgui_backend::account_support::fake_program(
             dir.path(),
             "fake-codex-readd",
             &format!("if [ \"$2\" = list ]; then\ncat '{state}'\nprintf '\\n'\nexit 0\nfi\ncat '{after}' > '{state}'"),

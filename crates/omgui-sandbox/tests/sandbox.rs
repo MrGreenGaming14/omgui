@@ -1,7 +1,8 @@
 use async_trait::async_trait;
 use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
 use omgui_harness_api::{Answer, Capabilities, Prompt, SessionState};
-use omgui_tools::{CallCtx, ToolSpec, call};
+use omgui_tools_api::{CallCtx, ToolSpec};
+use omgui_tools::call;
 use omgui_bus::{Authorize, Persist, SessionId, SessionWriter, WriterConfig};
 use omgui_bus_api::NodeKey;
 use omgui_core_api::{Dom, Draft, ElementKind, Patch, PatchSink, SessionMode, Value, attr};
@@ -330,7 +331,7 @@ async fn an_admitted_run_is_rechecked_before_any_provider_starts() {
         kinds: Some(vec![SandboxKind::Local]),
         lock_options: true,
         approvals: Approvals::Deny,
-        check: Some(Arc::new(|ctx: &omgui_sandbox::CallCtx| {
+        check: Some(Arc::new(|ctx: &omgui_tools_api::CallCtx| {
             if ctx.session_id == "parent" { Ok(()) } else { Err(omgui_util_api::error::err(Errc::PermissionDenied, "the caller is not admitted")) }
         })),
         cancel: None,

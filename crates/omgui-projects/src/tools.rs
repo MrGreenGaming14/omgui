@@ -1,7 +1,7 @@
 use crate::sessions::{LiveSessions, blocking, is_excluded, not_found, session_project};
-use omgui_session_view::session::shared_text;
-use omgui_core::schema::is_shared_field;
-use omgui_tools::{CallCtx, ToolOutput, ToolSpec};
+use omgui_journal::shared::shared_text;
+use omgui_core_api::schema::is_shared_field;
+use omgui_tools_api::{CallCtx, ToolOutput, ToolSpec};
 use omgui_core_api::{Dom, ElementKind, Node, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_util_api::error::{Errc, Result, fail};
@@ -28,9 +28,9 @@ pub(crate) fn tools(sessions: LiveSessions) -> Vec<ToolSpec> {
         blocking(move || read(&s, &ctx.session_id, args))
     };
     vec![
-        ToolSpec::typed(PROJECT_SEARCH, "Search the other sessions of this project by text or element type (decisions, calls, messages, todos, ...). \
+        omgui_tools::typed(PROJECT_SEARCH, "Search the other sessions of this project by text or element type (decisions, calls, messages, todos, ...). \
              Returns hits with session id, node id, a snippet and where the node sits. Read a hit with project_read.", run_search),
-        ToolSpec::typed(PROJECT_READ, "Read the full record behind a project_search hit or a digest pointer: the element and everything inside it, in pages.", run_read),
+        omgui_tools::typed(PROJECT_READ, "Read the full record behind a project_search hit or a digest pointer: the element and everything inside it, in pages.", run_read),
     ]
 }
 

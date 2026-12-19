@@ -4,7 +4,7 @@ use crate::hub::{Opened, SurfaceHub, normalize_url};
 use crate::pixels::png_size;
 use omgui_base_api::surface::{Input, InputEvent, Modifiers, MouseButton, SurfaceUri};
 use omgui_core_api::SurfaceMode;
-use omgui_tools::{OutputBlock, ToolOutput, ToolSpec};
+use omgui_tools_api::{OutputBlock, ToolOutput, ToolSpec};
 use omgui_util_api::error::{Context, Errc, Result, fail};
 use omgui_util_api::time::now_us;
 use schemars::JsonSchema;
@@ -96,7 +96,7 @@ impl Ctx {
         Fut: Future<Output = Result<ToolOutput>> + Send + 'static,
     {
         let ctx = self.clone();
-        ToolSpec::typed(name, description, move |call, args| run(Ctx { owner: (!call.session_id.is_empty()).then_some(call.session_id), ..ctx.clone() }, args))
+        omgui_tools::typed(name, description, move |call, args| run(Ctx { owner: (!call.session_id.is_empty()).then_some(call.session_id), ..ctx.clone() }, args))
     }
 }
 

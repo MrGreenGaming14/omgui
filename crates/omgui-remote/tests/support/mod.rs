@@ -2,13 +2,14 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
-use omgui_tools::{CallCtx, ToolSpec, call};
+use omgui_tools_api::{CallCtx, ToolSpec};
+use omgui_tools::call;
 use omgui_remote::{
     AgentSocket, Approval, Audit, AuditRecord, Endpoint, Host, Prompt, PromptQueue, RemoteService,
     RemoteServiceConfig, tools,
 };
 use omgui_settings_api::RemoteHost;
-use omgui_exec::exec::NoWindow;
+use omgui_workload::process::NoWindow;
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};

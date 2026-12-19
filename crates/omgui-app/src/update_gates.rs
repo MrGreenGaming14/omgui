@@ -1,10 +1,10 @@
-use omgui_harness::kit::rpc::RpcError;
+use omgui_rpc::rpc::RpcError;
 use omgui_harness_omp::OneShot;
 use omgui_harness_omp::rpc::{CancellationResult, Command, RpcClient, SessionState, SpawnOptions};
 use omgui_updater::gates::{Adapters, Ask, ConfigSchema, ContractFailure, ToolSchema, USED_TOOLS};
 use omgui_util_api::error::{Context, fail};
 use omgui_util_api::error::{Errc, Error, Result};
-use omgui_exec::workload::{Owner, track_tokio};
+use omgui_workload::{Owner, track_tokio};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -142,7 +142,7 @@ async fn session_version(executable: PathBuf) -> Result<u32> {
 
 async fn config_keys(executable: PathBuf) -> Result<ConfigSchema> {
     let dir = workdir()?;
-    let mut cmd = tokio::process::Command::new(omgui_exec::exec::resolve(&executable));
+    let mut cmd = tokio::process::Command::new(omgui_program::resolve(&executable));
     cmd.args(["config", "list", "--json"]).current_dir(dir.path());
     let cmd = track_tokio(cmd, Owner::Job("OMP configuration check".into())).context("config list")?;
     let stdout = timed(omgui_exec::exec::run_checked(cmd)).await.context("config list")?;

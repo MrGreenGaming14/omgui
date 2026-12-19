@@ -116,7 +116,7 @@ async fn colliding_progress_and_cancellation_are_private_and_late_results_are_ig
 #[tokio::test]
 async fn shared_documents_preserve_versions_fence_unsaved_text_and_resume_on_disk_change() {
     let dir = tempfile::tempdir().unwrap();
-    let root = omgui_fs::canonicalize(dir.path()).unwrap();
+    let root = omgui_paths::canonicalize(dir.path()).unwrap();
     let file = root.join("lib.rs");
     let uri = Url::from_file_path(&file).unwrap().to_string();
     std::fs::write(&file, "old").unwrap();
@@ -168,7 +168,7 @@ async fn shared_documents_preserve_versions_fence_unsaved_text_and_resume_on_dis
 #[tokio::test]
 async fn workspace_edits_remain_with_command_owner_and_cannot_escape_root() {
     let dir = tempfile::tempdir().unwrap();
-    let base = omgui_fs::canonicalize(dir.path()).unwrap();
+    let base = omgui_paths::canonicalize(dir.path()).unwrap();
     let root = base.join("workspace");
     std::fs::create_dir(&root).unwrap();
     let file = root.join("lib.rs");

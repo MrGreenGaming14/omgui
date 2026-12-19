@@ -1,24 +1,25 @@
-use omgui_session_view::editor_files::MessageAttachments;
+use omgui_journal::editor_files::MessageAttachments;
 use futures::FutureExt;
-use omgui_session_view::agent_run::{Activity, RunDetails};
+use omgui_journal::agent_run::{Activity, RunDetails};
 use omgui_base_api::delegation::AccessLevel;
-use omgui_tools::{CallCtx, ToolOutput, ToolSpec};
+use omgui_tools_api::{CallCtx, ToolOutput, ToolSpec};
 use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
 use omgui_harness_api::{Answer, AudioCommand, AudioEvent, AudioResponse, AvailabilityStatus, BtwRecord, DraftAttachments, Feature, LivePhase, LiveRole, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionEvent, SessionState};
-use omgui_harness_runtime::account::HarnessAccount;
+use omgui_account_runtime::HarnessAccount;
 use omgui_account_api::{LoginControl, LoginUpdate, McpServerSpec, McpTransport, ModelSettings, UrlOpener};
-use omgui_core::{DomEdit, DomWriter, MemorySink};
+use omgui_core::{DomEdit, MemorySink};
+use omgui_core_api::writer::DomWriter;
 use omgui_core_api::{Dom, Draft, ElementKind, Node, PatchSink, attr};
 use omgui_core_api::NodeId;
-use omgui_harness::kit::NativeCodec;
+use omgui_codec::native::NativeCodec;
 use omgui_harness_omp::account::{OmpAccount, OmpLaunch, OmpService};
 use omgui_harness_omp::history::{delete_project_session, project_history, project_session};
 use omgui_harness_omp::mapper::{Input, Mapper};
 use omgui_harness_omp::rpc::{Incoming, RpcClient, SpawnOptions};
 use omgui_harness_omp::{MEMORY_OFF, OmpAdapter, OmpAdapterConfig, OmpNative, OneShot};
 use omgui_harness::testing::{FakeProcess, WatchSink, handshake_v2, round_trip};
-use omgui_settings::models::login::OmpProviderAccount;
-use omgui_settings::models::rpc::{LoginProvider, LogoutAccount, OmpRpc};
+use omgui_models::login::OmpProviderAccount;
+use omgui_model_config::rpc::{LoginProvider, LogoutAccount, OmpRpc};
 use omgui_util_api::error::Errc;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -1161,7 +1162,7 @@ async fn omp_and_omp2_share_concurrent_version_probes() {
     let wrapper = version_counting_wrapper(dir.path(), &fake);
     std::fs::write(dir.path().join("version-count"), "").unwrap();
     let omp = OmpAdapter::new(OmpAdapterConfig { executable: wrapper.clone(), ..OmpAdapterConfig::new("owner", dir.path().join("state")) });
-    let omp2 = omgui_harness::kit::EngineAdapter::new(&omgui_harness_omp2::DIALECT, wrapper);
+    let omp2 = omgui_engine::EngineAdapter::new(&omgui_harness_omp2::DIALECT, wrapper);
     let (omp_ready, omp2_ready) = futures::join!(omp.availability(), omp2.availability());
     assert!(omp_ready.is_ready(), "{omp_ready:?}");
     assert!(omp2_ready.is_ready(), "{omp2_ready:?}");
@@ -1606,7 +1607,7 @@ async fn omp_pending_call_warning_is_redacted_from_an_exit_before_ready() {
         .expect("the child exit should complete startup without waiting for ready");
     let Err(failure) = result else { panic!("fixture never sends ready") };
     assert_eq!(failure.stage, "ready");
-    let omgui_harness::kit::RpcError::Exited { status, stderr, .. } = failure.error else {
+    let omgui_rpc::rpc::RpcError::Exited { status, stderr, .. } = failure.error else {
         panic!("expected the child exit diagnostic");
     };
     assert_eq!(status.and_then(|status| status.code()), Some(7));
@@ -2953,7 +2954,7 @@ fn the_account_edits_the_default_role_without_losing_other_candidates() {
 
 #[tokio::test]
 async fn the_validator_runs_omp_in_a_temporary_agent_dir_and_reports_refusals() {
-    use omgui_settings::models::files::SettingsValidator;
+    use omgui_model_config::files::SettingsValidator;
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeProcess::install(dir.path(), "").unwrap();
     std::fs::write(dir.path().join("config-response"), r#"{"modelRoles":{"value":{"smol":"openai/gpt"}}}"#).unwrap();

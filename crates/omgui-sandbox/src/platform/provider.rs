@@ -2,7 +2,7 @@ pub(super) const DOCKER_SUPPORTED: bool = cfg!(target_os = "linux");
 pub(super) const SSH_SUPPORTED: bool = !cfg!(windows);
 
 pub(super) fn shell_available() -> bool {
-    !cfg!(windows) || omgui_exec::exec::posix_sh().is_some()
+    !cfg!(windows) || omgui_program::posix_sh().is_some()
 }
 
 pub(super) fn system_env() -> Vec<(String, String)> {
@@ -11,7 +11,7 @@ pub(super) fn system_env() -> Vec<(String, String)> {
     }
     let mut env: Vec<(String, String)> = ["SystemRoot", "windir", "ComSpec", "PATHEXT"].into_iter().filter_map(|key| Some((key.to_owned(), std::env::var(key).ok()?))).collect();
     if let Ok(root) = std::env::var("SystemRoot") {
-        let sh = omgui_exec::exec::posix_sh().and_then(|sh| sh.parent().map(|dir| format!(";{}", dir.display())));
+        let sh = omgui_program::posix_sh().and_then(|sh| sh.parent().map(|dir| format!(";{}", dir.display())));
         env.push(("PATH".to_owned(), format!(r"{root}\System32;{root}{}", sh.unwrap_or_default())));
     }
     env

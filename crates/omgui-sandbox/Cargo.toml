@@ -9,7 +9,9 @@ publish.workspace = true
 default = ["host"]
 host = [
     "dep:omgui-exec",
-    "dep:omgui-fs",
+    "dep:omgui-workload",
+    "dep:omgui-paths",
+    "dep:omgui-program",
     "dep:omgui-id",
     "dep:omgui-ssh",
     "dep:omgui-util-api",
@@ -18,6 +20,7 @@ host = [
     "dep:omgui-harness-api",
     "dep:omgui-harness-runtime",
     "dep:omgui-tools",
+    "dep:omgui-tools-api",
     "dep:schemars",
     "dep:serde_json",
     "dep:tokio",
@@ -33,8 +36,11 @@ ovnfs = ["host"]
 omgui-harness-api = { workspace = true, optional = true }
 omgui-harness-runtime = { workspace = true, optional = true }
 omgui-tools = { workspace = true, optional = true }
+omgui-tools-api = { workspace = true, optional = true }
 omgui-exec = { workspace = true, optional = true }
-omgui-fs = { workspace = true, optional = true }
+omgui-workload = { workspace = true, optional = true }
+omgui-paths = { workspace = true, optional = true }
+omgui-program = { workspace = true, optional = true }
 omgui-id = { workspace = true, optional = true }
 omgui-ssh = { workspace = true, optional = true }
 omgui-util-api = { workspace = true, optional = true }

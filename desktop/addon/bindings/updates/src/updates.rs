@@ -402,12 +402,10 @@ pub async fn launch<T, F: Future<Output = omgui_util_api::error::Result<T>>>(
     run: impl FnOnce(SessionConfig) -> F,
 ) -> omgui_util_api::error::Result<T> {
     let require_managed = managed.is_some();
-    if require_managed {
-        config.executable = None;
-    }
-    launch_session(managed, config, |config| async move {
+    launch_session(managed, |executable| async move {
+        if require_managed { config.executable = executable; }
         if require_managed && config.executable.as_ref().is_none_or(|path| {
-            !path.is_absolute() || !omgui_exec::exec::is_executable(path) || omgui_exec::exec::resolve(path) != *path
+            !path.is_absolute() || !omgui_program::is_executable(path) || omgui_program::resolve(path) != *path
         }) {
             return Err(omgui_util_api::error::err(
                 omgui_util_api::error::Errc::Rejected, "The active update does not resolve to its exact managed executable",

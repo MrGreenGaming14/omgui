@@ -1,25 +1,27 @@
-use omgui_session_view::editor_files::JournalPrompt;
+use omgui_journal::editor_files::JournalPrompt;
 pub mod account;
 mod mapper;
 mod delegated;
 mod permission;
 pub mod rollout;
 
-use omgui_harness::kit::rpc::{STARTUP_TIMEOUT, Writer, startup_error};
-use omgui_harness::kit::{Framing, Inbound, JsonRpc2, NativeCodec, RpcError, StdioRpc};
+use omgui_rpc::rpc::{STARTUP_TIMEOUT, Writer, startup_error};
+use omgui_rpc::rpc::{Framing, Inbound, RpcError, StdioRpc};
+use omgui_rpc::jsonrpc::JsonRpc2;
+use omgui_codec::native::NativeCodec;
 use async_trait::async_trait;
 use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig, refuse_sandbox_launch};
 use omgui_harness_api::{Answer, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, LaunchReviewFile, ModelSelection, ModelSwitch, Prompt, SessionState, unsupported};
 use omgui_account_api::McpTransport;
 use omgui_base_api::delegation::AccessLevel;
-use omgui_tools::{CallCtx, ToolSpec};
-use omgui_core::DomWriter;
+use omgui_tools_api::{CallCtx, ToolSpec};
+use omgui_core_api::writer::DomWriter;
 use omgui_core_api::{Dom, ElementKind, MessageStatus, PatchSink, Role, SCHEMA_VERSION, SessionMode, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::DecisionKind;
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Result, fail};
-use omgui_exec::workload::{Owner, track_tokio};
+use omgui_workload::{Owner, track_tokio};
 use mapper::{Mapper, Reply};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
@@ -47,7 +49,7 @@ fn canonical(mut value: Json) -> String {
 pub struct CodexAdapter {
     executable: PathBuf,
     node: String,
-    target: omgui_harness::target::Probe,
+    target: omgui_backend::target::Probe,
 }
 
 impl CodexAdapter {
@@ -144,7 +146,7 @@ impl Shared {
         let mut mapper = self.mapper.locked();
         let Some(mapper) = mapper.as_mut() else { return fail(Errc::Closed, "the Codex thread isn't open") };
         let out = f(mapper, &DomWriter::new(&*self.sink));
-        omgui_harness::kit::engine::publish(&self.state, mapper.state());
+        omgui_harness_runtime::publish_state(&self.state, mapper.state());
         out
     }
 
@@ -193,8 +195,8 @@ impl Inbound for Shared {
         }
         let reply = match self.mapped(|m, w| m.handle(Some(id.clone()), method, &params, w)) {
             Ok(reply) => reply,
-            Err(error) if error.code == Errc::Closed => Some(Reply::Error { id, code: omgui_harness::kit::jsonrpc::METHOD_NOT_FOUND, message: "not ready".to_owned() }),
-            Err(error) => Some(Reply::Error { id, code: omgui_harness::kit::jsonrpc::INVALID_PARAMS, message: error.message }),
+            Err(error) if error.code == Errc::Closed => Some(Reply::Error { id, code: omgui_rpc::jsonrpc::METHOD_NOT_FOUND, message: "not ready".to_owned() }),
+            Err(error) => Some(Reply::Error { id, code: omgui_rpc::jsonrpc::INVALID_PARAMS, message: error.message }),
         };
         if let Some(Err(error)) = reply.map(|r| self.reply(r)) {
             tracing::warn!(%error, "codex: couldn't answer a request");
@@ -361,14 +363,14 @@ fn open_request(config: &SessionConfig, open: &Open<'_>, preset: &permission::Pr
 impl CodexSession {
     async fn open(adapter: &CodexAdapter, mut config: SessionConfig, sink: Arc<dyn PatchSink>, open: Open<'_>) -> Result<Box<dyn HarnessSession>> {
         refuse_sandbox_launch("Codex", &config)?;
-        omgui_harness::target::prepare(&mut config, &adapter.executable, HARNESS, VERIFIED_VERSION, delegated::LEVELS).await?;
+        omgui_backend::target::prepare(&mut config, &adapter.executable, HARNESS, VERIFIED_VERSION, delegated::LEVELS).await?;
         let policy = delegated::Policy::prepare(&mut config)?;
         let selected = policy.as_ref().map(|policy| policy.preset)
             .or_else(|| permission::requested(config.approval_mode.as_deref()));
         let boot = async move {
-            let mut command = omgui_harness::kit::proc::session_command(&config, &adapter.executable);
+            let mut command = omgui_rpc::proc::session_command(config.executable.as_deref().unwrap_or(&adapter.executable), &config.cwd, &config.env);
             if let Some(policy) = &policy {
-                omgui_harness::target::isolate(&mut command, &config);
+                omgui_backend::target::isolate(&mut command, &config);
                 policy.configure(&mut command);
             }
             command.args(mcp_overrides(&config)).args(["app-server", "--listen", "stdio://"]);
@@ -421,7 +423,7 @@ impl CodexSession {
             };
             if shared.delegated.is_some() { mapper.require_once_approvals(); }
             let settings = Mutex::new(TurnSettings { model: mapper.model().map(str::to_owned), effort: config.effort, mode: config.mode });
-            omgui_harness::kit::engine::publish(&shared.state, mapper.state());
+            omgui_harness_runtime::publish_state(&shared.state, mapper.state());
             *shared.mapper.locked() = Some(mapper);
             drop(approval);
             Ok(Self { shared, rpc, thread_id, settings })
@@ -616,7 +618,7 @@ impl HarnessSession for CodexSession {
 }
 
 pub(crate) fn home(user_home: &Path) -> PathBuf {
-    omgui_harness::kit::native::tool_home("CODEX_HOME", user_home, ".codex")
+    omgui_paths::tool_home("CODEX_HOME", user_home, ".codex")
 }
 
 pub const BACKEND: omgui_harness_runtime::registry::Harness = omgui_harness_runtime::registry::Harness {
@@ -628,7 +630,7 @@ pub const BACKEND: omgui_harness_runtime::registry::Harness = omgui_harness_runt
     traits: omgui_account_api::HarnessTraits { approval_modes: APPROVAL_MODES, ..omgui_harness_runtime::registry::PLAIN },
     build: |env, exe| Arc::new(CodexAdapter::new(env.node.as_str()).with_executable(exe.unwrap_or_else(|| EXECUTABLE.into()))),
     account: |exe| {
-        let config = home(&omgui_fs::home().unwrap_or_default()).join("config.toml");
+        let config = home(&omgui_paths::home().unwrap_or_default()).join("config.toml");
         Some(Arc::new(account::Codex::new(exe.unwrap_or_else(|| EXECUTABLE.into()), config)))
     },
 };

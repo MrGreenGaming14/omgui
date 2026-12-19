@@ -1,6 +1,6 @@
 use crate::driver::{ClaudeControl, HOST_SERVER, PRIVATE_REQUEST};
 use crate::mapper::control_response;
-use omgui_harness::kit::rpc::Writer;
+use omgui_rpc::rpc::Writer;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use omgui_harness_runtime::{McpApp, McpAppPermission};

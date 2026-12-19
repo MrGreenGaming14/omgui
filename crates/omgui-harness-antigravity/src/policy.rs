@@ -331,7 +331,7 @@ fn resolve_inside(root: &Path, path: &Path) -> Option<PathBuf> {
     let mut missing: Vec<&OsStr> = Vec::new();
     let mut existing = path;
     let real = loop {
-        match omgui_fs::canonicalize(existing) {
+        match omgui_paths::canonicalize(existing) {
             Ok(real) => break real,
             Err(err) if err.kind() == io::ErrorKind::NotFound && std::fs::symlink_metadata(existing).is_err() => {
                 missing.push(existing.file_name()?);

@@ -1,5 +1,5 @@
 use super::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, CHAT_TEXT_SIZE_STEP, Config, DecisionDefault, JAM_MAX_DEPTH, JamSettings, Relay, invalid, valid_chat_text_size};
-use crate::models::selector::{Selector, THINKING_LEVELS};
+use omgui_settings_api::selector::{Selector, THINKING_LEVELS};
 use omgui_settings_api::JamOverrides;
 use omgui_util_api::error::Result;
 use omgui_util_api::text::is_http_url;

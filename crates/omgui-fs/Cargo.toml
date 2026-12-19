@@ -1,6 +1,6 @@
 [package]
 name = "omgui-fs"
-description = "Atomic files, snapshots and filesystem paths"
+description = "Atomic file writes and snapshots"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -10,6 +10,3 @@ omgui-util-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-dunce = "1"

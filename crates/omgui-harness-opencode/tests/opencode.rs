@@ -127,27 +127,27 @@ async fn a_session_prompts_answers_and_aborts_against_a_fake_server() {
     session.wait_idle().await.unwrap();
     let dom = sink.dom();
     let file = dom.iter().find(|n| n.str_attr("x-part") == Some("prt_file")).unwrap();
-    assert_eq!(file.text, omgui_session_view::session::FILE_PART_PLACEHOLDER);
+    assert_eq!(file.text, omgui_journal::shared::FILE_PART_PLACEHOLDER);
     let native: Value = serde_json::from_str(file.str_attr("x-omgui-host-opencode-file").unwrap()).unwrap();
     assert_eq!(native["url"], echoed["url"]);
-    assert!(file.attrs.iter().all(|(key, v)| !format!("{v:?}").contains("private-image") || omgui_core::schema::is_host_only_attr(key)));
+    assert!(file.attrs.iter().all(|(key, v)| !format!("{v:?}").contains("private-image") || omgui_core_api::schema::is_host_only_attr(key)));
     let record = dom.iter().find(|n| n.kind == K::Ext && n.str_attr(attr::TYPE) == Some("message")).unwrap();
     assert_eq!(serde_json::from_str::<Value>(&record.text).unwrap()["parentID"], user.as_str());
-    assert_eq!(omgui_session_view::session::shared_text(record.kind, &record.attrs, &record.text), "{}");
+    assert_eq!(omgui_journal::shared::shared_text(record.kind, &record.attrs, &record.text), "{}");
     let call = dom.iter().find(|n| n.kind == K::Call).unwrap();
     assert!(call.str_attr("x-oc").unwrap().contains("private-tool-image"));
     for (node, field) in [(call, "x-oc"), (file, "x-part"), (record, "x-message")] {
         assert!(node.attr(field).is_some());
-        assert!(!omgui_core::schema::is_shared_field(node.kind, field, true));
+        assert!(!omgui_core_api::schema::is_shared_field(node.kind, field, true));
     }
-    assert!(dom.iter().any(|n| omgui_session_view::session::shared_text(n.kind, &n.attrs, &n.text) == "public result"));
+    assert!(dom.iter().any(|n| omgui_journal::shared::shared_text(n.kind, &n.attrs, &n.text) == "public result"));
     let turn = dom.iter().find(|n| n.kind == K::Turn).unwrap();
     assert_eq!((turn.str_attr(attr::ID), turn.str_attr(attr::STATUS)), (Some(user.as_str()), Some("done")));
     let texts: Vec<_> = dom.children_of_kind(turn.id, K::Message).map(|n| (n.str_attr(attr::ID).unwrap(), n.text.as_str())).collect();
     assert_eq!(texts, [("prt_u", "hello"), ("prt_a", "answer")], "the sent prompt binds to its native part");
     let user_message = dom.children_of_kind(turn.id, K::Message).find(|node| node.is_user_message()).unwrap();
     assert_eq!(user_message.str_attr(attr::APP_CONTEXT), Some("Board digest"));
-    assert!(!omgui_core::schema::is_shared_field(user_message.kind, attr::APP_CONTEXT, true));
+    assert!(!omgui_core_api::schema::is_shared_field(user_message.kind, attr::APP_CONTEXT, true));
 
     session.send(Prompt { text: "again".into(), ..Prompt::default() }).await.unwrap();
     assert_eq!(requests.recv().await.unwrap().0, "session/ses_1/prompt_async");

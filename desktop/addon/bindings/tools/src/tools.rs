@@ -10,12 +10,13 @@ use omgui_remote::{Prompt, PromptView};
 use napi::{Error, Result, Status as NapiStatus};
 use napi_derive::napi;
 use omgui_account_api::{McpServerSpec, McpTransport};
-use omgui_tools::{CallCtx, ToolSpec};
+use omgui_tools_api::{CallCtx, ToolSpec};
 use omgui_plugins::{self as harness, Action as PluginAction, ActionKind, Capability, ComponentKind, Details, Installed, Listing, Plugin, Preview};
 use omgui_mcp::import::{self, Found, Outcome as ImportOutcome};
 use omgui_mcp::{HttpHost, Manager, Options, Registry, ServerSpec, Status, ToolServer};
 use omgui_sandbox::{Availability, ProviderStatus, SandboxKind};
-use omgui_settings::app::{Config, ConfigStore, ProjectTools};
+use omgui_settings::app::{Config, ConfigStore};
+use omgui_settings_api::ProjectTools;
 use omgui_settings_api::RemoteHost;
 use omgui_trust::{Action as Right, IssuedRecord, NodeIdentity, Resource, load_app_identity};
 use omgui_util_api::LockExt;
@@ -135,7 +136,7 @@ impl Runtime {
                 Ok((identity, _)) => identity,
                 Err(_) => NodeIdentity::generate().map_err(|error| format!("Can't create a node key: {error}"))?,
             };
-            let home = omgui_fs::home().ok_or_else(|| "Can't find the home folder".to_owned())?;
+            let home = omgui_paths::home().ok_or_else(|| "Can't find the home folder".to_owned())?;
             Ok(app.configure_ssh(audit, omgui_remote::RemoteServiceConfig::from_home(&home), Some((netd.clone(), identity))))
         }).clone()
     }
@@ -333,7 +334,7 @@ fn project_folder(lease: &Lease, project: &str) -> Result<Option<PathBuf>> {
 
 fn plugin_cwd(lease: &Lease, project: &str) -> Result<PathBuf> {
     if project.is_empty() {
-        return omgui_fs::home().ok_or_else(|| Error::from_reason("Can't find the home folder"));
+        return omgui_paths::home().ok_or_else(|| Error::from_reason("Can't find the home folder"));
     }
     project_folder(lease, project)?.ok_or_else(|| Error::from_reason("Choose a project with an existing local folder."))
 }
@@ -460,7 +461,7 @@ fn tool_row(settings: &ProjectTools, server: &str, name: String, description: St
 }
 
 fn remote_tools() -> Vec<(String, String)> {
-    let home = omgui_fs::home().unwrap_or_default();
+    let home = omgui_paths::home().unwrap_or_default();
     let service = omgui_remote::RemoteService::new(omgui_remote::Audit::memory(), Arc::new(omgui_remote::PromptQueue::new()),
         omgui_remote::RemoteServiceConfig::from_home(&home));
     omgui_remote::tools(Arc::new(service)).into_iter().map(|spec| (spec.name, first_line(&spec.description, ROW_CHARS))).collect()
@@ -518,7 +519,7 @@ fn load_omp_tools(runtime: &Arc<Runtime>, config: &Config, data_dir: &Path) {
     }
     *state = OmpTools::Loading;
     drop(state);
-    let cwd = omgui_fs::home().unwrap_or_else(|| data_dir.to_path_buf());
+    let cwd = omgui_paths::home().unwrap_or_else(|| data_dir.to_path_buf());
     let mut bridge = omgui_mcp::bridge::OmpBridgeConfig::new(cwd, data_dir.join("omp-bridge").join("tools"));
     bridge.program = program(config, OMP);
     let runtime = Arc::clone(runtime);
@@ -739,7 +740,7 @@ pub(crate) async fn tools_import_scan(data_dir: String, project: String) -> Resu
     let registry = runtime.mcp_registry(lease.data_dir()).await.map_err(Error::from_reason)?;
     let names: BTreeSet<String> = registry.specs().await.into_iter().map(|spec| spec.name).collect();
     let (found, errors) = blocking(move || {
-        let home = omgui_fs::home().ok_or_else(|| Error::from_reason("Can't find the home folder"))?;
+        let home = omgui_paths::home().ok_or_else(|| Error::from_reason("Can't find the home folder"))?;
         let project = if project.is_empty() { None } else { project_folder(&lease, &project)?.filter(|folder| folder != &home) };
         let (found, errors) = import::scan(&import::defaults(&home, project.as_deref()));
         let mut notes: Vec<String> = errors.iter().map(|error| format!("{}: {}", error.file.display(), error.message)).collect();
@@ -816,7 +817,7 @@ fn host_entry(form: &HostForm, existing: &BTreeMap<String, RemoteHost>) -> std::
 }
 
 pub(crate) fn ssh() -> Result<omgui_remote::OpenSshCli> {
-    let home = omgui_fs::home().ok_or_else(|| Error::from_reason("Can't find the home folder"))?;
+    let home = omgui_paths::home().ok_or_else(|| Error::from_reason("Can't find the home folder"))?;
     Ok(omgui_remote::OpenSshCli::new(home.join(".ssh").join("config")))
 }
 

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use omgui_settings::app::{ConfigStore, McpServer, ProjectTools};
+use omgui_settings::app::{ConfigStore, McpServer};
+use omgui_settings_api::ProjectTools;
 use omgui_util_api::error::{Context, Errc, Result, fail};
 use rmcp::model::Tool;
 

@@ -4,7 +4,7 @@ use base64::Engine;
 use omgui_account_api::McpServerSpec;
 use omgui_base_api::surface::{SurfaceInfo, SurfaceUri};
 use omgui_core_api::SurfaceMode;
-use omgui_tools::CallCtx;
+use omgui_tools_api::CallCtx;
 use omgui_mcp::{HttpHost, ToolServer};
 use omgui_util_api::error::{Error, Result};
 use rmcp::RoleServer;

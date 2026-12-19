@@ -18,10 +18,10 @@ use omgui_jam::graph::{self, Execution, Graph, Loaded, LoadError, NodeKind, Root
 use omgui_jam::run::{Action, AgentSettings, Control, Defaults, FaultKind, NodeState, Resolve, ResolvedInvocation, Run, RunStatus, Start};
 use omgui_projects::FileSettingsStore;
 use omgui_settings::app::{InteropSettings, JamSettings, jam_overrides_empty};
-use omgui_settings::models::agents::{self, AgentDefinition, AgentSource, ModelSpec};
-use omgui_settings::models::config::OmpConfig;
-use omgui_settings::models::files::OmpFiles;
-use omgui_settings::models::selector::BUILTIN_ROLES;
+use omgui_model_config::agents::{self, AgentDefinition, AgentSource, ModelSpec};
+use omgui_model_config::config::OmpConfig;
+use omgui_settings_api::OmpFiles;
+use omgui_settings_api::selector::BUILTIN_ROLES;
 use omgui_util_api::time::now_ms;
 use schemars::JsonSchema;
 use serde::Deserialize;

@@ -1,7 +1,8 @@
 use crate::{HARNESS, USAGE, call_title};
 use super::mapper::tasks::{STRUCTURED_RESULT, TaskLists, TaskProjection};
-use omgui_harness::kit::{NativeCodec, NativeSession, native, residual};
-use omgui_core::DomWriter;
+use omgui_codec::native::{NativeCodec, NativeSession};
+use omgui_codec::{native, residual};
+use omgui_core_api::writer::DomWriter;
 use omgui_core_api::{CallStatus, Dom, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, Node, PatchSink, Role, SCHEMA_VERSION, TurnStatus, Value as V, attr};
 use omgui_core_api::NodeId;
 use omgui_util_api::error::{Errc, Result, fail};

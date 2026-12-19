@@ -6,7 +6,7 @@ use crate::sync;
 use omgui_bus::SessionWriter;
 use omgui_harness_runtime::{Adapter, SessionConfig};
 use omgui_harness_api::{Answer, Prompt};
-use omgui_tools::{CallCtx, ToolOutput, ToolSpec};
+use omgui_tools_api::{CallCtx, ToolOutput, ToolSpec};
 use omgui_settings_api::SandboxSettings;
 use omgui_core_api::{Dom, Draft, ElementKind, Op, Patch, PatchSink, Role, TextUpdate, attr};
 use omgui_core_api::NodeId;
@@ -259,7 +259,7 @@ impl SandboxService {
         let template = SessionConfig { host_tools: Vec::new(), ..template.clone() };
         let (journal, machine, events) = (Arc::clone(&self.journal), self.machine.clone(), self.events.clone());
         let task = Arc::new(Task { adapter, template, journal, machine, kinds: kinds.clone(), events, observer: self.observer.clone(), approvals, check, cancel, lock_options, admitted });
-        let mut spec = ToolSpec::typed(TOOL, description, move |ctx: CallCtx, args: SandboxTaskArgs| {
+        let mut spec = omgui_tools::typed(TOOL, description, move |ctx: CallCtx, args: SandboxTaskArgs| {
             let task = Arc::clone(&task);
             async move {
                 let result = task.execute(ctx, args).await?;
@@ -587,7 +587,7 @@ where
     Fut: Future<Output = Result<ToolOutput>> + Send + 'static,
 {
     let client = Arc::clone(client);
-    ToolSpec::typed(name, description, move |_: CallCtx, args: A| run(Arc::clone(&client), args))
+    omgui_tools::typed(name, description, move |_: CallCtx, args: A| run(Arc::clone(&client), args))
 }
 
 fn sandbox_tools(client: &Arc<StubClient>) -> Vec<ToolSpec> {

@@ -5,7 +5,7 @@ fn action(kind: ActionKind, id: &str) -> Action { Action { harness: ID.into(), k
 #[test]
 fn agy_only_accepts_qualified_official_or_partner_catalog_ids() {
     let dir = tempfile::tempdir().unwrap();
-    let program = omgui_harness::account_support::fake_program(dir.path(), "fake-agy", "exit 1");
+    let program = omgui_backend::account_support::fake_program(dir.path(), "fake-agy", "exit 1");
     for catalog in [GOOGLE, PARTNERS] {
         let id = format!("test-plugin@{catalog}");
         let planned = preview(action(ActionKind::Install, &id), &program, dir.path()).unwrap();
@@ -40,7 +40,7 @@ async fn agy_install_needs_native_readback_and_accepts_disabled_installation() {
         let id = format!("review@{PARTNERS}");
         let row = serde_json::json!([{"name":"review", "enabled":false, "source":reported, "version":"1.0.0", "path":dir.path()}]);
         let result = if reported.is_empty() { "[]".into() } else { row.to_string() };
-        let program = omgui_harness::account_support::fake_program(dir.path(), "fake-agy", &format!(r#"
+        let program = omgui_backend::account_support::fake_program(dir.path(), "fake-agy", &format!(r#"
                 [ "$AGY_CLI_DISABLE_AUTO_UPDATE" = true ] || exit 5
                 case "$2" in
                   list) [ "$3" = --json ] || exit 6; if [ -f ran ]; then printf '%s\n' '{result}'; else printf '[]\n'; fi ;;
@@ -63,7 +63,7 @@ async fn agy_lifecycle_acts_only_on_the_selected_installation() {
         let selected = parse(&row(enabled, &[])).unwrap().pop();
         let before = row(enabled, if stale { &["replacement-hook"] } else { &[] });
         let after = if kind == ActionKind::Remove { "[]".into() } else { row(!enabled, &[]) };
-        let program = omgui_harness::account_support::fake_program(dir.path(), "fake-agy", &format!(r#"
+        let program = omgui_backend::account_support::fake_program(dir.path(), "fake-agy", &format!(r#"
                 case "$2" in
                   list) if [ -f ran ]; then printf '%s\n' '{after}'; else printf '%s\n' '{before}'; fi ;;
                   {verb}) [ "$3" = review ] && touch ran ;;

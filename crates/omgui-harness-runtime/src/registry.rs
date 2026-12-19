@@ -1,5 +1,5 @@
 use crate::Adapter;
-use crate::account::HarnessAccount;
+use omgui_account_runtime::HarnessAccount;
 use omgui_account_api::HarnessTraits;
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -6,14 +6,15 @@ use std::time::Duration;
 
 use omgui_base_api::delegation::AccessLevel;
 use omgui_harness_runtime::delegation::mode_access;
-use omgui_tools::{CallCtx, interop_tool};
+use omgui_tools_api::CallCtx;
+use omgui_tools::interop_tool;
 use omgui_harness_api::LspBroker;
 use omgui_harness_runtime::SessionConfig;
 use omgui_core_api::attr;
 use omgui_mcp::lsp::{Launch, LspConnection, LspMuxStrategy, OmpLspMux};
 use omgui_util_api::error::{Errc, Error, Result, fail};
-use omgui_exec::workload::{self, PressureState, broker::{Lease, Pool}, pressure_status};
-use omgui_fs::canonicalize;
+use omgui_workload::{PressureState, broker::{Lease, Pool}, pressure_status};
+use omgui_paths::canonicalize;
 use omgui_util_api::LockExt;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
@@ -305,11 +306,11 @@ impl LanguageServers {
 
 fn admit() -> Result<()> {
     let pressure = pressure_status();
-    check_budget(pressure.enforce && pressure.state == PressureState::Hold, workload::task_budget())?;
-    workload::analyzer_admission().map_err(|error| omgui_util_api::error::err(Errc::Busy, format!("Rust analyzer memory budget: {error}")))
+    check_budget(pressure.enforce && pressure.state == PressureState::Hold, omgui_workload::task_budget())?;
+    omgui_workload::analyzer_admission().map_err(|error| omgui_util_api::error::err(Errc::Busy, format!("Rust analyzer memory budget: {error}")))
 }
 
-fn check_budget(hold: bool, tasks: Option<workload::TaskBudget>) -> Result<()> {
+fn check_budget(hold: bool, tasks: Option<omgui_workload::TaskBudget>) -> Result<()> {
     if hold {
         return fail(Errc::Busy, "Memory pressure is high; retry after recovery");
     }

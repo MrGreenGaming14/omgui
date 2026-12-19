@@ -5,7 +5,8 @@ use omgui_harness_api::quota::{LiveUsageError, QuotaLimit};
 use omgui_harness_omp::account::{OmpAccount, OmpLaunch, OmpService, OmpSettingsValidator};
 use omgui_models::service::{FilesSource, Parts};
 use omgui_settings::app::Config;
-use omgui_settings::models::{files::{OmpFilesResolver, SettingsValidator}, login::UrlOpener};
+use omgui_account_api::UrlOpener;
+use omgui_model_config::files::{OmpFilesResolver, SettingsValidator};
 
 fn launch(executable: PathBuf) -> OmpLaunch {
     OmpLaunch { executable: executable.into(), ..Default::default() }

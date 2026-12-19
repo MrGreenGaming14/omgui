@@ -5,6 +5,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-workload.workspace = true
+omgui-journal.workspace = true
+omgui-paths.workspace = true
 omgui-harness-api.workspace = true
 omgui-harness-runtime.workspace = true
 omgui-session-view.workspace = true
@@ -24,8 +27,6 @@ omgui-node-workspace = { path = "../workspace" }
 omgui-projects = { path = "../../../../crates/omgui-projects" }
 omgui-session = { path = "../../../../crates/omgui-session" }
 omgui-settings = { path = "../../../../crates/omgui-settings" }
-omgui-exec.workspace = true
-omgui-fs.workspace = true
 omgui-id.workspace = true
 omgui-util-api.workspace = true
 serde.workspace = true

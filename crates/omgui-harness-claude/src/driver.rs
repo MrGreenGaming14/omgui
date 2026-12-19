@@ -1,21 +1,23 @@
 use crate::mapper::{Mapper, OpeningEvidence, Output, StartupRetry, RESUME_AT_ATTR, UUID_ATTR, confirmed_message, control_response, cursor_order};
 use crate::mapper::tasks::fork_todos;
 use crate::{HARNESS, activity::{Activity, Deadline}, apps, attachments, native::ClaudeNative, resume, target, task_output, workflow};
-use omgui_harness::kit::rpc::{STARTUP_TIMEOUT, Writer};
-use omgui_harness::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
+use omgui_rpc::rpc::{STARTUP_TIMEOUT, Writer};
+use omgui_rpc::rpc::{Framing, Inbound, Incoming, RpcError, StdioRpc};
+use omgui_codec::native::NativeCodec;
 use async_trait::async_trait;
 use omgui_harness_runtime::{Adapter, HarnessSession, McpApp, McpAppPermission, PreparedRewindFork, SessionConfig, VerifiedRewindCheckpoint, refuse_sandbox_launch};
 use omgui_harness_api::{Answer, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, McpAuthChallenge, McpAuthStatus, ModelSelection, ModelSwitch, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionEvent, SessionOption, SessionState, SubagentTranscript};
 use omgui_account_api::McpTransport;
 use omgui_base_api::delegation::AccessLevel;
-use omgui_tools::{CallCtx, ToolSpec};
-use omgui_core::{DomWriter, MemorySink};
+use omgui_tools_api::{CallCtx, ToolSpec};
+use omgui_core_api::writer::DomWriter;
+use omgui_core::MemorySink;
 use omgui_core_api::{Dom, Draft, ElementKind, JobStatus, MessageStatus, PatchSink, SCHEMA_VERSION, SessionMode, Value as V, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::DecisionKind;
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Error, Result, fail};
-use omgui_exec::workload::{Owner, track_tokio};
+use omgui_workload::{Owner, track_tokio};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
@@ -84,7 +86,7 @@ pub struct ClaudeAdapter {
     executable: PathBuf,
     boot_limit: Duration,
     mcp_limit: Duration,
-    target: omgui_harness::target::Probe,
+    target: omgui_backend::target::Probe,
 }
 
 enum LaunchRecovery {
@@ -109,7 +111,7 @@ impl ClaudeAdapter {
 
     async fn launch_with_retry(&self, mut config: SessionConfig, mapper: Mapper, resume: &[String], recovery: LaunchRecovery) -> Result<Box<dyn HarnessSession>> {
         refuse_sandbox_launch(HARNESS, &config)?;
-        omgui_harness::target::prepare(&mut config, &self.executable, HARNESS, VERIFIED_VERSION, target::LEVELS).await?;
+        omgui_backend::target::prepare(&mut config, &self.executable, HARNESS, VERIFIED_VERSION, target::LEVELS).await?;
         if let Some(grant) = config.delegated_access { target::prepare(&mut config, grant)?; }
         mapper.restore_effort(&mut config);
         let retry_config = (config.delegated_access.is_none() && !config.mcp_servers.is_empty()).then(|| config.clone());
@@ -140,8 +142,8 @@ impl ClaudeAdapter {
         }
         let grant = config.delegated_access;
         let requested = mapper.requested_permission(&config).map(str::to_owned);
-        let mut command = omgui_harness::kit::proc::session_command(&config, &self.executable);
-        omgui_harness::target::isolate(&mut command, &config);
+        let mut command = omgui_rpc::proc::session_command(config.executable.as_deref().unwrap_or(&self.executable), &config.cwd, &config.env);
+        omgui_backend::target::isolate(&mut command, &config);
         if grant.is_some() {
             command.env("DISABLE_AUTOUPDATER", "1").env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
         }
@@ -753,7 +755,7 @@ async fn serve_mcp(tools: &[ToolSpec], session_id: &str, message: &Value) -> Val
 }
 
 fn mcp_error(message: &Value, text: String) -> Value {
-    json!({"jsonrpc": "2.0", "id": message.get("id").unwrap_or(&Value::Null), "error": {"code": omgui_harness::kit::jsonrpc::METHOD_NOT_FOUND, "message": text}})
+    json!({"jsonrpc": "2.0", "id": message.get("id").unwrap_or(&Value::Null), "error": {"code": omgui_rpc::jsonrpc::METHOD_NOT_FOUND, "message": text}})
 }
 
 struct PermissionRequest {

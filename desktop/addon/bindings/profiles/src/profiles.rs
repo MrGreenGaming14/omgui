@@ -779,7 +779,7 @@ fn canonical_workspace(path: &Path) -> Option<PathBuf> {
     if !path.is_absolute() || is_unc(path) {
         return None;
     }
-    let cwd = omgui_fs::canonicalize(path).ok()?;
+    let cwd = omgui_paths::canonicalize(path).ok()?;
     if is_unc(&cwd) {
         return None;
     }
@@ -1357,7 +1357,7 @@ mod tests {
     async fn button_approval_uses_native_context_and_expires_on_edit_or_finish() {
         with_workspace(async |dir| {
             let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
-            let cwd = omgui_fs::canonicalize(dir).unwrap().join("work");
+            let cwd = omgui_paths::canonicalize(dir).unwrap().join("work");
             fs::create_dir(&cwd).unwrap();
             insert_session(app.as_ref(), "local", root_attrs("local", app.node(), &cwd));
             let mut edit = json!({

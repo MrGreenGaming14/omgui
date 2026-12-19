@@ -442,7 +442,7 @@ mod tests {
     use omgui_bus_api::NodeKey;
     use omgui_harness_runtime::Adapter;
     use omgui_harness_api::{Answer, Capabilities, Prompt};
-    use omgui_core::DomWriter;
+    use omgui_core_api::writer::DomWriter;
     use omgui_core_api::{Draft, PatchSink};
     use omgui_session::library::Library;
     use tokio::sync::{Notify, mpsc::UnboundedSender};
@@ -509,7 +509,7 @@ mod tests {
                 return Err(error);
             }
             let w = DomWriter::new(&*sink);
-            let _root = omgui_harness::kit::insert_root(&w, "omp", &config)?;
+            let _root = omgui_harness_runtime::insert_root(&w, "omp", &config)?;
             Ok(Box::new(MockBtwSession {
                 state: self.state.clone(),
             }))

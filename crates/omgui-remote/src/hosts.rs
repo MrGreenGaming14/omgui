@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use omgui_settings_api::RemoteHost;
 
-use omgui_exec::exec::NoWindow;
-use omgui_exec::workload::{Owner, track};
+use omgui_workload::process::NoWindow;
+use omgui_workload::{Owner, track};
 use crate::audit::Action;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -275,7 +275,7 @@ fn endpoint(alias: &str, r: ResolvedHost) -> Endpoint {
         None | Some("SSH_AUTH_SOCK" | "$SSH_AUTH_SOCK") => AgentSocket::Default,
         Some(v) if v.eq_ignore_ascii_case("none") => AgentSocket::Disabled,
         Some(v) => AgentSocket::Path(match v.strip_prefix('~').and_then(|path| path.strip_prefix(std::path::is_separator)) {
-            Some(rest) => omgui_fs::home().unwrap_or_default().join(rest),
+            Some(rest) => omgui_paths::home().unwrap_or_default().join(rest),
             None => PathBuf::from(v),
         }),
     };

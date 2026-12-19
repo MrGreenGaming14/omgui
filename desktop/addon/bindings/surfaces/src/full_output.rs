@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use napi::Result;
 use napi_derive::napi;
-use omgui_session_view::session_activity::{MAX_FULL_OUTPUT_BYTES, omp_bash_result, omp_bash_spill};
+use omgui_journal::output::{MAX_FULL_OUTPUT_BYTES, omp_bash_spill};
+use omgui_session_view::session_activity::omp_bash_result;
 use omgui_core_api::{Dom, ElementKind, attr, schema::native_attr::OMP_SESSION_FILE};
 use omgui_core_api::NodeId;
 use serde_json::Value;
@@ -128,7 +129,8 @@ fn read_spill(source: &Origin<'_>) -> Option<String> {
 mod tests {
     use super::*;
     use std::fs;
-    use omgui_core::{DomWriter, MemorySink};
+    use omgui_core_api::writer::DomWriter;
+    use omgui_core::MemorySink;
     use omgui_core_api::{CallStatus, schema::native_attr::OMP_FULL_OUTPUT};
     use serde_json::json;
 

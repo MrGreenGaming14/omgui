@@ -1,5 +1,5 @@
 use super::*;
-use omgui_harness::account_support::fake_program;
+use omgui_backend::account_support::fake_program;
 
 #[tokio::test]
 async fn login_status_and_model_edits_use_the_codex_cli_and_config() {

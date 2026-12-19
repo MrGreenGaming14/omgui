@@ -1,7 +1,7 @@
 use super::UnknownKey;
 use omgui_account_api::McpTransport;
 use omgui_core_api::DecisionKind;
-use omgui_settings_api::{DEFAULT_PORT, DEFAULT_TAILSCALE, JamOverrides, RemoteHost, SandboxSettings, TailscaleMode, TailscaleSettings};
+use omgui_settings_api::{DEFAULT_PORT, DEFAULT_TAILSCALE, JamOverrides, ProjectTools, RemoteHost, SandboxSettings, TailscaleMode, TailscaleSettings};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -35,7 +35,7 @@ macro_rules! serde_default {
         }
     )*};
 }
-serde_default!(SurfaceSettings, HarnessSettings, NetworkSettings, Discovery, UpdaterSettings, ProjectTools);
+serde_default!(SurfaceSettings, HarnessSettings, NetworkSettings, Discovery, UpdaterSettings);
 
 pub(super) fn yes() -> bool { true }
 fn omp() -> String { "omp".to_owned() }
@@ -639,16 +639,6 @@ impl From<McpServer> for McpServerRepr {
             McpTransport::Http { url, headers } => Self { enabled, url: Some(url), headers, ..Self::default() },
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProjectTools {
-    #[serde(default)] pub disabled_tools: BTreeSet<String>,
-    #[serde(default)] pub disabled_mcp_tools: BTreeMap<String, BTreeSet<String>>,
-}
-
-impl ProjectTools {
-    pub fn mcp_tool_enabled(&self, server: &str, tool: &str) -> bool { self.disabled_mcp_tools.get(server).is_none_or(|tools| !tools.contains(tool)) }
 }
 
 impl Config {

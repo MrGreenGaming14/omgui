@@ -213,7 +213,7 @@ impl Updater {
         let probes = self.0.config.products.iter().filter_map(|p| {
             let Installed::Executable(name) = &p.installed else { return None };
             Some(async move {
-                let found = match omgui_exec::exec::which(name) {
+                let found = match omgui_program::which(name) {
                     Some(path) => executable_version(&path, timeout).await.map(|v| (v, path)),
                     None => Err(format!("{} not found", name.display())),
                 };
@@ -709,7 +709,7 @@ impl Updater {
 }
 
 async fn executable_version(executable: &Path, timeout: Duration) -> std::result::Result<Version, String> {
-    let text = omgui_exec::exec::probe_cli(&omgui_exec::exec::resolve(executable), &["--version"], timeout).await.map_err(|e| e.to_string())?;
+    let text = omgui_exec::exec::probe_cli(&omgui_program::resolve(executable), &["--version"], timeout).await.map_err(|e| e.to_string())?;
     omgui_exec::exec::parse_version(&text).and_then(|v| Version::parse(&v).ok()).ok_or_else(|| format!("no version in {:?}", text.trim()))
 }
 
@@ -734,7 +734,7 @@ fn staged_executable(p: &Product, staged: &Staged) -> Result<PathBuf> {
         None if payload.join("package.json").is_file() => payload.join(npm_bin(&payload.join("package.json"), &p.id).map_err(none)?),
         None => return Err(none("the payload is neither a single file nor an npm package".into())),
     };
-    if path.strip_prefix(&payload).ok().and_then(|rel| omgui_fs::confine(&payload, rel).ok()).is_none_or(|resolved| !resolved.is_file()) {
+    if path.strip_prefix(&payload).ok().and_then(|rel| omgui_paths::confine(&payload, rel).ok()).is_none_or(|resolved| !resolved.is_file()) {
         return Err(none(format!("{} is not a file in the payload", path.display())));
     }
     Ok(path)

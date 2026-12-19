@@ -1,14 +1,14 @@
-use omgui_harness::kit::rpc::{self, Framing, Inbound, Result, RpcError, STARTUP_TIMEOUT, StdioRpc};
+use omgui_rpc::rpc::{self, Framing, Inbound, Result, RpcError, STARTUP_TIMEOUT, StdioRpc};
 use omgui_harness_api::{AudioEvent, BtwRecord, CacheWarming, InterruptMode, QueueMode};
 use omgui_harness_api::{NativeWorkerConfig, NativeWorkerStatus, unsupported};
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use omgui_base_api::delegation::AccessLevel;
-use omgui_tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
+use omgui_tools_api::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
 use omgui_harness_api::{GoalInfo, GoalOp};
 use omgui_util_api::LockExt;
-use omgui_exec::workload::{Owner, track_tokio};
+use omgui_workload::{Owner, track_tokio};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
@@ -224,7 +224,7 @@ pub struct RestoredMessage {
     pub text: String,
 }
 
-use omgui_settings::models::rpc::ModelInfo;
+use omgui_model_config::rpc::ModelInfo;
 
 #[derive(Deserialize)]
 pub(crate) struct Models {

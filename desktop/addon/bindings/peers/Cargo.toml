@@ -5,6 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-paths.workspace = true
+omgui-program.workspace = true
 omgui-harness-api.workspace = true
 omgui-session-view.workspace = true
 async-trait.workspace = true
@@ -22,8 +24,6 @@ omgui-settings = { path = "../../../../crates/omgui-settings" }
 omgui-settings-api = { path = "../../../../crates/omgui-settings-api" }
 omgui-trust = { path = "../../../../crates/omgui-trust" }
 omgui-updater = { path = "../../../../crates/omgui-updater" }
-omgui-exec.workspace = true
-omgui-fs.workspace = true
 omgui-util-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -248,9 +248,9 @@ async fn writable_worktree_launch_preserves_the_lead_checkout() {
     let worker = test.child("worker", None).await;
     let seen = test.harness.seen();
     let config = seen.configs.iter().find(|config| config.session_id == worker).unwrap();
-    let checkout = omgui_fs::canonicalize(test.app.data_dir().join("delegations").join(&worker)).unwrap();
+    let checkout = omgui_paths::canonicalize(test.app.data_dir().join("delegations").join(&worker)).unwrap();
     assert_eq!(config.delegated_access, Some(AccessLevel::Edits));
-    assert_eq!(omgui_fs::canonicalize(&config.cwd).unwrap(), checkout.join("nested"));
+    assert_eq!(omgui_paths::canonicalize(&config.cwd).unwrap(), checkout.join("nested"));
     assert_eq!(config.delegation_source_cwd.as_deref(), Some(subdir.as_path()));
     assert!(config.disabled_tools.iter().any(|tool| tool == "web_search"));
     let lead = seen.configs.iter().find(|config| config.session_id == ROOT).unwrap();
@@ -268,7 +268,7 @@ async fn writable_worktree_launch_preserves_the_lead_checkout() {
     let seen = test.harness.seen();
     let resumed = seen.configs.iter().rfind(|config| config.session_id == worker).unwrap();
     assert_eq!(resumed.delegated_access, Some(AccessLevel::Edits));
-    assert_eq!(omgui_fs::canonicalize(&resumed.cwd).unwrap(), checkout.join("nested"));
+    assert_eq!(omgui_paths::canonicalize(&resumed.cwd).unwrap(), checkout.join("nested"));
     assert_eq!(resumed.delegation_source_cwd.as_deref(), Some(subdir.as_path()));
     assert!(resumed.disabled_tools.iter().any(|tool| tool == "web_search"));
     test.app.shutdown().await.unwrap();
@@ -326,10 +326,10 @@ async fn agent_node_cwd_starts_in_an_existing_checkout_of_the_lead_repository() 
     let local = test.child("local", None).await;
     let seen = test.harness.seen();
     let config = seen.configs.iter().find(|config| config.session_id == worker).unwrap();
-    assert_eq!(config.cwd, omgui_fs::canonicalize(&checkout).unwrap());
+    assert_eq!(config.cwd, omgui_paths::canonicalize(&checkout).unwrap());
     assert_eq!(config.delegation_source_cwd.as_deref(), Some(repo.as_path()));
     let config = seen.configs.iter().find(|config| config.session_id == local).unwrap();
-    assert_eq!(config.cwd, omgui_fs::canonicalize(&repo).unwrap());
+    assert_eq!(config.cwd, omgui_paths::canonicalize(&repo).unwrap());
     assert_eq!(test.app.snapshot(ROOT).unwrap().root().unwrap().str_attr(attr::CWD), repo.to_str());
     let run = until(|| {
         let run = test.record();

@@ -137,7 +137,7 @@ impl FileSettingsStore {
         let mut matches = Vec::new();
         for name in self.names()? {
             if let Some(existing) = self.load(&name)?.folder
-                && (existing == folder || omgui_fs::canonicalize(&existing).is_ok_and(|path| path == folder))
+                && (existing == folder || omgui_paths::canonicalize(&existing).is_ok_and(|path| path == folder))
             {
                 matches.push(name);
             }
@@ -146,7 +146,7 @@ impl FileSettingsStore {
     }
 
     pub fn project_for_folder(&self, folder: &Path) -> Result<Option<String>> {
-        let folder = omgui_fs::canonicalize(folder)?;
+        let folder = omgui_paths::canonicalize(folder)?;
         let mut matches = self.matching_folders(&folder)?;
         Ok(if matches.len() == 1 { matches.pop() } else { None })
     }
@@ -155,7 +155,7 @@ impl FileSettingsStore {
         if !folder.is_absolute() {
             return Err(at(folder, Errc::InvalidArgument, "choose an absolute project folder"));
         }
-        let folder = omgui_fs::canonicalize(folder).with_context(|| folder.display())?;
+        let folder = omgui_paths::canonicalize(folder).with_context(|| folder.display())?;
         if !fs::metadata(&folder)?.is_dir() {
             return Err(at(&folder, Errc::InvalidArgument, "the project folder must be a directory"));
         }

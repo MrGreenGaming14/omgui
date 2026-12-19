@@ -1,14 +1,15 @@
-use omgui_harness::account_support::cli::CliLogin;
+use omgui_backend::account_support::cli::CliLogin;
 use omgui_acp::{self as acp, AcpMapper};
-use omgui_harness::kit::{Dialect, Inbound, Probe, RpcError, Start, StdioRpc};
+use omgui_engine::{Dialect, Probe, Start};
+use omgui_rpc::rpc::{Inbound, RpcError, StdioRpc};
 use async_trait::async_trait;
 use omgui_base_api::delegation::AccessLevel;
 use omgui_harness_api::{Availability, LaunchReviewFile, unsupported};
 use omgui_harness_runtime::SessionConfig;
 use omgui_account_api::{CommandSpec, LoginKind, ModelSettings, SignInMethod, SignInState};
-use omgui_harness_runtime::account::{HarnessAccount, LoginStrategy};
+use omgui_account_runtime::{HarnessAccount, LoginStrategy};
 use omgui_util_api::error::{Errc, Error, Result, fail};
-use omgui_exec::workload::{Owner, track_tokio};
+use omgui_workload::{Owner, track_tokio};
 use serde_json::{Value as Json, json};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -77,11 +78,11 @@ fn remove_dir(path: &Path) -> io::Result<()> {
 const STARTUP_FILES: &[&str] = &[".agents/hooks.json", ".agents/mcp_config.json"];
 
 pub fn launch_review(cwd: &Path) -> Result<Vec<LaunchReviewFile>> {
-    omgui_harness::launch_review::review(cwd, STARTUP_FILES)
+    omgui_backend::launch_review::review(cwd, STARTUP_FILES)
 }
 
 pub fn check_read_only_startup(cwd: &Path) -> Result<()> {
-    omgui_harness::launch_review::visit(cwd, STARTUP_FILES, |_, _, _|
+    omgui_backend::launch_review::visit(cwd, STARTUP_FILES, |_, _, _|
         fail(Errc::Unsupported, "read_only_startup_files: Antigravity runs repository hooks and MCP servers without asking"))
 }
 
@@ -205,8 +206,8 @@ impl Antigravity {
         Self { program: program.into() }
     }
 
-    async fn probe(&self) -> omgui_harness::kit::rpc::Result<SignInState> {
-        let command = omgui_harness::account_support::process::command(&CommandSpec::new(&self.program, ["acp"]));
+    async fn probe(&self) -> omgui_rpc::rpc::Result<SignInState> {
+        let command = omgui_backend::account_support::process::command(&CommandSpec::new(&self.program, ["acp"]));
         let command = track_tokio(command, Owner::Job("Antigravity sign-in status".into())).map_err(RpcError::Io)?;
         let rpc = StdioRpc::spawn(command, DIALECT.framing, Arc::new(StatusProbe))?;
         let query = async {
@@ -284,7 +285,7 @@ pub const BACKEND: omgui_harness_runtime::registry::Harness = omgui_harness_runt
     executable: EXECUTABLE,
     traits: omgui_account_api::HarnessTraits { approval_modes: APPROVAL_MODES, ..omgui_harness_runtime::registry::PLAIN },
     build: |env, exe| {
-        let adapter = omgui_harness::kit::EngineAdapter::new(&DIALECT, exe.unwrap_or_else(|| EXECUTABLE.into()));
+        let adapter = omgui_engine::EngineAdapter::new(&DIALECT, exe.unwrap_or_else(|| EXECUTABLE.into()));
         if env.agy_rate_dir.as_os_str().is_empty() {
             return Arc::new(adapter);
         }
@@ -322,7 +323,7 @@ impl Agent for Session {
             policy_name: "antigravity-policy",
             startup_error: |stage, error| {
                 if error.code() == Some(AUTH_REQUIRED) { sign_in_error() }
-                else { omgui_harness::kit::rpc::startup_error(BACKEND.label, stage, error) }
+                else { omgui_rpc::rpc::startup_error(BACKEND.label, stage, error) }
             },
             check_read_only: check_read_only_startup,
         }

@@ -2,11 +2,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use omgui_node_runtime::SessionHandle;
-use omgui_tools::{CallCtx, ToolSpec};
+use omgui_tools_api::{CallCtx, ToolSpec};
 use omgui_harness_runtime::SessionConfig;
 use omgui_harness_api::SessionState;
 use omgui_core_api::attr;
-use omgui_settings::app::{ConfigStore, ProjectTools};
+use omgui_settings::app::ConfigStore;
+use omgui_settings_api::ProjectTools;
 use omgui_util_api::error::{Errc, Result};
 
 use omgui_node_runtime::Lease;
@@ -47,7 +48,7 @@ impl ToolScope {
             return Err(omgui_util_api::error::err(Errc::PermissionDenied, "These tools belong to a different session."));
         }
         tokio::task::spawn_blocking(move || {
-            let current = self.app.config().load()?.project_tools(self.project.as_deref().unwrap_or(""));
+            let (current, _) = self.app.tool_settings(self.project.as_deref().unwrap_or_default())?;
             let binding = self.app.binding(&self.session);
             let session_matches = self.app.library().live(&self.session).is_some_and(|live| live.writer.with_dom(|dom| {
                 dom.root().is_some_and(|root| {
@@ -187,11 +188,11 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
-    use omgui_tools::{CallCtx, ToolOutput};
+    use omgui_tools_api::{CallCtx, ToolOutput};
     use omgui_util_api::error::{Errc, Error};
 
-    fn spec(name: &str) -> omgui_tools::ToolSpec {
-        omgui_tools::ToolSpec {
+    fn spec(name: &str) -> omgui_tools_api::ToolSpec {
+        omgui_tools_api::ToolSpec {
             name: name.to_owned(),
             description: String::new(),
             input_schema: serde_json::json!({}),

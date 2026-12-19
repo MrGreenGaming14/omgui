@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak, atomic::{AtomicU64, Ordering}};
 
 use futures::FutureExt;
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_tools::{CallCtx, ToolOutput, ToolSpec, interop_tool, supports_session_subagent};
+use omgui_tools_api::{CallCtx, ToolOutput, ToolSpec};
+use omgui_tools::{interop_tool, supports_session_subagent};
 use omgui_harness_runtime::{Adapter, SessionConfig};
 use omgui_harness_api::{Answer, AvailabilityStatus, Capabilities, Prompt};
 use omgui_core_api::{Dom, JobStatus, TurnStatus, attr};
@@ -14,7 +15,8 @@ use omgui_core_api::NodeId;
 use omgui_jam::board::Boards;
 use omgui_jam::run::RunStore;
 use omgui_mcp::{HttpHost, ToolServer};
-use omgui_settings::app::{ConfigStore, ProjectTools};
+use omgui_settings::app::ConfigStore;
+use omgui_settings_api::ProjectTools;
 use omgui_util_api::LockExt;
 use omgui_util_api::error::Errc;
 use tokio::runtime::Handle;
@@ -260,7 +262,7 @@ impl Application {
         let run_store = RunStore::open(self.data_dir().join("jam-runs")).map_err(|error| error.to_string())?;
         Ok(services.get_or_init(|| Services {
             config: self.config().clone(), boards, run_store,
-            home: omgui_fs::home().unwrap_or_else(|| PathBuf::from(".")),
+            home: omgui_paths::home().unwrap_or_else(|| PathBuf::from(".")),
         }))
     }
 
@@ -314,7 +316,7 @@ impl Application {
         };
         let mut inbox_slot = self.0.orchestration.inbox.locked();
         let Some(mut inbox) = inbox_slot.take() else { return; };
-        let _ = omgui_exec::workload::pressure_status();
+        let _ = omgui_workload::pressure_status();
         let _ = self.0.orchestration.executor.set(executor.clone());
         let mut journals = self.subscribe();
         let mut board = boards.subscribe();

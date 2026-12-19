@@ -326,7 +326,7 @@ mod tests {
     fn drive_absolute_images_use_the_recorded_root_for_probe_and_read() {
         use std::fs;
         let temp = tempfile::tempdir().unwrap();
-        let parent = omgui_fs::canonicalize(temp.path()).unwrap();
+        let parent = omgui_paths::canonicalize(temp.path()).unwrap();
         let scope = parent.join("session");
         let sibling = parent.join("session-other");
         fs::create_dir_all(scope.join("images")).unwrap();

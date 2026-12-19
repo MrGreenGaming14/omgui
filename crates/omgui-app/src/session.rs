@@ -9,7 +9,7 @@ use omgui_bus::{Changes, SessionWriter};
 use omgui_base_api::delegation::AccessLevel;
 use omgui_harness_api::{BtwRecord, DeliveryError, Feature, Prompt, SessionEvent, SessionState};
 use omgui_harness_runtime::{HarnessSession, SessionConfig};
-use omgui_core::DomWriter;
+use omgui_core_api::writer::DomWriter;
 use omgui_core_api::{Dom, Draft, ElementKind, Op, Patch, PatchSink, SessionMode, TextUpdate, TurnStatus, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::answer;
@@ -301,7 +301,7 @@ impl Application {
                 None => live.writer.with_dom(Dom::clone),
             };
             if fresh && matches!(&recovery, Ok(None | Some(rewind::Recovery::Completed { .. } | rewind::Recovery::DeliveryUncertain { .. }))) {
-                omgui_harness::kit::ledger::cancel_stale(&dom, &DomWriter::new(&*live.writer))?;
+                omgui_codec::ledger::cancel_stale(&dom, &DomWriter::new(&*live.writer))?;
                 self.cancel_stale_host_prompts(id, &live.writer)?;
                 if dom.seq() != live.writer.seq() { dom = live.writer.with_dom(Dom::clone); }
             }

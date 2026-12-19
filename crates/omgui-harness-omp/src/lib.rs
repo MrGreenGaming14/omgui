@@ -16,8 +16,8 @@ pub use session::{MemoryMode, OmpAdapter, OmpAdapterConfig};
 
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Context, Errc, Result, fail};
-use omgui_exec::exec::NoWindow;
-use omgui_exec::workload::{Owner, track_tokio};
+use omgui_workload::process::NoWindow;
+use omgui_workload::{Owner, track_tokio};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -111,7 +111,7 @@ impl OneShot {
         let mut overlay = tempfile::Builder::new().prefix("omgui-oneshot-").suffix(".yml").tempfile().context("creating the memory overlay")?;
         std::io::Write::write_all(&mut overlay, MEMORY_OFF.as_bytes()).context("writing the memory overlay")?;
         let executable = self.program.path();
-        let mut cmd = tokio::process::Command::new(omgui_exec::exec::resolve(&executable));
+        let mut cmd = tokio::process::Command::new(omgui_program::resolve(&executable));
         cmd.no_window();
         cmd.args(["-p", "--mode", "text", "--no-session", "--no-tools", "--no-title", "--no-context-files", "--no-rules", "--no-skills", "--no-extensions", "--no-lsp"]);
         cmd.arg("--model").arg(model).arg("--config").arg(overlay.path()).arg("--cwd").arg(&self.cwd);
@@ -121,7 +121,7 @@ impl OneShot {
         cmd.current_dir(&self.cwd);
         let shown = executable.display();
         let mut cmd = track_tokio(cmd, Owner::Job("OMP one-shot".into())).with_context(|| format!("can't run {shown}"))?;
-        let mut child = omgui_harness::kit::proc::spawn(&mut cmd).with_context(|| format!("can't run {shown}"))?;
+        let mut child = omgui_rpc::proc::spawn(&mut cmd).with_context(|| format!("can't run {shown}"))?;
         let mut stdin = child.stdin.take().ok_or_else(|| omgui_util_api::error::err(Errc::Io, "no stdin pipe"))?;
         let feed = async move {
             stdin.write_all(prompt.as_bytes()).await?;

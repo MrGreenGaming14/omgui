@@ -1,5 +1,5 @@
-use omgui_harness::platform::{ManagedChild, take_output};
-use omgui_exec::workload::{Owner, track_tokio};
+use omgui_rpc::platform::{ManagedChild, take_output};
+use omgui_workload::{Owner, track_tokio};
 use std::process::ExitStatus;
 use tokio::process::{ChildStderr, ChildStdout, Command};
 use tokio::sync::oneshot;
@@ -17,7 +17,7 @@ pub(crate) fn spawn_terminal(command: Command, _number: u64) -> std::io::Result<
     #[cfg(windows)]
     let mut command = {
         let mut command = command.wrapped();
-        omgui_exec::exec::job_tree(&mut command);
+        omgui_workload::process::job_tree(&mut command);
         command
     };
     #[cfg(not(windows))]
@@ -40,7 +40,7 @@ pub(crate) async fn reap_terminal(child: ManagedChild, killed: oneshot::Receiver
         }.ok()
     }
     #[cfg(not(windows))]
-    omgui_harness::kit::proc::reap(child, Some(killed)).await
+    omgui_rpc::proc::reap(child, Some(killed)).await
 }
 
 pub(crate) fn exit_signal(_status: ExitStatus) -> Option<String> {

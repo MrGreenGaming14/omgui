@@ -8,13 +8,13 @@ use napi::{Error, Result};
 use napi_derive::napi;
 use omgui_harness_runtime::Adapter;
 use omgui_harness_api::Feature;
-use omgui_settings::{
-    app::{BrowserCapture, BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, CHAT_TEXT_SIZE_STEP,
-        CURRENT_VERSION, ColorScheme, ComposerGlowPalette, ComposerGlowSettings, ComposerGlowSource, Config, ConfigStore, SessionHook, valid_chat_text_size},
-    models::{config::OmpConfig, selector::{BUILTIN_ROLES, Selector, validate_role_name}},
-};
+use omgui_settings::app::{BrowserCapture, BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, CHAT_TEXT_SIZE_STEP,
+        CURRENT_VERSION, ColorScheme, ComposerGlowPalette, ComposerGlowSettings, ComposerGlowSource, Config, ConfigStore, SessionHook, valid_chat_text_size};
+use omgui_model_config::config::OmpConfig;
+use omgui_settings_api::selector::{BUILTIN_ROLES, Selector, validate_role_name};
 use omgui_util_api::error::Context;
-use omgui_fs::{Snapshot, canonicalize, home, sync_dir};
+use omgui_fs::{Snapshot, sync_dir};
+use omgui_paths::{canonicalize, home};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, value};

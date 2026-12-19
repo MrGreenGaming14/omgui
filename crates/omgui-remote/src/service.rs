@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use omgui_tools::{CallCtx, ToolOutput, ToolSpec};
+use omgui_tools_api::{CallCtx, ToolOutput, ToolSpec};
 use omgui_mcp::{CancellationToken, detached};
 use serde::{Deserialize, Serialize};
 use omgui_net::NetdSlot;
@@ -476,7 +476,7 @@ pub fn tools(service: Arc<RemoteService>) -> Vec<ToolSpec> {
     };
     let bash_text = "Run a shell command on a configured SSH host. Returns stdout, stderr and the exit status. Subject to the host's limits and the user's approval.";
     let file_text = "Read, list, write or edit a file on a configured SSH host. `edit` replaces one exact, unique occurrence of `old` with `new`. Writes are atomic where the server allows.";
-    vec![ToolSpec::typed(REMOTE_BASH, bash_text, bash).destructive(), ToolSpec::typed(REMOTE_FILE, file_text, file).destructive()]
+    vec![omgui_tools::typed(REMOTE_BASH, bash_text, bash).destructive(), omgui_tools::typed(REMOTE_FILE, file_text, file).destructive()]
 }
 
 #[cfg(test)]

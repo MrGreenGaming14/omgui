@@ -1,0 +1,11 @@
+[package]
+name = "omgui-tools-api"
+description = "Tool signatures, invocation context and output blocks"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+omgui-util-api.workspace = true
+bytes.workspace = true
+serde_json.workspace = true

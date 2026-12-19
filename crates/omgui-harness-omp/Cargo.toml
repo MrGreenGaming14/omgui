@@ -6,13 +6,23 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-workload.workspace = true
+omgui-models = { path = "../omgui-models" }
+omgui-account-runtime.workspace = true
+omgui-backend.workspace = true
+omgui-codec.workspace = true
+omgui-journal.workspace = true
+omgui-model-config.workspace = true
+omgui-paths.workspace = true
+omgui-program.workspace = true
+omgui-rpc.workspace = true
+omgui-settings-api = { path = "../omgui-settings-api" }
+omgui-tools-api.workspace = true
 omgui-base-api.workspace = true
 omgui-account-api.workspace = true
 omgui-harness-api.workspace = true
 omgui-harness-runtime.workspace = true
-omgui-session-view.workspace = true
 omgui-tools.workspace = true
-omgui-harness.workspace = true
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -27,7 +37,6 @@ omgui-id.workspace = true
 omgui-task.workspace = true
 omgui-time.workspace = true
 omgui-util-api.workspace = true
-omgui-settings = { path = "../omgui-settings" }
 omgui-core.workspace = true
 omgui-core-api.workspace = true
 
@@ -35,6 +44,8 @@ omgui-core-api.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
+omgui-engine.workspace = true
+omgui-rpc = { workspace = true, features = ["testing"] }
 omgui-harness = { workspace = true, features = ["testing"] }
 omgui-bus = { path = "../omgui-bus" }
 omgui-bus-api = { path = "../omgui-bus-api" }

@@ -1,7 +1,7 @@
 use crate::Summarizers;
 use crate::sessions::{LiveSessions, blocking, is_excluded, session_project};
 use crate::settings::FileSettingsStore;
-use omgui_core::latest_todos;
+use omgui_journal::todo::latest_todos;
 use omgui_core_api::{CallStatus, Dom, Draft, ElementKind as K, JobStatus, Node, Role, TodoState, Value, attr};
 use omgui_core_api::NodeId;
 use crate::model::{DigestContent, DigestState, FileNote};

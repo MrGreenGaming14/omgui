@@ -1,10 +1,11 @@
 use omgui_harness_runtime::{Adapter, SessionConfig};
 use omgui_harness_api::{Answer, ModelSelection, ModelSwitch, Prompt};
-use omgui_core::{DomWriter, MemorySink};
+use omgui_core_api::writer::DomWriter;
+use omgui_core::MemorySink;
 use omgui_core_api::{ElementKind as K, attr};
 use omgui_core_api::answer;
 use omgui_acp::DIALECT;
-use omgui_harness::kit::{Dialect, EngineAdapter, Probe};
+use omgui_engine::{Dialect, EngineAdapter, Probe};
 use omgui_harness::testing::{FakeProcess, WatchSink};
 use omgui_util_api::error::Errc;
 use std::sync::Arc;

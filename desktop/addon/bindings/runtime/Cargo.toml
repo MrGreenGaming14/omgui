@@ -31,7 +31,6 @@ serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-omgui-core.workspace = true
 omgui-node-workspace = { path = "../workspace", features = ["testing"] }
 omgui-trust = { path = "../../../../crates/omgui-trust" }
 tempfile.workspace = true

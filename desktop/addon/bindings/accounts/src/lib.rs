@@ -6,7 +6,8 @@ use std::sync::{Arc, OnceLock};
 use omgui_harness_api::quota::{LiveUsageError, QuotaLimit};
 use omgui_models::service::Parts;
 use omgui_settings::app::Config;
-use omgui_settings::models::{files::{OmpFilesResolver, SettingsValidator}, login::UrlOpener};
+use omgui_account_api::UrlOpener;
+use omgui_model_config::files::{OmpFilesResolver, SettingsValidator};
 
 pub type ReadQuota = for<'a> fn(&'a Path) -> futures::future::BoxFuture<'a, Result<Vec<QuotaLimit>, LiveUsageError>>;
 

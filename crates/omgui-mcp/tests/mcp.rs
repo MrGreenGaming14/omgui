@@ -5,11 +5,12 @@ use std::time::Duration;
 
 use libtest_mimic::{Arguments, Trial};
 use omgui_account_api::McpTransport;
-use omgui_tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
+use omgui_tools_api::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
 use omgui_mcp::import::{self, App, Outcome, Source};
 use omgui_mcp::model::{CallToolRequestParams, ResourceContents};
 use omgui_mcp::{Backoff, Event, Manager, Options, Registry, ServerSpec, Status, allow_all};
-use omgui_settings::app::{ConfigStore, ProjectTools};
+use omgui_settings::app::ConfigStore;
+use omgui_settings_api::ProjectTools;
 use omgui_util_api::error::Errc;
 use serde_json::json;
 
