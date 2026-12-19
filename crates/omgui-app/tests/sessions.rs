@@ -95,7 +95,7 @@ async fn queue_waits_through_approval_and_drains_in_fifo_order() {
     assert_eq!(cancelled.await.unwrap().unwrap(), QueuedDelivery::Withdrawn);
     assert!(!app.withdraw_queued_message(id, sequence));
     let mut pending = Vec::new();
-    app.visit_queued_prompts(id, |_, text, _| pending.push(text.to_owned()));
+    app.visit_queued_prompts(id, |_, prompt| pending.push(prompt.text.clone()));
     assert_eq!(pending, ["ask", "follow up"]);
     assert!(matches!(first.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
     assert!(matches!(second.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));

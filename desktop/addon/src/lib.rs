@@ -20,8 +20,6 @@ fn services(app: Application) -> Services {
     Services { sessions: app.clone(), peers: app.clone(), hosts: app }
 }
 
-// Like the N-API registrations above, only register function pointers at load time.
-// Workspace I/O and harness construction stay lazy and scoped to each lease.
 ctor::declarative::ctor! {
     #[ctor(unsafe)]
     fn install_services() {

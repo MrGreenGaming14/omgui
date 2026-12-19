@@ -112,8 +112,8 @@ impl Delivery for Application {
         Application::set_mode(self, id, mode).await
     }
 
-    fn visit_queued_prompts_summary(&self, id: &str, visit: &mut dyn FnMut(u64, &str, usize, Option<&str>)) {
-        self.visit_queued_prompts_summary(id, visit)
+    fn visit_queued_prompts(&self, id: &str, visit: &mut dyn FnMut(u64, &Prompt)) {
+        self.visit_queued_prompts(id, visit)
     }
 
     fn withdraw_queued_message(&self, id: &str, sequence: u64) -> bool {

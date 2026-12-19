@@ -54,8 +54,10 @@ pub async fn transcript(data_dir: String, id: String) -> Result<String> {
             }
         } else {
             let rows = projected["messages"].as_array_mut().expect("transcript message list");
-            app.visit_queued_prompts_summary(&id, &mut |sequence, text, images, context| {
-                let files = context.map(sent_files::parse_manifest_files).unwrap_or_default();
+            app.visit_queued_prompts(&id, &mut |sequence, prompt| {
+                let text = prompt.text.as_str();
+                let images = prompt.sent_images.len();
+                let files = prompt.context.as_deref().map(sent_files::parse_manifest_files).unwrap_or_default();
                 let preview = if text.trim().is_empty() && (images > 0 || !files.is_empty()) {
                     match (images, files.len()) {
                         (i, 0) => format!("{i} image attachment{}", if i == 1 { "" } else { "s" }),

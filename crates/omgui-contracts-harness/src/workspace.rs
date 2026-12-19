@@ -166,6 +166,6 @@ pub trait Delivery: Send + Sync {
     async fn interrupt(&self, id: &str) -> Result<()>;
     async fn interrupt_bound(&self, id: &str, running: &Arc<dyn HarnessSession>) -> Result<()>;
     async fn set_mode(&self, id: &str, mode: SessionMode) -> Result<()>;
-    fn visit_queued_prompts_summary(&self, id: &str, visit: &mut dyn FnMut(u64, &str, usize, Option<&str>));
+    fn visit_queued_prompts(&self, id: &str, visit: &mut dyn FnMut(u64, &Prompt));
     fn withdraw_queued_message(&self, id: &str, sequence: u64) -> bool;
 }

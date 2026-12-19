@@ -3,7 +3,6 @@ use omgui_core_api::{Dom, Draft, ElementKind, Node, NodeId, Op, Patch, Value, Jo
 use omgui_util_api::error::{Errc, Result};
 use std::collections::HashMap;
 
-/// Validated snapshot construction and single-writer patch application.
 pub trait DomEdit: Sized {
     fn from_parts(nodes: impl IntoIterator<Item = Node>, next_id: NodeId, seq: u64) -> Result<Self>;
     fn prepare(&self, draft: Draft, ts: i64) -> Patch;

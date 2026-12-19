@@ -49,7 +49,6 @@ pub struct ActivityIndex {
     pub waiting: Vec<NodeId>,
 }
 
-/// A session snapshot. Use `omgui_core::DomEdit` to update the tree and its activity index together.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Dom {
     pub nodes: HashMap<NodeId, Node>,

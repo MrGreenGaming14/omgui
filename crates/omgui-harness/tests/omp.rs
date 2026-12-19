@@ -4,7 +4,7 @@ use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, AvailabilityStatus, BtwRecord, DraftAttachments, Feature, HarnessSession, LivePhase, LiveRole, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState};
 use omgui_contracts_account::{HarnessAccount, LoginControl, LoginUpdate, McpServerSpec, McpTransport, ModelSettings, UrlOpener};
-use omgui_core::{DomWriter, MemorySink};
+use omgui_core::{DomEdit, DomWriter, MemorySink};
 use omgui_core_api::{Dom, Draft, ElementKind, Node, PatchSink, attr};
 use omgui_core_api::NodeId;
 use omgui_harness::kit::NativeCodec;
