@@ -17,3 +17,5 @@ export function extensionHosts<T extends HostExtension>(extensions: readonly T[]
     },
   };
 }
+
+export {workerBroker} from './broker';

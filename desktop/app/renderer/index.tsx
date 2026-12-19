@@ -485,7 +485,7 @@ function WorkspaceContent() {
     session: id,
     project: selectedProject ?? null,
   }), [id, selectedProject]);
-  const {run: runButton, dialog: buttonDialog} = useButtonRunner(getActionHost, activeProfile?.slug ?? null, buttonContext);
+  const {run: runButton, dialog: buttonDialog} = useButtonRunner(getActionHost, activeProfile, buttonContext);
   const buttonShortcutState = useMemo(
     () => buttonShortcuts(activeProfile?.buttons ?? [], navigator.platform, activeProfile?.origin),
     [activeProfile],

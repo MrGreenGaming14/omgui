@@ -1,3 +1,5 @@
+import type {Capability, ExtensionManifest, ExtensionState, RpcResponse} from '../../extensions/shared/api';
+
 export type UserTileInstance = `user:${string}:${string}`;
 
 export function isUserTileDefinitionId(value: unknown): value is string {
@@ -18,11 +20,15 @@ export function parseUserTileInstance(value: unknown): { definitionId: string } 
 }
 
 export interface TileState {
+  events?: {method: string; params: unknown}[];
   saved: unknown;
   snapshot: {session: string; busy: boolean; status: string; messages: {role: string; text: string}[]} | null;
 }
 
 export interface UserTilesApi {
+  userTileRpc(instance: string, revision: string, frame: string): Promise<RpcResponse>;
+  userTileAction(instance: string, revision: string, session: string, cmd: string): Promise<unknown>;
+  userTilePermissions(id: string, revision: string, grant: boolean): Promise<void>;
   userTiles(revision: string | null): Promise<UserTileCatalog | null>;
   saveUserTile(definition: UserTileInput): Promise<void>;
   grantUserTile(id: string, allow: boolean): Promise<void>;
@@ -33,7 +39,17 @@ export interface UserTilesApi {
 export const MAX_USER_TILE_TITLE_BYTES = 128;
 export const MAX_USER_TILE_SOURCE_BYTES = 65_536;
 
+export const tilePermissions: ReadonlyArray<readonly [Capability, string]> = [
+  ['storage.extension', 'Read and write this extension’s storage'],
+  ['sessions.read', 'Read sessions and subscribe to events'],
+  ['sessions.spawn', 'Start child sessions'],
+  ['sessions.send', 'Send prompts and interrupt sessions'],
+  ['sessions.notice', 'Post session notices'],
+  ['exec.gated', 'Request reviewed shell commands'],
+];
+
 export interface UserTileInput {
+  permissions?: readonly Capability[];
   id: string;
   title: string;
   source: string;
@@ -41,6 +57,8 @@ export interface UserTileInput {
 }
 
 export interface UserTileDef extends UserTileInput {
+  manifest: ExtensionManifest;
+  extension?: ExtensionState;
   outdated: boolean;
   multiple: boolean;
   granted: boolean;

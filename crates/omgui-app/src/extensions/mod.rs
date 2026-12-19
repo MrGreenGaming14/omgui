@@ -1,5 +1,6 @@
 mod registry;
 mod storage;
+mod workers;
 mod services;
 #[cfg(test)] mod tests;
 
