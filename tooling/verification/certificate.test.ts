@@ -98,6 +98,14 @@ test('an import-reachable unit missing on one platform fails selection', t => {
   check(root, certificate(inventory(root), analysis, schedule(analysis.plan)), /Not selected: windows desktop\/app\/panel.test.ts/);
 });
 
+test('lint-only policy changes certify without Rust or desktop execution', t => {
+  const {root, base, commit} = repository(t, {...cargo, ...desktop});
+  commit({'tooling/lint/comments.ts': '', '.github/ci/lint-exceptions.json': '{}'});
+  const cert = certify(root, base);
+  assert.deepEqual(cert.obligations.filter(o => o.selected).map(o => o.job), ['lint']);
+  check(root, cert);
+});
+
 test('a full run requires Windows Rust even without changed paths', t => {
   const {root} = repository(t, cargo);
   const analysis = analyze(root, '', 'HEAD', pr);

@@ -1,6 +1,7 @@
 import {posix} from 'node:path';
 import type {Catalog} from './catalog.ts';
 import type {Inventory} from './inventory.ts';
+import {lintOnly} from './plan.ts';
 
 export function reachability(raw: Inventory, paths: string[], catalog: Catalog) {
   const graph = new Map<string, Set<string>>();
@@ -40,6 +41,7 @@ export function reachability(raw: Inventory, paths: string[], catalog: Catalog) 
   }
   for (const path of paths) {
     edge(path, 'job:lint');
+    if (lintOnly.test(path)) continue;
     if (/^(?:\.github\/|tooling\/|\.(?:cargo|config)\/|Cargo\.(?:toml|lock)$|rust-toolchain[^/]*$|go\.(?:work[^/]*|mod|sum)$|package[^/]*\.json$|\.gitattributes$)/.test(path)) edge(path, 'job:global');
     if (/^desktop\/package[^/]*\.json$/.test(path)) {
       edge(path, 'job:desktop');
