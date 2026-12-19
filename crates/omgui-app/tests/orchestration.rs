@@ -8,7 +8,7 @@ use omgui_bus_api::NodeKey;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::{CallCtx, call};
 use omgui_contracts_harness::{Answer, Capabilities, LaunchReviewFile, SessionConfig};
-use omgui_core::{CallStatus, Draft, ElementKind, PatchSink, TurnStatus, Value, attr};
+use omgui_core_api::{CallStatus, Draft, ElementKind, PatchSink, TurnStatus, Value, attr};
 use omgui_core_api::{DecisionKind, answer};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_mcp::{Manager, Options, ServerSpec, Status, allow_all, to_output};

@@ -8,7 +8,7 @@ use napi::{Error, Result};
 use napi_derive::napi;
 use omgui_app::{AppEvent, Application};
 use omgui_bus::Store;
-use omgui_core::Dom;
+use omgui_core_api::Dom;
 use omgui_util::LockExt;
 use serde::Serialize;
 use tokio::sync::{broadcast, oneshot, watch};
@@ -346,7 +346,8 @@ mod tests {
 
     #[tokio::test]
     async fn streams_only_visible_assistant_text_until_a_correction_or_gap() {
-        use omgui_core::{DomWriter, ElementKind, TurnStatus, Value as Attr, attr};
+        use omgui_core::DomWriter;
+        use omgui_core_api::{ElementKind, TurnStatus, Value as Attr, attr};
 
         let dir = tempfile::tempdir().unwrap();
         let app = Application::open_local(dir.path().into(), omgui_bus_api::NodeKey([0; 32]), "fixture".into()).unwrap();
@@ -437,7 +438,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_delegated_tab_and_parent_stream_independently() {
-        use omgui_core::{DomWriter, ElementKind, TurnStatus, Value as Attr, attr};
+        use omgui_core::DomWriter;
+        use omgui_core_api::{ElementKind, TurnStatus, Value as Attr, attr};
 
         let dir = tempfile::tempdir().unwrap();
         let app = Application::open_local(dir.path().into(), omgui_bus_api::NodeKey([0; 32]), "fixture".into()).unwrap();

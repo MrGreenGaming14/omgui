@@ -3163,7 +3163,6 @@ dependencies = [
  "futures",
  "omgui-contracts-account",
  "omgui-contracts-base",
- "omgui-core",
  "omgui-core-api",
  "omgui-util-api",
  "serde",
@@ -3178,13 +3177,13 @@ dependencies = [
  "base64 0.22.1",
  "omgui-core-api",
  "omgui-util-api",
- "serde",
 ]
 
 [[package]]
 name = "omgui-core-api"
 version = "0.1.0"
 dependencies = [
+ "omgui-util-api",
  "serde",
 ]
 
@@ -3237,7 +3236,6 @@ dependencies = [
  "omgui-bus",
  "omgui-bus-api",
  "omgui-contracts-base",
- "omgui-core",
  "omgui-core-api",
  "omgui-settings",
  "omgui-settings-api",
@@ -3374,7 +3372,6 @@ dependencies = [
  "napi-derive",
  "omgui-app",
  "omgui-contracts-harness",
- "omgui-core",
  "omgui-core-api",
  "omgui-node-runtime",
  "omgui-node-tools",
@@ -3489,7 +3486,7 @@ dependencies = [
  "napi",
  "napi-derive",
  "omgui-contracts-harness",
- "omgui-core",
+ "omgui-core-api",
  "omgui-harness",
  "omgui-mcp",
  "omgui-models",
@@ -3754,7 +3751,6 @@ dependencies = [
  "omgui-bus-api",
  "omgui-contracts-base",
  "omgui-contracts-harness",
- "omgui-core",
  "omgui-core-api",
  "omgui-settings",
  "omgui-settings-api",
@@ -3851,7 +3847,6 @@ dependencies = [
  "omgui-contracts-account",
  "omgui-contracts-base",
  "omgui-contracts-harness",
- "omgui-core",
  "omgui-core-api",
  "omgui-mcp",
  "omgui-util",

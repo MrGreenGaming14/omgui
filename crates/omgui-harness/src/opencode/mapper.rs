@@ -1,9 +1,7 @@
 use crate::kit::{EndEvent, TurnLedger};
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig, SessionState};
-use omgui_core::{
-    CallStatus, DecisionStatus, Dom, DomWriter, ElementKind as K, JobKind, JobStatus, MessageKind, MessageStatus, Node, Role,
-    SCHEMA_VERSION, TextUpdate, TodoState, TurnStatus, Value, attr, is_harness_root_todo,
-};
+use omgui_core::{DomWriter, is_harness_root_todo};
+use omgui_core_api::{CallStatus, DecisionStatus, Dom, ElementKind as K, JobKind, JobStatus, MessageKind, MessageStatus, Node, Role, SCHEMA_VERSION, TextUpdate, TodoState, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
 use omgui_util::error::fail;
@@ -13,13 +11,13 @@ use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, HashMap};
 
 pub const HARNESS: &str = "opencode";
-pub(super) use omgui_core::schema::native_attr::{OPENCODE_MESSAGE as X_MESSAGE, OPENCODE_PART as X_PART, OPENCODE_RESIDUAL as X_OC};
-use omgui_core::schema::native_attr::OPENCODE_CHILD_SESSION as X_NATIVE_SESSION;
+pub(super) use omgui_core_api::schema::native_attr::{OPENCODE_MESSAGE as X_MESSAGE, OPENCODE_PART as X_PART, OPENCODE_RESIDUAL as X_OC};
+use omgui_core_api::schema::native_attr::OPENCODE_CHILD_SESSION as X_NATIVE_SESSION;
 const X_PRIORITY: &str = "x-priority";
 const X_STATUS: &str = "x-status";
 const X_INDEX: &str = "x-index";
 const X_CUSTOM: &str = "x-custom";
-use omgui_core::schema::native_attr::OPENCODE_REVERT as X_REVERT;
+use omgui_core_api::schema::native_attr::OPENCODE_REVERT as X_REVERT;
 const X_REASONING_TOKENS: &str = "x-reasoning-tokens";
 pub(super) const EXT_MESSAGE: &str = "message";
 pub(super) const X_FILE: &str = "x-omgui-host-opencode-file";

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use napi::Result;
 use napi_derive::napi;
 use omgui_app::session_activity::{MAX_FULL_OUTPUT_BYTES, omp_bash_result, omp_bash_spill};
-use omgui_core::{Dom, ElementKind, attr, schema::native_attr::OMP_SESSION_FILE};
+use omgui_core_api::{Dom, ElementKind, attr, schema::native_attr::OMP_SESSION_FILE};
 use omgui_core_api::NodeId;
 use serde_json::Value;
 
@@ -128,7 +128,8 @@ fn read_spill(source: &Origin<'_>) -> Option<String> {
 mod tests {
     use super::*;
     use std::fs;
-    use omgui_core::{CallStatus, DomWriter, MemorySink, schema::native_attr::OMP_FULL_OUTPUT};
+    use omgui_core::{DomWriter, MemorySink};
+    use omgui_core_api::{CallStatus, schema::native_attr::OMP_FULL_OUTPUT};
     use serde_json::json;
 
     fn result(tool_call: &str, artifact: &str, bytes: usize) -> Value {
@@ -157,7 +158,7 @@ mod tests {
             let writer = app.library().create("s").unwrap().writer;
             let w = DomWriter::new(&*writer);
             let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
-                (attr::HARNESS, omgui_core::Value::from("omp")), (attr::ID, "s".into()), (attr::NODE, app.node().into()),
+                (attr::HARNESS, omgui_core_api::Value::from("omp")), (attr::ID, "s".into()), (attr::NODE, app.node().into()),
                 (attr::NATIVE_ID, "first".into()), (OMP_SESSION_FILE, native.to_str().unwrap().into()), (attr::CREATED, 1i64.into()),
             ], "").unwrap();
             let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, "done")], "").unwrap();
@@ -223,7 +224,7 @@ mod tests {
         let sink = MemorySink::default();
         let w = DomWriter::new(&sink);
         let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
-            (attr::HARNESS, omgui_core::Value::from("omp")), (attr::ID, "first".into()), (attr::NODE, "local".into()),
+            (attr::HARNESS, omgui_core_api::Value::from("omp")), (attr::ID, "first".into()), (attr::NODE, "local".into()),
             (attr::NATIVE_ID, "native-first".into()), (OMP_SESSION_FILE, "/example/first.jsonl".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();
         let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, "done")], "").unwrap();

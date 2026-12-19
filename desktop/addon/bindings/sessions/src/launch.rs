@@ -1,7 +1,7 @@
 use napi::Result;
 use omgui_app::Application;
 use omgui_contracts_harness::SessionConfig;
-use omgui_core::attr;
+use omgui_core_api::attr;
 use omgui_node_updates::updates::{installation, launch};
 use omgui_node_surfaces::surfaces;
 use omgui_node_tools::{Tools, sandbox, session_tools, tools};

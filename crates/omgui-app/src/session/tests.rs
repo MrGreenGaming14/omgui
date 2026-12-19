@@ -1,6 +1,6 @@
 use super::*;
 use omgui_bus_api::NodeKey;
-use omgui_core::Role;
+use omgui_core_api::Role;
 use omgui_harness::testing::ScriptedAdapter;
 
 mod handoff;

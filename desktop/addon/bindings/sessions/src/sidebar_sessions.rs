@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_core::{Draft, PatchSink, attr};
+use omgui_core_api::{Draft, PatchSink, attr};
 use omgui_harness::native::{OPENCODE, harness_of};
 use omgui_harness::registry::find;
 use omgui_projects::FileSettingsStore;

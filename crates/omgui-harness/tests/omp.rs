@@ -4,7 +4,8 @@ use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, AvailabilityStatus, BtwRecord, DraftAttachments, Feature, HarnessSession, LivePhase, LiveRole, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState};
 use omgui_contracts_account::{HarnessAccount, LoginControl, LoginUpdate, McpServerSpec, McpTransport, ModelSettings, UrlOpener};
-use omgui_core::{Dom, DomWriter, Draft, ElementKind, MemorySink, Node, PatchSink, attr};
+use omgui_core::{DomWriter, MemorySink};
+use omgui_core_api::{Dom, Draft, ElementKind, Node, PatchSink, attr};
 use omgui_core_api::NodeId;
 use omgui_harness::kit::NativeCodec;
 use omgui_harness::omp::account::{OmpAccount, OmpLaunch, OmpService};
@@ -28,7 +29,7 @@ fn feed(mapper: impl FnOnce(NodeId) -> Mapper, lines: &[Value]) -> (Mapper, Dom)
 
 fn feed_into(mapper: impl FnOnce(NodeId) -> Mapper, lines: &[Value]) -> (Mapper, MemorySink) {
     let sink = MemorySink::new();
-    let attrs: Vec<(&str, omgui_core::Value)> = vec![(attr::ID, "s".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()), (attr::CREATED, 1_i64.into()), (attr::SCHEMA, 1_i64.into())];
+    let attrs: Vec<(&str, omgui_core_api::Value)> = vec![(attr::ID, "s".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()), (attr::CREATED, 1_i64.into()), (attr::SCHEMA, 1_i64.into())];
     let mut mapper = mapper(sink.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, "")).unwrap().node);
     let w = DomWriter::new(&sink);
     for line in lines.iter().cloned() {
@@ -360,11 +361,11 @@ fn native_import_times_calls_from_omp_start_and_result_stamps() {
     assert_eq!(starts, 2);
 
     let sink = MemorySink::new();
-    let session = sink.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, vec![(attr::ID, omgui_core::Value::from("s")), (attr::HARNESS, "omp".into()), (attr::NODE, "n".into()), (attr::CREATED, 1_000_i64.into())], "")).unwrap().node;
-    let turn = sink.commit(Draft::insert(session, ElementKind::Turn, vec![(attr::STARTED, omgui_core::Value::from(1_000_i64))], "")).unwrap().node;
-    sink.commit(Draft::insert(turn, ElementKind::Message, vec![(attr::ROLE, omgui_core::Value::from("user"))], "go")).unwrap();
-    let call = sink.commit(Draft::insert(turn, ElementKind::Call, vec![(attr::CALL_ID, omgui_core::Value::from("x")), (attr::TOOL, "bash".into()), (attr::STARTED, 2_000_i64.into()), (attr::ENDED, 7_000_i64.into())], "")).unwrap().node;
-    sink.commit(Draft::insert(call, ElementKind::Result, Vec::<(&str, omgui_core::Value)>::new(), "ok")).unwrap();
+    let session = sink.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, vec![(attr::ID, omgui_core_api::Value::from("s")), (attr::HARNESS, "omp".into()), (attr::NODE, "n".into()), (attr::CREATED, 1_000_i64.into())], "")).unwrap().node;
+    let turn = sink.commit(Draft::insert(session, ElementKind::Turn, vec![(attr::STARTED, omgui_core_api::Value::from(1_000_i64))], "")).unwrap().node;
+    sink.commit(Draft::insert(turn, ElementKind::Message, vec![(attr::ROLE, omgui_core_api::Value::from("user"))], "go")).unwrap();
+    let call = sink.commit(Draft::insert(turn, ElementKind::Call, vec![(attr::CALL_ID, omgui_core_api::Value::from("x")), (attr::TOOL, "bash".into()), (attr::STARTED, 2_000_i64.into()), (attr::ENDED, 7_000_i64.into())], "")).unwrap().node;
+    sink.commit(Draft::insert(call, ElementKind::Result, Vec::<(&str, omgui_core_api::Value)>::new(), "ok")).unwrap();
     let draft = sink.commit(Draft::insert(turn, ElementKind::Call, [(attr::CALL_ID, "draft"), (attr::TOOL, "edit"), (attr::STATUS, "cancelled")], "")).unwrap().node;
     sink.commit(Draft::insert(draft, ElementKind::Input, [(attr::FORMAT, "json")], r#"{"input":"[notes.txt#ABCD]"#)).unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -1487,7 +1488,7 @@ async fn omp_reopen_checks_that_the_saved_rewind_reaches_the_expected_leaf() {
         let sink = Arc::new(WatchSink::default());
         let writer = DomWriter::new(&sink.inner);
         let cfg = SessionConfig { session_id: "app-1".into(), node: "owner".into(), cwd: dir.path().to_owned(), ..Default::default() };
-        let attrs: Vec<(&str, omgui_core::Value)> = vec![
+        let attrs: Vec<(&str, omgui_core_api::Value)> = vec![
             (attr::ID, "app-1".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()),
             (attr::CREATED, 1_i64.into()), (attr::SCHEMA, 1_i64.into()),
             ("x-rewind-entry", "e1".into()), ("x-omp-session-file", "native.jsonl".into()),
@@ -1539,7 +1540,7 @@ async fn omp_reopens_pending_calls_for_inspection_and_accepts_an_explicit_new_tu
     let fake = FakeProcess::install(dir.path(), &script).unwrap();
     let sink = Arc::new(WatchSink::default());
     DomWriter::new(&sink.inner).insert(omgui_core_api::DOCUMENT, ElementKind::Session, vec![
-        (attr::ID, omgui_core::Value::from("app-1")), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()),
+        (attr::ID, omgui_core_api::Value::from("app-1")), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()),
         (attr::CREATED, 1_i64.into()), (attr::TITLE, "Named".into()), ("x-omp-session-file", "native.jsonl".into()),
     ], "").unwrap();
     let calls = Arc::new(Mutex::new(Vec::new()));
@@ -1635,7 +1636,7 @@ async fn omp_reopen_todos_restore_and_reuse_legacy_nodes_without_adopting_app_to
         let sink = Arc::new(WatchSink::default());
         let w = DomWriter::new(&sink.inner);
         let root = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, vec![
-            (attr::ID, omgui_core::Value::from("app-1")), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()),
+            (attr::ID, omgui_core_api::Value::from("app-1")), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()),
             (attr::CREATED, 1_i64.into()), (attr::TITLE, "Named".into()), ("x-omp-session-file", path.to_string_lossy().into_owned().into()),
         ], "").unwrap();
         let app_todo = w.insert(root, ElementKind::Todo, [(attr::ID, "0"), (attr::ORIGIN, "app"), (attr::STATE, "in_progress")], "Plan mode").unwrap();
@@ -1667,7 +1668,7 @@ async fn omp_reopen_todos_after_rewind_come_from_the_verified_branch_not_startup
     let sink = Arc::new(WatchSink::default());
     let w = DomWriter::new(&sink.inner);
     w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, vec![
-        (attr::ID, omgui_core::Value::from("app-1")), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()),
+        (attr::ID, omgui_core_api::Value::from("app-1")), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()),
         (attr::CREATED, 1_i64.into()), ("x-rewind-entry", "e1".into()), ("x-omp-session-file", "native.jsonl".into()),
     ], "").unwrap();
     let config = SessionConfig { session_id: "app-1".into(), cwd: dir.path().to_owned(), ..Default::default() };
@@ -1751,7 +1752,7 @@ async fn dormant_omp_rewind_checks_the_native_identity_and_only_navigates_the_re
         let sink = Arc::new(WatchSink::default());
         let writer = DomWriter::new(&sink.inner);
         let config = SessionConfig { session_id: "app-1".into(), node: "owner".into(), cwd: dir.path().to_owned(), ..Default::default() };
-        let attrs: Vec<(&str, omgui_core::Value)> = vec![
+        let attrs: Vec<(&str, omgui_core_api::Value)> = vec![
             (attr::ID, "app-1".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()),
             (attr::CREATED, 1_i64.into()), (attr::SCHEMA, 1_i64.into()), (attr::NATIVE_ID, "native-1".into()),
             ("x-rewind-entry", "prior-rewind-entry".into()), ("x-omp-session-file", "native.jsonl".into()),
@@ -1843,7 +1844,7 @@ async fn a_session_streams_asks_and_settles_against_a_fake_omp() {
 async fn acknowledged_image_prompts_are_journaled_without_assistant_events() {
     use base64::Engine as _;
     use omgui_contracts_harness::Attachment;
-    use omgui_core::schema::native_attr;
+    use omgui_core_api::schema::native_attr;
 
     let mut script = session_script(r#"{"sessionId":"native-1","isStreaming":false}"#, false);
     for _ in 0..2 {

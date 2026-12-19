@@ -5,7 +5,7 @@ use omgui_app::decision::{Secs, unattended_answer};
 use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
 use omgui_bus_api::NodeKey;
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
-use omgui_core::{DecisionStatus, Dom, Draft, ElementKind, PatchSink, attr};
+use omgui_core_api::{DecisionStatus, Dom, Draft, ElementKind, PatchSink, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
 use omgui_harness::testing::ScriptedAdapter;
@@ -219,7 +219,7 @@ async fn closing_a_binding_leaves_orchestration_decisions_alone() {
     let writer = app.library().live(name).unwrap().writer;
     let root = writer.with_dom(|dom| dom.root().unwrap().id);
     let card = |request: &str| {
-        let attrs: [(&str, omgui_core::Value); 3] = [
+        let attrs: [(&str, omgui_core_api::Value); 3] = [
             (attr::KIND, DecisionKind::Question.into()),
             (attr::STATUS, DecisionStatus::Waiting.into()),
             (attr::REQUEST_ID, request.into()),

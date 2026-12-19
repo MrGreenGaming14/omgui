@@ -1,6 +1,6 @@
 use omgui_contracts_base::delegation::mode_access;
 use omgui_contracts_harness::SessionConfig;
-use omgui_core::{Dom, SessionMode, attr};
+use omgui_core_api::{Dom, SessionMode, attr};
 use omgui_core_api::NodeId;
 
 use super::{HARNESS, PERMISSION_MODES};

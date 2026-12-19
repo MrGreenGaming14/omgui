@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use omgui_core::{Dom, attr};
+use omgui_core_api::{Dom, attr};
 use omgui_jam::{MAIN, board::{AutoState, Board}, graph, run::NodeState};
 use schemars::JsonSchema;
 use serde::Deserialize;

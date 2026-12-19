@@ -6,7 +6,7 @@ use image::{ImageDecoder, codecs::{jpeg::JpegDecoder, webp::WebPDecoder}};
 use napi::Result;
 use napi::bindgen_prelude::Buffer;
 use napi_derive::napi;
-use omgui_core::{Dom, attr};
+use omgui_core_api::{Dom, attr};
 
 use omgui_node_runtime::Lease;
 use omgui_node_workspace::{operation_error, validate_session_id};
@@ -254,14 +254,15 @@ pub(crate) async fn session_path(data_dir: String, id: String, target: String) -
 
 #[cfg(test)]
 mod tests {
+    use omgui_core::DomEdit;
     use super::*;
-    use omgui_core::{Draft, ElementKind};
+    use omgui_core_api::{Draft, ElementKind};
 
     #[test]
     fn journal_root_requires_local_identity_and_the_requested_session() {
         let mut dom = Dom::new();
         let root = dom.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session,
-            [(attr::ID, omgui_core::Value::from("session-a")), (attr::NODE, "owner".into()),
+            [(attr::ID, omgui_core_api::Value::from("session-a")), (attr::NODE, "owner".into()),
                 (attr::HARNESS, "codex".into()), (attr::CREATED, 1i64.into())], ""), 1).unwrap().node;
         assert_eq!(local_root(&dom, "session-a", "owner"), None);
         let folder = if cfg!(windows) { "C:\\workspace" } else { "/workspace" };
@@ -281,7 +282,7 @@ mod tests {
     #[tokio::test]
     async fn image_requests_follow_the_recorded_local_session_and_recheck_the_file() {
         use omgui_node_runtime::test_host::{install_local, with_workspace};
-        use omgui_core::PatchSink;
+        use omgui_core_api::PatchSink;
         use std::fs;
 
         with_workspace(async |dir| {
@@ -294,7 +295,7 @@ mod tests {
             for (id, node) in [("mine", app.node()), ("remote", "other-owner")] {
                 let session = app.library().create(id).unwrap();
                 session.writer.commit_at(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
-                    (attr::ID, omgui_core::Value::from(id)), (attr::NODE, node.into()),
+                    (attr::ID, omgui_core_api::Value::from(id)), (attr::NODE, node.into()),
                     (attr::HARNESS, "codex".into()), (attr::CREATED, 1i64.into()),
                     (attr::CWD, project.to_str().unwrap().into()),
                 ], ""), 1).unwrap();

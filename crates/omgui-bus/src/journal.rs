@@ -1,6 +1,7 @@
+use omgui_core::DomEdit;
 use crate::bus::Persist;
 use crate::proto;
-use omgui_core::{Dom, Draft, Patch, Value, attr};
+use omgui_core_api::{Dom, Draft, Patch, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_util::time::now_ms;
 use omgui_util::LockExt;
@@ -821,16 +822,16 @@ impl Inner {
         for patch in Patches::new(&self.path, offset, self.end, seq + 1)? {
             let patch = patch?;
             match patch.op {
-                omgui_core::Op::Insert { parent: omgui_core_api::DOCUMENT, attrs, .. } => {
+                omgui_core_api::Op::Insert { parent: omgui_core_api::DOCUMENT, attrs, .. } => {
                     root = Some(patch.node);
                     lineage = SessionLineage::default();
                     set_lineage(&mut lineage, attr::PARENT_SESSION, attrs.get(attr::PARENT_SESSION));
                     set_lineage(&mut lineage, attr::FORKED_AT, attrs.get(attr::FORKED_AT));
                 }
-                omgui_core::Op::Set { name, value } if root == Some(patch.node) => {
+                omgui_core_api::Op::Set { name, value } if root == Some(patch.node) => {
                     set_lineage(&mut lineage, &name, value.as_ref());
                 }
-                omgui_core::Op::Remove if root == Some(patch.node) => {
+                omgui_core_api::Op::Remove if root == Some(patch.node) => {
                     root = None;
                     lineage = SessionLineage::default();
                 }

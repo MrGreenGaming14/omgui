@@ -1,4 +1,4 @@
-use crate::{Dom, ElementKind as K, Node, attr};
+use omgui_core_api::{Dom, ElementKind as K, Node, attr};
 use std::collections::HashMap;
 
 pub fn is_harness_root_todo(root: &Node, node: &Node) -> bool {
@@ -16,6 +16,11 @@ pub fn is_harness_root_todo(root: &Node, node: &Node) -> bool {
         Some("opencode") => node.str_attr("x-priority").is_some() || node.str_attr("x-status").is_some(),
         _ => false,
     }
+}
+
+pub fn omp_root_todos(dom: &Dom) -> impl Iterator<Item = &Node> {
+    dom.root().filter(|root| root.str_attr(attr::HARNESS) == Some("omp")).into_iter()
+        .flat_map(move |root| dom.children(root.id).filter(move |node| is_harness_root_todo(root, node)))
 }
 
 pub fn current_todos(dom: &Dom) -> Vec<&Node> {

@@ -1,5 +1,5 @@
 use omgui_contracts_harness::{Adapter, Answer, AvailabilityStatus, Prompt, SessionConfig};
-use omgui_core::{ElementKind as K, attr};
+use omgui_core_api::{ElementKind as K, attr};
 use omgui_core_api::answer;
 use omgui_harness::kit::EngineAdapter;
 use omgui_harness::omp2::DIALECT;
@@ -55,7 +55,7 @@ async fn a_turn_streams_waits_on_an_approval_and_ends() {
     assert_eq!(models, [("p/big".to_owned(), 6), ("p/small".to_owned(), 0)]);
     session.set_effort("high".into()).await.unwrap();
     session.send(Prompt { text: "hi".into(), by: "owner".into(), ..Prompt::default() }).await.unwrap();
-    let waiting = |dom: &omgui_core::Dom| dom.iter().find(|n| n.kind == K::Decision && n.str_attr(attr::STATUS) == Some("waiting")).map(|n| n.id);
+    let waiting = |dom: &omgui_core_api::Dom| dom.iter().find(|n| n.kind == K::Decision && n.str_attr(attr::STATUS) == Some("waiting")).map(|n| n.id);
     sink.until("the approval", |dom| waiting(dom).is_some()).await;
     let decision = sink.inner.with_dom(waiting).unwrap();
     session.answer(decision, Answer { values: vec![answer::ALLOW_SESSION.into()], reason: None, by: "owner".into() }).await.unwrap();
@@ -100,7 +100,7 @@ async fn live_jobs_are_timed_and_a_replayed_snapshot_invents_no_times() {
     let sink = Arc::new(WatchSink::default());
     let config = SessionConfig { session_id: "s".into(), node: "owner".into(), cwd: dir.path().into(), ..SessionConfig::default() };
     let session = adapter.start(config, sink.clone()).await.unwrap();
-    let times = |dom: &omgui_core::Dom, kind: K, id: &str| dom.iter().find(|n| n.kind == kind && n.str_attr(if kind == K::Call { attr::CALL_ID } else { attr::ID }) == Some(id)).map(|n| (n.int_attr(attr::STARTED).is_some(), n.int_attr(attr::ENDED).is_some()));
+    let times = |dom: &omgui_core_api::Dom, kind: K, id: &str| dom.iter().find(|n| n.kind == kind && n.str_attr(if kind == K::Call { attr::CALL_ID } else { attr::ID }) == Some(id)).map(|n| (n.int_attr(attr::STARTED).is_some(), n.int_attr(attr::ENDED).is_some()));
     sink.until("the replayed job", |dom| times(dom, K::Job, "j2").is_some()).await;
     session.shutdown().await.unwrap();
 

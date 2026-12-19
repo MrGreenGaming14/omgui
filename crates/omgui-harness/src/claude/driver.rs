@@ -8,7 +8,8 @@ use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, Conte
 use omgui_contracts_account::McpTransport;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::{self, CallCtx, ToolSpec};
-use omgui_core::{Dom, DomWriter, Draft, ElementKind, JobStatus, MemorySink, MessageStatus, PatchSink, SCHEMA_VERSION, SessionMode, Value as V, attr};
+use omgui_core::{DomWriter, MemorySink};
+use omgui_core_api::{Dom, Draft, ElementKind, JobStatus, MessageStatus, PatchSink, SCHEMA_VERSION, SessionMode, Value as V, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::DecisionKind;
 use omgui_util::LockExt;
@@ -31,8 +32,8 @@ pub const HOST_SERVER: &str = "omgui-host";
 const MCP_VERSION: &str = "2025-06-18";
 pub(super) const PRIVATE_REQUEST: &str = "omgui_mcp_";
 const MCP_CONTROL_TIMEOUT: Duration = Duration::from_secs(15);
-use omgui_core::schema::native_attr::CLAUDE_RESET as REWIND_RESET_ATTR;
-use omgui_core::schema::native_attr::CLAUDE_FORK as RECOVERY_FORK_ATTR;
+use omgui_core_api::schema::native_attr::CLAUDE_RESET as REWIND_RESET_ATTR;
+use omgui_core_api::schema::native_attr::CLAUDE_FORK as RECOVERY_FORK_ATTR;
 
 use super::FORK_OWNER_ATTR;
 const ORDINARY_FORK_ATTR: &str = "x-omgui-host-claude-fork-source";

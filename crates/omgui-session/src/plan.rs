@@ -7,7 +7,8 @@ use omgui_bus::SessionWriter;
 use omgui_util::LockExt;
 use super::no_session;
 use omgui_contracts_harness::{Answer, HarnessSession};
-use omgui_core::{DecisionStatus, Dom, DomWriter, Draft, ElementKind, MessageKind, Node, Op, Patch, PatchSink, Role, SessionMode, TodoState, TurnStatus, Value, attr};
+use omgui_core::DomWriter;
+use omgui_core_api::{DecisionStatus, Dom, Draft, ElementKind, MessageKind, Node, Op, Patch, PatchSink, Role, SessionMode, TodoState, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
 use omgui_util::error::fail;
@@ -360,7 +361,7 @@ pub fn ready_patch(dom: &Dom, patch: &Patch) -> Option<NodeId> {
             return (dom.get(patch.node)?.kind == ElementKind::Turn && ready_turn(dom, patch.node)).then_some(patch.node);
         }
         Op::Insert { kind: ElementKind::Message, .. } | Op::Append { .. } => {}
-        Op::Set { name, .. } if matches!(name.as_str(), omgui_core::schema::TEXT | attr::ROLE | attr::KIND) => {}
+        Op::Set { name, .. } if matches!(name.as_str(), omgui_core_api::schema::TEXT | attr::ROLE | attr::KIND) => {}
         _ => return None,
     }
     if dom.root()?.str_attr(attr::MODE) != Some(SessionMode::Plan.as_str()) { return None; }

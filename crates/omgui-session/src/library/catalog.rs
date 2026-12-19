@@ -3,7 +3,7 @@ use omgui_bus::{Journal, JournalFingerprint, SessionId, SessionLineage, SessionW
 use omgui_contracts_harness::session::{SessionSummary, TitleSource};
 use omgui_contracts_harness::session_tree::TreeTurn;
 use serde::{Deserialize, Serialize};
-use omgui_core::{Dom, ElementKind, attr};
+use omgui_core_api::{Dom, ElementKind, attr};
 use omgui_core_api::NodeId;
 use omgui_util::LockExt;
 use omgui_util_api::error::Result;

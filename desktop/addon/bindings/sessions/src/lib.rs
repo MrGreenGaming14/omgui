@@ -20,7 +20,7 @@ use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_app::{Application, PromptDelivery, PromptMode, QueuedDelivery};
 use omgui_contracts_harness::{DeliveryError, Prompt, SessionConfig};
-use omgui_core::SessionMode;
+use omgui_core_api::SessionMode;
 use omgui_harness::registry::{HARNESSES, HarnessEnv, find};
 use omgui_projects::FileSettingsStore;
 use omgui_settings::app::ConfigStore;
@@ -121,7 +121,7 @@ async fn session_project_root(
     protect_data: Option<bool>,
     project: Option<String>,
 ) -> Result<String> {
-    use omgui_core::attr;
+    use omgui_core_api::attr;
 
     validate_session_id(&id)?;
     let lease = Lease::acquire(data_dir).await?;
@@ -346,8 +346,8 @@ async fn send_prompt(data_dir: String, id: String, mut text: String, images: Vec
                 let dom = check_app.snapshot(&check_id)
                     .map_err(|error| operation_error("Inspect session", error))?;
                 Ok(dom.root().is_some_and(|root| {
-                    root.str_attr(omgui_core::attr::ID) == Some(check_id.as_str())
-                        && root.str_attr(omgui_core::attr::NODE) == Some(check_app.node())
+                    root.str_attr(omgui_core_api::attr::ID) == Some(check_id.as_str())
+                        && root.str_attr(omgui_core_api::attr::NODE) == Some(check_app.node())
                 }))
             }).await;
             match is_local {
@@ -384,9 +384,9 @@ async fn send_prompt(data_dir: String, id: String, mut text: String, images: Vec
         let check_id = id.clone();
         let local_omp = blocking(move || {
             Ok(check_app.snapshot(&check_id).ok().is_some_and(|dom| dom.root().is_some_and(|root| {
-                root.str_attr(omgui_core::attr::ID) == Some(check_id.as_str())
-                    && root.str_attr(omgui_core::attr::NODE) == Some(check_app.node())
-                    && root.str_attr(omgui_core::attr::HARNESS) == Some("omp")
+                root.str_attr(omgui_core_api::attr::ID) == Some(check_id.as_str())
+                    && root.str_attr(omgui_core_api::attr::NODE) == Some(check_app.node())
+                    && root.str_attr(omgui_core_api::attr::HARNESS) == Some("omp")
             })))
         }).await.unwrap_or(false);
         if local_omp {

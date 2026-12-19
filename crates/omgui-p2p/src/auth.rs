@@ -3,7 +3,8 @@ use crate::wire::{self, Body, Challenge as WireChallenge, Frame, Present, Presen
 use crate::{NodeId, protocol, refused};
 use omgui_bus::{Authorize, SessionId};
 use omgui_bus_api::NodeKey;
-use omgui_core::{Dom, Draft, ElementKind, schema::is_host_only_field};
+use omgui_core::schema::is_host_only_field;
+use omgui_core_api::{Dom, Draft, ElementKind};
 use omgui_core_api::NodeId as DomNodeId;
 use omgui_trust::{Action, Challenge, GrantId, GrantStore, NodeIdentity, Proof, PublicKey, Request, Resource, Scope, SessionFacts, VerifiedGrant, prove};
 use omgui_util::LockExt;
@@ -190,7 +191,7 @@ fn target(draft: &Draft) -> DomNodeId {
 
 fn writes_private_record(draft: &Draft, dom: &Dom) -> bool {
     use omgui_contracts_harness::session::is_opencode_record;
-    use omgui_core::{attr, schema::TEXT};
+    use omgui_core_api::{attr, schema::TEXT};
 
     match draft {
         Draft::Insert { kind, attrs, .. } => is_opencode_record(*kind, attrs),
@@ -199,7 +200,7 @@ fn writes_private_record(draft: &Draft, dom: &Dom) -> bool {
             let private = is_opencode_record(n.kind, &n.attrs);
             match name.as_str() {
                 attr::HARNESS | attr::TYPE if private => true,
-                attr::HARNESS | attr::TYPE if n.kind == omgui_core::ElementKind::Ext => {
+                attr::HARNESS | attr::TYPE if n.kind == omgui_core_api::ElementKind::Ext => {
                     let Some(value) = value else { return false };
                     let mut proposed = n.attrs.clone();
                     proposed.insert(name.clone(), value.clone());

@@ -8,7 +8,7 @@ use futures::FutureExt;
 use omgui_bus::{SessionId, SessionWriter};
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec, interop_tool, supports_session_subagent};
 use omgui_contracts_harness::{Adapter, Answer, AvailabilityStatus, Capabilities, Prompt, SessionConfig};
-use omgui_core::{Dom, JobStatus, TurnStatus, attr};
+use omgui_core_api::{Dom, JobStatus, TurnStatus, attr};
 use omgui_core_api::NodeId;
 use omgui_jam::board::Boards;
 use omgui_jam::run::RunStore;
@@ -758,7 +758,7 @@ impl Application {
 mod tests {
     use super::*;
     use omgui_bus_api::NodeKey;
-    use omgui_core::{DecisionStatus, Draft, ElementKind, PatchSink, Role, Value};
+    use omgui_core_api::{DecisionStatus, Draft, ElementKind, PatchSink, Role, Value};
     use omgui_core_api::DecisionKind;
     use omgui_harness::testing::ScriptedAdapter;
 

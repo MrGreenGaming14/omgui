@@ -14,7 +14,7 @@ use omgui_contracts_harness::session_tree::{
 use omgui_contracts_harness::{
     BtwRecord, Feature, HarnessSession, SessionConfig, SessionEvent, SessionState,
 };
-use omgui_core::{Dom, JobKind, attr};
+use omgui_core_api::{Dom, JobKind, attr};
 use omgui_core_api::NodeId;
 use omgui_session::rewind;
 use omgui_util::{LockExt, time::now_ms};
@@ -460,12 +460,14 @@ impl Application {
 
 #[cfg(test)]
 mod tests {
+    use omgui_core::DomEdit;
     use super::*;
     use async_trait::async_trait;
     use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
     use omgui_bus_api::NodeKey;
     use omgui_contracts_harness::{Adapter, Answer, Capabilities, Prompt};
-    use omgui_core::{DomWriter, Draft, PatchSink};
+    use omgui_core::DomWriter;
+    use omgui_core_api::{Draft, PatchSink};
     use omgui_session::library::Library;
     use tokio::sync::{Notify, mpsc::UnboundedSender};
 
@@ -628,8 +630,8 @@ mod tests {
     }
 
     fn session_root(id: &str, title: &str) -> Draft {
-        Draft::insert(omgui_core_api::DOCUMENT, omgui_core::ElementKind::Session, [
-            (attr::ID, omgui_core::Value::from(id)),
+        Draft::insert(omgui_core_api::DOCUMENT, omgui_core_api::ElementKind::Session, [
+            (attr::ID, omgui_core_api::Value::from(id)),
             (attr::TITLE, title.into()),
             (attr::NODE, "test-node".into()),
             (attr::HARNESS, "omp".into()),
@@ -639,7 +641,7 @@ mod tests {
 
     #[test]
     fn recents_follow_user_messages_and_turn_endings_across_reloads() {
-        use omgui_core::ElementKind;
+        use omgui_core_api::ElementKind;
 
         let dir = tempfile::tempdir().unwrap();
         let app = test_app(dir.path(), MockBtwState::new());
@@ -748,7 +750,7 @@ mod tests {
 
         let live = app.library().live("active").unwrap();
         let root = live.writer.with_dom(|dom| dom.root().unwrap().id);
-        let turn = live.writer.commit(Draft::insert(root, omgui_core::ElementKind::Turn, [
+        let turn = live.writer.commit(Draft::insert(root, omgui_core_api::ElementKind::Turn, [
             (attr::STATUS, "running"),
         ], "")).unwrap();
         let busy = app.list().unwrap().remove(0);
@@ -763,7 +765,7 @@ mod tests {
     #[test]
     fn cold_tree_keeps_fork_points_and_legacy_delegation_during_external_writes() {
         use omgui_contracts_harness::session_tree::SessionTreeRowKind;
-        use omgui_core::ElementKind;
+        use omgui_core_api::ElementKind;
 
         let dir = tempfile::tempdir().unwrap();
         let app = test_app(dir.path(), MockBtwState::new());

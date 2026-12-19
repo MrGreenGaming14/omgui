@@ -25,8 +25,8 @@ use omgui_contracts_base::delegation::{AccessLevel, check_delegation_limits, mod
 use omgui_contracts_harness::{Feature, LaunchReviewFile, Prompt, SessionConfig, UsageParent, same_launch_review};
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec, supports_session_subagent};
 pub use omgui_contracts_base::tools::interop_tool;
-use omgui_core::schema::native_attr;
-use omgui_core::{CallStatus, Dom, Draft, ElementKind, JobKind, JobStatus, MessageKind, Node, PatchSink, Role, TurnStatus, Value, attr};
+use omgui_core_api::schema::native_attr;
+use omgui_core_api::{CallStatus, Dom, Draft, ElementKind, JobKind, JobStatus, MessageKind, Node, PatchSink, Role, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_mcp::HttpHost;
 use omgui_settings::app::InteropSettings;
@@ -800,7 +800,7 @@ impl ParentJournal {
         self.read(read).unwrap_or_default()
     }
 
-    fn commit(&self, draft: Draft) -> omgui_util_api::error::Result<omgui_core::Patch> {
+    fn commit(&self, draft: Draft) -> omgui_util_api::error::Result<omgui_core_api::Patch> {
         match self {
             Self::Open(writer) => writer.commit(draft),
             Self::Stored(library, id) => library.commit(id, draft),

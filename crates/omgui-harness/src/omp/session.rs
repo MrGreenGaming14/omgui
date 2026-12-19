@@ -15,7 +15,8 @@ use crate::kit::probe::{ProbeFlights, probe};
 use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, OMP_REWIND_TODOS_ATTR, OmpRewindTodo, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
 use omgui_contracts_harness::{AvailabilityStatus, NativeWorkerConfig, NativeWorkerStatus};
 use omgui_contracts_base::tools::{CallCtx, ToolSpec, interop_tool};
-use omgui_core::{Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, PatchSink, SCHEMA_VERSION, Value, attr};
+use omgui_core::{DomWriter, MemorySink};
+use omgui_core_api::{Dom, ElementKind, JobKind, JobStatus, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::DecisionKind;
 use omgui_util::LockExt;
@@ -992,7 +993,7 @@ fn picker_model(row: &RpcModelPickerRow) -> HarnessModel {
     HarnessModel { id, name, provider: row.provider.clone(), efforts: row.thinking.clone() }
 }
 
-use omgui_core::schema::native_attr::OMP_REWIND_ENTRY as X_REWIND_ENTRY;
+use omgui_core_api::schema::native_attr::OMP_REWIND_ENTRY as X_REWIND_ENTRY;
 
 enum NavigationError {
     Unchanged(Error),

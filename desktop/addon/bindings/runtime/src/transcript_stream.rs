@@ -1,5 +1,5 @@
 use omgui_bus::{Event, Policy, SessionWriter, Subscription};
-use omgui_core::{Attrs, Dom, ElementKind, MessageKind, MessageStatus, Op, Role, attr};
+use omgui_core_api::{Attrs, Dom, ElementKind, MessageKind, MessageStatus, Op, Role, attr};
 use omgui_core_api::NodeId;
 use serde::Serialize;
 

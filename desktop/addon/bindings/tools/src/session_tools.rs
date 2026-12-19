@@ -4,7 +4,7 @@ use std::time::Duration;
 use omgui_app::Application;
 use omgui_contracts_base::tools::{CallCtx, ToolSpec};
 use omgui_contracts_harness::{SessionConfig, SessionState};
-use omgui_core::attr;
+use omgui_core_api::attr;
 use omgui_settings::app::{ConfigStore, ProjectTools};
 use omgui_util_api::error::{Errc, Result};
 
@@ -225,7 +225,7 @@ mod tests {
 
         struct OnlyLocal;
         impl Authorize for OnlyLocal {
-            fn authorize(&self, _: &SessionId, _: &NodeKey, _: &omgui_core::Draft, _: &omgui_core::Dom) -> Result<()> {
+            fn authorize(&self, _: &SessionId, _: &NodeKey, _: &omgui_core_api::Draft, _: &omgui_core_api::Dom) -> Result<()> {
                 Err(omgui_util::error::err(Errc::PermissionDenied, "local only"))
             }
         }

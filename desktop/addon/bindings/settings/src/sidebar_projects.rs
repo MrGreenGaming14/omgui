@@ -429,7 +429,7 @@ mod tests {
         omgui_node_runtime::test_host::seed_history(dir);
         let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
         let root = app.snapshot("s").unwrap().root().unwrap().id;
-        app.library().commit("s", omgui_core::Draft::set(root, omgui_core::attr::PROJECT, project)).unwrap();
+        app.library().commit("s", omgui_core_api::Draft::set(root, omgui_core_api::attr::PROJECT, project)).unwrap();
     }
     use omgui_projects::model::DigestContent;
     use omgui_settings_api::JamOverrides;

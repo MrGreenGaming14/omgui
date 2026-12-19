@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{SessionConfig, UsageParent};
-use omgui_core::{Dom, SessionMode, attr, schema::native_attr::OMP_SESSION_FILE};
+use omgui_core_api::{Dom, SessionMode, attr, schema::native_attr::OMP_SESSION_FILE};
 use omgui_harness::omp::HARNESS as OMP;
 use omgui_projects::{FileSettingsStore, LiveSessions, project_context};
 
@@ -110,7 +110,7 @@ mod tests {
     use super::*;
     use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
     use omgui_bus_api::NodeKey;
-    use omgui_core::{Draft, ElementKind, Value};
+    use omgui_core_api::{Draft, ElementKind, Value};
     use omgui_harness::{omp::{OmpAdapter, OmpAdapterConfig}, registry::OMP_APPROVAL_MODES};
     use omgui_session::library::Library;
     use omgui_settings::app::ApprovalPreference;

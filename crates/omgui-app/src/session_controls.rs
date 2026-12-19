@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::session::role_note;
 use omgui_contracts_harness::{Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, SessionConfig, SessionState};
-use omgui_core::{Dom, Draft, Node, PatchSink, SessionMode, Value, attr};
+use omgui_core_api::{Dom, Draft, Node, PatchSink, SessionMode, Value, attr};
 use omgui_harness::{omp::{HARNESS as OMP, account::{OmpLaunch, OmpService}}, registry};
 use omgui_settings::{app::ApprovalPreference, models::{config::{OmpConfig, RoleAssignment}, files::{OmpFiles, OmpFilesResolver as _}, rpc::OmpRpc as _}};
 use omgui_util::LockExt as _;

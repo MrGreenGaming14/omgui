@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, Weak};
 use futures::StreamExt;
 use omgui_bus::{SessionId, SessionWriter};
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
-use omgui_core::Dom;
+use omgui_core_api::Dom;
 use omgui_core_api::NodeId;
 use omgui_p2p::{Node, NodeConfig, NodeEvent, NodeId as PeerId, NodeSlot, RemoteView};
 use omgui_trust::{Action, GrantStore, KeySource, NodeIdentity};
@@ -339,7 +339,7 @@ async fn accept_peer_requests(app: Weak<Inner>, events: broadcast::Receiver<Node
 mod tests {
     use super::*;
     use omgui_bus_api::NodeKey;
-    use omgui_core::{DecisionStatus, Draft, ElementKind, PatchSink, Value, attr};
+    use omgui_core_api::{DecisionStatus, Draft, ElementKind, PatchSink, Value, attr};
     use omgui_harness::testing::ScriptedAdapter;
 
     fn owner(directory: &std::path::Path) -> Application {

@@ -18,7 +18,7 @@ use omgui_contracts_account::McpServerSpec;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::ToolSpec;
 use async_trait::async_trait;
-use omgui_core::{Dom, Draft, Node, PatchSink, SessionMode, TodoState, attr, is_harness_root_todo};
+use omgui_core_api::{Dom, Draft, PatchSink, SessionMode, TodoState, attr};
 use omgui_core_api::NodeId;
 use omgui_util_api::error::{Errc, Error, Result};
 use serde::{Deserialize, Serialize};
@@ -48,7 +48,7 @@ pub struct RewindBinding {
 impl RewindBinding {
     pub fn matches_session(&self, source: &Dom, running_session: &str) -> bool {
         !self.operation_id.is_empty() && self.session_id == running_session
-            && source.root().and_then(|node| node.str_attr(omgui_core::attr::ID)) == Some(running_session)
+            && source.root().and_then(|node| node.str_attr(attr::ID)) == Some(running_session)
     }
 }
 
@@ -63,11 +63,6 @@ pub const OMP_REWIND_TODOS_ATTR: &str = "x-omp-rewind-todos";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OmpRewindTodo(pub String, pub TodoState, pub Option<String>);
-
-pub fn omp_root_todos(dom: &Dom) -> impl Iterator<Item = &Node> {
-    dom.root().filter(|root| root.str_attr(attr::HARNESS) == Some("omp")).into_iter()
-        .flat_map(move |root| dom.children(root.id).filter(move |node| is_harness_root_todo(root, node)))
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RewindOutcome {

@@ -1,9 +1,10 @@
 [package]
 name = "omgui-core-api"
-description = "Session node IDs, surface modes, decision kinds and answer values"
+description = "Session DOM snapshots, schema, node IDs, patches and sink contracts"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-util-api.workspace = true
 serde.workspace = true

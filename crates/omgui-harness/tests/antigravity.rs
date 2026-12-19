@@ -1,7 +1,8 @@
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Adapter, AvailabilityStatus, SessionConfig};
 use omgui_contracts_account::{SignInMethod, SignInState};
-use omgui_core::{DomWriter, ElementKind as K, attr};
+use omgui_core::DomWriter;
+use omgui_core_api::{ElementKind as K, attr};
 use omgui_core_api::NodeId;
 use omgui_harness::antigravity::{self, HARNESS};
 use omgui_harness::kit::EngineAdapter;
@@ -425,7 +426,7 @@ async fn a_delegated_resume_is_refused_when_startup_files_would_run() {
         let fake = FakeProcess::install(dir.path(), &fixture).unwrap();
         let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
         let sink = Arc::new(WatchSink::default());
-        let attrs: Vec<(&str, omgui_core::Value)> = vec![
+        let attrs: Vec<(&str, omgui_core_api::Value)> = vec![
             (attr::ID, "child-1".into()),
             (attr::HARNESS, HARNESS.into()),
             (attr::NODE, "owner".into()),
@@ -752,11 +753,11 @@ async fn policy_session(dir: &Path, access: AccessLevel, version: &str, name: &s
     (fake, sink, session)
 }
 
-fn waiting_decision(dom: &omgui_core::Dom) -> Option<NodeId> {
+fn waiting_decision(dom: &omgui_core_api::Dom) -> Option<NodeId> {
     dom.iter().find(|node| node.kind == K::Decision && node.str_attr(attr::STATUS) == Some("waiting")).map(|node| node.id)
 }
 
-fn turn_done(dom: &omgui_core::Dom) -> bool {
+fn turn_done(dom: &omgui_core_api::Dom) -> bool {
     dom.iter().any(|node| node.kind == K::Turn && node.str_attr(attr::STATUS) == Some("done"))
 }
 

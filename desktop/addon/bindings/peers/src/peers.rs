@@ -5,7 +5,7 @@ use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_app::{Application, remote::RemoteBinding};
 use omgui_contracts_harness::{Answer, Prompt};
-use omgui_core::Dom;
+use omgui_core_api::Dom;
 use omgui_p2p::{
     Availability, BuiltinTailscaleState, DiscoverySource, Endpoint, FolderEntry, GrantDirection, GrantInfo, KeySource,
     NearbySource, Node, NodeConfig, NodeId, RemoteSession, TransportKind, data_dir as p2p_data_dir, resource_label,

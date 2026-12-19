@@ -6,9 +6,8 @@ use crate::claude::{HARNESS, USAGE, call_title, task_output, workflow::{self, Wo
 use super::permission::{self, LaunchPermission};
 use crate::kit::{EndEvent, TurnLedger, insert_root};
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig, SessionState};
-use omgui_core::{
-    CallStatus, DecisionStatus, Dom, DomWriter, Draft, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, Node, PatchSink, Role, SessionMode, TodoState, TurnStatus, Value as V, attr,
-};
+use omgui_core::DomWriter;
+use omgui_core_api::{CallStatus, DecisionStatus, Dom, Draft, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, Node, PatchSink, Role, SessionMode, TodoState, TurnStatus, Value as V, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
 use omgui_util::time::now_ms;
@@ -26,8 +25,8 @@ pub enum Output {
     Stop,
 }
 
-pub use omgui_core::schema::native_attr::CLAUDE_UUID as UUID_ATTR;
-pub(super) use omgui_core::schema::native_attr::CLAUDE_RESUME_AT as RESUME_AT_ATTR;
+pub use omgui_core_api::schema::native_attr::CLAUDE_UUID as UUID_ATTR;
+pub(super) use omgui_core_api::schema::native_attr::CLAUDE_RESUME_AT as RESUME_AT_ATTR;
 const EFFORT_PREFERENCE: &str = "x-omgui-host-claude-effort-preference";
 const CURSOR_ORDER: &str = "x-omgui-host-claude-cursor-order";
 

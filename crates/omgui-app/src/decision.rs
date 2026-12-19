@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{Answer, HarnessSession};
-use omgui_core::{DecisionStatus, Dom, DomWriter, Draft, PatchSink, attr};
+use omgui_core::DomWriter;
+use omgui_core_api::{DecisionStatus, Dom, Draft, PatchSink, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
 use omgui_session::decision::Decision;
@@ -54,18 +55,18 @@ fn policy_answer(default: &DecisionDefault, decision: &Decision) -> Option<Answe
 
 fn delegated(dom: &Dom) -> bool { dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()) }
 
-fn harness_request(node: &omgui_core::Node) -> bool {
+fn harness_request(node: &omgui_core_api::Node) -> bool {
     node.is_waiting_decision()
         && node.str_attr(attr::REQUEST_ID).is_some_and(|request| !request.trim().is_empty())
         && !crate::host_prompts::is_host_card(node)
         && !crate::delegation::owns_decision(node)
 }
 
-fn waiting(dom: &Dom, id: NodeId) -> Result<&omgui_core::Node> {
+fn waiting(dom: &Dom, id: NodeId) -> Result<&omgui_core_api::Node> {
     dom.get(id).filter(|node| node.is_waiting_decision()).ok_or_else(|| omgui_util::error::err(Errc::Conflict, "the decision is no longer waiting"))
 }
 
-fn capture(dom: &Dom, node: &omgui_core::Node) -> Result<Decision> {
+fn capture(dom: &Dom, node: &omgui_core_api::Node) -> Result<Decision> {
     Decision::from_node(dom, node).ok_or_else(|| omgui_util::error::err(Errc::Conflict, "the waiting decision is no longer valid"))
 }
 

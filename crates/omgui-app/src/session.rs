@@ -9,7 +9,8 @@ use futures::future::{BoxFuture, Shared};
 use omgui_bus::{Changes, SessionWriter};
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{BtwRecord, DeliveryError, Feature, HarnessSession, Prompt, SessionConfig, SessionEvent, SessionState};
-use omgui_core::{Dom, DomWriter, Draft, ElementKind, Op, Patch, PatchSink, SessionMode, TextUpdate, TurnStatus, attr};
+use omgui_core::DomWriter;
+use omgui_core_api::{Dom, Draft, ElementKind, Op, Patch, PatchSink, SessionMode, TextUpdate, TurnStatus, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::answer;
 use omgui_session::{library::{Closing, Creating, Live}, plan, rewind};
@@ -50,6 +51,10 @@ impl BindingSink {
 }
 
 impl PatchSink for BindingSink {
+    fn commit(&self, draft: Draft) -> Result<Patch> {
+        self.commit_at(draft, omgui_util::time::now_ms())
+    }
+
     fn commit_at(&self, draft: Draft, ts: i64) -> Result<Patch> {
         let _admission = if matches!(draft, Draft::Insert { kind: ElementKind::Turn | ElementKind::Decision, .. }) {
             let retired = self.retired.locked();
@@ -1126,7 +1131,7 @@ fn steering_turn(running: &dyn HarnessSession, writer: &SessionWriter, expected:
     })
 }
 
-fn waiting(node: &omgui_core::Node) -> bool { node.is_waiting_decision() }
+fn waiting(node: &omgui_core_api::Node) -> bool { node.is_waiting_decision() }
 
 fn plan_transition_ready(dom: &Dom, exclude: Option<NodeId>, busy: bool) -> Result<()> {
     let other_waiting = dom.waiting_decisions().any(|node| Some(node.id) != exclude && !plan::is_app_plan(dom, node.id));

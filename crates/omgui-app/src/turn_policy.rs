@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{ContextDelivery, Feature, HarnessSession, Prompt, SessionConfig};
-use omgui_core::{Dom, ElementKind, attr};
+use omgui_core_api::{Dom, ElementKind, attr};
 use omgui_core_api::NodeId;
 use omgui_harness::omp::mapper::latest_commands;
 use omgui_projects::Summarizers;
@@ -158,7 +158,7 @@ mod tests {
         let writer = DomWriter::new(&sink);
         let root = writer.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, "local".into()), (attr::HARNESS, HARNESS.into()),
-            (attr::NODE, "fixture".into()), (attr::CREATED, omgui_core::Value::from(1i64)),
+            (attr::NODE, "fixture".into()), (attr::CREATED, omgui_core_api::Value::from(1i64)),
         ], "").unwrap();
         let native = |text| sink.with_dom(|dom| native_command(dom, text));
         writer.ext(root, HARNESS, COMMANDS, json!({"commands":[
@@ -183,7 +183,7 @@ mod tests {
         let writer = DomWriter::new(&sink);
         let root = writer.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, "local".into()), (attr::HARNESS, harness.into()),
-            (attr::NODE, "fixture".into()), (attr::CREATED, omgui_core::Value::from(1i64)),
+            (attr::NODE, "fixture".into()), (attr::CREATED, omgui_core_api::Value::from(1i64)),
         ], "").unwrap();
         (sink, root)
     }

@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use omgui_app::Application;
-use omgui_core::{Dom, ElementKind, Role, attr};
+use omgui_core_api::{Dom, ElementKind, Role, attr};
 use omgui_util::fs::sync_dir;
 use omgui_util::text::clip;
 use serde::Serialize;

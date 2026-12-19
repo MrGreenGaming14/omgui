@@ -3,7 +3,7 @@ use crate::digest::{RebuildOutcome, digest_of, spawn_rebuilds};
 use crate::sessions::{LiveSessions, blocking, exclude_draft, is_excluded, not_found};
 use crate::settings::FileSettingsStore;
 use omgui_contracts_base::tools::ToolSpec;
-use omgui_core::{Dom, Draft, ElementKind, attr};
+use omgui_core_api::{Dom, Draft, ElementKind, attr};
 use crate::model::{DigestState, Notes, ProjectOverview, ProjectSettings, SessionRow};
 use omgui_session::library::ProjectMember;
 use omgui_util::LockExt;

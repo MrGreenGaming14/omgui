@@ -1,5 +1,5 @@
 use super::{Prompt, model_text_with_context};
-use omgui_core::{Draft, Node, attr};
+use omgui_core_api::{Draft, Node, attr};
 use omgui_core_api::NodeId;
 use omgui_util_api::error::Result;
 use serde::{Deserialize, Serialize};
@@ -33,7 +33,7 @@ impl Prompt {
         model_text_with_context(&node.text, node.str_attr(attr::APP_CONTEXT))
     }
 
-    pub fn journal_message(&self, turn: NodeId, attrs: impl omgui_core::IntoAttrs) -> Result<Draft> {
+    pub fn journal_message(&self, turn: NodeId, attrs: impl omgui_core_api::IntoAttrs) -> Result<Draft> {
         let mut attrs = attrs.into_attrs();
         if let Some(context) = &self.context {
             attrs.insert(attr::APP_CONTEXT.into(), context.clone().into());
@@ -42,14 +42,14 @@ impl Prompt {
             attrs.insert(attr::EDITOR_FILES.into(), serde_json::to_string(&self.editor_files)?.into());
         }
         if !self.sent_images.is_empty() {
-            attrs.insert(omgui_core::schema::native_attr::SENT_IMAGES.into(), self.sent_images.clone().into());
+            attrs.insert(omgui_core_api::schema::native_attr::SENT_IMAGES.into(), self.sent_images.clone().into());
         }
-        Ok(Draft::insert(turn, omgui_core::ElementKind::Message, attrs, &self.text))
+        Ok(Draft::insert(turn, omgui_core_api::ElementKind::Message, attrs, &self.text))
     }
 }
 
 impl DraftAttachments {
-    pub fn from_message(node: &omgui_core::Node) -> Result<Self> {
+    pub fn from_message(node: &omgui_core_api::Node) -> Result<Self> {
         Ok(node.str_attr(attr::EDITOR_FILES).map(serde_json::from_str).transpose()?.unwrap_or_default())
     }
 }

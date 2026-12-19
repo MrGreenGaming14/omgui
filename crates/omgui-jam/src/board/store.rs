@@ -1,7 +1,7 @@
 use super::{AutoState, Board, CONTENT_MAX, Event, MAIN, TITLE_MAX, USER, add_mentions, field, label_byte, mentions, number, strings};
 use omgui_bus::{Authorize, Journal, JournalOptions, Listing, SessionId, SessionWriter, Store, WriterConfig};
 use omgui_bus_api::NodeKey;
-use omgui_core::{Dom, Draft, ElementKind as K, Node, Value, attr};
+use omgui_core_api::{Dom, Draft, ElementKind as K, Node, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_settings_api::JamOverrides;
 use omgui_util::LockExt;

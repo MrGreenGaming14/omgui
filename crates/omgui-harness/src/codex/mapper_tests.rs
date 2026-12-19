@@ -1,3 +1,4 @@
+use omgui_core::DomEdit;
 use super::*;
 use omgui_core::MemorySink;
 use proptest::prelude::*;
@@ -107,7 +108,7 @@ fn completed_messages_and_commands_reconcile_content_not_byte_counts() {
             mapper.handle(None, "item/completed", &json!({"turnId":"t","item":item}), &w).unwrap();
         }
         let patches = sink.patches();
-        let corrections = patches.iter().filter(|p| matches!(&p.op, omgui_core::Op::Set { name, .. } if name == TEXT)).count();
+        let corrections = patches.iter().filter(|p| matches!(&p.op, omgui_core_api::Op::Set { name, .. } if name == TEXT)).count();
         assert_eq!(corrections, if delta == expected { 0 } else { 2 });
         let mut replay = Dom::new();
         for patch in &patches { replay.apply(patch).unwrap(); }

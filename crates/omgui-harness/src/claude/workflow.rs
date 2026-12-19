@@ -1,6 +1,7 @@
 use crate::kit::insert_root;
 use omgui_contracts_harness::{SessionConfig, SubagentTranscript};
-use omgui_core::{DomWriter, ElementKind, JobKind, JobStatus, MemorySink, MessageStatus, Node, Role, TurnStatus, Value as V, attr};
+use omgui_core::{DomWriter, MemorySink};
+use omgui_core_api::{ElementKind, JobKind, JobStatus, MessageStatus, Node, Role, TurnStatus, Value as V, attr};
 use omgui_core_api::NodeId;
 use omgui_util_api::error::Result;
 use serde_json::Value;

@@ -1,6 +1,6 @@
 use super::{Endpoint, Node, NodeConfig};
 use omgui_bus::{JournalOptions, SessionId, Store};
-use omgui_core::{Dom, Draft};
+use omgui_core_api::{Dom, Draft};
 use omgui_session::library::Library;
 use omgui_trust::{GrantStore, KeySource, NodeIdentity};
 use omgui_util_api::error::Result;

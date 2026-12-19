@@ -1,5 +1,5 @@
 use super::{DomWriter, Draft, E, NodeId, Result, TodoState, V, Value, attr};
-use omgui_core::Dom;
+use omgui_core_api::Dom;
 use std::collections::{HashMap, HashSet};
 
 const TODO_SNAPSHOT: &str = "x-claude-todo-snapshot";

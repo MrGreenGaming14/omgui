@@ -50,5 +50,5 @@ fn resumed_tool_updates_reconcile_existing_input_and_result_in_place() {
     let dom = sink.dom();
     assert_eq!(dom.get(input).unwrap().text, r#"{"key":"b"}"#);
     assert_eq!(dom.get(result).unwrap().text, "one more");
-    assert!(sink.patches().iter().any(|p| p.node == result && matches!(&p.op, omgui_core::Op::Append { text } if text == " more")));
+    assert!(sink.patches().iter().any(|p| p.node == result && matches!(&p.op, omgui_core_api::Op::Append { text } if text == " more")));
 }

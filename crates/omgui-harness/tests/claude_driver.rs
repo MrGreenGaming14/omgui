@@ -3,7 +3,8 @@ use omgui_contracts_harness::{Adapter, Answer, DeliveryError, Feature, HarnessSe
 use omgui_contracts_account::{McpServerSpec, McpTransport};
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
-use omgui_core::{Dom, DomWriter, ElementKind, MemorySink, Node, SessionMode, attr};
+use omgui_core::{DomWriter, MemorySink};
+use omgui_core_api::{Dom, ElementKind, Node, SessionMode, attr};
 use omgui_core_api::answer;
 use omgui_harness::claude::{ClaudeAdapter, HOST_SERVER};
 use omgui_harness::testing::WatchSink;
@@ -801,7 +802,7 @@ async fn resume_and_fork_pass_the_native_session_to_the_cli() {
 async fn ordinary_fork_reopens_before_its_first_native_receipt() {
     use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
     use omgui_bus_api::NodeKey;
-    use omgui_core::Draft;
+    use omgui_core_api::Draft;
     use omgui_session::library::Library;
     use omgui_util_api::error::Result;
 
@@ -846,7 +847,7 @@ async fn ordinary_fork_reopens_before_its_first_native_receipt() {
     let root = original.root().unwrap().id;
     let recovery_writer = DomWriter::new(&*recovery.writer);
     const OWNER: &str = "x-omgui-host-claude-fork-owner";
-    const RECOVERY: &str = omgui_core::schema::native_attr::CLAUDE_FORK;
+    const RECOVERY: &str = omgui_core_api::schema::native_attr::CLAUDE_FORK;
     recovery_writer.clear(root, OWNER).unwrap();
     let pending_recovery = recovery.restore_fork_lineage(&adapter).unwrap();
     let marker = pending_recovery.root().unwrap().attr(RECOVERY).unwrap();

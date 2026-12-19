@@ -1,5 +1,6 @@
 mod common;
 
+use omgui_core::DomEdit;
 use std::{fs, path::{Path, PathBuf}, sync::Arc};
 
 use common::{application, start, until};
@@ -7,7 +8,7 @@ use omgui_app::{AppEvent, Application, delegation::OrchestrationEvent};
 use omgui_bus::{JournalOptions, Store};
 use omgui_contracts_base::{delegation::AccessLevel, tools::{CallCtx, ToolOutput}};
 use omgui_contracts_harness::{Adapter, Answer, Capabilities, Prompt};
-use omgui_core::{DecisionStatus, Draft, ElementKind, PatchSink, TurnStatus, attr};
+use omgui_core_api::{DecisionStatus, Draft, ElementKind, PatchSink, TurnStatus, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::DecisionKind;
 use omgui_harness::testing::ScriptedAdapter;
@@ -641,7 +642,7 @@ async fn legacy_board_runs_migrate_on_boot() {
         let mut dom = journal.load().unwrap();
         let root = dom.root().unwrap().id;
         let draft = Draft::insert(root, ElementKind::Run, [
-            (attr::ID, omgui_core::Value::from(legacy.id.as_str())), (attr::NAME, legacy.loaded.top().name.as_str().into()),
+            (attr::ID, omgui_core_api::Value::from(legacy.id.as_str())), (attr::NAME, legacy.loaded.top().name.as_str().into()),
             (attr::RECORD, record.to_string().into()), (attr::LAYOUT, layout.into()), (attr::CREATED, 1_i64.into()),
         ], "");
         let patch = dom.commit(draft, 1).unwrap();

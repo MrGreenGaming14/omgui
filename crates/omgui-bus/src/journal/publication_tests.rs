@@ -94,7 +94,7 @@ fn failed_new_publication_preserves_the_journal_that_took_the_name() {
     let mut dom = Dom::new();
     let attrs = [(attr::ID, Value::from("child")), (attr::HARNESS, "omp".into()),
         (attr::NODE, "owner".into()), (attr::CREATED, 1i64.into())];
-    let patch = dom.commit(Draft::insert(omgui_core_api::DOCUMENT, omgui_core::ElementKind::Session, attrs, ""), 0).unwrap();
+    let patch = dom.commit(Draft::insert(omgui_core_api::DOCUMENT, omgui_core_api::ElementKind::Session, attrs, ""), 0).unwrap();
     existing.append_applied(&patch, &dom).unwrap();
 
     assert_eq!(abandoned.publish().err().unwrap().code, Errc::AlreadyExists);

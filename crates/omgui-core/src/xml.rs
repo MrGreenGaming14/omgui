@@ -1,5 +1,4 @@
-use crate::{Dom, ElementKind, SCHEMA_VERSION, Value};
-use omgui_core_api::NodeId;
+use omgui_core_api::{Dom, ElementKind, NodeId, SCHEMA_VERSION, Value};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use std::fmt::{self, Write};

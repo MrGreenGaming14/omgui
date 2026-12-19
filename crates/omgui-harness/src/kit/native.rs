@@ -1,5 +1,5 @@
 use omgui_util_api::error::Result;
-use omgui_core::{Dom, PatchSink};
+use omgui_core_api::{Dom, PatchSink};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

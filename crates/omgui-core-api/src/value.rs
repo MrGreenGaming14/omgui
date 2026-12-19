@@ -1,4 +1,4 @@
-use omgui_core_api::NodeId;
+use crate::NodeId;
 use crate::patch::Attrs;
 use serde::{Deserialize, Serialize};
 

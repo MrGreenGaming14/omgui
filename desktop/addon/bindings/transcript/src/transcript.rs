@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 
-use omgui_core::{CallStatus, DecisionStatus, Dom, ElementKind, JobKind, JobStatus, MessageStatus, Node, Role, TodoState, TurnStatus, attr, current_todos};
+use omgui_core::current_todos;
+use omgui_core_api::{CallStatus, DecisionStatus, Dom, ElementKind, JobKind, JobStatus, MessageStatus, Node, Role, TodoState, TurnStatus, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
-use omgui_core::schema::native_attr;
+use omgui_core_api::schema::native_attr;
 use omgui_contracts_harness::DraftAttachments;
 use omgui_harness::{acp, antigravity};
 use omgui_harness::omp::{HARNESS, mapper::{COMMANDS_SINCE, latest_commands as latest_omp_commands}};
@@ -402,7 +403,7 @@ fn imported_omp_image_count(node: &Node) -> u32 {
     #[derive(Deserialize)]
     struct Part { #[serde(rename = "type")] kind: String }
 
-    let raw = node.str_attr(omgui_core::schema::native_attr::OMP_ENTRY).unwrap_or_default();
+    let raw = node.str_attr(omgui_core_api::schema::native_attr::OMP_ENTRY).unwrap_or_default();
     if !raw.trim_start().starts_with('{') {
         return 0;
     }
@@ -739,7 +740,8 @@ fn project_notice(node: &Node) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omgui_core::{DomWriter, Draft, MemorySink, Value as Attr};
+    use omgui_core::{DomWriter, MemorySink};
+    use omgui_core_api::{Draft, Value as Attr};
     use omgui_harness::omp::{mapper::{Input, Mapper}, rpc::Incoming};
     use serde_json::json;
 
@@ -1459,7 +1461,7 @@ mod tests {
         let literal = w.insert(turn, ElementKind::Message, [(attr::ROLE, Role::User)], "Type [Image #8] literally").unwrap();
         let imported = w.insert(turn, ElementKind::Message, [
             (attr::ROLE, Attr::from(Role::User.as_str())),
-            (omgui_core::schema::native_attr::OMP_ENTRY,
+            (omgui_core_api::schema::native_attr::OMP_ENTRY,
                 r#"{"message":{"content":[{"type":"image","data":"private"},{"type":"image","url":"https://example.invalid/"}]}}"#.into()),
         ], "").unwrap();
         assert_eq!(sink.with_dom(project)["messages"], json!([

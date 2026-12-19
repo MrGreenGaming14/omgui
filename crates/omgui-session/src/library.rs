@@ -1,13 +1,14 @@
 mod catalog;
 pub use catalog::{Catalog, ProjectMember, SessionRow};
 
+use omgui_core::DomEdit;
 use super::no_session;
 use omgui_bus::{Authorize, Journal, JournalFingerprint, Listing, SessionId, SessionWriter, StagedJournal, Store, WriterConfig};
 use omgui_bus_api::NodeKey;
 use omgui_contracts_harness::activity_timeline::{self, Change, TimelineUpdate};
 use omgui_contracts_harness::session::is_summary_neutral_progress;
 use omgui_contracts_harness::{Adapter, LaunchRewindFork, SessionConfig, VerifiedRewindCheckpoint};
-use omgui_core::{Dom, Draft, ElementKind, Op, Patch, PatchSink, attr};
+use omgui_core_api::{Dom, Draft, ElementKind, Op, Patch, PatchSink, attr};
 use omgui_core_api::NodeId;
 use omgui_util::time::now_ms;
 use omgui_util::LockExt;
@@ -359,7 +360,7 @@ impl Library {
         self.journal(id)?.load_at(seq)
     }
 
-    fn each_patch(&self, id: &str, mut f: impl FnMut(&omgui_core::Patch)) -> Result<()> {
+    fn each_patch(&self, id: &str, mut f: impl FnMut(&omgui_core_api::Patch)) -> Result<()> {
         let journal = self.live.locked().get(id).map(|entry| Arc::clone(&entry.live.journal));
         if let Some(journal) = journal {
             for patch in journal.patches(1)? { f(&patch?); }

@@ -7,7 +7,7 @@ use napi_derive::napi;
 use omgui_app::{Application, CloseRegistration};
 use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{HarnessSession, SessionConfig};
-use omgui_core::{Dom, Node, SessionMode, attr};
+use omgui_core_api::{Dom, Node, SessionMode, attr};
 use omgui_sandbox::isolation::apply_patch_verified;
 use omgui_sandbox::{Admission, Approvals, Availability, CallCtx, Cancel, CancelTrigger, Observer, OpenJournal, ProviderStatus, RunEntry, RunLog, RunState, SandboxEvent, SandboxKind, SandboxService, TOOL};
 use omgui_settings::app::ConfigStore;
@@ -626,7 +626,7 @@ mod tests {
     use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
     use omgui_bus_api::NodeKey;
     use omgui_contracts_harness::{Answer, Prompt, SessionState};
-    use omgui_core::{Dom, Draft, ElementKind, PatchSink, Value};
+    use omgui_core_api::{Dom, Draft, ElementKind, PatchSink, Value};
     use omgui_core_api::NodeId;
     use omgui_sandbox::isolation::CheckoutIdentity;
     use omgui_session::library::Library;

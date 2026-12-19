@@ -1,5 +1,6 @@
 use omgui_contracts_harness::{Adapter, Answer, ModelSelection, ModelSwitch, Prompt, SessionConfig};
-use omgui_core::{DomWriter, ElementKind as K, MemorySink, attr};
+use omgui_core::{DomWriter, MemorySink};
+use omgui_core_api::{ElementKind as K, attr};
 use omgui_core_api::answer;
 use omgui_harness::acp::DIALECT;
 use omgui_harness::kit::{Dialect, EngineAdapter, Probe};
@@ -30,7 +31,7 @@ async fn a_turn_reads_a_file_waits_on_a_permission_and_ends() {
     let config = SessionConfig { session_id: "app-1".into(), cwd: dir.path().to_owned(), ..Default::default() };
     let session = adapter.start(config, sink.clone()).await.unwrap();
     session.send(Prompt { text: "Say hello".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
-    let waiting = |dom: &omgui_core::Dom| dom.iter().find(|n| n.kind == K::Decision && n.str_attr(attr::STATUS) == Some("waiting")).map(|n| n.id);
+    let waiting = |dom: &omgui_core_api::Dom| dom.iter().find(|n| n.kind == K::Decision && n.str_attr(attr::STATUS) == Some("waiting")).map(|n| n.id);
     sink.until("the permission", |dom| waiting(dom).is_some()).await;
     let decision = sink.inner.with_dom(waiting).unwrap();
     session.answer(decision, Answer { values: vec![answer::ALLOW_ONCE.into()], reason: None, by: "owner".into() }).await.unwrap();
@@ -67,7 +68,7 @@ async fn canonical_answer_matches_kind_before_option_id() {
     let config = SessionConfig { session_id: "app-2".into(), cwd: dir.path().to_owned(), ..Default::default() };
     let session = adapter.start(config, sink.clone()).await.unwrap();
     session.send(Prompt { text: "Run".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
-    let waiting = |dom: &omgui_core::Dom| dom.iter().find(|n| n.kind == K::Decision && n.str_attr(attr::STATUS) == Some("waiting")).map(|n| n.id);
+    let waiting = |dom: &omgui_core_api::Dom| dom.iter().find(|n| n.kind == K::Decision && n.str_attr(attr::STATUS) == Some("waiting")).map(|n| n.id);
     sink.until("the permission", |dom| waiting(dom).is_some()).await;
     let decision = sink.inner.with_dom(waiting).unwrap();
     session.answer(decision, Answer { values: vec![answer::ALLOW_ONCE.into()], reason: None, by: "owner".into() }).await.unwrap();
@@ -304,7 +305,7 @@ async fn resume_loads_the_stored_session_without_a_new_one_or_a_prompt() {
         let fake = FakeProcess::install(dir.path(), script).unwrap();
         let adapter = EngineAdapter::new(&DIALECT, fake.executable());
         let sink = Arc::new(MemorySink::new());
-        let attrs: Vec<(&str, omgui_core::Value)> = vec![
+        let attrs: Vec<(&str, omgui_core_api::Value)> = vec![
             (attr::ID, "app-7".into()), (attr::HARNESS, "acp".into()), (attr::NODE, "owner".into()),
             (attr::CREATED, 1_i64.into()), (attr::SCHEMA, 1_i64.into()), (attr::NATIVE_ID, "native-1".into()),
         ];
