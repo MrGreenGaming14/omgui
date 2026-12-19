@@ -4,6 +4,7 @@ mod hosts;
 mod http;
 mod netd;
 mod prompts;
+pub mod host_prompts;
 mod service;
 
 pub use audit::{Action, Audit, AuditRecord, Outcome};

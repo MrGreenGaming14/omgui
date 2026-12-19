@@ -54,7 +54,7 @@ pub async fn transcript(data_dir: String, id: String) -> Result<String> {
             }
         } else {
             let rows = projected["messages"].as_array_mut().expect("transcript message list");
-            app.visit_queued_prompts_summary(&id, |sequence, text, images, context| {
+            app.visit_queued_prompts_summary(&id, &mut |sequence, text, images, context| {
                 let files = context.map(sent_files::parse_manifest_files).unwrap_or_default();
                 let preview = if text.trim().is_empty() && (images > 0 || !files.is_empty()) {
                     match (images, files.len()) {
@@ -81,3 +81,6 @@ pub async fn interrupt(data_dir: String, id: String) -> Result<()> {
     let app = lease.app().ok_or_else(|| not_running(&id))?;
     app.interrupt(&id).await.map_err(|error| operation_error("Interrupt session", error))
 }
+
+#[cfg(test)]
+use omgui_app_node as _;

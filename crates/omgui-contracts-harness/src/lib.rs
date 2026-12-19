@@ -3,6 +3,7 @@ pub mod agent_run;
 pub mod session;
 pub mod session_activity;
 pub mod session_tree;
+pub mod workspace;
 
 mod availability;
 mod audio;

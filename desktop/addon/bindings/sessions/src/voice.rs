@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_app::Application;
+use omgui_node_runtime::SessionHandle;
 use omgui_contracts_harness::{AudioCommand, AudioEvent, AudioRequest, AudioResponse, Feature, HarnessSession, LivePhase, LiveRole, SessionConfig, SessionState};
 use omgui_core_api::{ElementKind, attr};
 use omgui_harness::registry::{HarnessEnv, find};
@@ -131,7 +131,7 @@ impl VoiceStatus {
     }
 }
 
-fn available(app: Option<&Application>, id: &str) -> Result<bool> {
+fn available(app: Option<&SessionHandle>, id: &str) -> Result<bool> {
     let Some(app) = app else { return Ok(false) };
     if let Some(binding) = app.binding(id) {
         return Ok(binding.supports_live_voice());
@@ -236,7 +236,7 @@ pub(crate) async fn voice_stop(data_dir: String, session: String, token: String)
     capture.status.locked().drain().map(Some)
 }
 
-async fn bind(lease: &Lease, capture: &Capture) -> Result<Option<(Application, Arc<dyn HarnessSession>)>> {
+async fn bind(lease: &Lease, capture: &Capture) -> Result<Option<(SessionHandle, Arc<dyn HarnessSession>)>> {
     let id = &capture.session;
     let app = lease.load().await?;
     let binding = match app.binding(id) {
@@ -342,7 +342,7 @@ async fn audio_reply(request: &mut Option<AudioRequest>) -> omgui_util_api::erro
 }
 
 async fn stop(
-    app: &Application, id: &str, running: &Arc<dyn HarnessSession>, events: &mut broadcast::Receiver<AudioEvent>, status: &Mutex<VoiceStatus>,
+    app: &SessionHandle, id: &str, running: &Arc<dyn HarnessSession>, events: &mut broadcast::Receiver<AudioEvent>, status: &Mutex<VoiceStatus>,
 ) -> Option<String> {
     let error = match running.audio_request(AudioCommand::StopLive) {
         Ok(request) => match tokio::time::timeout(STOP_TIMEOUT, async {

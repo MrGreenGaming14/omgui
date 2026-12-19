@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_app::Application;
+use omgui_session::services::History;
+#[cfg(test)]
+use omgui_node_runtime::SessionHandle;
 use omgui_button_script::{Action, Context as ScriptContext, is_nested_button};
 use omgui_core_api::schema::native_attr;
 use omgui_core_api::{ElementKind, Op, Value, attr};
@@ -800,7 +802,7 @@ struct TrustedContext {
     project: Option<String>,
 }
 
-fn local_node(app: &Application, data_dir: &Path) -> Option<String> {
+fn local_node(app: &dyn History, data_dir: &Path) -> Option<String> {
     if !app.node().is_empty() {
         return Some(app.node().to_owned());
     }
@@ -808,7 +810,7 @@ fn local_node(app: &Application, data_dir: &Path) -> Option<String> {
     Some(identity.public_key().to_string())
 }
 
-fn locally_created(app: &Application, session: &str, local_node: &str) -> bool {
+fn locally_created(app: &dyn History, session: &str, local_node: &str) -> bool {
     let journal = match app.library().live(session) {
         Some(live) => live.journal,
         None => match app.library().store().open(session) {
@@ -832,7 +834,7 @@ fn locally_created(app: &Application, session: &str, local_node: &str) -> bool {
     field(attr::ID) == Some(session) && field(attr::NODE) == Some(local_node)
 }
 
-fn session_workspace(data_dir: &Path, app: Option<&Application>, session: &str) -> Option<TrustedWorkspace> {
+fn session_workspace(data_dir: &Path, app: Option<&dyn History>, session: &str) -> Option<TrustedWorkspace> {
     let app = app?;
     let local_node = local_node(app, data_dir)?;
     let dom = app.library().load(session).ok()?;
@@ -857,7 +859,7 @@ fn session_workspace(data_dir: &Path, app: Option<&Application>, session: &str) 
 
 fn trusted_context(
     data_dir: &Path,
-    app: Option<&Application>,
+    app: Option<&dyn History>,
     context: &ScriptContext,
 ) -> Result<TrustedContext> {
     if let Some(session) = context.session.as_deref() {
@@ -943,7 +945,7 @@ fn prepared_commands(actions: &[Action]) -> Result<Vec<Option<String>>> {
 
 fn prepare_button(
     data_dir: &Path,
-    app: Option<&Application>,
+    app: Option<&dyn History>,
     plans: &ButtonPlans,
     slug: &str,
     id: &str,
@@ -988,7 +990,7 @@ fn prepare_button(
     Ok(PreparedButton { id: plan_id, origin, actions, shell_cwd })
 }
 
-fn validate_plan(data_dir: &Path, app: Option<&Application>, plan: &Plan) -> Result<PathBuf> {
+fn validate_plan(data_dir: &Path, app: Option<&dyn History>, plan: &Plan) -> Result<PathBuf> {
     let revoked = || Error::from_reason("This button run is no longer current; run the button again");
     let config = load_config(data_dir)?;
     if config.profile != plan.profile {
@@ -1042,7 +1044,7 @@ pub(crate) async fn profiles_prepare_button(
     let plans = lease.state().resource::<ButtonPlans>();
     let dir = lease.data_dir().to_owned();
     lease.history(move |app| {
-        let prepared = prepare_button(&dir, app, &plans, &slug, &id, &context)?;
+        let prepared = prepare_button(&dir, app.map(|handle| handle.as_ref() as &dyn History), &plans, &slug, &id, &context)?;
         encode_json(&prepared, "Serialize button run")
     }).await
 }
@@ -1064,7 +1066,7 @@ pub(crate) async fn profiles_run_button_shell(
     let command = plan.claim(index as usize).map_err(Error::from_reason)?;
     let dir = lease.data_dir().to_owned();
     let checked = Arc::clone(&plan);
-    let cwd = match lease.history(move |app| validate_plan(&dir, app, &checked)).await {
+    let cwd = match lease.history(move |app| validate_plan(&dir, app.map(|handle| handle.as_ref() as &dyn History), &checked)).await {
         Ok(cwd) => cwd,
         Err(error) => {
             plan.fail();
@@ -1121,12 +1123,12 @@ mod tests {
         }
     }
 
-    fn workspace() -> (tempfile::TempDir, Application) {
+    fn workspace() -> (tempfile::TempDir, SessionHandle) {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().to_owned();
         let store = omgui_bus::Store::new(data.join("sessions"), omgui_bus::JournalOptions::default()).unwrap();
         let library = Arc::new(omgui_session::library::Library::new(store, omgui_bus_api::NodeKey([1; 32]), Arc::new(Allow)));
-        (dir, Application::new(library, data, "local-node".to_owned()))
+        (dir, (omgui_node_runtime::factory().sessions)(library, data, "local-node".to_owned()))
     }
 
     fn root_attrs(id: &str, node: &str, cwd: &Path) -> omgui_core_api::Attrs {
@@ -1140,7 +1142,7 @@ mod tests {
         attrs.into_attrs()
     }
 
-    fn insert_session(app: &Application, id: &str, attrs: omgui_core_api::Attrs) {
+    fn insert_session(app: &dyn History, id: &str, attrs: omgui_core_api::Attrs) {
         let writer = app.library().create(id).unwrap().writer;
         writer
             .commit_if_revision(0, omgui_core_api::Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, ""))
@@ -1154,8 +1156,8 @@ mod tests {
         fs::create_dir(&cwd).unwrap();
         let canonical = canonical_workspace(&cwd).unwrap();
 
-        insert_session(&app, "local", root_attrs("local", "local-node", &cwd));
-        let trusted = session_workspace(dir.path(), Some(&app), "local").expect("a local session is trusted");
+        insert_session(app.as_ref(), "local", root_attrs("local", "local-node", &cwd));
+        let trusted = session_workspace(dir.path(), Some(app.as_ref()), "local").expect("a local session is trusted");
         assert_eq!(trusted.cwd, canonical);
 
         let writer = app.library().create("imported").unwrap().writer;
@@ -1170,14 +1172,14 @@ mod tests {
         let root = writer.with_dom(|dom| dom.root().unwrap().id);
         writer.commit_if_revision(1, omgui_core_api::Draft::set(root, attr::ID, "imported")).unwrap();
         writer.commit_if_revision(2, omgui_core_api::Draft::set(root, attr::NODE, "local-node")).unwrap();
-        assert!(session_workspace(dir.path(), Some(&app), "imported").is_none());
+        assert!(session_workspace(dir.path(), Some(app.as_ref()), "imported").is_none());
 
         let mut delegated = root_attrs("delegated", "local-node", &cwd);
         delegated.insert(attr::DELEGATED_ACCESS.into(), "read".into());
-        insert_session(&app, "delegated", delegated);
-        assert!(session_workspace(dir.path(), Some(&app), "delegated").is_none());
+        insert_session(app.as_ref(), "delegated", delegated);
+        assert!(session_workspace(dir.path(), Some(app.as_ref()), "delegated").is_none());
 
-        assert!(session_workspace(dir.path(), Some(&app), "missing").is_none());
+        assert!(session_workspace(dir.path(), Some(app.as_ref()), "missing").is_none());
     }
 
     #[cfg(windows)]
@@ -1357,7 +1359,7 @@ mod tests {
             let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
             let cwd = omgui_util::fs::canonicalize(dir).unwrap().join("work");
             fs::create_dir(&cwd).unwrap();
-            insert_session(&app, "local", root_attrs("local", app.node(), &cwd));
+            insert_session(app.as_ref(), "local", root_attrs("local", app.node(), &cwd));
             let mut edit = json!({
                 "button": {"id": "inspect", "label": "Inspect", "iconOnly": false, "steps": [],
                            "script": r#"notify(ctx.profile); copy(ctx.cwd); shell("echo approved");"#},

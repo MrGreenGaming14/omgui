@@ -10,16 +10,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::Application;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
-pub enum AppEvent {
-    Bound { session: String },
-    Unbound { session: String },
-    Journal { session: String, seq: u64 },
-    Closed { session: String },
-    Problem { session: String, message: String },
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {

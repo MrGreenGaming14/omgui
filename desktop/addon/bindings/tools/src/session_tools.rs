@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use omgui_app::Application;
+use omgui_node_runtime::SessionHandle;
 use omgui_contracts_base::tools::{CallCtx, ToolSpec};
 use omgui_contracts_harness::{SessionConfig, SessionState};
 use omgui_core_api::attr;
@@ -33,7 +33,7 @@ fn retain_allowed(tools: &mut Vec<ToolSpec>, disabled: &[String]) {
 }
 
 struct ToolScope {
-    app: Application,
+    app: SessionHandle,
     session: String,
     harness: String,
     project: Option<String>,
@@ -81,9 +81,8 @@ fn scope_tools(tools: &mut [ToolSpec], scope: Arc<ToolScope>) {
     }
 }
 
-pub async fn contribute(lease: &Lease, app: &Application, harness: &str, config: &mut SessionConfig) -> Option<SessionToolsLaunch> {
+pub async fn contribute(lease: &Lease, app: &SessionHandle, harness: &str, capabilities: &omgui_contracts_harness::Capabilities, config: &mut SessionConfig) -> Option<SessionToolsLaunch> {
     if config.delegated_access.is_some() || harness == "opencode" || app.binding(&config.session_id).is_some() { return None; }
-    let capabilities = app.adapter(harness)?.capabilities();
     if !capabilities.mcp_servers && !capabilities.host_tools { return None; }
 
     let project = config.project.clone().unwrap_or_default();
@@ -108,7 +107,7 @@ pub async fn contribute(lease: &Lease, app: &Application, harness: &str, config:
     let netd = lease.netd().clone();
     let service = blocking({
         let runtime = Arc::clone(&runtime);
-        let app = Application::clone(app);
+        let app = lease.hosts()?.clone();
         let data_dir = data_dir.clone();
         let netd = netd.clone();
         move || runtime.remote_service(&data_dir, &netd, &app).map_err(napi::Error::from_reason)
@@ -169,7 +168,7 @@ pub async fn contribute(lease: &Lease, app: &Application, harness: &str, config:
     }
 
     if tools.is_empty() { return None; }
-    match runtime.session_tools_spec(app, &config.session_id, tools).await {
+    match runtime.session_tools_spec(app.subscribe(), &config.session_id, tools).await {
         Ok((spec, pending)) => {
             config.mcp_servers.push(spec);
             Some(pending)
@@ -233,7 +232,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().join("sessions"), JournalOptions::default()).unwrap();
         let library = Arc::new(Library::new(store, NodeKey([4; 32]), Arc::new(OnlyLocal)));
-        let app = Application::new(library, dir.path().to_owned(), "node".into());
+        let app = (omgui_node_runtime::factory().sessions)(library, dir.path().to_owned(), "node".into());
         let calls = Arc::new(AtomicUsize::new(0));
         let mut tool = spec("workspace_tool");
         let count = Arc::clone(&calls);

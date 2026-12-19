@@ -14,11 +14,14 @@ mod session_tests;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use std::sync::Arc;
+use omgui_session::library::Library;
 
 use napi::bindgen_prelude::Buffer;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_app::{Application, PromptDelivery, PromptMode, QueuedDelivery};
+use omgui_node_runtime::SessionHandle;
+use omgui_contracts_harness::workspace::{PromptDelivery, PromptMode, QueuedDelivery};
 use omgui_contracts_harness::{DeliveryError, Prompt, SessionConfig};
 use omgui_core_api::SessionMode;
 use omgui_harness::registry::{HARNESSES, HarnessEnv, find};
@@ -47,27 +50,26 @@ async fn jam_snapshot(
     let reviews_only = reviews_only.unwrap_or_default();
     let lease = Lease::acquire(data_dir.clone()).await?;
     let changes = if !wait.is_zero() && known.is_some() {
-        lease.app().map(Application::jam_changes).transpose()
+        lease.app().map(|app| app.jam().jam_changes()).transpose()
             .map_err(|error| operation_error("Watch Jam", error))?
     } else {
         None
     };
 
-    let read = move |app: Option<&Application>| {
+    let read = move |app: Option<&SessionHandle>| {
         if reviews_only {
             return match app {
-                Some(app) => app.session_jam_reviews_since(&session_id, known.as_deref())
+                Some(app) => app.jam().session_jam_reviews_since(&session_id, known.as_deref())
                     .map_err(|error| operation_error("Read Jam programs", error)),
                 None => Ok((known.as_deref() != Some("")).then(|| r#"{"revision":"","programs":[]}"#.to_owned())),
             };
         }
-        let snapshot = match app {
-            Some(app) => app.session_jam_snapshot_since(&session_id, known.as_deref(), detail.as_deref())
-                .map_err(|error| operation_error("Read Jam", error))?,
-            None => (known.as_deref() != Some("")).then(omgui_app::jam::JamSnapshot::default),
-        };
-        snapshot.map(|snapshot| serde_json::to_string(&snapshot)
-            .map_err(|error| operation_error("Serialize Jam", error))).transpose()
+        match app {
+            Some(app) => app.jam().jam_json(&session_id, known.as_deref(), detail.as_deref())
+                .map_err(|error| operation_error("Read Jam", error)),
+            None => (known.as_deref() != Some("")).then(omgui_node_runtime::factory().empty_jam)
+                .transpose().map_err(|error| operation_error("Serialize Jam", error)),
+        }
     };
     let (snapshot, read) = lease.history(move |app| Ok((read(app)?, read))).await?;
     if let Some(snapshot) = snapshot {
@@ -97,20 +99,20 @@ async fn jam_library(data_dir: String, session_id: String, request: String) -> R
     lease.load().await?;
     blocking(move || {
         lease.app().expect("the workspace application is loaded")
-            .session_jam_library(&session_id, &request).map_err(|error| operation_error("Saved jams", error))
+            .jam().session_jam_library(&session_id, &request).map_err(|error| operation_error("Saved jams", error))
     }).await
 }
 
 #[napi]
 async fn jam_action(data_dir: String, session_id: String, action: String) -> Result<()> {
     validate_session_id(&session_id)?;
-    let action = serde_json::from_str::<omgui_app::jam::JamAction>(&action)
+    let action = serde_json::from_str::<omgui_contracts_harness::workspace::JamAction>(&action)
         .map_err(|error| Error::new(Status::InvalidArg, format!("Invalid Jam action: {error}")))?;
     let lease = Lease::acquire(data_dir).await?;
     lease.load().await?;
     blocking(move || {
         lease.app().expect("the workspace application is loaded")
-            .session_jam_action(&session_id, action).map_err(|error| operation_error("Update Jam", error))
+            .jam().session_jam_action(&session_id, action).map_err(|error| operation_error("Update Jam", error))
     }).await
 }
 
@@ -436,8 +438,8 @@ async fn send_prompt(data_dir: String, id: String, mut text: String, images: Vec
     };
     let delivery = match app.send_with_mode(&id, prompt, mode.or(Some(PromptMode::Queue))).await {
         Ok(PromptDelivery::Queued { sequence, receipt }) => {
-            let staged = staged.map(|staged| (staged, app.clone()));
-            let staged_files = staged_files.map(|batch| (batch, app.clone()));
+            let staged = staged.map(|staged| (staged, app.library().clone()));
+            let staged_files = staged_files.map(|batch| (batch, app.library().clone()));
             let task = tokio::spawn(async move {
                 let delivery = match receipt.await {
                     Ok(Ok(QueuedDelivery::Withdrawn)) => {
@@ -454,11 +456,11 @@ async fn send_prompt(data_dir: String, id: String, mut text: String, images: Vec
                     Ok(result) => DeliveryOutcome::from(result.map(|_| ())),
                     Err(_) => DeliveryOutcome::unconfirmed("The delivery receipt was lost.".into()),
                 };
-                if let Some((staged, app)) = staged {
-                    finish_sent_images(app.clone(), id.clone(), staged, delivery.state == "rejected").await;
+                if let Some((staged, library)) = staged {
+                    finish_sent_images(library, id.clone(), staged, delivery.state == "rejected").await;
                 }
-                if let Some((batch, app)) = staged_files {
-                    finish_sent_files(app, id, batch, delivery.state == "rejected").await;
+                if let Some((batch, library)) = staged_files {
+                    finish_sent_files(library, id, batch, delivery.state == "rejected").await;
                 }
                 delivery
             });
@@ -468,18 +470,18 @@ async fn send_prompt(data_dir: String, id: String, mut text: String, images: Vec
         Err(error) => DeliveryOutcome::from(Err(error)),
     };
     if let Some(staged) = staged {
-        finish_sent_images(app.clone(), id.clone(), staged, delivery.state == "rejected").await;
+        finish_sent_images(app.library().clone(), id.clone(), staged, delivery.state == "rejected").await;
     }
     if let Some(batch) = staged_files {
-        finish_sent_files(app.clone(), id, batch, delivery.state == "rejected").await;
+        finish_sent_files(app.library().clone(), id, batch, delivery.state == "rejected").await;
     }
     Ok(SendResult::Settled(delivery))
 }
 
-async fn finish_sent_images(app: Application, id: String, staged: tempfile::TempDir, rejected: bool) {
+async fn finish_sent_images(library: Arc<Library>, id: String, staged: tempfile::TempDir, rejected: bool) {
     if rejected {
         blocking(move || {
-            if sent_images::recorded(&app, &id, &sent_images::first_key(&staged)) == Some(false) {
+            if sent_images::recorded(&library, &id, &sent_images::first_key(&staged)) == Some(false) {
                 if let Err(error) = staged.close() {
                     eprintln!("Remove rejected prompt images: {error}");
                 }
@@ -493,10 +495,10 @@ async fn finish_sent_images(app: Application, id: String, staged: tempfile::Temp
     }
 }
 
-async fn finish_sent_files(app: Application, id: String, staged: tempfile::TempDir, rejected: bool) {
+async fn finish_sent_files(library: Arc<Library>, id: String, staged: tempfile::TempDir, rejected: bool) {
     if rejected {
         blocking(move || {
-            if sent_files::recorded(&app, &id, sent_files::batch_dir_name(&staged)) == Some(false) {
+            if sent_files::recorded(&library, &id, sent_files::batch_dir_name(&staged)) == Some(false) {
                 if let Err(error) = staged.close() {
                     eprintln!("Remove rejected prompt files: {error}");
                 }
@@ -519,7 +521,7 @@ async fn sent_image(data_dir: String, id: String, key: String) -> Result<Option<
     let lease = Lease::acquire(data_dir).await?;
     let data_dir = lease.data_dir().to_owned();
     lease.history(move |app| {
-        if !app.is_some_and(|app| sent_images::recorded(app, &id, &key) == Some(true)) {
+        if !app.is_some_and(|app| sent_images::recorded(app.library(), &id, &key) == Some(true)) {
             return Ok(None);
         }
         Ok(sent_images::read(&data_dir, &id, &key).ok().map(Buffer::from))
@@ -545,3 +547,6 @@ fn init_workload() -> Option<String> {
 fn shutdown_workload() {
     omgui_util::workload::shutdown();
 }
+
+#[cfg(test)]
+use omgui_app_node as _;

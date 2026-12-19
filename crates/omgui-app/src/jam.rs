@@ -10,7 +10,6 @@ pub(crate) mod runner;
 mod runs;
 mod snapshot;
 
-pub use actions::JamAction;
 pub use runner::DoneArgs;
 pub use snapshot::JamSnapshot;
 

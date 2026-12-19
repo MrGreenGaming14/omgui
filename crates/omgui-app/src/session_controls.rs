@@ -9,7 +9,6 @@ use omgui_settings::{app::ApprovalPreference, models::{config::{OmpConfig, RoleA
 use omgui_util::LockExt as _;
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Result};
-use serde::{Deserialize, Serialize};
 
 use crate::{Application, RegisteredAdapter, policy::project_access};
 
@@ -17,56 +16,7 @@ const APPROVAL: &str = "x-omgui-host-session-approval";
 const NEXT_MODEL: &str = "x-omgui-host-next-model";
 const ROLE_NOTE: &str = "x-omgui-host-next-role-note";
 
-#[derive(Debug, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "camelCase", deny_unknown_fields)]
-pub enum Selection {
-    Model(String),
-    Role(String),
-    Effort(String),
-    Mode(String),
-    Permission(String),
-    ResetModel,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LaunchChoices {
-    pub model: Option<String>,
-    pub role: Option<String>,
-    pub effort: Option<String>,
-    pub mode: Option<String>,
-    pub permission: Option<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Controls {
-    harness: String,
-    model: Option<String>,
-    role: Option<String>,
-    permission: Option<String>,
-    effort: Option<String>,
-    effort_supported: bool,
-    mode: &'static str,
-    plan_requires_ask: bool,
-    plan_unavailable: Option<&'static str>,
-    delegated_access: Option<&'static str>,
-    models: Vec<ModelChoice>,
-    role_models: BTreeMap<String, RoleModel>,
-    roles: Vec<String>,
-    permissions: &'static [&'static str],
-    bound: bool,
-    model_pending: bool,
-    permission_on_resume: bool,
-    model_unavailable: Option<String>,
-    roles_unavailable: Option<String>,
-}
-
-#[derive(Clone, Serialize)]
-pub(super) struct ModelChoice { id: String, name: String, efforts: Vec<String> }
-
-#[derive(Serialize)]
-struct RoleModel { model: String, effort: Option<String> }
+use omgui_contracts_harness::workspace::{Controls, LaunchChoices, ModelChoice, RoleModel, Selection};
 
 struct ModelPick { model: String, role: Option<String>, effort: Option<String> }
 

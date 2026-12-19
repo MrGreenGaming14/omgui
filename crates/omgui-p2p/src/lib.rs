@@ -1,4 +1,5 @@
 mod auth;
+pub mod binding;
 mod discovery;
 mod node;
 mod peers_db;

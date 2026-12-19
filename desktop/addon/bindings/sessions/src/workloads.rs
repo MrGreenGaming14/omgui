@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_app::Application;
+use omgui_node_runtime::SessionHandle;
 use omgui_contracts_harness::SessionState;
 use omgui_core_api::{CallStatus, Dom, ElementKind, MessageStatus, Node, TurnStatus, attr};
 use omgui_session::rewind::recovery_block;
@@ -281,7 +281,7 @@ fn dom_activity(dom: &Dom) -> (GroupStatus, String) {
     )
 }
 
-fn collect_session_meta(app: Option<&Application>, groups: &[Group]) -> HashMap<String, SessionMeta> {
+fn collect_session_meta(app: Option<&SessionHandle>, groups: &[Group]) -> HashMap<String, SessionMeta> {
     let mut meta = HashMap::new();
     let Some(app) = app else {
         return meta;

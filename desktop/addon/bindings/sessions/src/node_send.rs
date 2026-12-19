@@ -1,7 +1,7 @@
 use napi::bindgen_prelude::{Array, AsyncBlock, AsyncBlockBuilder, Buffer, BufferSlice};
 use napi::{Env, Error, Result, Status};
 use napi_derive::napi;
-use omgui_app::PromptMode;
+use omgui_contracts_harness::workspace::PromptMode;
 
 use crate::{DeliveryOutcome, SendResult, queued_row_id, send_prompt, sent_files, sent_images, validate_session_id};
 

@@ -35,3 +35,6 @@ async fn run_user_tile(data_dir: String, instance: String, session: Option<Strin
     expected: Option<String>) -> Result<String> {
     user_tiles::run(data_dir, instance, session, event, expected).await
 }
+
+#[cfg(test)]
+use omgui_app_node as _;

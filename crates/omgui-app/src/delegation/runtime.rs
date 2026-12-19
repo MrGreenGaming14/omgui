@@ -273,7 +273,7 @@ impl Application {
         if let Err(error) = self.try_orchestration(run) { self.orchestration_notice(error); }
     }
 
-    pub fn launch_admission_status(&self) -> admission::LaunchAdmissionStatus {
+    pub fn launch_admission_status(&self) -> omgui_contracts_harness::workspace::LaunchAdmissionStatus {
         let state = self.0.orchestration.state.locked();
         state.admission.status(state.admission.read())
     }

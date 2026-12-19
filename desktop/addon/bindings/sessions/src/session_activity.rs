@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_app::session_activity::{attr_of, job_kind, job_label, transcript_ref};
+use omgui_contracts_harness::agent_run::transcript_ref;
+use omgui_contracts_harness::session_activity::{attr_of, job_kind, job_label};
 use omgui_contracts_harness::activity_timeline::TimelineUpdate;
 use omgui_contracts_harness::{Availability, AvailabilityStatus, Feature};
 use omgui_core::MemorySink;
@@ -212,7 +213,7 @@ pub(crate) async fn session_activity(data_dir: String, session_id: String) -> Re
         .history(move |app| {
             let app = app.ok_or_else(|| Error::from_reason(format!("Session {session_id} doesn't exist")))?;
             let snapshot = app
-                .session_activity(&session_id)
+                .activity().session_activity(&session_id)
                 .map_err(|error| operation_error("Read session activity", error.message))?;
             serde_json::to_string(&snapshot)
                 .map_err(|error| operation_error("Serialize session activity", error))
@@ -237,7 +238,7 @@ async fn agent_transcript(data_dir: String, session_id: String, node_id: String)
         .filter(|node| job_kind(node) == Some(JobKind::Subagent))
         .ok_or_else(|| Error::from_reason("Subagent job not found"))?;
     let title = {
-        let run = omgui_app::session_activity::agent_title(job, None);
+        let run = omgui_contracts_harness::session_activity::agent_title(job, None);
         if run.is_empty() {
             job_label(job).to_owned()
         } else {
@@ -361,7 +362,7 @@ pub(crate) async fn session_agent_detach(
     let lease = Lease::acquire(data_dir).await?;
     let app = lease.app().ok_or_else(|| not_running(&session_id))?.clone();
     blocking(move || {
-        app.detach_session_agent(&session_id, node_id)
+        app.activity().detach_session_agent(&session_id, node_id)
             .map_err(|error| operation_error("Detach subagent", error.message))
     })
     .await
@@ -377,7 +378,7 @@ pub(crate) async fn session_job_stop(
     let node_id = parse_node_id(&node_id)?;
     let lease = Lease::acquire(data_dir).await?;
     let app = lease.app().ok_or_else(|| not_running(&session_id))?;
-    app.stop_session_job(&session_id, node_id)
+    app.activity().stop_session_job(&session_id, node_id)
         .await
         .map_err(|error| operation_error("Stop job", error.message))
 }
@@ -390,7 +391,7 @@ pub(crate) async fn session_tree(data_dir: String, session_id: String) -> Result
         .history(move |app| {
             let app = app.ok_or_else(|| Error::from_reason(format!("Session {session_id} doesn't exist")))?;
             let snapshot = app
-                .session_tree(&session_id, harness_label)
+                .activity().session_tree(&session_id, harness_label)
                 .map_err(|error| operation_error("Read session tree", error.message))?;
             serde_json::to_string(&snapshot)
                 .map_err(|error| operation_error("Serialize session tree", error))
@@ -418,7 +419,7 @@ pub(crate) async fn session_tree_fork(
         }
     })
     .await?;
-    app.fork_at_turn(&session_id, node_id)
+    app.activity().fork_at_turn(&session_id, node_id)
         .await
         .map_err(|error| operation_error("Fork session", error.message))
 }
@@ -444,7 +445,7 @@ pub(crate) async fn session_tree_rewind(
     })
     .await?;
     let outcome = app
-        .rewind_to_turn(&session_id, node_id)
+        .activity().rewind_to_turn(&session_id, node_id)
         .await
         .map_err(|error| operation_error("Rewind session", error.message))?;
     serde_json::to_string(&outcome)
@@ -459,7 +460,7 @@ pub(crate) async fn session_btw(data_dir: String, session_id: String) -> Result<
         .history(move |app| {
             let app = app.ok_or_else(|| Error::from_reason(format!("Session {session_id} doesn't exist")))?;
             let snapshot = app
-                .btw_snapshot(&session_id)
+                .activity().btw_snapshot(&session_id)
                 .map_err(|error| operation_error("Read side questions", error.message))?;
             serde_json::to_string(&snapshot)
                 .map_err(|error| operation_error("Serialize side questions", error))
@@ -484,7 +485,7 @@ pub(crate) async fn session_btw_ask(
         .app()
         .ok_or_else(|| Error::from_reason("Send a message first to start this session"))?;
     let record = app
-        .btw_ask(&session_id, question, record_id)
+        .activity().btw_ask(&session_id, question, record_id)
         .await
         .map_err(|error| operation_error("Ask side question", error.message))?;
     serde_json::to_string(&record)
@@ -501,7 +502,7 @@ pub(crate) async fn session_btw_cancel(
     validate_btw_record_id(record_id.as_deref())?;
     let lease = Lease::acquire(data_dir).await?;
     let app = lease.app().ok_or_else(|| not_running(&session_id))?;
-    app.btw_cancel(&session_id, record_id)
+    app.activity().btw_cancel(&session_id, record_id)
         .await
         .map_err(|error| operation_error("Cancel side question", error.message))
 }
@@ -615,8 +616,8 @@ mod tests {
             (attr::NODE, "local".into()), (attr::CREATED, omgui_core_api::Value::Int(1)),
         ], "").unwrap();
         w.insert(root, ElementKind::Turn, [(attr::STATUS, "done")], "").unwrap();
-        let peer = omgui_app::remote::key("peer-a", "shared");
-        let err = session_timeline(data_dir.clone(), peer.to_string(), None).await.unwrap_err();
+        let peer = "peer:peer-a:shared";
+        let err = session_timeline(data_dir.clone(), peer.to_owned(), None).await.unwrap_err();
         assert_eq!(err.status, Status::InvalidArg);
         let response = session_timeline(data_dir.clone(), "shared".into(), None).await.unwrap();
         let response: Value = serde_json::from_str(&response).unwrap();

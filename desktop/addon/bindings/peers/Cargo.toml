@@ -9,7 +9,6 @@ async-trait.workspace = true
 bytes.workspace = true
 napi.workspace = true
 napi-derive.workspace = true
-omgui-app = { path = "../../../../crates/omgui-app" }
 omgui-contracts-harness.workspace = true
 omgui-core-api.workspace = true
 omgui-node-runtime = { path = "../runtime" }
@@ -30,5 +29,6 @@ sha2 = "0.11"
 tokio.workspace = true
 
 [dev-dependencies]
+omgui-app-node = { path = "../.." }
 omgui-node-runtime = { path = "../runtime", features = ["testing"] }
 tempfile.workspace = true

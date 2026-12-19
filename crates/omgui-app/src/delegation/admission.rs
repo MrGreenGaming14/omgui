@@ -2,7 +2,7 @@ use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use omgui_core_api::NodeId;
 use omgui_util::workload::{PressureState, PressureStatus, TaskBudget, pressure_status, task_budget};
-use serde::Serialize;
+use omgui_contracts_harness::workspace::{LaunchAdmissionStatus, LaunchQueueCounts};
 
 use super::{Delegate, Effects, Runtime, jam, launch_review};
 use crate::Application;
@@ -33,21 +33,6 @@ pub(crate) enum Attempt {
     Done(Effects),
     Launched(Effects),
     Retry(Effects),
-}
-
-#[derive(Clone, Copy, Debug, Default, Serialize)]
-pub struct LaunchQueueCounts {
-    pub delegates: usize,
-    pub launch_reviews: usize,
-    pub jam_agents: usize,
-    pub jam_programs: usize,
-}
-
-#[derive(Clone, Copy, Debug, Default, Serialize)]
-pub struct LaunchAdmissionStatus {
-    pub queued: LaunchQueueCounts,
-    pub recovering: bool,
-    pub shadow_would_defer: u64,
 }
 
 #[derive(Default)]

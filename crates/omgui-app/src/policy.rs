@@ -1,9 +1,8 @@
-use std::{future::Future, path::Path};
+use std::path::Path;
 
-use omgui_contracts_harness::{Adapter, HarnessSession, SessionConfig};
+use omgui_contracts_harness::{Adapter, HarnessSession};
 use omgui_core_api::Dom;
 use omgui_settings::app::ApprovalPreference;
-use omgui_util_api::error::Result;
 
 pub const ACCESS_DEFAULT: &str = "always-ask";
 
@@ -25,13 +24,6 @@ pub fn plan_access_block(native: bool, modes: &[&str], effective: &str) -> Optio
     if native { return None; }
     if !modes.contains(&ACCESS_DEFAULT) { return Some("This harness cannot enforce Plan mode"); }
     (effective != ACCESS_DEFAULT).then_some("Choose Ask first access to use Plan mode")
-}
-
-pub async fn launch_session<T, F: Future<Output = Result<T>>>(installation: Option<(omgui_updater::Updater, String)>, mut config: SessionConfig, start: impl FnOnce(SessionConfig) -> F) -> Result<T> {
-    let Some((updater, product)) = installation else { return start(config).await };
-    let lease = updater.launch(&product).await?;
-    if let Some(executable) = lease.executable() { config.executable = Some(executable.to_owned()); }
-    start(config).await
 }
 
 pub(crate) fn missing_resume_folder(folder: &Path) -> Option<String> {

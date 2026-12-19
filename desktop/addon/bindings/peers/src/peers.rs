@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_app::{Application, remote::RemoteBinding};
+use omgui_p2p::binding::{Peers, RemoteBinding};
 use omgui_contracts_harness::{Answer, Prompt};
 use omgui_core_api::Dom;
 use omgui_p2p::{
@@ -54,7 +54,7 @@ struct Slot {
 struct Inner {
     next_screen: u64,
     started: bool,
-    application: Option<Application>,
+    peers: Option<Arc<dyn Peers>>,
     grants: Option<Arc<GrantStore>>,
     start_error: Option<String>,
     tailscale: TailscaleSettings,
@@ -69,7 +69,7 @@ impl Default for Inner {
         Self {
             next_screen: 0,
             started: false,
-            application: None,
+            peers: None,
             grants: None,
             start_error: None,
             tailscale: omgui_settings_api::DEFAULT_TAILSCALE,
@@ -128,7 +128,7 @@ impl Inner {
 
     fn close_screen(&mut self) {
         if let Screen::Remote(remote) = std::mem::take(&mut self.screen)
-            && let Some(app) = &self.application
+            && let Some(app) = &self.peers
         {
             app.close_remote_session(&remote.binding);
         }
@@ -170,13 +170,13 @@ impl Slot {
     pub(crate) async fn stop(&self) {
         let mut inner = self.inner.lock().await;
         inner.close_screen();
-        if let Some(app) = inner.application.take() {
+        if let Some(app) = inner.peers.take() {
             app.stop_peer_node().await;
         }
         inner.started = false;
     }
 
-    async fn ensure_node(&self, lease: &Lease, app: &Application) -> Result<()> {
+    async fn ensure_node(&self, lease: &Lease, app: &Arc<dyn Peers>) -> Result<()> {
         let mut inner = self.inner.lock().await;
         if inner.started {
             return Ok(());
@@ -185,7 +185,7 @@ impl Slot {
     }
 }
 
-async fn start(lease: &Lease, app: &Application, inner: &mut Inner) -> Result<()> {
+async fn start(lease: &Lease, app: &Arc<dyn Peers>, inner: &mut Inner) -> Result<()> {
     let data = lease.data_dir().to_path_buf();
     let existing = inner.grants.clone();
     let (grants, identity, key_source, config, system_tailscale) = blocking(move || {
@@ -214,7 +214,7 @@ async fn start(lease: &Lease, app: &Application, inner: &mut Inner) -> Result<()
     inner.tailscale = node.tailscale.clone();
     inner.tailscale_notice = None;
     inner.system_tailscale = system_tailscale;
-    inner.application = Some(app.clone());
+    inner.peers = Some(app.clone());
     inner.started = true;
     inner.start_error = app.start_peer_node(node, &identity, key_source, grants).await.err().map(|error| error.to_string());
     Ok(())
@@ -532,7 +532,7 @@ fn screen_json(inner: &Inner) -> Value {
     }
 }
 
-async fn snapshot(lease: &Lease, app: &Application, slot: &Slot) -> Result<Value> {
+async fn snapshot(lease: &Lease, app: &Arc<dyn Peers>, slot: &Slot) -> Result<Value> {
     let config = load_config(lease).await?;
     let inner = slot.inner.lock().await;
     let now = now_ms();
@@ -668,18 +668,18 @@ fn to_string(value: &Value) -> Result<String> {
     serde_json::to_string(value).map_err(|error| operation_error("Serialize peers", error))
 }
 
-async fn reply(lease: &Lease, app: &Application, slot: &Slot) -> Result<String> {
+async fn reply(lease: &Lease, app: &Arc<dyn Peers>, slot: &Slot) -> Result<String> {
     to_string(&snapshot(lease, app, slot).await?)
 }
 
-async fn loaded(lease: &Lease) -> Result<(Application, Arc<Slot>)> {
-    let app = lease.load().await?.clone();
+async fn loaded(lease: &Lease) -> Result<(Arc<dyn Peers>, Arc<Slot>)> {
+    let app = lease.services().await?.peers.clone();
     let slot = lease.state().resource::<Slot>();
     slot.ensure_node(lease, &app).await?;
     Ok((app, slot))
 }
 
-async fn with_node(lease: &Lease) -> Result<(Application, Arc<Slot>, Node)> {
+async fn with_node(lease: &Lease) -> Result<(Arc<dyn Peers>, Arc<Slot>, Node)> {
     let (app, slot) = loaded(lease).await?;
     let node = app.peer_slot().get().ok_or_else(|| Error::from_reason("The peer node isn't running; see the notice from startup"))?;
     Ok((app, slot, node))
@@ -707,7 +707,7 @@ async fn peers_check_presence(data_dir: String) -> Result<String> {
 #[napi]
 async fn peers_restart_node(data_dir: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
-    let app = lease.load().await?.clone();
+    let app = lease.services().await?.peers.clone();
     let slot = lease.state().resource::<Slot>();
     slot.stop().await;
     slot.ensure_node(&lease, &app).await?;
@@ -941,7 +941,7 @@ async fn web_start(data_dir: String, port: u32, token: String) -> Result<String>
 #[napi]
 async fn web_stop(data_dir: String) -> Result<()> {
     let lease = Lease::acquire(data_dir).await?;
-    let Some(node) = lease.load().await?.peer_slot().get() else { return Ok(()) };
+    let Some(node) = lease.services().await?.peers.peer_slot().get() else { return Ok(()) };
     node.stop_web().await.map_err(failed("Stop the web app"))
 }
 
@@ -1170,11 +1170,12 @@ mod tests {
         let config = NodeConfig::new(p2p_data_dir(app.data_dir()), "local", env!("CARGO_PKG_VERSION"));
         let node = Node::open(config, &identity, KeySource::Memory { reason: "test".into() },
             Arc::clone(app.library()), Arc::clone(&grants)).unwrap();
-        app.peer_slot().set(Some(node));
         let lease = Lease::acquire(dir.into()).await.unwrap();
+        let app = lease.peers().unwrap().clone();
+        app.peer_slot().set(Some(node));
         let slot = lease.state().resource::<Slot>();
         let mut inner = slot.inner.lock().await;
-        inner.application = Some(app);
+        inner.peers = Some(app);
         inner.grants = Some(grants);
         inner.started = true;
     }

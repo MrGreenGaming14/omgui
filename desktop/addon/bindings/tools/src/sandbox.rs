@@ -4,7 +4,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_app::{Application, CloseRegistration};
+use omgui_node_runtime::SessionHandle;
+use omgui_contracts_harness::workspace::CloseHook;
 use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{HarnessSession, SessionConfig};
 use omgui_core_api::{Dom, Node, SessionMode, attr};
@@ -123,7 +124,7 @@ struct Board {
     writers: Mutex<HashMap<String, Arc<SessionWriter>>>,
     applying: Mutex<Option<u64>>,
     settled: tokio::sync::Notify,
-    closers: Mutex<HashMap<String, CloseRegistration>>,
+    closers: Mutex<HashMap<String, Box<dyn Send + Sync>>>,
 }
 
 static BOARDS: LazyLock<Mutex<HashMap<PathBuf, Arc<Board>>>> = LazyLock::new(Mutex::default);
@@ -142,11 +143,11 @@ impl Board {
         self.settled.notify_waiters();
     }
 
-    fn follow(self: &Arc<Self>, app: &Application, session: &str, cancel: CancelTrigger) {
+    fn follow(self: &Arc<Self>, app: &SessionHandle, session: &str, cancel: CancelTrigger) {
         let board = Arc::downgrade(self);
         let parent = session.to_owned();
         let key = parent.clone();
-        let hook: omgui_app::CloseHook = Arc::new(move || {
+        let hook: CloseHook = Arc::new(move || {
             let board = board.clone();
             let parent = parent.clone();
             let cancel = cancel.clone();
@@ -326,7 +327,7 @@ impl RunDetail {
     }
 }
 
-fn service(app: &Application, board: Arc<Board>, settings: SandboxSettings) -> SandboxService {
+fn service(app: &SessionHandle, board: Arc<Board>, settings: SandboxSettings) -> SandboxService {
     let library = Arc::clone(app.library());
     let journal: OpenJournal = {
         let (library, board) = (Arc::clone(&library), Arc::clone(&board));
@@ -368,7 +369,7 @@ fn blocked_root(root: &Node) -> bool {
 fn deny<T>(message: impl Into<String>) -> AppResult<T> { Err(omgui_util::error::err(Errc::PermissionDenied, message)) }
 
 struct Guard {
-    app: Application,
+    app: SessionHandle,
     board: Arc<Board>,
     session: String,
     harness: String,
@@ -449,7 +450,7 @@ impl Guard {
     }
 }
 
-pub async fn contribute(app: &Application, harness: &str, session: Option<&str>, config: &mut SessionConfig) {
+pub async fn contribute(app: &SessionHandle, harness: &str, session: Option<&str>, config: &mut SessionConfig) {
     config.host_tools.retain(|tool| tool.name != TOOL);
     if config.disabled_tools.iter().any(|name| name == TOOL) { return }
     let session_id = session.map_or_else(|| config.session_id.clone(), str::to_owned);
@@ -838,10 +839,10 @@ mod tests {
         fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> AppResult<()> { Ok(()) }
     }
 
-    fn application(dir: &Path) -> Application {
+    fn application(dir: &Path) -> SessionHandle {
         let store = Store::new(dir.join("sessions"), JournalOptions::default()).unwrap();
         let library = Arc::new(Library::new(store, NodeKey([1; 32]), Arc::new(DenyAll)));
-        Application::new(library, dir.to_owned(), "test-node".into())
+        (omgui_node_runtime::factory().sessions)(library, dir.to_owned(), "test-node".into())
     }
 
     struct BoundSession {
@@ -864,10 +865,10 @@ mod tests {
         }
     }
 
-    fn bound(dir: &Path, cwd: &Path, project: Option<&str>) -> (Application, Arc<AtomicUsize>) {
+    fn bound(dir: &Path, cwd: &Path, project: Option<&str>) -> (SessionHandle, Arc<AtomicUsize>) {
         let store = Store::new(dir.join("sessions"), JournalOptions::default()).unwrap();
         let library = Arc::new(Library::new(store, NodeKey([1; 32]), Arc::new(AllowAll)));
-        let app = Application::new(library, dir.to_owned(), "test-node".into());
+        let app = (omgui_node_runtime::factory().sessions)(library, dir.to_owned(), "test-node".into());
         let writer = app.library().create("parent").unwrap().writer;
         let mut attrs = vec![
             (attr::ID, Value::Str("parent".into())),
@@ -883,7 +884,7 @@ mod tests {
         (app, shutdowns)
     }
 
-    fn guard_for(app: &Application, cwd: &Path, project: Option<&str>) -> Guard {
+    fn guard_for(app: &SessionHandle, cwd: &Path, project: Option<&str>) -> Guard {
         let (_cancel, trigger) = Cancel::pair();
         Guard {
             app: app.clone(), board: Arc::new(Board::default()), session: "parent".into(), harness: "omp".into(),
@@ -893,7 +894,7 @@ mod tests {
         }
     }
 
-    fn set_attr(app: &Application, name: &str, value: Option<&str>) {
+    fn set_attr(app: &SessionHandle, name: &str, value: Option<&str>) {
         let writer = app.library().live("parent").unwrap().writer;
         let root = writer.with_dom(|dom| dom.root().unwrap().id);
         writer.commit(match value {

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use bytes::Bytes;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_app::Application;
+use omgui_remote::host_prompts::HostPrompts;
 use omgui_remote::{HostKeyChange, Prompt, RemoteService, ShellRead, ShellWriter};
 use omgui_settings::app::ConfigStore;
 use omgui_settings_api::RemoteHost;
@@ -145,7 +145,7 @@ fn parse_id(id: &str) -> Result<u64> {
     id.parse().ok().filter(|id| *id > 0).ok_or_else(|| invalid("Invalid remote shell id"))
 }
 
-async fn service(lease: &Lease, app: &Application) -> Result<Arc<RemoteService>> {
+async fn service(lease: &Lease, app: &Arc<dyn HostPrompts>) -> Result<Arc<RemoteService>> {
     let runtime = lease.tools();
     let netd = lease.netd().clone();
     let data = lease.data_dir().to_path_buf();
@@ -198,7 +198,7 @@ fn state_json(entry: &Entry) -> Value {
     json!({ "state": state, "message": message })
 }
 
-fn host_prompts(app: &Application) -> Vec<Value> {
+fn host_prompts(app: &Arc<dyn HostPrompts>) -> Vec<Value> {
     app.pending_host_prompts().into_iter().filter_map(|view| match view.prompt {
         Prompt::HostKey(prompt) => Some(json!({
             "id": view.id.to_string(),
@@ -220,7 +220,7 @@ fn to_json(value: &Value) -> Result<String> {
 #[napi]
 async fn remote_shell_state(data_dir: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
-    let app = lease.load().await?.clone();
+    let app = lease.services().await?.hosts.clone();
     let (configured, hosts) = configured_hosts(&lease).await?;
     let problems = lease.state().resource::<Slot>().hosts.locked().clone()
         .filter(|(cached, _, _)| cached == &configured)
@@ -237,7 +237,7 @@ async fn remote_shell_state(data_dir: String) -> Result<String> {
 #[napi]
 async fn remote_shell_open(data_dir: String, host: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
-    let app = lease.load().await?.clone();
+    let app = lease.services().await?.hosts.clone();
     let service = service(&lease, &app).await?;
     hosts(&lease, false).await?;
     if service.hosts().get(&host).is_none() {
@@ -316,12 +316,12 @@ async fn remote_shell_close(data_dir: String, id: String) -> Result<()> {
 async fn remote_shell_answer_host_key(data_dir: String, prompt: String, trust: bool) -> Result<()> {
     let prompt: u64 = prompt.parse().map_err(|_| invalid("Invalid host key prompt"))?;
     let lease = Lease::acquire(data_dir).await?;
-    let app = lease.load().await?.clone();
+    let app = lease.services().await?.hosts.clone();
     let waiting = app.pending_host_prompts().into_iter().any(|view| view.id == prompt && matches!(view.prompt, Prompt::HostKey(_)));
     if !waiting {
         return Err(Error::from_reason("This host key question is no longer waiting"));
     }
-    let value = if trust { omgui_app::host_prompts::TRUST } else { omgui_app::host_prompts::REJECT };
+    let value = if trust { omgui_remote::host_prompts::TRUST } else { omgui_remote::host_prompts::REJECT };
     app.answer_host_prompt(prompt, value).await.map_err(|error| operation_error("Answer host key", error))
 }
 

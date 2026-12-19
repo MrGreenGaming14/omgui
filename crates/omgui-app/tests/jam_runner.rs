@@ -4,7 +4,8 @@ use omgui_core::DomEdit;
 use std::{fs, path::{Path, PathBuf}, sync::Arc};
 
 use common::{application, start, until};
-use omgui_app::{AppEvent, Application, delegation::OrchestrationEvent};
+use omgui_app::{Application, delegation::OrchestrationEvent};
+use omgui_contracts_harness::workspace::AppEvent;
 use omgui_bus::{JournalOptions, Store};
 use omgui_contracts_base::{delegation::AccessLevel, tools::{CallCtx, ToolOutput}};
 use omgui_contracts_harness::{Adapter, Answer, Capabilities, Prompt};

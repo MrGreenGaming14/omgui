@@ -1,8 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub use omgui_contracts_harness::agent_run::transcript_ref;
-pub use omgui_contracts_harness::session_activity::{MAX_FULL_OUTPUT_BYTES, agent_title, attr_of, full_output_ref, job_kind, job_label, omp_bash_result, omp_bash_spill};
+use omgui_contracts_harness::session_activity::{attr_of, job_kind};
 use omgui_contracts_harness::session::{SessionSummary, turn_prompt};
 use omgui_contracts_harness::session_activity::{
     ChildSessionState, SessionActivitySnapshot, can_stop_job, job_detached,
@@ -20,29 +19,12 @@ use omgui_session::rewind;
 use omgui_util::{LockExt, time::now_ms};
 use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Result};
-use serde::Serialize;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::AbortHandle;
 
 use crate::Application;
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BtwSnapshot {
-    pub available: bool,
-    pub bound: bool,
-    pub running: bool,
-    pub reason: Option<String>,
-    pub records: Vec<BtwRecord>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RewindResult {
-    pub status: String,
-    pub draft: Option<String>,
-    pub message: Option<String>,
-}
+use omgui_contracts_harness::workspace::{BtwSnapshot, RewindResult};
 
 const BTW_HISTORY_DEADLINE: Duration = Duration::from_secs(10);
 

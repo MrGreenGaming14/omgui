@@ -1,25 +1,26 @@
 mod api;
+mod capabilities;
 mod configuration;
 pub mod decision;
 pub mod delegation;
-pub mod host_prompts;
+mod host_prompts;
 pub mod jam;
 mod platform;
 mod policy;
 mod session;
-pub mod session_controls;
-pub mod remote;
+mod session_controls;
+mod remote;
 mod session_branch;
 pub mod session_rewind;
 
 mod services;
-pub mod session_activity;
+mod session_activity;
 mod turn_policy;
-pub use api::{AppEvent, Command, SessionRow, keeps_history};
-pub use delegation::admission::{LaunchAdmissionStatus, LaunchQueueCounts};
-pub use policy::{ACCESS_DEFAULT, effective_access, launch_session, plan_access_block};
+use omgui_contracts_harness::workspace::AppEvent;
+pub use api::{Command, SessionRow, keeps_history};
+pub use policy::{ACCESS_DEFAULT, effective_access, plan_access_block};
 pub use omgui_session::decision::TIMEOUT_BY;
-pub use session::{CloseSession, OpenSession, PromptDelivery, PromptMode, QueuedDelivery, Retirement};
+pub use session::{CloseSession, OpenSession};
 pub use services::small_model_summarizers;
 
 use std::collections::{BTreeMap, HashMap};
@@ -53,7 +54,7 @@ pub(crate) struct Inner {
     closers: Mutex<HashMap<String, HashMap<u64, CloseHook>>>,
 }
 
-pub type CloseHook = Arc<dyn Fn() -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
+use omgui_contracts_harness::workspace::CloseHook;
 
 pub struct CloseRegistration {
     app: Application,

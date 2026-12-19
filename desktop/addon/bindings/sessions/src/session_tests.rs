@@ -12,7 +12,7 @@ use omgui_harness::testing::ScriptedAdapter;
 use serde_json::json;
 use std::sync::Arc;
 
-async fn desktop(dir: &str) -> Application {
+async fn desktop(dir: &str) -> SessionHandle {
     let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
     app.config().edit(|config| {
         for entry in HARNESSES.iter().filter(|entry| !entry.traits.server_url) {
@@ -221,7 +221,7 @@ async fn jam_snapshot_changes_after_a_post_but_not_a_library_read() {
     with_workspace(async |dir| {
         let app = desktop(dir).await;
         let id = launch(dir).await;
-        app.open_jam(&id).unwrap();
+        app.jam().open_jam(&id).unwrap();
         let snapshot = async |known| response(jam_snapshot(dir.into(), id.clone(), known, None, None, None).await);
         let first = snapshot(None).await;
         let revision = first["revision"].as_str().unwrap();

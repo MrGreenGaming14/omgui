@@ -6,9 +6,12 @@ edition.workspace = true
 publish.workspace = true
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+ctor = { version = "1", default-features = false }
+omgui-app = { path = "../../crates/omgui-app" }
+serde_json.workspace = true
 omgui-node-accounts = { path = "bindings/accounts" }
 omgui-node-files = { path = "bindings/files" }
 omgui-node-mermaid = { path = "bindings/mermaid" }

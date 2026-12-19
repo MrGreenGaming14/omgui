@@ -9,7 +9,8 @@ use omgui_util::error::fail;
 use omgui_util_api::error::{Errc, Result};
 
 use omgui_util::LockExt;
-use crate::{Application, launch_session};
+use crate::Application;
+use omgui_updater::launch_session;
 
 #[derive(Clone)]
 pub enum RewindFinished {

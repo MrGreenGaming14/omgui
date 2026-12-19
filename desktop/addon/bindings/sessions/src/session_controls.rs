@@ -1,6 +1,7 @@
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_app::{Application, session_controls::{LaunchChoices, Selection}};
+use omgui_node_runtime::SessionHandle;
+use omgui_contracts_harness::workspace::{LaunchChoices, Selection};
 use omgui_contracts_harness::SessionConfig;
 use serde::de::DeserializeOwned;
 
@@ -13,7 +14,7 @@ fn parse<T: DeserializeOwned>(input: &str) -> Result<T> {
     serde_json::from_str(input).map_err(|error| Error::new(Status::InvalidArg, format!("Invalid session selection: {error}")))
 }
 
-pub(crate) async fn launch_config(app: &Application, harness: &str, choices: Option<String>, mut config: SessionConfig) -> Result<SessionConfig> {
+pub(crate) async fn launch_config(app: &SessionHandle, harness: &str, choices: Option<String>, mut config: SessionConfig) -> Result<SessionConfig> {
     if let Some(choices) = choices {
         app.configure_session_launch(harness, &mut config, parse::<LaunchChoices>(&choices)?).await
             .map_err(|error| operation_error("Choose session settings", error.message))?;

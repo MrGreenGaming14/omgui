@@ -6,6 +6,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+async-trait.workspace = true
 omgui-bus = { path = "../omgui-bus" }
 omgui-bus-api = { path = "../omgui-bus-api" }
 omgui-contracts-base.workspace = true
@@ -36,6 +37,5 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-async-trait.workspace = true
 omgui-harness = { workspace = true, features = ["testing"] }
 zip = { version = "9.7", default-features = false, features = ["deflate"] }

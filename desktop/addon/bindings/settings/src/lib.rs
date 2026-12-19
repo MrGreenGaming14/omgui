@@ -17,3 +17,6 @@ pub async fn list_sessions(data_dir: String) -> Result<String> {
         serde_json::to_string(&rows).map_err(|error| operation_error("Serialize sessions", error))
     }).await
 }
+
+#[cfg(test)]
+use omgui_app_node as _;
