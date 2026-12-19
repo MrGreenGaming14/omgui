@@ -14,16 +14,16 @@ pub use raster::{DocPalette, DocTypography, Fonts, RenderOpts};
 pub use server::{DataQuery, DocSurface, DocsServer, SERVER_NAME};
 
 use ::image::ImageFormat;
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result};
 use serde_json::Value;
 use std::path::Path;
 
 pub(crate) fn invalid(format: Format, message: impl std::fmt::Display) -> Error {
-    Error::new(Errc::Parse, format!("invalid {format} file: {message}"))
+    omgui_util::error::err(Errc::Parse, format!("invalid {format} file: {message}"))
 }
 
 pub(crate) fn request(message: impl Into<String>) -> Error {
-    Error::new(Errc::InvalidArgument, message)
+    omgui_util::error::err(Errc::InvalidArgument, message)
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]

@@ -1,9 +1,10 @@
 use omgui_contracts_harness::{Adapter, Answer, ModelSelection, ModelSwitch, Prompt, SessionConfig};
-use omgui_core::{DomWriter, ElementKind as K, MemorySink, NodeId, answer, attr};
+use omgui_core::{DomWriter, ElementKind as K, MemorySink, attr};
+use omgui_core_api::answer;
 use omgui_harness::acp::DIALECT;
 use omgui_harness::kit::{Dialect, EngineAdapter, Probe};
 use omgui_harness::testing::{FakeProcess, WatchSink};
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use std::sync::Arc;
 
 const SCRIPT: &str = r#"< initialize init
@@ -160,7 +161,7 @@ fn set_params(fake: &FakeProcess) -> Vec<serde_json::Value> {
     fake.received().iter().filter(|f| f["method"] == "session/set_config_option").map(|f| f["params"].clone()).collect()
 }
 
-async fn start_with(script: &str, model: Option<&str>, effort: Option<&str>) -> (omgui_util::error::Result<Box<dyn omgui_contracts_harness::HarnessSession>>, FakeProcess, Arc<WatchSink>) {
+async fn start_with(script: &str, model: Option<&str>, effort: Option<&str>) -> (omgui_util_api::error::Result<Box<dyn omgui_contracts_harness::HarnessSession>>, FakeProcess, Arc<WatchSink>) {
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeProcess::install(dir.path(), script).unwrap();
     let adapter = EngineAdapter::new(const { &Dialect { harness: "test-acp", probe: Probe::Handshake, ..DIALECT } }, fake.executable());
@@ -225,8 +226,8 @@ async fn a_configured_model_without_a_model_option_fails_the_start() {
     let efforts = format!("[{}]", select("reasoning", "thought_level", "low", &[("low", "Low"), ("high", "High")]));
     let (session, _, _) = start_with(&config_script(&efforts, &[]), Some("gemini-3.8-flash"), None).await;
     let error = session.err().expect("the start must fail");
-    assert_eq!(error.code, omgui_util::error::Errc::Unsupported);
-    assert!(error.msg.contains("gemini-3.8-flash"), "{}", error.msg);
+    assert_eq!(error.code, omgui_util_api::error::Errc::Unsupported);
+    assert!(error.message.contains("gemini-3.8-flash"), "{}", error.message);
 }
 
 #[tokio::test]
@@ -277,8 +278,8 @@ async fn startup_errors_name_the_stage_and_hide_agent_output() {
         let config = SessionConfig { session_id: "app-6".into(), cwd: dir.path().to_owned(), ..Default::default() };
         let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().unwrap();
         assert_eq!(error.code, code, "{stage}");
-        assert!(error.msg.contains(stage), "{stage}: {error}");
-        assert!(!error.msg.contains("private-startup-value"), "{stage}: {error}");
+        assert!(error.message.contains(stage), "{stage}: {error}");
+        assert!(!error.message.contains("private-startup-value"), "{stage}: {error}");
     }
     let dir = tempfile::tempdir().unwrap();
     let adapter = EngineAdapter::new(&DIALECT, dir.path().join("no-such-agent"));
@@ -307,7 +308,7 @@ async fn resume_loads_the_stored_session_without_a_new_one_or_a_prompt() {
             (attr::ID, "app-7".into()), (attr::HARNESS, "acp".into()), (attr::NODE, "owner".into()),
             (attr::CREATED, 1_i64.into()), (attr::SCHEMA, 1_i64.into()), (attr::NATIVE_ID, "native-1".into()),
         ];
-        DomWriter::new(&*sink).insert(NodeId::DOCUMENT, K::Session, attrs, "").unwrap();
+        DomWriter::new(&*sink).insert(omgui_core_api::DOCUMENT, K::Session, attrs, "").unwrap();
         let config = SessionConfig { session_id: "app-7".into(), cwd: dir.path().to_owned(), ..Default::default() };
         let session = adapter.resume(config, &sink.dom(), Arc::new(WatchSink::default())).await;
         let sent = fake.received();
@@ -318,8 +319,8 @@ async fn resume_loads_the_stored_session_without_a_new_one_or_a_prompt() {
         } else {
             let error = session.err().unwrap();
             assert_eq!(error.code, Errc::Rejected);
-            assert!(error.msg.contains("session/load"), "{error}");
-            assert!(!error.msg.contains("private-startup-value"), "{error}");
+            assert!(error.message.contains("session/load"), "{error}");
+            assert!(!error.message.contains("private-startup-value"), "{error}");
         }
     }
 }

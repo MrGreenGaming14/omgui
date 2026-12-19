@@ -1,15 +1,18 @@
 use super::{HARNESS, canonical, str_at};
 use crate::kit::rpc::id_key;
 use crate::kit::{EndEvent, TurnLedger, insert_root};
-use omgui_contracts_base::activity_timeline::{USAGE_MODE, UsageMode};
+use omgui_contracts_harness::activity_timeline::{USAGE_MODE, UsageMode};
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::schema::TEXT;
 use omgui_core::{
-    CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, NodeId, Role,
-    TextUpdate, TodoState, TurnStatus, Value, answer, attr, is_harness_root_todo,
+    CallStatus, DecisionStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, Role,
+    TextUpdate, TodoState, TurnStatus, Value, attr, is_harness_root_todo,
 };
+use omgui_core_api::NodeId;
+use omgui_core_api::{DecisionKind, answer};
 use omgui_util::time::now_ms;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use serde_json::{Map, Value as Json, json};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -44,6 +47,13 @@ struct Item {
     has_text: bool,
     result: Option<NodeId>,
     diff: String,
+}
+
+struct DecisionSpec {
+    kind: DecisionKind,
+    attrs: Attrs,
+    text: String,
+    pending: Pending,
 }
 
 enum Pending {
@@ -205,7 +215,7 @@ impl Mapper {
         if !self.ledger.turn().is_some_and(|current| current.node == turn) {
             return fail(Errc::Conflict, "The selected Codex turn has already ended.");
         }
-        self.turn_id().ok_or_else(|| Error::new(Errc::Busy, "Codex has not acknowledged the previous prompt."))
+        self.turn_id().ok_or_else(|| omgui_util::error::err(Errc::Busy, "Codex has not acknowledged the previous prompt."))
     }
 
     pub fn model(&self) -> Option<&str> {
@@ -292,7 +302,7 @@ impl Mapper {
         } else if let Some(id) = turn_id {
             self.turn_accepted(id, w)?;
         }
-        self.ledger.turn().map(|t| t.node).ok_or_else(|| Error::new(Errc::Protocol, "no turn"))
+        self.ledger.turn().map(|t| t.node).ok_or_else(|| omgui_util::error::err(Errc::Protocol, "no turn"))
     }
 
     fn error(&mut self, params: &Json, w: &DomWriter) -> Result<()> {
@@ -662,8 +672,8 @@ impl Mapper {
         }
     }
 
-    #[expect(clippy::too_many_arguments)]
-    fn decide(&mut self, (parent, call): (NodeId, Option<NodeId>), rpc_id: &Json, kind: DecisionKind, mut attrs: Attrs, text: String, pending: Pending, w: &DomWriter) -> Result<()> {
+    fn decide(&mut self, (parent, call): (NodeId, Option<NodeId>), rpc_id: &Json, spec: DecisionSpec, w: &DomWriter) -> Result<()> {
+        let DecisionSpec { kind, mut attrs, text, pending } = spec;
         attrs.extend([(attr::KIND, kind.into()), (attr::STATUS, DecisionStatus::Waiting.into()), (attr::REQUEST_ID, id_key(rpc_id).into()), (attr::CREATED, now_ms().into())]);
         attrs.extend(call.map(|c| (attr::CALL, c.into())));
         let decision = w.insert(parent, E::Decision, attrs, text)?;
@@ -704,7 +714,7 @@ impl Mapper {
             body.push_str(reason);
         }
         let attrs = vec![(attr::TITLE, title.into()), (attr::OPTIONS, Self::options(session))];
-        self.decide(target, &id, DecisionKind::Approval, attrs, body, pending, w).map(|()| None)
+        self.decide(target, &id, DecisionSpec { kind: DecisionKind::Approval, attrs, text: body, pending }, w).map(|()| None)
     }
 
     fn command_approval(&mut self, id: Json, params: &Json, w: &DomWriter) -> Result<Option<Reply>> {
@@ -733,7 +743,7 @@ impl Mapper {
             attrs.extend(str_at(question, "header").map(|h| (attr::TITLE, h.into())));
             let text = str_at(question, "question").unwrap_or_default().to_owned();
             let pending = Pending::Question { group: group.clone(), question: str_at(question, "id").unwrap_or_default().to_owned() };
-            self.decide(target, &id, DecisionKind::Question, attrs, text, pending, w)?;
+            self.decide(target, &id, DecisionSpec { kind: DecisionKind::Question, attrs, text, pending }, w)?;
         }
         Ok(None)
     }
@@ -744,18 +754,19 @@ impl Mapper {
         if matches!(str_at(params, "mode"), Some("form" | "openai/form")) {
             let schema = params.get("requestedSchema").map(|v| canonical(v.clone())).unwrap_or_default();
             let attrs = vec![(attr::TITLE, server.into()), (attr::FIELDS, schema.into())];
-            return self.decide(target, &id, DecisionKind::Form, attrs, message.to_owned(), Pending::Form, w).map(|()| None);
+            let spec = DecisionSpec { kind: DecisionKind::Form, attrs, text: message.to_owned(), pending: Pending::Form };
+            return self.decide(target, &id, spec, w).map(|()| None);
         }
         let body = format!("{message}\n\n{}", str_at(params, "url").unwrap_or_default());
         let attrs = vec![(attr::TITLE, server.into()), (attr::OPTIONS, Self::options(false))];
-        self.decide(target, &id, DecisionKind::Approval, attrs, body, Pending::Url, w).map(|()| None)
+        self.decide(target, &id, DecisionSpec { kind: DecisionKind::Approval, attrs, text: body, pending: Pending::Url }, w).map(|()| None)
     }
 
     pub fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Option<Reply>> {
-        let unknown_decision = || Error::new(Errc::NotFound, format!("unknown decision {decision}"));
+        let unknown_decision = || omgui_util::error::err(Errc::NotFound, format!("unknown decision {decision}"));
         let (_, pending) = self.decisions.get(&decision).ok_or_else(unknown_decision)?;
         let first = answer.values.first().map(String::as_str);
-        let unknown = || Error::new(Errc::InvalidArgument, format!("`{}` isn't an answer to this decision", first.unwrap_or_default()));
+        let unknown = || omgui_util::error::err(Errc::InvalidArgument, format!("`{}` isn't an answer to this decision", first.unwrap_or_default()));
         let approval = |session: bool| match first {
             Some(answer::ALLOW_ONCE) => Ok("accept"),
             Some(answer::ALLOW_SESSION) if session && !self.once_approvals_only => Ok("acceptForSession"),

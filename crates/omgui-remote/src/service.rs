@@ -1,5 +1,6 @@
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::exec::shell_quote;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -72,7 +73,7 @@ enum FileOp {
 
 impl FileArgs {
     fn op(&mut self) -> Result<FileOp> {
-        let missing = |field: &str, op: &str| Error::new(Errc::InvalidArgument, format!("`{field}` is required for op `{op}`"));
+        let missing = |field: &str, op: &str| omgui_util::error::err(Errc::InvalidArgument, format!("`{field}` is required for op `{op}`"));
         Ok(match self.op {
             FileOpName::Read => FileOp::Read,
             FileOpName::List => FileOp::List,
@@ -80,7 +81,7 @@ impl FileArgs {
                 let content = self.content.take().ok_or_else(|| missing("content", "write"))?;
                 FileOp::Write(match self.encoding.unwrap_or_default() {
                     Encoding::Utf8 => content.into_bytes(),
-                    Encoding::Base64 => STANDARD.decode(content).map_err(|e| Error::new(Errc::InvalidArgument, format!("`content` is not valid base64: {e}")))?,
+                    Encoding::Base64 => STANDARD.decode(content).map_err(|e| omgui_util::error::err(Errc::InvalidArgument, format!("`content` is not valid base64: {e}")))?,
                 })
             }
             FileOpName::Edit => FileOp::Edit { old: self.old.take().ok_or_else(|| missing("old", "edit"))?, new: self.new.take().ok_or_else(|| missing("new", "edit"))? },
@@ -115,7 +116,7 @@ fn outcome_of(e: &Error) -> Outcome {
 }
 
 fn cancelled() -> Error {
-    Error::new(Errc::Cancelled, "cancelled")
+    omgui_util::error::err(Errc::Cancelled, "cancelled")
 }
 
 fn preview(s: &str) -> String { omgui_util::text::ellipsize(s, 200) }
@@ -186,11 +187,11 @@ impl RemoteService {
     }
 
     fn host(&self, name: &str) -> Result<Host> {
-        self.hosts.get(name).ok_or_else(|| Error::new(Errc::NotFound, format!("host `{name}` is not configured")))
+        self.hosts.get(name).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("host `{name}` is not configured")))
     }
 
     fn snapshot(&self, name: &str) -> Result<(Host, u64)> {
-        self.hosts.snapshot(name).ok_or_else(|| Error::new(Errc::NotFound, format!("host `{name}` is not configured")))
+        self.hosts.snapshot(name).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("host `{name}` is not configured")))
     }
 
     async fn approve(&self, session_id: &str, host: &Host, generation: u64, action: Action, target: &str, detail: String) -> Result<()> {
@@ -345,7 +346,7 @@ impl RemoteService {
                 Ok(FileOutput::Write { bytes: content.len() as u64, path, mode })
             }
             FileOp::Edit { old, new } => {
-                let edit_err = |message: String| Error::new(Errc::InvalidArgument, format!("edit of {path}: {message}"));
+                let edit_err = |message: String| omgui_util::error::err(Errc::InvalidArgument, format!("edit of {path}: {message}"));
                 let text = String::from_utf8(sftp.read(&path).await?).map_err(|_| edit_err("file is not UTF-8 text".to_owned()))?;
                 let edited = match text.match_indices(old.as_str()).count() {
                     0 => return Err(edit_err("`old` string not found".to_owned())),
@@ -375,7 +376,7 @@ async fn real_target(host: &Host, sftp: &Session, path: &str, creating: bool, pr
     } else {
         sftp.realpath(path).await?
     };
-    let unusable = |e: Error| Error::new(Errc::Protocol, format!("sftp on {}: server returned an unusable real path: {e}", host.name));
+    let unusable = |e: Error| omgui_util::error::err(Errc::Protocol, format!("sftp on {}: server returned an unusable real path: {e}", host.name));
     let real = normalize(&real).map_err(unusable)?;
     if real != path {
         *target = format!("{path} -> {real}");
@@ -435,7 +436,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    use omgui_settings::app::RemoteHost;
+    use omgui_settings_api::RemoteHost;
 
     use crate::{AgentSocket, Endpoint, Prompt};
 
@@ -526,7 +527,7 @@ mod tests {
         service.hosts().replace_all(Vec::<Host>::new());
         assert!(prompts.answer(id, Approval::AllowOnce));
         let error = task.await.unwrap().expect_err("a removed host must be refused");
-        assert!(error.msg.contains("not configured") || error.msg.contains("changed"), "unexpected error: {}", error.msg);
+        assert!(error.message.contains("not configured") || error.message.contains("changed"), "unexpected error: {}", error.message);
     }
 
     #[tokio::test]
@@ -579,7 +580,7 @@ mod tests {
         service.hosts().replace_all([host]);
         assert!(prompts.answer(id, Approval::AllowOnce));
         let error = task.await.unwrap().expect_err("a re-added host must not honor the old approval");
-        assert!(error.msg.contains("changed while approval was pending"), "unexpected error: {}", error.msg);
+        assert!(error.message.contains("changed while approval was pending"), "unexpected error: {}", error.message);
     }
 
     #[tokio::test]
@@ -600,6 +601,6 @@ mod tests {
         service.hosts().replace_all([tightened]);
         assert!(prompts.answer(id, Approval::AllowSession));
         let error = task.await.unwrap().expect_err("a tightened host must be refused");
-        assert!(error.msg.contains("changed while approval was pending"), "unexpected error: {}", error.msg);
+        assert!(error.message.contains("changed while approval was pending"), "unexpected error: {}", error.message);
     }
 }

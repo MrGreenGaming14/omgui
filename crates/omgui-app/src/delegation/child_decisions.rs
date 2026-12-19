@@ -3,7 +3,9 @@ use super::{AccessLevel, Runtime, Child, Json, Operation, Reply, Request, Sessio
 use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{Answer, SessionState};
 use omgui_contracts_base::tools::ToolSpec;
-use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, Node, NodeId, PatchSink, TurnStatus, Value, attr};
+use omgui_core::{DecisionStatus, Dom, DomWriter, Draft, ElementKind, Node, PatchSink, TurnStatus, Value, attr};
+use omgui_core_api::NodeId;
+use omgui_core_api::DecisionKind;
 use omgui_session::decision::Decision;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -143,7 +145,7 @@ pub fn parent_may_answer(child: &Child, id: &str, dom: &Dom, access: AccessLevel
 }
 
 pub fn question(dom: &Dom, node: &Node) -> Option<Decision> {
-    (node.str_attr(attr::KIND) == Some(DecisionKind::Question.as_str())
+    (node.str_attr(attr::KIND) == Some(DecisionKind::Question.into())
         && !node.str_attr(attr::REQUEST_ID).is_some_and(|id| id.starts_with("remote:")))
         .then(|| Decision::from_node(dom, node)).flatten()
 }

@@ -2,9 +2,11 @@ use crate::browser::Tab;
 use crate::docs::DataQuery;
 use crate::hub::{Opened, SurfaceHub, normalize_url};
 use crate::pixels::png_size;
-use omgui_contracts_base::surface::{Input, InputEvent, Modifiers, MouseButton, SurfaceMode, SurfaceUri};
+use omgui_contracts_base::surface::{Input, InputEvent, Modifiers, MouseButton, SurfaceUri};
+use omgui_core_api::SurfaceMode;
 use omgui_contracts_base::tools::{OutputBlock, ToolOutput, ToolSpec};
-use omgui_util::error::{Context, Errc, Result, fail};
+use omgui_util::error::{Context, fail};
+use omgui_util_api::error::{Errc, Result};
 use omgui_util::time::now_us;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -237,7 +239,7 @@ pub(crate) fn scoped(hub: &Arc<SurfaceHub>, scope: Option<&'static str>) -> Vec<
                 .map(|l| {
                     let i = &l.info;
                     json!({ "uri": i.uri.as_str(), "name": i.name, "width": i.width, "height": i.height,
-                            "mode": i.mode.as_str(), "mime": i.mime, "server": l.origin.server(), "open": l.open })
+                            "mode": <&str>::from(i.mode), "mime": i.mime, "server": l.origin.server(), "open": l.open })
                 })
                 .collect();
             pretty(&rows)

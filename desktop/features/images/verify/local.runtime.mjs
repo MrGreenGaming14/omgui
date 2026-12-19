@@ -7,9 +7,9 @@ import {exerciseLocalImages, localImageTurn, seedLocalImages} from './image.mjs'
 
 export async function seedOrchard({native, data, orchardId, root, expectReply}) {
   const images = await seedLocalImages(join(root, 'orchard'));
-  await native.send(data, orchardId, localImageTurn.prompt);
+  await native.send({dataDir: data, id: orchardId, text: localImageTurn.prompt});
   await expectReply(orchardId, localImageTurn.heading, false);
-  await native.send(data, orchardId, '', images);
+  await native.send({dataDir: data, id: orchardId, text: '', images});
   await waitFor(async () => {
     const {working, messages} = JSON.parse(await native.transcript(data, orchardId));
     return !working && messages.some(message => message.role === 'user' && message.images?.[0]?.key);

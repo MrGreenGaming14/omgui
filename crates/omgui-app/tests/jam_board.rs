@@ -7,11 +7,14 @@ use omgui_app::Application;
 use omgui_bus::SessionWriter;
 use omgui_contracts_base::{delegation::AccessLevel, tools::{CallCtx, ToolOutput}};
 use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, HarnessSession, Prompt, SessionConfig};
-use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, Draft, ElementKind, NodeId, Patch, PatchSink, TextUpdate, TurnStatus, Value, answer, attr};
+use omgui_core::{CallStatus, DecisionStatus, Dom, Draft, ElementKind, Patch, PatchSink, TextUpdate, TurnStatus, Value, attr};
+use omgui_core_api::NodeId;
+use omgui_core_api::{DecisionKind, answer};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_jam::USER;
 use omgui_mcp::{Manager, ServerSpec, allow_all, to_output};
-use omgui_util::error::{Errc, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use serde_json::{Value as Json, json};
 
 const LEAD: &str = "lead";
@@ -170,7 +173,7 @@ async fn session_settings_limit_unread_lead_notices_and_set_the_default_timeout_
     let (app, lead) = omp_app(dir.path());
     session(&app, LEAD, "jammin").await;
     let boards = app.orchestration_boards().unwrap();
-    boards.set_settings(LEAD, &omgui_settings::app::JamOverrides {
+    boards.set_settings(LEAD, &omgui_settings_api::JamOverrides {
         digest_items: Some(2), program_timeout_secs: Some(17), ..Default::default()
     }).unwrap();
     for title in ["First note", "Second note", "Third note", "Fourth note"] {

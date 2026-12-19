@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Display;
 
-use omgui_util::error::{Errc, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 
 use super::config::{OmpConfig, ScopedEntry, ScopedList};
 use super::models_yml::{APIS, ApiKeySetting, ModelsYml};

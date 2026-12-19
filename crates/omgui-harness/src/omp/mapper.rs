@@ -2,12 +2,14 @@ use super::HARNESS;
 use super::rpc::{AgentRunUpdate, AskAnswer, AskQuestion, AssistantEvent, CompactionResult, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentProgress, UiRequest, UiResponse, task_run_results};
 use super::todo::{self, CurrentTodos};
 use crate::kit::TurnLedger;
-use omgui_contracts_base::agent_run::RunDetails;
-use omgui_contracts_base::session_activity::omp_bash_spill;
+use omgui_contracts_harness::agent_run::RunDetails;
+use omgui_contracts_harness::session_activity::omp_bash_spill;
 use omgui_contracts_harness::{Answer, Prompt, SessionState};
 use omgui_core::schema::native_attr;
-use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind as K, IntoAttrs, JobStatus, MessageKind, MessageStatus, NodeId, Role, TextUpdate, TurnStatus, Value, answer, attr};
-use omgui_util::error::{Errc, Error, Result};
+use omgui_core::{CallStatus, DecisionStatus, Dom, DomWriter, Draft, ElementKind as K, IntoAttrs, JobStatus, MessageKind, MessageStatus, Role, TextUpdate, TurnStatus, Value, attr};
+use omgui_core_api::NodeId;
+use omgui_core_api::{DecisionKind, answer};
+use omgui_util_api::error::{Errc, Result};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::mem::take;
@@ -1081,12 +1083,12 @@ impl Mapper {
     }
 
     fn reply(&self, decision: NodeId, answer: &Answer) -> Result<Reply> {
-        let unknown_decision = || Error::new(Errc::NotFound, format!("unknown decision {decision}"));
+        let unknown_decision = || omgui_util::error::err(Errc::NotFound, format!("unknown decision {decision}"));
         let request = self.open.requests.get(&decision).ok_or_else(unknown_decision)?;
         let id = request.id().to_owned();
         let cancelled = |id: String| if answer.by == "timeout" { UiResponse::TimedOut { id } } else { UiResponse::Cancelled { id } };
         let first = answer.values.first().map(String::as_str);
-        let unknown = || Error::new(Errc::InvalidArgument, format!("`{}` isn't an answer to this decision", first.unwrap_or_default()));
+        let unknown = || omgui_util::error::err(Errc::InvalidArgument, format!("`{}` isn't an answer to this decision", first.unwrap_or_default()));
         let value = |id: String, value: &str| UiResponse::Value { id, value: value.to_owned() };
         let (response, approval) = match request {
             UiRequest::Select { options, .. } => match (Approval::of(options), first) {

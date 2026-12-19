@@ -17,17 +17,17 @@ pub use server::bootstrap_chromium;
 pub use structured::{Bounds, OutlineNode, PageInfo};
 pub use tab::Tab;
 
-use omgui_util::error::{Errc, Error};
+use omgui_util_api::error::{Errc, Error};
 
 const FRAME_BACKLOG: usize = 8;
 
 pub const SERVER_NAME: &str = "browser";
 
 fn cdp(e: chromiumoxide::error::CdpError) -> Error {
-    Error::new(Errc::Io, format!("chrome devtools protocol: {e}"))
+    omgui_util::error::err(Errc::Io, format!("chrome devtools protocol: {e}"))
 }
 
 #[cfg(target_os = "linux")]
 fn display_error(e: impl std::fmt::Display) -> Error {
-    Error::new(Errc::Io, format!("virtual display: {e}"))
+    omgui_util::error::err(Errc::Io, format!("virtual display: {e}"))
 }

@@ -1,19 +1,22 @@
 mod button_validation;
+mod controls;
 mod profile;
 mod schema;
 mod validate;
 
-pub use button_validation::valid_control_id;
+pub use button_validation::{valid_control_id, validate_button, validate_tile};
+pub use controls::{Button, Instances, ParamSpec, ParamType, TileDef};
+pub use validate::validate_jam_overrides;
 
 pub use profile::{
-    ActivityBarPlacement, Axis, Bar, Button, HiddenStack, Instances, Layout, Origin, PINNED_COMPOSER_BAR, ParamSpec, ParamType, Place, Profile, ProfileStamp,
-    ProfileStamps, ProfileStore, Tile, TileDef, TileInstance, TilePresentation, WindowTab, next_tile_tab, parse_tile_tab, tile_tab, valid_slug,
+    ActivityBarPlacement, Axis, Bar, HiddenStack, Layout, Origin, PINNED_COMPOSER_BAR, Place, Profile, ProfileStamp,
+    ProfileStamps, ProfileStore, Tile, TileInstance, TilePresentation, WindowTab, next_tile_tab, parse_tile_tab, tile_tab, valid_slug,
 };
 pub use schema::{
-    ActiveProject, Appearance, ApprovalPreference, BrowserCapture, BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, CHAT_TEXT_SIZE_STEP, CURRENT_VERSION, ColorScheme, Config, DEFAULT_PORT, DecisionDefault, Discovery, HarnessSettings, InteropHarness, InteropSettings,
+    ActiveProject, Appearance, ApprovalPreference, BrowserCapture, BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, CHAT_TEXT_SIZE_STEP, CURRENT_VERSION, ColorScheme, Config, DecisionDefault, Discovery, HarnessSettings, InteropHarness, InteropSettings,
     ComposerGlowPalette, ComposerGlowSettings, ComposerGlowSource,
-    JAM_MAX_DEPTH, JamOverrides, JamSettings,
-    McpServer, NetworkSettings, ProjectTools, Relay, RemoteHost, SandboxSettings, SessionHook, SurfaceSettings, TailscaleMode, TailscaleSettings, ThemeRef, UnattendedSettings, UpdateChannel, UpdaterSettings, valid_chat_text_size,
+    JAM_MAX_DEPTH, JamSettings, default_sandbox, jam_overrides_empty,
+    McpServer, NetworkSettings, ProjectTools, Relay, SessionHook, SurfaceSettings, ThemeRef, UnattendedSettings, UpdateChannel, UpdaterSettings, valid_chat_text_size,
 };
 
 use std::path::{Path, PathBuf};
@@ -21,11 +24,12 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use omgui_util::LockExt;
-use omgui_util::error::{Context, Errc, Error, Result, fail};
+use omgui_util::error::{Context, fail};
+use omgui_util_api::error::{Errc, Error, Result};
 use toml::{Table, Value};
 
 pub(crate) fn invalid(key: impl Into<String>, reason: impl Into<String>) -> Error {
-    Error::new(Errc::InvalidArgument, format!("`{}` {}", key.into(), reason.into()))
+    omgui_util::error::err(Errc::InvalidArgument, format!("`{}` {}", key.into(), reason.into()))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,8 +75,8 @@ impl ConfigStore {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Config> {
-        let text = std::str::from_utf8(bytes).map_err(|e| Error::new(Errc::Parse, format!("the config isn't UTF-8: {e}")))?;
-        let doc: Table = text.parse().map_err(|e| Error::new(Errc::Parse, format!("the config isn't valid TOML: {e}")))?;
+        let text = std::str::from_utf8(bytes).map_err(|e| omgui_util::error::err(Errc::Parse, format!("the config isn't UTF-8: {e}")))?;
+        let doc: Table = text.parse().map_err(|e| omgui_util::error::err(Errc::Parse, format!("the config isn't valid TOML: {e}")))?;
         decode(doc)
     }
 
@@ -100,7 +104,7 @@ impl ConfigStore {
 }
 
 fn decode(mut doc: Table) -> Result<Config> {
-    let value = doc.remove("version").ok_or_else(|| Error::new(Errc::InvalidArgument, "the config has no top level `version` key"))?;
+    let value = doc.remove("version").ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, "the config has no top level `version` key"))?;
     match value.as_integer().and_then(|v| u32::try_from(v).ok()) {
         None => return Err(invalid("version", format!("must be a non-negative integer, found {value}"))),
         Some(found) if found > CURRENT_VERSION => {
@@ -132,7 +136,7 @@ fn decode(mut doc: Table) -> Result<Config> {
 }
 
 fn encode(config: &Config) -> Result<String> {
-    let serialize = |e: toml::ser::Error| Error::new(Errc::Internal, format!("can't serialize the config: {e}"));
+    let serialize = |e: toml::ser::Error| omgui_util::error::err(Errc::Internal, format!("can't serialize the config: {e}"));
     let mut doc = Table::try_from(config).map_err(serialize)?;
     doc.insert("version".to_owned(), Value::Integer(CURRENT_VERSION.into()));
     for key in &config.unknown {

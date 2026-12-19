@@ -99,7 +99,7 @@ fn ooxml_parts_are_ordered_paged_and_pretty_printed() {
     let docx = zip_parts(&[("word/document.xml", huge.into_bytes())]);
     let error = part_text(Format::Docx, &docx, "word/document.xml").unwrap_err();
     assert_eq!(error.code, Errc::InvalidArgument);
-    assert!(error.msg.contains("8 MiB"), "{error}");
+    assert!(error.message.contains("8 MiB"), "{error}", error = error.message);
     assert!(!has_source(Format::Png) && has_source(Format::Pdf));
     assert_eq!(parts(Format::Png, b"").unwrap_err().code, Errc::InvalidArgument);
 }
@@ -113,7 +113,7 @@ fn pretty_printing_deep_nesting_is_bounded() {
     let docx = zip_parts(&[("word/document.xml", xml.into_bytes())]);
     let error = part_text(Format::Docx, &docx, "word/document.xml").unwrap_err();
     assert_eq!(error.code, Errc::InvalidArgument);
-    assert!(error.msg.contains("8 MiB"), "{error}");
+    assert!(error.message.contains("8 MiB"), "{error}", error = error.message);
 }
 
 pub(crate) fn tiny_pdf() -> Vec<u8> {

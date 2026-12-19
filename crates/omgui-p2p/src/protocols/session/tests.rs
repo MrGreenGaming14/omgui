@@ -36,7 +36,7 @@ async fn legacy_subscription_keeps_decisions_and_updates_after_call_link_changes
     let writer = owner.library.create(session).unwrap().writer;
     let attrs = [(attr::ID, Value::from(session)), (attr::HARNESS, "omp".into()),
         (attr::NODE, owner.node.key().to_string().as_str().into()), (attr::CREATED, 1i64.into())];
-    let root = writer.commit(Draft::insert(DomNodeId::DOCUMENT, ElementKind::Session, attrs, "")).unwrap().node;
+    let root = writer.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, "")).unwrap().node;
     let turn = writer.commit(Draft::insert(root, ElementKind::Turn, Attrs::new(), "")).unwrap().node;
     let add_call = || writer.commit(Draft::insert(turn, ElementKind::Call, [(attr::TOOL, "bash")], "")).unwrap();
     let initial = add_call().node;
@@ -93,7 +93,7 @@ async fn a_fork_uses_only_its_own_filtered_seed_even_while_an_older_view_updates
     let mut source = Dom::new();
     let attrs = [(attr::ID, Value::from("s")), (attr::HARNESS, "omp".into()),
         (attr::NODE, "owner".into()), (attr::CREATED, 1i64.into())];
-    let root = source.commit(Draft::insert(DomNodeId::DOCUMENT, ElementKind::Session, attrs, ""), 1).unwrap();
+    let root = source.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, ""), 1).unwrap();
     let message = source.commit(Draft::insert(root.node, ElementKind::Message, [(attr::ROLE, "user")], "start"), 2).unwrap();
     let seed = |action: Action| Seed {
         source_seq: 8, patches: vec![(&root).into(), (&message).into()], actions: vec![action.as_str().into()],
@@ -160,7 +160,7 @@ async fn valid_idle_subscription_survives_past_io_deadlines_and_reclaims_on_disc
         (attr::NODE, owner.node.key().to_string().as_str().into()),
         (attr::CREATED, 1i64.into()),
     ];
-    let root = writer.commit(Draft::insert(DomNodeId::DOCUMENT, ElementKind::Session, attrs, "")).unwrap().node;
+    let root = writer.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, "")).unwrap().node;
     let turn = writer.commit(Draft::insert(root, ElementKind::Turn, Attrs::new(), "")).unwrap().node;
     let msg = writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, "user")], "hello")).unwrap().node;
     let scope = Scope::new(Resource::Session { id: session.into() }, [Action::Drive]).unwrap();
@@ -215,7 +215,7 @@ async fn partial_frame_stall_on_subscription_reader_times_out_and_reclaims_strea
         (attr::NODE, owner.node.key().to_string().as_str().into()),
         (attr::CREATED, 1i64.into()),
     ];
-    writer.commit(Draft::insert(DomNodeId::DOCUMENT, ElementKind::Session, attrs, "")).unwrap();
+    writer.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, "")).unwrap();
     let scope = Scope::new(Resource::Session { id: session.into() }, [Action::View]).unwrap();
     owner.node.issue_grant(&guest.node.key().to_string(), vec![scope], None, false).await.unwrap();
 
@@ -266,7 +266,7 @@ async fn cancelled_remote_view_call_reclaims_stream_quota() {
         (attr::NODE, owner.node.key().to_string().as_str().into()),
         (attr::CREATED, 1i64.into()),
     ];
-    let root = writer.commit(Draft::insert(DomNodeId::DOCUMENT, ElementKind::Session, attrs, "")).unwrap().node;
+    let root = writer.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, "")).unwrap().node;
     let turn = writer.commit(Draft::insert(root, ElementKind::Turn, Attrs::new(), "")).unwrap().node;
     writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, "user")], "hello")).unwrap();
     let scope = Scope::new(Resource::Session { id: session.into() }, [Action::Drive]).unwrap();

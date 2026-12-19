@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{ContextDelivery, Feature, HarnessSession, Prompt, SessionConfig};
-use omgui_core::{Dom, ElementKind, NodeId, attr};
+use omgui_core::{Dom, ElementKind, attr};
+use omgui_core_api::NodeId;
 use omgui_harness::omp::mapper::latest_commands;
 use omgui_projects::Summarizers;
 use omgui_session::hooks::{self, Advisor, SMALL_MODEL, TurnHooks};
@@ -137,7 +138,7 @@ fn native_command(dom: &Dom, text: &str) -> bool {
             .is_some_and(|list| list.iter().any(|command| command.get("name").and_then(serde_json::Value::as_str) == Some(name)));
     }
     if protocol != omgui_harness::omp::HARNESS { return false; }
-    latest_commands(dom, NodeId::DOCUMENT).is_some_and(|list| {
+    latest_commands(dom, omgui_core_api::DOCUMENT).is_some_and(|list| {
         list.iter().any(|command| command.get("name").and_then(serde_json::Value::as_str) == Some(name)
             || command.get("aliases").and_then(serde_json::Value::as_array).is_some_and(|aliases| aliases.iter().any(|alias| alias.as_str() == Some(name))))
     })
@@ -155,7 +156,7 @@ mod tests {
     fn native_command_matches_exact_names_and_aliases_from_the_latest_advertisement() {
         let sink = MemorySink::new();
         let writer = DomWriter::new(&sink);
-        let root = writer.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = writer.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, "local".into()), (attr::HARNESS, HARNESS.into()),
             (attr::NODE, "fixture".into()), (attr::CREATED, omgui_core::Value::from(1i64)),
         ], "").unwrap();
@@ -180,7 +181,7 @@ mod tests {
     fn acp_fixture(harness: &str) -> (MemorySink, NodeId) {
         let sink = MemorySink::new();
         let writer = DomWriter::new(&sink);
-        let root = writer.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        let root = writer.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [
             (attr::ID, "local".into()), (attr::HARNESS, harness.into()),
             (attr::NODE, "fixture".into()), (attr::CREATED, omgui_core::Value::from(1i64)),
         ], "").unwrap();

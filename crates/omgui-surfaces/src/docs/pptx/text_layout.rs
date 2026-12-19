@@ -807,8 +807,15 @@ pub(crate) fn measure(fonts: &Fonts, family: &str, bold: bool, size: f32, text: 
         .sum()
 }
 
-#[expect(clippy::too_many_arguments)]
-pub(crate) fn label(fonts: &Fonts, family: &str, bold: bool, size: f32, color: Color, text: &str, x: f32, y: f32) -> Line {
+pub(super) struct LabelStyle<'a> {
+    pub family: &'a str,
+    pub bold: bool,
+    pub size: f32,
+    pub color: Color,
+}
+
+pub(super) fn label(fonts: &Fonts, text: &str, (x, y): (f32, f32), style: LabelStyle<'_>) -> Line {
+    let LabelStyle { family, bold, size, color } = style;
     let font = resolve(fonts, family, bold, false);
     let fallback = resolve(fonts, "", bold, false);
     let mut segs: Vec<Seg> = Vec::new();

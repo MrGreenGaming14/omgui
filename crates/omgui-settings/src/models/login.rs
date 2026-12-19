@@ -1,6 +1,6 @@
 pub use omgui_contracts_account::{LoginControl, LoginStrategy, LoginUpdate, UrlOpener};
 use omgui_contracts_account::HarnessAccount;
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 
 use super::rpc::LoginProvider;
 

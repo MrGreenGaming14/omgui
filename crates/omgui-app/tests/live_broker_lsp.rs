@@ -2,7 +2,8 @@
 
 use futures::future::join_all;
 use omgui_app::Application;
-use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
+use omgui_bus_api::NodeKey;
 use omgui_contracts_base::{delegation::AccessLevel, tools::ToolRun};
 use omgui_contracts_harness::{Adapter, Capabilities, SessionConfig};
 use omgui_core::{Dom, Draft};
@@ -14,10 +15,9 @@ use omgui_mcp::bridge::{OmpBridgeConfig, OmpExecutor};
 use omgui_session::library::Library;
 use omgui_settings::app::ApprovalPreference;
 use sha2::{Digest, Sha256};
-use omgui_util::{
-    error::{Errc, Result, fail},
-    exec::{shell_quote, which, write_executable},
-};
+use omgui_util::exec::{shell_quote, which, write_executable};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use serde_json::{Value, json};
 use std::{
     env, fs,

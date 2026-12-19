@@ -5,7 +5,7 @@ use crate::transport::{Connection, SendHalf, Stream};
 use crate::wire::{self, Envelope, FolderReply, FolderRequest, WireEntry};
 use crate::{NodeId, protocol};
 use omgui_trust::{Action, Request, VerifiedGrant};
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result};
 use prost::Message;
 use std::io::Read;
 use std::path::Path;
@@ -293,7 +293,7 @@ impl FolderAuth {
 
 fn too_big(verb: &str) -> String { format!("files over {} MiB can't be {verb} over the peer link", MAX_FILE >> 20) }
 
-fn cancelled_err() -> Error { Error::new(Errc::Cancelled, "folder request cancelled") }
+fn cancelled_err() -> Error { omgui_util::error::err(Errc::Cancelled, "folder request cancelled") }
 
 fn reply(error: String) -> FolderReply { FolderReply::ack(Some(error)) }
 
@@ -333,7 +333,7 @@ async fn run_blocking<T: Send + 'static>(
             work()
         });
         let _abort = AbortQueued(task.abort_handle());
-        task.await.map_err(Error::from)
+        task.await.map_err(omgui_util::error::join_error)
     };
     run_cancellable(cancel, fut).await
 }
@@ -347,7 +347,7 @@ async fn send_data(cancel: &GuardedCancel, tx: &mut SendHalf, msg: &FolderReply,
         send_reply(cancel, tx, &reply(error), limit).await?;
         return Ok(false);
     }
-    let send = wire::send_checked_idle(tx, msg, || auth.check_effective(root).map_err(|e| Error::new(Errc::Rejected, e)), limit);
+    let send = wire::send_checked_idle(tx, msg, || auth.check_effective(root).map_err(|e| omgui_util::error::err(Errc::Rejected, e)), limit);
     run_cancellable(cancel, send).await?;
     Ok(true)
 }
@@ -381,7 +381,7 @@ async fn serve_inner(grants: &GrantService, peer: NodeId, stream: &mut Stream, e
         run_cancellable(&cancel, async {
             tokio::time::timeout(handshake_limit, grants.challenge(peer, stream))
                 .await
-                .map_err(|_| Error::new(Errc::Timeout, "folder challenge timed out"))?
+                .map_err(|_| omgui_util::error::err(Errc::Timeout, "folder challenge timed out"))?
         })
         .await?,
     );
@@ -423,7 +423,7 @@ async fn serve_inner(grants: &GrantService, peer: NodeId, stream: &mut Stream, e
             {
                 Ok(outcome) => outcome,
                 Err(error) if error.code == Errc::Busy => {
-                    let result = send_reply(&cancel, &mut stream.send, &reply(error.msg), io_limit).await;
+                    let result = send_reply(&cancel, &mut stream.send, &reply(error.message), io_limit).await;
                     if result.is_ok() {
                         drop_guard.disarm();
                     }
@@ -450,7 +450,7 @@ async fn serve_inner(grants: &GrantService, peer: NodeId, stream: &mut Stream, e
         match hooks.transfer_memory.try_reserve(peer, size) {
             Ok(reservation) => Some(WriteReservation { size, reservation }),
             Err(error) => {
-                let result = send_reply(&cancel, &mut stream.send, &reply(error.msg), io_limit).await;
+                let result = send_reply(&cancel, &mut stream.send, &reply(error.message), io_limit).await;
                 if result.is_ok() {
                     drop_guard.disarm();
                 }
@@ -495,7 +495,7 @@ async fn serve_list(cancel: &GuardedCancel, tx: &mut SendHalf, peer: NodeId, aut
     .await
     {
         Ok(outcome) => outcome,
-        Err(error) if error.code == Errc::Busy => return send_reply(cancel, tx, &reply(error.msg), io_limit).await,
+        Err(error) if error.code == Errc::Busy => return send_reply(cancel, tx, &reply(error.message), io_limit).await,
         Err(error) => return Err(error),
     };
     let (resolved, entries, _reservation) = match outcome {
@@ -533,7 +533,7 @@ async fn serve_read(cancel: &GuardedCancel, tx: &mut SendHalf, peer: NodeId, aut
     .await
     {
         Ok(outcome) => outcome,
-        Err(error) if error.code == Errc::Busy => return send_reply(cancel, tx, &reply(error.msg), io_limit).await,
+        Err(error) if error.code == Errc::Busy => return send_reply(cancel, tx, &reply(error.message), io_limit).await,
         Err(error) => return Err(error),
     };
     let (resolved, bytes) = match outcome {
@@ -621,7 +621,7 @@ async fn serve_write(
     .await
     {
         Ok(outcome) => outcome,
-        Err(error) if error.code == Errc::Busy => return send_reply(cancel, &mut stream.send, &reply(error.msg), io_limit).await,
+        Err(error) if error.code == Errc::Busy => return send_reply(cancel, &mut stream.send, &reply(error.message), io_limit).await,
         Err(error) => return Err(error),
     };
 
@@ -669,7 +669,7 @@ fn list_reserved(
     hooks: &Hooks,
     cancel: &GuardedCancel,
 ) -> Result<(Vec<WireEntry>, QuotaReservation), String> {
-    let mut reservation = budget.try_reserve(peer, 0).map_err(|e| e.msg)?;
+    let mut reservation = budget.try_reserve(peer, 0).map_err(|e| e.message)?;
     let mut entries = Vec::new();
     let mut total_bytes = 0usize;
     let mut scanned = 0usize;
@@ -691,7 +691,7 @@ fn list_reserved(
         if total_bytes > limits.max_folder_list_bytes {
             return Err(denied("folder listing exceeds the size limit".to_owned()));
         }
-        reservation.grow(entry_bytes).map_err(|e| denied(e.msg))?;
+        reservation.grow(entry_bytes).map_err(|e| denied(e.message))?;
         entries.push(entry);
         Ok(())
     }).map_err(|e| e.format_op(""))?;
@@ -710,7 +710,7 @@ fn read_reserved(peer: NodeId, resolved: &ResolvedTarget, budget: &Arc<PeerQuota
         return Err(too_big("opened"));
     }
     let len = meta.len() as usize;
-    let mut reservation = budget.try_reserve(peer, len).map_err(|e| e.msg)?;
+    let mut reservation = budget.try_reserve(peer, len).map_err(|e| e.message)?;
     hooks.hit_blocking(BlockingStage::Read);
     let mut buf = Vec::with_capacity(len);
     let mut chunk = [0; 8192];
@@ -726,7 +726,7 @@ fn read_reserved(peer: NodeId, resolved: &ResolvedTarget, budget: &Arc<PeerQuota
         let end = buf.len() + count;
         if end as u64 > MAX_FILE { return Err(too_big("opened")); }
         if end > reserved {
-            reservation.grow(end - reserved).map_err(|e| e.msg)?;
+            reservation.grow(end - reserved).map_err(|e| e.message)?;
             reserved = end;
             buf.reserve_exact(count);
         }
@@ -760,7 +760,7 @@ async fn request(node: &Node, peer: NodeId, op: Op, folder: &str, path: &str, up
                 sent = send => {
                     sent?;
                     tokio::time::timeout(io_limit, receive).await
-                        .map_err(|_| Error::new(Errc::Timeout, "folder upload acknowledgement timed out"))?
+                        .map_err(|_| omgui_util::error::err(Errc::Timeout, "folder upload acknowledgement timed out"))?
                 }
                 reply = &mut receive => {
                     reply?;
@@ -813,7 +813,7 @@ pub(crate) async fn read_remote(node: &Node, peer: NodeId, folder: &str, path: &
 
 pub(crate) async fn write_remote(node: &Node, peer: NodeId, folder: &str, path: &str, bytes: &[u8]) -> Result<()> {
     if bytes.len() as u64 > MAX_FILE {
-        return Err(Error::new(Errc::InvalidArgument, too_big("written")));
+        return Err(omgui_util::error::err(Errc::InvalidArgument, too_big("written")));
     }
     request(node, peer, Op::Write, folder, path, bytes, |reply| {
         if reply.done && !reply.ready && reply.data.is_empty() && reply.entries.is_empty() {

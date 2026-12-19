@@ -7,11 +7,13 @@ use super::permission::{self, LaunchPermission};
 use crate::kit::{EndEvent, TurnLedger, insert_root};
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::{
-    CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId,
-    PatchSink, Role, SessionMode, TodoState, TurnStatus, Value as V, answer, attr,
+    CallStatus, DecisionStatus, Dom, DomWriter, Draft, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, Node, PatchSink, Role, SessionMode, TodoState, TurnStatus, Value as V, attr,
 };
+use omgui_core_api::NodeId;
+use omgui_core_api::{DecisionKind, answer};
 use omgui_util::time::now_ms;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -379,7 +381,7 @@ impl Mapper {
     }
 
     pub fn attach(sink: Arc<dyn PatchSink>, dom: &Dom) -> Result<Self> {
-        let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "the session DOM has no root"))?;
+        let root = dom.root().ok_or_else(|| omgui_util::error::err(Errc::Parse, "the session DOM has no root"))?;
         let text = |name| root.str_attr(name).map(str::to_owned);
         let mut mapper = Self::new(sink, root.id, text(attr::NATIVE_ID), text(attr::MODEL), root.str_attr(attr::MODE).and_then(SessionMode::parse));
         mapper.session.resume_at = text(RESUME_AT_ATTR).filter(|cursor| uuid::Uuid::parse_str(cursor).is_ok());
@@ -563,7 +565,7 @@ impl Mapper {
 
     fn cursor_at_order(&self, turn: NodeId, node: NodeId, order: u64) -> Result<Cursor> {
         if order != node.0 {
-            let value = i64::try_from(order).map_err(|_| Error::new(Errc::Protocol, "Claude cursor order overflow"))?;
+            let value = i64::try_from(order).map_err(|_| omgui_util::error::err(Errc::Protocol, "Claude cursor order overflow"))?;
             self.w().set(node, CURSOR_ORDER, value)?;
         }
         Ok(Cursor { turn, node, order })
@@ -622,7 +624,7 @@ impl Mapper {
     pub fn steer(&mut self, prompt: Prompt, uuid: &str) -> Result<()> {
         let active = self.turn();
         let turn = active.or_else(|| self.steers.values().map(|steer| steer.turn).max())
-            .ok_or_else(|| Error::new(Errc::Busy, "no turn is running"))?;
+            .ok_or_else(|| omgui_util::error::err(Errc::Busy, "no turn is running"))?;
         let node = self.w().commit(prompt.journal_message(turn, user_attrs(uuid, &prompt.by, MessageStatus::Streaming))?)?;
         self.steers.insert(uuid.to_owned(), Steer { node, turn, prompt, interrupt_disposition: None });
         Ok(())
@@ -934,7 +936,7 @@ impl Mapper {
         if self.state() != SessionState::Idle {
             return fail(Errc::Busy, "Wait for the current turn before renaming the recovered session");
         }
-        let id = self.confirmed_destination().ok_or_else(|| Error::new(Errc::Busy,
+        let id = self.confirmed_destination().ok_or_else(|| omgui_util::error::err(Errc::Busy,
             "Claude has not confirmed the destination for this recovered rename"))?.to_owned();
         self.session.preserve_native_id = true;
         Ok(id)
@@ -2096,7 +2098,7 @@ impl Mapper {
 
     pub fn answer(&mut self, decision: NodeId, answer: Answer) -> Result<Option<Value>> {
         let slot = |(at, p): (usize, &Pending)| p.decisions.iter().position(|(d, a)| *d == decision && a.is_none()).map(|slot| (at, slot));
-        let (at, slot) = self.pending.iter().enumerate().find_map(slot).ok_or_else(|| Error::new(Errc::NotFound, format!("unknown decision {decision}")))?;
+        let (at, slot) = self.pending.iter().enumerate().find_map(slot).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("unknown decision {decision}")))?;
         let allowed: &[&str] = match self.pending[at].kind {
             DecisionKind::Approval => self.approval_options(),
             DecisionKind::Plan => &[answer::APPROVE, answer::EDIT, answer::REJECT],

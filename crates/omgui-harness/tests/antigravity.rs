@@ -1,12 +1,13 @@
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Adapter, AvailabilityStatus, SessionConfig};
 use omgui_contracts_account::{SignInMethod, SignInState};
-use omgui_core::{DomWriter, ElementKind as K, NodeId, attr};
+use omgui_core::{DomWriter, ElementKind as K, attr};
+use omgui_core_api::NodeId;
 use omgui_harness::antigravity::{self, HARNESS};
 use omgui_harness::kit::EngineAdapter;
 use omgui_harness::registry;
 use omgui_harness::testing::{FakeProcess, WatchSink};
-use omgui_util::error::{Errc, Error};
+use omgui_util_api::error::{Errc, Error};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -30,7 +31,7 @@ async fn rejects_old_agy_before_creating_a_session() {
     let fake = FakeProcess::install(dir.path(), &script.replace("VERSION", "1.5.0")).unwrap();
     let error = start_error(dir.path(), &fake).await;
     assert_eq!(error.code, Errc::Unsupported);
-    assert!(error.msg.contains("1.5.1 or newer"));
+    assert!(error.message.contains("1.5.1 or newer"));
     let sent = fake.received();
     let methods: Vec<_> = sent.iter().filter_map(|frame| frame["method"].as_str()).collect();
     assert_eq!(methods, ["initialize"]);
@@ -57,8 +58,8 @@ async fn a_session_auth_error_points_to_sign_in() {
     let fake = FakeProcess::install(dir.path(), script).unwrap();
     let error = start_error(dir.path(), &fake).await;
     assert_eq!(error.code, Errc::Rejected);
-    assert!(error.msg.contains("Models → Sign in"));
-    assert!(error.msg.contains("agy acp --login"));
+    assert!(error.message.contains("Models → Sign in"));
+    assert!(error.message.contains("agy acp --login"));
 }
 
 #[tokio::test]
@@ -93,7 +94,7 @@ async fn all_delegated_access_levels_need_a_private_folder() {
         let config = SessionConfig { session_id: "child-1".into(), cwd: dir.path().to_owned(), delegated_access: Some(access), ..Default::default() };
         let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().expect("a delegated session needs a private folder");
         assert_eq!(error.code, Errc::Unsupported);
-        assert!(error.msg.starts_with("target_access_unsupported"), "{}", error.msg);
+        assert!(error.message.starts_with("target_access_unsupported"), "{}", error.message);
         assert!(fake.args().is_empty());
     }
 }
@@ -226,7 +227,7 @@ async fn a_delegated_session_is_refused_below_agy_1_5_25() {
     let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
     let error = adapter.start(delegated_config(dir.path(), &dir.path().join("private")), Arc::new(WatchSink::default())).await.err().expect("1.5.24 can't be delegated to");
     assert_eq!(error.code, Errc::Unsupported);
-    assert!(error.msg.contains("Update agy to 1.5.25 or newer"), "{}", error.msg);
+    assert!(error.message.contains("Update agy to 1.5.25 or newer"), "{}", error.message);
     assert!(!fake.received().iter().any(|frame| frame["method"] == "session/new"), "no session is created");
 }
 
@@ -241,7 +242,7 @@ async fn a_delegated_session_needs_an_ask_first_default_mode() {
         let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
         let error = adapter.start(delegated_config(dir.path(), &dir.path().join("private")), Arc::new(WatchSink::default())).await.err().expect("no ask-first mode");
         assert_eq!(error.code, Errc::Unsupported);
-        assert!(error.msg.contains("target_access_unsupported") && error.msg.contains(offered), "{}", error.msg);
+        assert!(error.message.contains("target_access_unsupported") && error.message.contains(offered), "{}", error.message);
     }
 }
 
@@ -299,7 +300,7 @@ fn launch_review_refuses_a_linked_agents_folder() {
     }
     let error = antigravity::launch_review(&cwd).unwrap_err();
     assert_eq!(error.code, Errc::InvalidArgument);
-    assert!(error.msg.contains(".agents"), "{}", error.msg);
+    assert!(error.message.contains(".agents"), "{}", error.message);
 }
 
 #[test]
@@ -315,7 +316,7 @@ fn launch_review_refuses_a_linked_startup_file() {
     }
     let error = antigravity::launch_review(&cwd).unwrap_err();
     assert_eq!(error.code, Errc::InvalidArgument);
-    assert!(error.msg.contains("hooks.json"), "{}", error.msg);
+    assert!(error.message.contains("hooks.json"), "{}", error.message);
 }
 
 #[test]
@@ -331,7 +332,7 @@ fn launch_review_refuses_an_oversize_startup_file() {
     std::fs::write(agents.join("hooks.json"), "x".repeat(64 * 1024 + 1)).unwrap();
     let error = antigravity::launch_review(&cwd).unwrap_err();
     assert_eq!(error.code, Errc::InvalidArgument);
-    assert!(error.msg.contains("hooks.json") && error.msg.contains("65537"), "{}", error.msg);
+    assert!(error.message.contains("hooks.json") && error.message.contains("65537"), "{}", error.message);
 }
 
 async fn received_until(fake: &FakeProcess, what: &str, done: impl Fn(&[serde_json::Value]) -> bool) -> Vec<serde_json::Value> {
@@ -400,7 +401,7 @@ async fn a_delegated_session_needs_a_verifiable_release_version() {
         } else {
             let error = started.err().unwrap_or_else(|| panic!("{name} must be refused"));
             assert_eq!(error.code, Errc::Unsupported, "{name}");
-            assert!(error.msg.contains("Couldn't verify the agy version"), "{name}: {}", error.msg);
+            assert!(error.message.contains("Couldn't verify the agy version"), "{name}: {}", error.message);
         }
     }
 }
@@ -432,7 +433,7 @@ async fn a_delegated_resume_is_refused_when_startup_files_would_run() {
             (attr::SCHEMA, 1_i64.into()),
             (attr::NATIVE_ID, "native-1".into()),
         ];
-        DomWriter::new(&sink.inner).insert(NodeId::DOCUMENT, K::Session, attrs, "").unwrap();
+        DomWriter::new(&sink.inner).insert(omgui_core_api::DOCUMENT, K::Session, attrs, "").unwrap();
         let private = dir.path().join("private");
         let config = SessionConfig { session_id: "child-1".into(), cwd: cwd.clone(), delegated_access: Some(access), private_dir: Some(private.clone()), ..Default::default() };
         let resumed = adapter.resume(config, &sink.inner.dom(), sink.clone()).await;
@@ -440,7 +441,7 @@ async fn a_delegated_resume_is_refused_when_startup_files_would_run() {
             let error = resumed.err().expect("startup files must refuse a delegated resume");
             assert_eq!(error.code, Errc::Unsupported);
             let code = if access == AccessLevel::ReadOnly { "read_only_startup_files" } else { "launch_review_required" };
-            assert!(error.msg.starts_with(code), "{error}");
+            assert!(error.message.starts_with(code), "{error}");
             assert!(fake.args().is_empty(), "nothing is launched");
             assert!(!private.join("gemini").exists() && !private.join("tmp").exists(), "settings and scratch stay untouched");
         } else {
@@ -496,7 +497,7 @@ async fn a_stopped_account_refuses_a_launch_before_spawning_agy() {
     let error = adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("a STOP file refuses the launch");
     assert_eq!(error.code, Errc::Rejected);
     let stop = state.join("STOP").display().to_string();
-    assert!(error.msg.contains("Antigravity is stopped after a possible account problem") && error.msg.contains(&stop), "{}", error.msg);
+    assert!(error.message.contains("Antigravity is stopped after a possible account problem") && error.message.contains(&stop), "{}", error.message);
     assert!(fake.args().is_empty(), "agy must not run");
     assert!(log_lines(&state).is_empty(), "a refused launch is not logged");
 }
@@ -527,7 +528,7 @@ async fn a_future_cooldown_refuses_and_a_past_one_launches() {
     std::fs::write(state.join("cooldown"), future.to_string()).unwrap();
     let error = adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("a future cooldown refuses the launch");
     assert_eq!(error.code, Errc::Busy);
-    assert!(error.msg.contains("paused after repeated rate limiting"), "{}", error.msg);
+    assert!(error.message.contains("paused after repeated rate limiting"), "{}", error.message);
     assert!(fake.args().is_empty(), "agy must not run");
     assert!(log_lines(&state).is_empty(), "a refused launch is not logged");
 
@@ -765,7 +766,7 @@ fn reply(fake: &FakeProcess, id: &str) -> Option<serde_json::Value> {
 
 async fn answer_allow(session: &dyn omgui_contracts_harness::HarnessSession, sink: &WatchSink) {
     let decision = sink.inner.with_dom(waiting_decision).expect("a waiting decision");
-    let answer = omgui_contracts_harness::Answer { values: vec![omgui_core::answer::ALLOW_ONCE.into()], by: "owner".into(), reason: None };
+    let answer = omgui_contracts_harness::Answer { values: vec![omgui_core_api::answer::ALLOW_ONCE.into()], by: "owner".into(), reason: None };
     session.answer(decision, answer).await.unwrap();
 }
 
@@ -816,7 +817,7 @@ async fn read_only_approves_workspace_reads_and_denies_mutations_without_prompti
         let decision = dom.iter().find(|node| node.kind == K::Decision && node.str_attr(attr::REQUEST_ID) == Some(id)).unwrap();
         assert_eq!(decision.str_attr(attr::STATUS), Some("answered"));
         assert_eq!(decision.str_attr(attr::BY), Some("antigravity-policy"));
-        assert_eq!(decision.attr(attr::ANSWER).unwrap().str_items().collect::<Vec<_>>(), [omgui_core::answer::DENY]);
+        assert_eq!(decision.attr(attr::ANSWER).unwrap().str_items().collect::<Vec<_>>(), [omgui_core_api::answer::DENY]);
         assert!(decision.str_attr(attr::REASON).unwrap().contains(rule));
     }
     for id in ["direct-write", "direct-read"] { assert!(reply(&fake, id).unwrap()["error"].is_object(), "{id}"); }
@@ -827,7 +828,7 @@ async fn read_only_approves_workspace_reads_and_denies_mutations_without_prompti
     session.send(followup()).await.unwrap();
     sink.until("the mode drift cancels the second turn", |dom| dom.iter().any(|node| node.kind == K::Turn && node.str_attr(attr::STATUS) == Some("cancelled"))).await;
     session.wait_idle().await.unwrap();
-    assert!(session.send(followup()).await.unwrap_err().msg.contains("outside default mode"));
+    assert!(session.send(followup()).await.unwrap_err().message.contains("outside default mode"));
     session.shutdown().await.unwrap();
 }
 
@@ -838,7 +839,7 @@ async fn read_only_refuses_unverified_versions_conflicting_modes_and_startup_fil
     let fake = FakeProcess::install(dir.path(), &policy_script("1.6.0", "read_file", "read", &json!({}))).unwrap();
     let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
     let error = adapter.start(config.clone(), Arc::new(WatchSink::default())).await.err().unwrap();
-    assert!(error.msg.contains("verified agy release"), "{error}");
+    assert!(error.message.contains("verified agy release"), "{error}");
     assert!(!fake.received().iter().any(|frame| frame["method"] == "session/new"));
 
     let modes = r#"{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"auto"}]}"#;
@@ -848,12 +849,12 @@ async fn read_only_refuses_unverified_versions_conflicting_modes_and_startup_fil
 "#;
     FakeProcess::install(dir.path(), &modes_script("1.5.25", modes).replace(DEFAULT_MODE_ACK, change)).unwrap();
     let error = adapter.start(config.clone(), Arc::new(WatchSink::default())).await.err().unwrap();
-    assert!(error.msg.contains("default mode for read-only delegation"), "{error}");
+    assert!(error.message.contains("default mode for read-only delegation"), "{error}");
 
     std::fs::create_dir(dir.path().join(".agents")).unwrap();
     std::fs::write(dir.path().join(".agents/hooks.json"), "{}").unwrap();
     let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().unwrap();
-    assert!(error.msg.starts_with("read_only_startup_files"), "{error}");
+    assert!(error.message.starts_with("read_only_startup_files"), "{error}");
 }
 
 #[tokio::test]
@@ -870,7 +871,7 @@ async fn edits_auto_approves_a_workspace_write_with_a_settled_record() {
     let decision = dom.iter().find(|node| node.kind == K::Decision).expect("the audit record");
     assert_eq!(decision.str_attr(attr::STATUS), Some("answered"));
     assert_eq!(decision.str_attr(attr::BY), Some("antigravity-policy"));
-    assert_eq!(decision.attr(attr::ANSWER).unwrap().str_items().collect::<Vec<_>>(), [omgui_core::answer::ALLOW_ONCE]);
+    assert_eq!(decision.attr(attr::ANSWER).unwrap().str_items().collect::<Vec<_>>(), [omgui_core_api::answer::ALLOW_ONCE]);
     assert!(decision.str_attr(attr::REASON).is_some_and(|reason| reason.contains("Auto-approved") && reason.contains("workspace-write")), "{:?}", decision.str_attr(attr::REASON));
     session.shutdown().await.unwrap();
 }

@@ -85,7 +85,7 @@ pub(super) fn marketplace_names(paths: &MarketplacePaths) -> Result<BTreeSet<Str
             Ok(registry.marketplaces.into_iter().map(|marketplace| marketplace.name).filter(|name| !name.is_empty()).collect())
         }
         Ok(Some(registry)) => Err(format!("omp's marketplace registry has unsupported version {}.", registry.version)),
-        Err(err) => Err(format!("Could not read omp's marketplace registry: {err}")),
+        Err(err) => Err(format!("Could not read omp's marketplace registry: {err}", err = err.message)),
     }
 }
 
@@ -115,7 +115,7 @@ fn read_installed(out: &mut Listing, plugins: &Path, fallback_scope: &str) -> Ve
         }
         Ok(None) => return installs,
         Err(err) => {
-            out.notices.push(format!("Could not read {fallback_scope} omp plugin registry `{}`: {err}", path.display()));
+            out.notices.push(format!("Could not read {fallback_scope} omp plugin registry `{}`: {err}", path.display(), err = err.message));
             return installs;
         }
     };
@@ -163,14 +163,14 @@ fn read_runtime(out: &mut Listing, plugins: &Path, marketplace_installs: &[PathB
                 });
             }
             Ok(None) => {}
-            Err(err) => out.notices.push(format!("Could not read omp package {name}: {err}")),
+            Err(err) => out.notices.push(format!("Could not read omp package {name}: {err}", err = err.message)),
         }
     }
 }
 
 fn runtime_file<T: serde::de::DeserializeOwned + Default>(out: &mut Listing, path: &Path) -> T {
     read_json(path).unwrap_or_else(|err| {
-        out.notices.push(format!("Could not read omp package metadata: {err}"));
+        out.notices.push(format!("Could not read omp package metadata: {err}", err = err.message));
         None
     }).unwrap_or_default()
 }
@@ -193,7 +193,7 @@ fn read_marketplaces(inventory: &mut Inventory, home: &Path, base: &Path, root: 
         Ok(Some(registry)) => registry,
         Ok(None) => return inventory.available.notices.push("No omp plugin marketplaces are configured.".into()),
         Err(err) => {
-            inventory.available.notices.push(format!("Could not read omp marketplace registry: {err}"));
+            inventory.available.notices.push(format!("Could not read omp marketplace registry: {err}", err = err.message));
             return;
         }
     };

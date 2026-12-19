@@ -4,6 +4,7 @@ pub mod engine;
 pub mod jsonrpc;
 pub mod ledger;
 pub mod native;
+pub(crate) mod probe;
 pub mod proc;
 pub mod residual;
 pub mod rpc;

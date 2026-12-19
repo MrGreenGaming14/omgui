@@ -1,4 +1,4 @@
-use omgui_core::DecisionKind;
+use omgui_core_api::DecisionKind;
 use serde::{Deserialize, Serialize};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]

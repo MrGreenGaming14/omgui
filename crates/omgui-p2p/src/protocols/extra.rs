@@ -6,7 +6,7 @@ use futures::future::BoxFuture;
 use omgui_bus::Authorize;
 use omgui_trust::{Action, Resource};
 use omgui_util::RwLockExt;
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Result};
 use std::pin::Pin;
 use std::sync::{Arc, RwLock, Weak};
 use std::task::{Context, Poll};
@@ -57,10 +57,10 @@ impl NodeSlot {
 pub struct WeakSlot(Weak<RwLock<(Option<Node>, Vec<AddedProtocol>)>>);
 
 impl Authorize for WeakSlot {
-    fn authorize(&self, session: &omgui_bus::SessionId, requester: &omgui_bus::NodeKey, draft: &omgui_core::Draft, dom: &omgui_core::Dom) -> Result<()> {
+    fn authorize(&self, session: &omgui_bus::SessionId, requester: &omgui_bus_api::NodeKey, draft: &omgui_core::Draft, dom: &omgui_core::Dom) -> Result<()> {
         match self.0.upgrade().and_then(|slot| slot.read_ok().0.clone()) {
             Some(node) => node.authorizer().authorize(session, requester, draft, dom),
-            None => Err(Error::new(Errc::PermissionDenied, "this node has issued no grants")),
+            None => Err(omgui_util::error::err(Errc::PermissionDenied, "this node has issued no grants")),
         }
     }
 }
@@ -71,7 +71,7 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream, prot
     let limits = node.0.config.limits.clone();
     tokio::select! {
         biased;
-        _ = closed.wait_for(Option::is_some) => Err(Error::new(Errc::Cancelled, "protocol stream closed")),
+        _ = closed.wait_for(Option::is_some) => Err(omgui_util::error::err(Errc::Cancelled, "protocol stream closed")),
         result = async {
             wire::expect_idle::<Frame>(&mut stream.recv, limits.handshake_idle_timeout).await?;
             let _lease = tokio::time::timeout(
@@ -79,7 +79,7 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream, prot
                 node.0.grants.challenge_leased(peer, &mut stream),
             )
             .await
-            .map_err(|_| Error::new(Errc::Timeout, "protocol challenge timed out"))??;
+            .map_err(|_| omgui_util::error::err(Errc::Timeout, "protocol challenge timed out"))??;
             let (resource, action) = &protocol.required;
             let error = (!node.0.grants.covers(peer, resource, *action)).then(|| format!("no grant for {} on this node", protocol.name));
             wire::send_idle(&mut stream.send, &Frame::ack(error.clone()), limits.io_idle_timeout).await?;
@@ -98,17 +98,23 @@ pub(crate) async fn open(node: &Node, peer: NodeId, name: &str, version: u32) ->
         conn.close(0, b"handshake failed");
         return Err(error);
     }
-    Ok(Stream { send: Box::new(Held(stream.send, conn.clone())), recv: Box::new(Held(stream.recv, conn)) })
+    Ok(Stream {
+        send: Box::new(Held { half: stream.send, _connection: conn.clone() }),
+        recv: Box::new(Held { half: stream.recv, _connection: conn }),
+    })
 }
 
-struct Held<H>(H, #[allow(dead_code)] Connection);
+struct Held<H> {
+    half: H,
+    _connection: Connection,
+}
 
 impl<H: AsyncRead + Unpin> AsyncRead for Held<H> {
-    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> { Pin::new(&mut self.0).poll_read(cx, buf) }
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> { Pin::new(&mut self.half).poll_read(cx, buf) }
 }
 
 impl<H: AsyncWrite + Unpin> AsyncWrite for Held<H> {
-    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> { Pin::new(&mut self.0).poll_write(cx, buf) }
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> { Pin::new(&mut self.0).poll_flush(cx) }
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> { Pin::new(&mut self.0).poll_shutdown(cx) }
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> { Pin::new(&mut self.half).poll_write(cx, buf) }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> { Pin::new(&mut self.half).poll_flush(cx) }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> { Pin::new(&mut self.half).poll_shutdown(cx) }
 }

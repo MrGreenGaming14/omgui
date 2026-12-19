@@ -1,7 +1,8 @@
 use super::{permission::{self, Preset}, str_at};
 use omgui_contracts_base::delegation::{AccessLevel, mode_access};
 use omgui_contracts_harness::{LaunchReviewFile, SessionConfig};
-use omgui_util::error::{Errc, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use serde_json::{Value as Json, json};
 use std::{fs, io::{ErrorKind, Read}, path::{Path, PathBuf}};
 use tokio::process::Command;

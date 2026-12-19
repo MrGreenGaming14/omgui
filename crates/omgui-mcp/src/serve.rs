@@ -11,7 +11,8 @@ use futures::FutureExt;
 use omgui_contracts_account::{McpServerSpec, McpTransport};
 use omgui_contracts_base::tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ListToolsResult, PaginatedRequestParams,
     ResourceContents, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
@@ -33,7 +34,7 @@ pub(crate) fn image(data: &str, mime: &str) -> Option<OutputBlock> {
 pub async fn detached<T: Send + 'static, F: Future<Output = Result<T>> + Send + 'static>(work: impl FnOnce(CancellationToken) -> F) -> Result<T> {
     let cancel = CancellationToken::new();
     let _guard = cancel.clone().drop_guard();
-    tokio::spawn(work(cancel)).await?
+    tokio::spawn(work(cancel)).await.map_err(omgui_util::error::join_error)?
 }
 
 pub fn to_output(result: CallToolResult) -> ToolOutput {
@@ -101,7 +102,7 @@ impl ToolServer {
         R: AsyncRead + Send + Unpin + 'static,
         W: AsyncWrite + Send + Unpin + 'static,
     {
-        let failed = |e: &dyn std::fmt::Display| Error::new(Errc::Protocol, format!("MCP transport error: {e}"));
+        let failed = |e: &dyn std::fmt::Display| omgui_util::error::err(Errc::Protocol, format!("MCP transport error: {e}"));
         let running = ServiceExt::serve(self, (reader, writer)).await.map_err(|e| failed(&e))?;
         running.waiting().await.map(drop).map_err(|e| failed(&e))
     }
@@ -143,7 +144,7 @@ impl ServerHandler for ToolServer {
         let args = Value::Object(request.arguments.unwrap_or_default());
         let ctx = ctx.cloned().unwrap_or_default();
         let output = tokio::select! {
-            output = (tool.run)(ctx, args) => output.unwrap_or_else(|e| ToolOutput::error(e.msg)),
+            output = (tool.run)(ctx, args) => output.unwrap_or_else(|e| ToolOutput::error(e.message)),
             () = context.ct.cancelled() => ToolOutput::error("tool call cancelled"),
         };
         Ok(to_result(output).into())

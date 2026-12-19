@@ -3,8 +3,9 @@ mod scripted;
 pub use scripted::{ScriptedAdapter, Seen};
 
 use crate::kit::NativeCodec;
-use omgui_core::{Dom, Draft, MemorySink, NodeId, Patch, PatchSink, TextUpdate};
-use omgui_util::error::Result;
+use omgui_core::{Dom, Draft, MemorySink, Patch, PatchSink, TextUpdate};
+use omgui_core_api::NodeId;
+use omgui_util_api::error::Result;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};

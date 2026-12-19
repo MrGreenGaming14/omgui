@@ -10,6 +10,7 @@ omgui-contracts-base.workspace = true
 omgui-contracts-account.workspace = true
 omgui-contracts-harness.workspace = true
 omgui-util = { workspace = true, features = ["tls"] }
+omgui-util-api.workspace = true
 omgui-harness = { workspace = true, features = ["omp"] }
 semver = { version = "1", features = ["serde"] }
 serde.workspace = true

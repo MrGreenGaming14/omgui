@@ -4,7 +4,8 @@ use tokio::sync::mpsc;
 
 mod identity;
 use futures::future::BoxFuture;
-use omgui_util::error::{Context, Errc, Error, Result, fail};
+use omgui_util::error::{Context, fail};
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::exec::{NoWindow, retry_busy};
 #[cfg(windows)]
 use omgui_util::exec::job_tree as tree;
@@ -102,7 +103,7 @@ impl OmpLspMux {
             Ok(Box::new(Connection { router, _daemon: daemon }) as Box<dyn LspConnection>)
         };
         timeout(Duration::from_secs(30), connect).await
-            .map_err(|_| Error::new(Errc::Timeout, "OMP LSP mux startup timed out"))?
+            .map_err(|_| omgui_util::error::err(Errc::Timeout, "OMP LSP mux startup timed out"))?
     }
 
     async fn attach(&self, launch: &Launch, file: Option<std::fs::File>) -> Result<(BufReader<Socket>, Daemon)> {
@@ -173,7 +174,7 @@ async fn connect(endpoint: &Path) -> std::io::Result<Socket> {
     tokio::net::windows::named_pipe::ClientOptions::new().open(endpoint)
 }
 
-fn protocol() -> Error { Error::new(Errc::Protocol, "Invalid OMP LSP mux response") }
+fn protocol() -> Error { omgui_util::error::err(Errc::Protocol, "Invalid OMP LSP mux response") }
 
 async fn handshake(socket: Socket, hello: &Value) -> Result<BufReader<Socket>> {
     let mut stream = BufReader::new(socket);

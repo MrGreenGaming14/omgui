@@ -4,11 +4,12 @@ use common::{application, start, until};
 use std::{sync::Arc, time::Duration};
 
 use omgui_app::{Application, delegation::{Delegate, Operation, Reply, task_job, terminal}};
-use omgui_bus::NodeKey;
+use omgui_bus_api::NodeKey;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::{CallCtx, call};
 use omgui_contracts_harness::{Answer, Capabilities, LaunchReviewFile, SessionConfig};
-use omgui_core::{CallStatus, DecisionKind, Draft, ElementKind, PatchSink, TurnStatus, Value, answer, attr};
+use omgui_core::{CallStatus, Draft, ElementKind, PatchSink, TurnStatus, Value, attr};
+use omgui_core_api::{DecisionKind, answer};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_mcp::{Manager, Options, ServerSpec, Status, allow_all, to_output};
 use serde_json::json;
@@ -45,13 +46,13 @@ async fn delegated_launch_requires_user_review_and_parent_can_answer_the_child_q
     assert_eq!(result["text"], "ok");
     parent.with_dom(|dom| assert_eq!(task_job(dom, &child).unwrap().str_attr(attr::STATUS), Some("done")));
     let child_dom = app.snapshot(&child).unwrap();
-    let question = child_dom.iter().find(|node| node.str_attr(attr::KIND) == Some(DecisionKind::Question.as_str())).unwrap();
+    let question = child_dom.iter().find(|node| node.str_attr(attr::KIND) == Some(DecisionKind::Question.into())).unwrap();
     assert_eq!(question.attr(attr::ANSWER).unwrap().str_items().collect::<Vec<_>>(), ["Blue"]);
     assert_eq!(child_dom.root().unwrap().str_attr(attr::PARENT_SESSION), Some("parent"));
     app.shutdown().await.unwrap();
 }
 
-fn running_call(app: &Application, session: &str, tool: &str, args: &serde_json::Value) -> omgui_core::NodeId {
+fn running_call(app: &Application, session: &str, tool: &str, args: &serde_json::Value) -> omgui_core_api::NodeId {
     let writer = app.library().live(session).unwrap().writer;
     let root = writer.with_dom(|dom| dom.root().unwrap().id);
     let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap().node;
@@ -211,15 +212,15 @@ async fn native_child_reopen_cannot_restore_a_broader_grant_or_skip_a_new_review
             delegated_access: Some(level), ..Default::default() };
         app.start(harness, launch(Full)).await.unwrap();
         app.close("worker", false).await.unwrap();
-        assert!(matches!(app.resume("worker", launch(Ask)).await, Err(e) if e.msg == "target_access_unsupported"));
+        assert!(matches!(app.resume("worker", launch(Ask)).await, Err(e) if e.message == "target_access_unsupported"));
         app.resume("worker", launch(ReadOnly)).await.unwrap();
         app.close("worker", false).await.unwrap();
-        assert!(matches!(app.resume("worker", launch(Full)).await, Err(e) if e.msg == "access_escalation_denied"));
+        assert!(matches!(app.resume("worker", launch(Full)).await, Err(e) if e.message == "access_escalation_denied"));
         let reviewed = target.clone().with_launch_review(vec![LaunchReviewFile {
             path: dir.path().join("new-hook"), level: 0, content: "new startup command".into(),
         }]);
         app.register_adapter(Arc::new(reviewed), &[]);
-        assert!(matches!(app.resume("worker", SessionConfig::default()).await, Err(e) if e.msg.starts_with("launch_review_required")));
+        assert!(matches!(app.resume("worker", SessionConfig::default()).await, Err(e) if e.message.starts_with("launch_review_required")));
         assert_eq!(target.seen().configs.len(), 2);
         app.shutdown().await.unwrap();
     }
@@ -324,7 +325,7 @@ async fn subagent_mcp_is_caller_scoped_and_attributes_same_harness_work() {
     let args = json!({"task":"Review this", "mode":"wait", "request_id":"review"});
     let run = |server, tool, args: serde_json::Value| manager.call_tool(server, tool, args.as_object().cloned(), &allow_all);
     let error = run("omp", "subagent", args.clone()).await.unwrap_err();
-    assert!(error.msg.contains("unknown tool: subagent"), "{error}");
+    assert!(error.message.contains("unknown tool: subagent"), "{error}");
     let explicit = json!({"harness":"omp", "task":"Review this", "mode":"wait", "request_id":"review"});
     let explicit_call = running_call(&app, "parent", "mcp__loa__delegate", &explicit);
     let independent = to_output(run("claude", "delegate", explicit.clone()).await.unwrap());

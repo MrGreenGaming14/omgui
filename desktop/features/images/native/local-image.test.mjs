@@ -47,7 +47,7 @@ test('reopened local history only inspects verified rasters in its recorded work
   const {stdout} = await run(process.execPath, ['--input-type=module', '-e', imports + `
     try {
       const session = await native.startSession(data, 'codex', folder);
-      await native.send(data, session, ${JSON.stringify(orchard.prompt)});
+      await native.send({dataDir: data, id: session, text: ${JSON.stringify(orchard.prompt)}});
       process.stdout.write(session);
     } finally { await native.shutdown(data); }
   `, addon, data, folder], options);

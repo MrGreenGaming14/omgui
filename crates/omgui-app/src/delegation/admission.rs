@@ -1,6 +1,6 @@
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
-use omgui_core::NodeId;
+use omgui_core_api::NodeId;
 use omgui_util::workload::{PressureState, PressureStatus, TaskBudget, pressure_status, task_budget};
 use serde::Serialize;
 

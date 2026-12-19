@@ -1,11 +1,18 @@
 use omgui_bus::{Listing, SessionWriter};
-use omgui_contracts_base::session::{title, turn_prompt};
-use omgui_core::{Dom, ElementKind, NodeId, attr};
+use omgui_contracts_harness::session::{title, turn_prompt};
+use omgui_core::{Dom, ElementKind, attr};
+use omgui_core_api::NodeId;
 use omgui_session::library::Library;
 use omgui_trust::SessionFacts;
 use omgui_util::LockExt;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+
+pub(crate) fn session_facts(dom: &Dom) -> Option<SessionFacts> {
+    let root = dom.root()?;
+    let project = root.str_attr(attr::PROJECT).map(str::to_owned);
+    Some(SessionFacts { id: root.str_attr(attr::ID)?.to_owned(), created_ms: root.int_attr(attr::CREATED)?, project })
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalTurn {
@@ -24,7 +31,7 @@ pub struct LocalSession {
 
 impl LocalSession {
     pub fn from_dom(dom: &Dom) -> Option<Self> {
-        let facts = SessionFacts::from_dom(dom)?;
+        let facts = session_facts(dom)?;
         let root = dom.root()?;
         let turns = dom
             .children_of_kind(root.id, ElementKind::Turn)

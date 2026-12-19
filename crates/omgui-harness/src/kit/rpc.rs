@@ -2,7 +2,7 @@ use super::proc;
 use super::proc::ExitCause;
 use async_trait::async_trait;
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error};
+use omgui_util_api::error::{Errc, Error};
 use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
 use std::collections::HashMap;
@@ -68,7 +68,7 @@ impl From<RpcError> for Error {
         let code = err.errc();
         match &err {
             RpcError::Io(io) => Error::from(std::io::Error::new(io.kind(), err.to_string())),
-            _ => Error::new(code, err.to_string()),
+            _ => omgui_util::error::err(code, err.to_string()),
         }
     }
 }
@@ -122,7 +122,7 @@ pub fn startup_error(harness: &str, stage: &str, error: RpcError) -> Error {
     } else {
         "Run the CLI in a terminal to see its error."
     };
-    Error::new(error.errc(), format!("Could not start {harness} ({stage}): {detail}. {hint}"))
+    omgui_util::error::err(error.errc(), format!("Could not start {harness} ({stage}): {detail}. {hint}"))
 }
 
 pub type Result<T, E = RpcError> = std::result::Result<T, E>;

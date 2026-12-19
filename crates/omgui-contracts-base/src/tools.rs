@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use futures::future::{BoxFuture, FutureExt};
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util_api::error::{Errc, Error, Result};
 use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
 use std::sync::Arc;
@@ -83,7 +83,7 @@ impl ToolSpec {
             match serde_json::from_value::<A>(args) {
                 Ok(args) => run(ctx, args).boxed(),
                 Err(e) => {
-                    let err = Error::new(Errc::InvalidArgument, format!("invalid arguments for `{tool}`: {e}"));
+                    let err = Error { code: Errc::InvalidArgument, message: format!("invalid arguments for `{tool}`: {e}") };
                     futures::future::ready(Err(err)).boxed()
                 }
             }
@@ -98,7 +98,7 @@ impl ToolSpec {
 }
 
 pub async fn call(tools: &[ToolSpec], ctx: CallCtx, name: &str, args: Json) -> Result<ToolOutput> {
-    let Some(tool) = tools.iter().find(|t| t.name == name) else { return fail(Errc::NotFound, format!("unknown tool `{name}`")) };
+    let Some(tool) = tools.iter().find(|t| t.name == name) else { return Err(Error { code: Errc::NotFound, message: format!("unknown tool `{name}`") }) };
     let args = match args {
         Json::Null => Json::Object(Default::default()),
         Json::String(s) if s.trim().is_empty() => Json::Object(Default::default()),

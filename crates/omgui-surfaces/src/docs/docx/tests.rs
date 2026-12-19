@@ -104,6 +104,6 @@ fn a_document_round_trips_to_outline_text_pages_and_pixels() {
     assert_eq!((image.width, image.height), (800, 1000));
     let dark = |x0: u32, y0: u32, x1, y1| (y0..y1).any(|y| (x0..x1).any(|x| image.pixel(x, y).is_some_and(|p| p[0] < 128)));
     assert!(dark(144, 144, 344, 210) && !dark(0, 0, 800, 140) && !dark(0, 0, 140, 1000));
-    assert_eq!(doc.render_page(3, 1.0, &Fonts::none()).unwrap_err().code, omgui_util::error::Errc::InvalidArgument);
-    assert_eq!(DocxDoc::parse(b"not a zip").unwrap_err().code, omgui_util::error::Errc::Parse);
+    assert_eq!(doc.render_page(3, 1.0, &Fonts::none()).unwrap_err().code, omgui_util_api::error::Errc::InvalidArgument);
+    assert_eq!(DocxDoc::parse(b"not a zip").unwrap_err().code, omgui_util_api::error::Errc::Parse);
 }

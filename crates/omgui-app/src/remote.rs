@@ -4,11 +4,12 @@ use std::sync::{Arc, Mutex, Weak};
 use futures::StreamExt;
 use omgui_bus::{SessionId, SessionWriter};
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
-use omgui_core::{Dom, NodeId};
+use omgui_core::Dom;
+use omgui_core_api::NodeId;
 use omgui_p2p::{Node, NodeConfig, NodeEvent, NodeId as PeerId, NodeSlot, RemoteView};
 use omgui_trust::{Action, GrantStore, KeySource, NodeIdentity};
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result};
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
@@ -73,8 +74,8 @@ pub struct RemoteBinding {
     closed: watch::Receiver<()>,
 }
 
-fn closed() -> Error { Error::new(Errc::Closed, "the remote session is closed") }
-fn no_peer() -> Error { Error::new(Errc::Closed, "the peer node isn't running") }
+fn closed() -> Error { omgui_util::error::err(Errc::Closed, "the remote session is closed") }
+fn no_peer() -> Error { omgui_util::error::err(Errc::Closed, "the peer node isn't running") }
 
 async fn until_closed<T>(mut lifetime: watch::Receiver<()>, work: impl Future<Output = Result<T>>) -> Result<T> {
     tokio::select! {
@@ -104,7 +105,7 @@ impl RemoteBinding {
     pub fn ended(&self) -> Option<String> {
         match self.view() {
             Ok(view) => view.ended(),
-            Err(error) => Some(error.msg),
+            Err(error) => Some(error.message),
         }
     }
 
@@ -138,7 +139,7 @@ impl Application {
         let generation = {
             let mut bindings = self.0.remote.bindings.locked();
             if bindings.events.is_some() {
-                return Err(Error::new(Errc::AlreadyExists, "a peer node is already attached"));
+                return Err(omgui_util::error::err(Errc::AlreadyExists, "a peer node is already attached"));
             }
             let events = node.events();
             bindings.events = Some(PeerEvents(tokio::spawn(accept_peer_requests(Arc::downgrade(&self.0), events))));
@@ -254,7 +255,7 @@ impl Application {
     }
 }
 
-fn expired_origin() -> Error { Error::new(Errc::Conflict, "the peer's target journal was replaced or closed") }
+fn expired_origin() -> Error { omgui_util::error::err(Errc::Conflict, "the peer's target journal was replaced or closed") }
 
 async fn accept_peer_requests(app: Weak<Inner>, events: broadcast::Receiver<NodeEvent>) {
     let app = &app;
@@ -277,7 +278,7 @@ async fn accept_peer_requests(app: Weak<Inner>, events: broadcast::Receiver<Node
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omgui_bus::NodeKey;
+    use omgui_bus_api::NodeKey;
     use omgui_core::{DecisionStatus, attr};
     use omgui_harness::testing::ScriptedAdapter;
 

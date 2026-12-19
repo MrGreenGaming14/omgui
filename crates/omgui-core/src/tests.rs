@@ -1,6 +1,7 @@
 use crate::schema::TEXT;
 use crate::*;
-use omgui_util::error::Errc;
+use omgui_core_api::{DecisionKind, NodeId};
+use omgui_util_api::error::Errc;
 
 const TURN: NodeId = NodeId(2);
 const MSG: NodeId = NodeId(3);
@@ -8,7 +9,7 @@ const MSG: NodeId = NodeId(3);
 fn seeded() -> Dom {
     let mut dom = Dom::new();
     let session = [(attr::ID, Value::from("s1")), (attr::HARNESS, Value::from("omp")), (attr::NODE, Value::from("k")), (attr::CREATED, Value::from(1i64))];
-    dom.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, session, ""), 1).unwrap();
+    dom.commit(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, session, ""), 1).unwrap();
     dom.commit(Draft::insert(NodeId(1), ElementKind::Turn, Attrs::new(), ""), 1).unwrap();
     dom.commit(Draft::insert(TURN, ElementKind::Message, [(attr::ROLE, Value::from(Role::User))], "hi"), 1).unwrap();
     dom
@@ -148,7 +149,7 @@ fn apply_cases() {
         ("index past end", |d| d.prepare(insert_at(TURN, 9, ElementKind::Message, [(attr::ROLE, Value::from(Role::User))].into_attrs()), 0), Some(Errc::InvalidArgument)),
         ("seq gap", |d| Patch { seq: d.seq() + 2, node: TURN, ts: 0, op: Op::Remove }, Some(Errc::Conflict)),
         ("missing node", |d| d.prepare(Draft::append(NodeId(99), "x"), 0), Some(Errc::NotFound)),
-        ("second root", |d| d.prepare(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, Attrs::new(), ""), 0), Some(Errc::AlreadyExists)),
+        ("second root", |d| d.prepare(Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, Attrs::new(), ""), 0), Some(Errc::AlreadyExists)),
         ("id reused", |d| Patch { node: MSG, ..d.prepare(Draft::insert(TURN, ElementKind::Todo, Attrs::new(), ""), 0) }, Some(Errc::Conflict)),
         ("bad parent", |d| d.prepare(Draft::insert(NodeId(1), ElementKind::Input, Attrs::new(), ""), 0), Some(Errc::InvalidArgument)),
         ("missing required", |d| d.prepare(Draft::insert(TURN, ElementKind::Message, Attrs::new(), ""), 0), Some(Errc::InvalidArgument)),
@@ -192,7 +193,7 @@ fn from_parts_and_memory_sink_round_trip() {
 
     let sink = MemorySink::new();
     let w = DomWriter::new(&sink).at(7);
-    let s = w.insert(NodeId::DOCUMENT, ElementKind::Session, [(attr::ID, Value::from("s")), (attr::HARNESS, Value::from("h")), (attr::NODE, Value::from("k")), (attr::CREATED, Value::from(1i64))], "");
+    let s = w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, [(attr::ID, Value::from("s")), (attr::HARNESS, Value::from("h")), (attr::NODE, Value::from("k")), (attr::CREATED, Value::from(1i64))], "");
     let turn = w.insert(s.unwrap(), ElementKind::Turn, [(attr::STATUS, Value::from(TurnStatus::Running))], "").unwrap();
     w.close(turn, TurnStatus::Done).unwrap();
     assert!(w.append(NodeId(77), "x").is_err());

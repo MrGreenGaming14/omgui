@@ -2,7 +2,7 @@ use super::{Listed, Origin};
 use crate::vnc::RfbServer;
 use async_trait::async_trait;
 use omgui_contracts_base::surface::{Surface, SurfaceInfo};
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 use std::sync::Arc;
 
 #[async_trait]

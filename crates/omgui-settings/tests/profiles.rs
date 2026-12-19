@@ -1,5 +1,5 @@
 use omgui_settings::app::{ActivityBarPlacement, Appearance, Axis, Bar, Button, Instances, Layout, Origin, ParamSpec, ParamType, Place, Profile, ProfileStore, ThemeRef, Tile, TileDef, TilePresentation, valid_slug};
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
@@ -51,13 +51,9 @@ fn complex_profile() -> Profile {
             Button { icon: Some("play".into()), icon_only: true, ..button("play", "Play", &[], Some("play.rhai")) },
         ],
         tiles: vec![TileDef {
-            id: "actions".into(),
-            api: 1,
-            title: "GitHub Actions".into(),
-            icon: Some("play".into()),
-            file: "tiles/actions.rhai".into(),
-            instances: Instances::Multi,
-            params: [("limit".to_owned(), ParamSpec { r#type: ParamType::Number, label: "Runs".into(), default: Some(10.into()) })].into(),
+            id: "actions".into(), api: 1, title: "GitHub Actions".into(), file: "tiles/actions.rhai".into(),
+            icon: Some("play".into()), instances: Instances::Multi,
+            params: [("limit".into(), ParamSpec { r#type: ParamType::Number, label: "Runs".into(), default: Some(10.into()) })].into(),
             capabilities: vec!["shell".into(), "timer".into()],
         }],
     }
@@ -150,7 +146,7 @@ fn load_errors_validate_version_slug_and_disk() {
 
     fs::write(store.path("v2"), "version = 2\nname = \"Future\"\n").unwrap();
     let err = store.load("v2").unwrap_err();
-    assert!(err.code == Errc::Unsupported && err.msg.contains("schema version 2") && err.msg.contains("update the app"), "{err:?}");
+    assert!(err.code == Errc::Unsupported && err.message.contains("schema version 2") && err.message.contains("update the app"), "{err:?}");
 
     fs::write(store.path("v2"), "name = \"NoVersion\"\n").unwrap();
     assert_eq!(store.load("v2").unwrap().version, 1);

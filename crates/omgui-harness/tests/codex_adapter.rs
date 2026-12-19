@@ -1,9 +1,10 @@
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Adapter, Answer, Prompt, SessionConfig};
 use omgui_contracts_account::{McpServerSpec, McpTransport};
-use omgui_core::{ElementKind, MemorySink, answer, attr};
+use omgui_core::{ElementKind, MemorySink, attr};
+use omgui_core_api::answer;
 use omgui_harness::{codex::CodexAdapter, testing::{FakeProcess, WatchSink}};
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
 
@@ -70,8 +71,8 @@ async fn startup_errors_name_the_stage_and_hide_codex_output() {
         let cfg = SessionConfig { session_id: "session-failed".into(), cwd: dir.path().into(), ..SessionConfig::default() };
         let error = adapter.start(cfg, Arc::new(MemorySink::new())).await.err().unwrap();
         assert_eq!(error.code, code, "{stage}");
-        assert!(error.msg.contains(stage), "{stage}: {error}");
-        assert!(!error.msg.contains("private-startup-value"), "{stage}: {error}");
+        assert!(error.message.contains(stage), "{stage}: {error}");
+        assert!(!error.message.contains("private-startup-value"), "{stage}: {error}");
     }
 }
 
@@ -486,5 +487,5 @@ async fn a_silent_codex_times_out_during_startup() {
     let cfg = SessionConfig { session_id: "session-silent".into(), cwd: dir.path().into(), ..SessionConfig::default() };
     let error = adapter.start(cfg, Arc::new(MemorySink::new())).await.err().unwrap();
     assert_eq!(error.code, Errc::Timeout);
-    assert!(error.msg.contains("startup"), "{error}");
+    assert!(error.message.contains("startup"), "{error}");
 }

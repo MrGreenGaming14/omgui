@@ -1,7 +1,8 @@
 use futures::future::BoxFuture;
 use omgui_contracts_base::Summarize;
 use crate::model::{CheckResult, GateCheck};
-use omgui_util::error::{Errc, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use semver::Version;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -304,7 +305,7 @@ fn parse_review(text: &str) -> Result<ChangelogReview> {
     if !body.starts_with('{') {
         return fail(Errc::Parse, "review is not a JSON object");
     }
-    serde_json::from_str(body).map_err(|e| omgui_util::error::Error::new(Errc::Parse, format!("invalid review: {e}")))
+    serde_json::from_str(body).map_err(|e| omgui_util::error::err(Errc::Parse, format!("invalid review: {e}")))
 }
 
 pub(crate) fn changelog_text(notes: &[(Version, &str)]) -> String {

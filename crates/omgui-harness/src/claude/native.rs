@@ -2,10 +2,12 @@ use crate::claude::{HARNESS, USAGE, call_title};
 use super::mapper::tasks::{STRUCTURED_RESULT, TaskLists, TaskProjection};
 use crate::kit::{NativeCodec, NativeSession, native, residual};
 use omgui_core::{
-    CallStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId, PatchSink, Role,
+    CallStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, Node, PatchSink, Role,
     SCHEMA_VERSION, TurnStatus, Value as V, attr,
 };
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_core_api::NodeId;
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use omgui_util::time;
 use serde_json::{Map, Value as J, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -108,7 +110,7 @@ impl NativeCodec for ClaudeNative {
     }
 
     fn export(dom: &Dom, out: &Path) -> Result<()> {
-        let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "the session DOM is empty"))?;
+        let root = dom.root().ok_or_else(|| omgui_util::error::err(Errc::Parse, "the session DOM is empty"))?;
         let mut lines: BTreeMap<i64, Vec<(i64, usize, &Node)>> = BTreeMap::new();
         let (mut fresh, mut files) = (Vec::new(), Vec::new());
         for (order, node) in dom.iter().enumerate() {
@@ -136,7 +138,7 @@ impl NativeCodec for ClaudeNative {
         if files.is_empty() {
             return Ok(());
         }
-        let dir = side_dir(out).ok_or_else(|| Error::new(Errc::InvalidArgument, format!("{} has no extension to strip for side files", out.display())))?;
+        let dir = side_dir(out).ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, format!("{} has no extension to strip for side files", out.display())))?;
         for (path, bytes) in files {
             if path.is_empty() || !Path::new(path).components().all(|c| matches!(c, Component::Normal(_))) {
                 return fail(Errc::Parse, format!("side file path `{path}` leaves the side directory"));
@@ -226,7 +228,7 @@ impl<'a> Importer<'a> {
         ];
         attrs.extend(session_id.map(|id| (attr::NATIVE_ID, V::from(id))));
         attrs.extend(first_str("cwd").map(|cwd| (attr::CWD, V::from(cwd))));
-        let root = DomWriter::new(sink).at(created).insert(NodeId::DOCUMENT, E::Session, attrs, "")?;
+        let root = DomWriter::new(sink).at(created).insert(omgui_core_api::DOCUMENT, E::Session, attrs, "")?;
         let mut subagents = HashMap::new();
         for (path, bytes) in files {
             let Some(agent_id) = path.strip_prefix("subagents/agent-").and_then(|rest| rest.strip_suffix(".meta.json")) else { continue };

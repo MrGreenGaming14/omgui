@@ -32,8 +32,8 @@ async fn exact_oomd_kill_survives_zero_kernel_oom_kills_and_a_delayed_journal_re
         stderr: "unrelated private output".into(), stream_failure: None, cause,
     };
     let startup = crate::kit::rpc::startup_error("omp", "ready", error);
-    assert!(startup.msg.contains("systemd-oomd") && startup.msg.contains("memory pressure"));
-    assert!(!startup.msg.contains(GROUP) && !startup.msg.contains("private"));
+    assert!(startup.message.contains("systemd-oomd") && startup.message.contains("memory pressure"));
+    assert!(!startup.message.contains(GROUP) && !startup.message.contains("private"));
 }
 
 #[tokio::test]

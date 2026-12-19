@@ -13,5 +13,5 @@ fn invalid_jam_overrides_are_not_saved_or_loaded() {
     fs::write(&path, br#"{"jam":{"project_dir":"../other"}}"#).unwrap();
     let error = store.load("app").unwrap_err();
     assert_eq!(error.code, Errc::InvalidArgument);
-    assert!(error.msg.contains("jam.project_dir") && error.msg.contains("app.json"), "{}", error.msg);
+    assert!(error.message.contains("jam.project_dir") && error.message.contains("app.json"), "{}", error.message);
 }

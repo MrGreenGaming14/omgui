@@ -1,4 +1,6 @@
-use crate::{LockExt, error::{Errc, Result, fail}};
+use crate::LockExt;
+use crate::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use std::{
     collections::HashMap,
     hash::Hash,

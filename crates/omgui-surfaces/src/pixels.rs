@@ -1,9 +1,10 @@
 use bytes::Bytes;
 use omgui_contracts_base::surface::{Encoding, Frame, Rect};
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 
 fn codec(format: &'static str) -> impl Fn(String) -> Error {
-    move |message| Error::new(Errc::Parse, format!("{format}: {message}"))
+    move |message| omgui_util::error::err(Errc::Parse, format!("{format}: {message}"))
 }
 
 pub const MAX_EDGE: u32 = 8192;

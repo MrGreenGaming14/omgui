@@ -2,12 +2,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use omgui_app::{AppEvent, Application, PromptDelivery, PromptMode, QueuedDelivery};
-use omgui_bus::NodeKey;
+use omgui_bus_api::NodeKey;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, DeliveryError, Feature, HarnessSession, ModelSwitch, Prompt, SessionConfig};
-use omgui_core::{DecisionKind, DecisionStatus, Dom, ElementKind, NodeId, PatchSink, SessionMode, TurnStatus, Value, answer, attr};
+use omgui_core::{DecisionStatus, Dom, ElementKind, PatchSink, SessionMode, TurnStatus, Value, attr};
+use omgui_core_api::NodeId;
+use omgui_core_api::{DecisionKind, answer};
 use omgui_harness::{codex::CodexAdapter, testing::{FakeProcess, ScriptedAdapter}};
-use omgui_util::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Result};
 use tempfile::TempDir;
 
 fn application() -> (TempDir, Application) {
@@ -28,7 +30,7 @@ async fn waiting(app: &Application, session: &str, kind: DecisionKind, feed: &mu
         loop {
             if let AppEvent::Journal { session: id, .. } = feed.recv().await.unwrap()
                 && id == session
-                && let Some(node) = app.snapshot(session).unwrap().iter().find(|node| node.is_waiting_decision() && node.str_attr(attr::KIND) == Some(kind.as_str()))
+                && let Some(node) = app.snapshot(session).unwrap().iter().find(|node| node.is_waiting_decision() && node.str_attr(attr::KIND) == Some(kind.into()))
             {
                 return node.id;
             }
@@ -80,7 +82,7 @@ async fn queue_waits_through_approval_and_drains_in_fifo_order() {
     app.send(id, prompt("ask")).await.unwrap();
     let decision = waiting(&app, id, DecisionKind::Approval, &mut feed).await;
     let error = app.send_with_mode(id, prompt("do not bypass approval"), Some(PromptMode::Steer { turn: None })).await.unwrap_err();
-    assert!(matches!(error, DeliveryError::Rejected(error) if error.code == Errc::Busy && error.msg.contains("pending decision")));
+    assert!(matches!(error, DeliveryError::Rejected(error) if error.code == Errc::Busy && error.message.contains("pending decision")));
 
     let PromptDelivery::Queued { receipt: mut first, sequence: active } = app.send_with_mode(id, prompt("ask"), Some(PromptMode::Queue)).await.unwrap()
         else { panic!("the next approval must wait for the first turn"); };
@@ -995,7 +997,7 @@ async fn rebinding_with_a_waiting_plan_does_not_review_an_older_turn_again() {
         let dom = app.snapshot(id).unwrap();
         assert!(dom.get(step).is_some());
         assert!(dom.get(c).is_some());
-        assert_eq!(dom.iter().filter(|node| node.is_waiting_decision() && node.str_attr(attr::KIND) == Some(DecisionKind::Plan.as_str()))
+        assert_eq!(dom.iter().filter(|node| node.is_waiting_decision() && node.str_attr(attr::KIND) == Some(DecisionKind::Plan.into()))
             .map(|node| node.id).collect::<Vec<_>>(), [current]);
         writer.commit(Draft::remove(current)).unwrap();
         let dom = app.snapshot(id).unwrap();
@@ -1236,7 +1238,7 @@ impl Adapter for FailingPlanResume {
         self.0.start(config, sink).await
     }
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
-        if config.app_plan { return Err(Error::new(Errc::Unsupported, "no verified read-only roster")); }
+        if config.app_plan { return Err(omgui_util::error::err(Errc::Unsupported, "no verified read-only roster")); }
         self.0.resume(config, dom, sink).await
     }
 }
@@ -1344,12 +1346,12 @@ async fn writable_binding_on_plan_journal_is_rejected_including_queue_drain() {
     omgui_session::rewind::stage_draft(&live, "recovered").unwrap();
     let blocked = app.send_recovered("guard", prompt("recovered")).await.unwrap_err();
     assert_eq!(blocked.code, Errc::Conflict);
-    assert!(blocked.msg.contains("isn't enforced"));
+    assert!(blocked.message.contains("isn't enforced"));
     app.answer("guard", approval, decide(answer::DENY)).await.unwrap();
     let delivered = tokio::time::timeout(Duration::from_secs(2), receipt).await.expect("the queue drain settles")
         .expect("the queue drain reports its receipt");
     let Err(rejection) = delivered else { panic!("the queued prompt must be rejected") };
-    assert!(matches!(&rejection, DeliveryError::Rejected(error) if error.msg.contains("isn't enforced")),
+    assert!(matches!(&rejection, DeliveryError::Rejected(error) if error.message.contains("isn't enforced")),
         "the queue drain is rejected too: {rejection:?}");
     app.shutdown().await.unwrap();
 }
@@ -1372,7 +1374,7 @@ async fn plan_approval_is_refused_while_running_or_reviewing() {
     ], "1. Do it")).unwrap().node;
     tokio::time::timeout(Duration::from_secs(2), feed.recv()).await.expect("the review is published").expect("the feed is open");
     let error = app.answer("busy", review, decide(answer::APPROVE)).await.unwrap_err();
-    assert_eq!(error.code, Errc::Busy, "{}", error.msg);
+    assert_eq!(error.code, Errc::Busy, "{}", error.message);
     assert_eq!(app.snapshot("busy").unwrap().get(review).unwrap().str_attr(attr::STATUS), Some("waiting"),
         "a refused approval leaves the review answerable");
     app.shutdown().await.unwrap();

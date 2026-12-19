@@ -1,5 +1,5 @@
 use super::*;
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use std::sync::{Arc, Barrier};
 use tokio::sync::broadcast::error::TryRecvError;
 
@@ -111,7 +111,7 @@ fn session_settings_are_local_persistent_and_clearable() {
     drop(boards);
 
     let boards = Boards::open(dir.path()).unwrap();
-    assert!(boards.load(ROOT).unwrap().settings.is_empty());
+    assert_eq!(boards.load(ROOT).unwrap().settings, JamOverrides::default());
     assert_eq!(boards.load(OTHER).unwrap().settings, other);
     assert_eq!(boards.load(OTHER).unwrap().permissions.as_deref(), Some("full"));
 }

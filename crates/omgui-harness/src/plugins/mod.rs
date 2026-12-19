@@ -309,8 +309,10 @@ async fn metadata(cwd: &Path, read: fn(&Path, &Path) -> Inventory, available: bo
     .unwrap_or_else(|err| Listing::noticed(err.to_string()))
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> omgui_util::error::Result<Option<T>> {
-    use omgui_util::error::{Context, Errc, fail};
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> omgui_util_api::error::Result<Option<T>> {
+    use omgui_util::error::Context;
+    use omgui_util::error::fail;
+    use omgui_util_api::error::Errc;
     use std::{fs::OpenOptions, io::{ErrorKind, Read}};
 
     const LIMIT: u64 = 8 * 1024 * 1024;

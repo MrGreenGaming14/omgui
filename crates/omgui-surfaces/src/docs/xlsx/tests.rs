@@ -1,5 +1,5 @@
 use super::*;
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use rust_xlsxwriter::{Format as CellFormat, Formula, Workbook};
 
 use proptest::prelude::*;

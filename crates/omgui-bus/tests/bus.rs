@@ -1,6 +1,9 @@
-use omgui_bus::{Authorize, Event, JournalOptions, Listing, NodeKey, Parent, Persist, Policy, SessionId, SessionWriter, Store, WriterConfig};
-use omgui_core::{Dom, DomWriter, Draft, ElementKind, NodeId, Op, Patch, PatchSink, Role, TextUpdate, Value, attr};
-use omgui_util::error::{Errc, Result, fail};
+use omgui_bus::{Authorize, Event, JournalOptions, Listing, Parent, Persist, Policy, SessionId, SessionWriter, Store, WriterConfig};
+use omgui_bus_api::NodeKey;
+use omgui_core::{Dom, DomWriter, Draft, ElementKind, Op, Patch, PatchSink, Role, TextUpdate, Value, attr};
+use omgui_core_api::NodeId;
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,7 +12,7 @@ const MSG: NodeId = NodeId(3);
 
 fn draft(i: u64) -> Draft {
     match i {
-        0 => Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [(attr::ID, Value::from("s")), (attr::HARNESS, Value::from("omp")), (attr::NODE, Value::from("k")), (attr::CREATED, Value::from(1i64))], ""),
+        0 => Draft::insert(omgui_core_api::DOCUMENT, ElementKind::Session, [(attr::ID, Value::from("s")), (attr::HARNESS, Value::from("omp")), (attr::NODE, Value::from("k")), (attr::CREATED, Value::from(1i64))], ""),
         1 => Draft::insert(NodeId(1), ElementKind::Turn, std::iter::empty::<(&str, Value)>(), ""),
         2 => Draft::insert(NodeId(2), ElementKind::Message, [(attr::ROLE, Value::from(Role::Assistant))], ""),
         _ => Draft::append(MSG, format!("t{i} ")),
@@ -347,7 +350,7 @@ fn writing_a_checkpoint_explicitly_bypasses_the_automatic_backoff() {
         journal.append_applied(patch, &dom).unwrap();
     }
     dom.apply(&patches[3]).unwrap();
-    assert!(journal.append_applied(&patches[3], &dom).unwrap_err().msg.contains("snap-"));
+    assert!(journal.append_applied(&patches[3], &dom).unwrap_err().message.contains("snap-"));
     assert_eq!(journal.load().unwrap(), dom, "the returned error did not roll back the append");
     dom.apply(&patches[4]).unwrap();
     journal.append_applied(&patches[4], &dom).unwrap();

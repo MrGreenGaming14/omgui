@@ -21,12 +21,12 @@ async fn claude_attachments_sniff_atomically_and_leave_pdf_validation_to_the_pro
     assert_eq!(total, data.len());
 
     total = PDF_SESSION_LIMIT - 10;
-    assert!(block(&attachment, &mut total, &mut image_bytes).await.unwrap_err().msg.contains("28 MB"));
+    assert!(block(&attachment, &mut total, &mut image_bytes).await.unwrap_err().message.contains("28 MB"));
     assert_eq!(total, PDF_SESSION_LIMIT - 10);
 
     let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
     file.set_len((PDF_FILE_LIMIT + 1) as u64).unwrap();
-    assert!(block(&attachment, &mut 0, &mut image_bytes).await.unwrap_err().msg.contains("20 MB"));
+    assert!(block(&attachment, &mut 0, &mut image_bytes).await.unwrap_err().message.contains("20 MB"));
 }
 
 #[tokio::test]
@@ -38,11 +38,11 @@ async fn claude_attachments_reject_over_budget_images_without_charging_them() {
     let mut total = 0;
     let mut image_bytes = 12;
     let error = block(&attachment, &mut total, &mut image_bytes).await.unwrap_err();
-    assert!(error.msg.contains("20 MB per prompt"));
+    assert!(error.message.contains("20 MB per prompt"));
     assert_eq!(image_bytes, 12);
 
     let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
     file.set_len((IMAGE_FILE_LIMIT + 1) as u64).unwrap();
-    assert!(blocks(&[attachment], &mut total).await.unwrap_err().msg.contains("5 MB per file"));
+    assert!(blocks(&[attachment], &mut total).await.unwrap_err().message.contains("5 MB per file"));
     assert_eq!(total, 0);
 }

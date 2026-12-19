@@ -3,8 +3,9 @@ use super::mapper::{X_API, X_NARRATION, X_THINKING_SIGNATURE, message_model, usa
 use super::todo::{self, CurrentTodos};
 use crate::kit::{NativeCodec, NativeSession, native};
 use omgui_contracts_harness::OmpRewindTodo;
-use omgui_core::{CallStatus, Dom, DomWriter, Draft, ElementKind as K, JobStatus, MessageKind, MessageStatus, Node, NodeId, PatchSink, Role, SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr};
-use omgui_util::error::{Errc, Error, Result};
+use omgui_core::{CallStatus, Dom, DomWriter, Draft, ElementKind as K, JobStatus, MessageKind, MessageStatus, Node, PatchSink, Role, SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr};
+use omgui_core_api::NodeId;
+use omgui_util_api::error::{Errc, Result};
 use omgui_util::time;
 use serde_json::{Map, Value as Json, json};
 use std::collections::{HashMap, HashSet};
@@ -20,7 +21,7 @@ pub(super) fn message_entry_id(node: &omgui_core::Node) -> Result<Option<String>
     if !raw.trim_start().starts_with('{') { return Ok(Some(raw.to_owned())) }
     let entry: serde_json::Value = serde_json::from_str(raw)?;
     entry["id"].as_str().filter(|id| !id.is_empty()).map(|id| Some(id.to_owned()))
-        .ok_or_else(|| Error::new(Errc::Parse, "native OMP message has no entry ID"))
+        .ok_or_else(|| omgui_util::error::err(Errc::Parse, "native OMP message has no entry ID"))
 }
 
 pub fn import(path: &Path, sink: &dyn PatchSink, node: &str) -> Result<()> {
@@ -95,7 +96,7 @@ fn latest_todos(entries: &[Line], path: &[usize]) -> Vec<OmpRewindTodo> {
 
 pub(crate) fn import_str(text: &str, sink: &dyn PatchSink, node: &str) -> Result<()> {
     let mut lines = lines(text);
-    let no_header = || Error::new(Errc::Parse, "the file has no session header");
+    let no_header = || omgui_util::error::err(Errc::Parse, "the file has no session header");
     let mut first = lines.next().ok_or_else(no_header)?;
     let mut title_slot = None;
     if first.str("type") == Some("title") {
@@ -104,7 +105,7 @@ pub(crate) fn import_str(text: &str, sink: &dyn PatchSink, node: &str) -> Result
     }
     let mut header = first;
     if header.str("type") != Some("session") || header.str("id").is_none() {
-        return Err(Error::new(Errc::Parse, format!("line {} isn't a session header", header.line)));
+        return Err(omgui_util::error::err(Errc::Parse, format!("line {} isn't a session header", header.line)));
     }
     let mut entries: Vec<Line> = lines.collect();
     migrate(&mut header, &mut entries);
@@ -131,7 +132,7 @@ pub(crate) fn import_str(text: &str, sink: &dyn PatchSink, node: &str) -> Result
     });
     attrs.extend(resume_selector(changes).map(|model| (attr::MODEL, model.into())));
     attrs.extend([(X_ENTRY, header.raw.as_str().into()), (X_LINE, header.line.into())]);
-    let session = sink.commit_at(Draft::insert(NodeId::DOCUMENT, K::Session, attrs, ""), header.ts)?.node;
+    let session = sink.commit_at(Draft::insert(omgui_core_api::DOCUMENT, K::Session, attrs, ""), header.ts)?.node;
 
     let mut importer = Importer { sink, session, turn: None, turns: Vec::new(), starts: HashMap::new() };
     if let Some(slot) = &title_slot {
@@ -452,7 +453,7 @@ impl ArchivedEntry {
 }
 
 pub(crate) fn export_string(dom: &Dom) -> Result<String> {
-    let session = dom.root().filter(|node| node.kind == K::Session).ok_or_else(|| Error::new(Errc::Parse, "the DOM has no <session> root"))?;
+    let session = dom.root().filter(|node| node.kind == K::Session).ok_or_else(|| omgui_util::error::err(Errc::Parse, "the DOM has no <session> root"))?;
     let mut raws: Vec<(i64, &str)> = Vec::new();
     for node in dom.iter() {
         let Some(line) = node.int_attr(X_LINE) else { continue };
@@ -460,7 +461,7 @@ pub(crate) fn export_string(dom: &Dom) -> Result<String> {
             K::Ext => Some(node.text.as_str()),
             _ => node.str_attr(X_ENTRY),
         };
-        raws.push((line, raw.ok_or_else(|| Error::new(Errc::Parse, format!("<{}> {} has {X_LINE} but no {X_ENTRY}", node.kind, node.id)))?));
+        raws.push((line, raw.ok_or_else(|| omgui_util::error::err(Errc::Parse, format!("<{}> {} has {X_LINE} but no {X_ENTRY}", node.kind, node.id)))?));
     }
     raws.sort_by_key(|(line, _)| *line);
 

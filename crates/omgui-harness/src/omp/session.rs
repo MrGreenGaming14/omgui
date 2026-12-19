@@ -11,12 +11,17 @@ use crate::kit::insert_root;
 use async_trait::async_trait;
 use omgui_contracts_account::{McpServerSpec, McpTransport};
 use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, OMP_REWIND_TODOS_ATTR, OmpRewindTodo, ProbeFlights, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
+use crate::kit::probe::{ProbeFlights, probe};
+use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, OMP_REWIND_TODOS_ATTR, OmpRewindTodo, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
 use omgui_contracts_harness::{AvailabilityStatus, NativeWorkerConfig, NativeWorkerStatus};
 use omgui_contracts_base::tools::{CallCtx, ToolSpec};
-use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
+use omgui_core::{Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, PatchSink, SCHEMA_VERSION, Value, attr};
+use omgui_core_api::NodeId;
+use omgui_core_api::DecisionKind;
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util::exec::{NoWindow, retry_busy};
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::workload::{Owner, track_tokio};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -26,6 +31,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -348,7 +354,7 @@ fn same_effective_policy(source: &Json, target: &Json) -> bool {
 
 fn config_value<'a>(config: &'a Json, key: &str) -> Result<&'a Json> {
     config.get(key).and_then(|entry| entry.get("value"))
-        .ok_or_else(|| Error::new(Errc::Unsupported, format!("OMP couldn't report {key}; update OMP to delegate writable access")))
+        .ok_or_else(|| omgui_util::error::err(Errc::Unsupported, format!("OMP couldn't report {key}; update OMP to delegate writable access")))
 }
 
 fn delegated_mode(access: AccessLevel, native: &str, app: Option<&str>) -> Result<&'static str> {
@@ -365,12 +371,12 @@ fn delegated_mode(access: AccessLevel, native: &str, app: Option<&str>) -> Resul
 fn writable_policy(config: &Json, access: AccessLevel, session: &SessionConfig) -> Result<(&'static str, Json)> {
     let mode = config_value(config, "tools.approvalMode")?.as_str()
         .filter(|mode| crate::registry::OMP_APPROVAL_MODES.contains(mode))
-        .ok_or_else(|| Error::new(Errc::Unsupported, "OMP returned an unknown approval mode"))?;
+        .ok_or_else(|| omgui_util::error::err(Errc::Unsupported, "OMP returned an unknown approval mode"))?;
     let mode = delegated_mode(access, mode, session.approval_mode.as_deref())?;
     let inherited = config_value(config, "tools.approval")?.as_object()
-        .ok_or_else(|| Error::new(Errc::Unsupported, "OMP couldn't report per-tool approvals"))?;
+        .ok_or_else(|| omgui_util::error::err(Errc::Unsupported, "OMP couldn't report per-tool approvals"))?;
     let patterns = config_value(config, "bash.patterns")?.as_array()
-        .ok_or_else(|| Error::new(Errc::Unsupported, "OMP couldn't report Bash approval patterns"))?;
+        .ok_or_else(|| omgui_util::error::err(Errc::Unsupported, "OMP couldn't report Bash approval patterns"))?;
     if patterns.iter().any(|rule| is_allow(&rule["approval"])) {
         return fail(Errc::Unsupported, "OMP can't cap Bash allow patterns without changing ordered restrictions; remove the allow rules to delegate Ask or Edits access");
     }
@@ -391,8 +397,6 @@ fn is_allow(value: &Json) -> bool {
 struct ProbeFailure {
     stage: &'static str,
     status: Option<i32>,
-    #[allow(dead_code)]
-    stderr: String,
 }
 
 impl ProbeFailure {
@@ -407,25 +411,22 @@ impl ProbeFailure {
 
 impl From<ProbeFailure> for Error {
     fn from(failure: ProbeFailure) -> Self {
-        Error::new(Errc::Io, failure.detail())
+        omgui_util::error::err(Errc::Io, failure.detail())
     }
 }
 
 async fn access_probe(mut command: tokio::process::Command, stage: &'static str, args: &[&str]) -> Result<Vec<u8>, ProbeFailure> {
     for key in super::lsp_broker::ROUTE_ENV { command.env_remove(key); }
-    command.arg(stage).args(args);
-    let failed_to_run = || ProbeFailure { stage, status: None, stderr: String::new() };
+    command.arg(stage).args(args).no_window().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+    let failed_to_run = || ProbeFailure { stage, status: None };
     let mut command = track_tokio(command, Owner::Job("OMP delegation capability".into())).map_err(|_| failed_to_run())?;
-    let result = tokio::time::timeout(ACCESS_PROBE_TIMEOUT, omgui_util::exec::output(&mut command))
-        .await.map_err(|_| failed_to_run())?.map_err(|_| failed_to_run())?;
+    let result = tokio::time::timeout(ACCESS_PROBE_TIMEOUT, async {
+        retry_busy(|| command.spawn())?.wait_with_output().await
+    }).await.map_err(|_| failed_to_run())?.map_err(|_| failed_to_run())?;
     if result.status.success() {
         return Ok(result.stdout);
     }
-    const LIMIT: usize = 2048;
-    let stderr = String::from_utf8_lossy(&result.stderr[result.stderr.len().saturating_sub(LIMIT)..]);
-    let mut start = stderr.len().saturating_sub(LIMIT);
-    while !stderr.is_char_boundary(start) { start += 1; }
-    Err(ProbeFailure { stage, status: result.status.code(), stderr: stderr[start..].to_owned() })
+    Err(ProbeFailure { stage, status: result.status.code() })
 }
 
 fn add_config(options: &mut SpawnOptions, dir: &Path, policy: &Json) -> Result<tempfile::NamedTempFile> {
@@ -438,7 +439,7 @@ fn add_config(options: &mut SpawnOptions, dir: &Path, policy: &Json) -> Result<t
 
 async fn effective_config(command: tokio::process::Command) -> Result<Json, ProbeFailure> {
     let output = access_probe(command, "config", &["list", "--json"]).await?;
-    serde_json::from_slice(&output).map_err(|_| ProbeFailure { stage: "config JSON", status: Some(0), stderr: String::new() })
+    serde_json::from_slice(&output).map_err(|_| ProbeFailure { stage: "config JSON", status: Some(0) })
 }
 
 fn write_state_file(dir: &Path, name: &str, content: &str) -> Result<PathBuf> {
@@ -539,7 +540,7 @@ impl OmpAdapter {
     }
 
     async fn detect(&self) -> Availability {
-        let availability = Availability::probe(&self.config.executable, &["--version"]).await;
+        let availability = probe(&self.config.executable, &["--version"]).await;
         if let Some(executable) = availability.executable.as_deref().filter(|_| availability.is_ready()) {
             let facts = match OMP_HELP_PROBES.run(executable.to_owned(), async {
                 access_probe(tokio::process::Command::new(executable), "--help", &[])
@@ -729,7 +730,7 @@ impl OmpAdapter {
         };
         let startup = match tokio::time::timeout(crate::kit::rpc::STARTUP_TIMEOUT, setup).await {
             Ok(Ok(state)) if expected_id.is_some_and(|id| state.session_id != id) => {
-                Err(Error::new(Errc::Conflict, "omp opened a different native session; the rewind was not sent"))
+                Err(omgui_util::error::err(Errc::Conflict, "omp opened a different native session; the rewind was not sent"))
             }
             Ok(Ok(state)) => Ok(state),
             Ok(Err((stage, error))) => Err(crate::kit::rpc::startup_error(HARNESS, stage, error)),
@@ -862,7 +863,7 @@ impl Adapter for OmpAdapter {
     }
 
     async fn picker_availability(&self) -> Availability {
-        Availability::probe(&self.config.executable, &["--version"]).await
+        probe(&self.config.executable, &["--version"]).await
     }
 
     async fn ensure_capabilities(&self) {
@@ -914,7 +915,7 @@ impl Adapter for OmpAdapter {
     async fn resume_for_rewind(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let (root, file, titled) = session_file(dom)?;
         let native_id = dom.get(root).and_then(|node| node.str_attr(attr::NATIVE_ID)).filter(|id| !id.is_empty())
-            .ok_or_else(|| Error::new(Errc::NotFound, "The session has no recorded native omp ID"))?;
+            .ok_or_else(|| omgui_util::error::err(Errc::NotFound, "The session has no recorded native omp ID"))?;
         let source = LaunchSource::PrepareRewind { file: &file, native_id };
         Ok(Box::new(self.launch(config, source, sink, root, titled).await?))
     }
@@ -948,8 +949,8 @@ impl Adapter for OmpAdapter {
 }
 
 fn session_file(dom: &Dom) -> Result<(NodeId, String, bool)> {
-    let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "missing session root"))?;
-    let file = root.str_attr(X_SESSION_FILE).ok_or_else(|| Error::new(Errc::Parse, format!("resuming omp needs the native session file in {X_SESSION_FILE}")))?;
+    let root = dom.root().ok_or_else(|| omgui_util::error::err(Errc::Parse, "missing session root"))?;
+    let file = root.str_attr(X_SESSION_FILE).ok_or_else(|| omgui_util::error::err(Errc::Parse, format!("resuming omp needs the native session file in {X_SESSION_FILE}")))?;
     Ok((root.id, file.to_owned(), root.str_attr(attr::TITLE).is_some_and(|title| !title.trim().is_empty())))
 }
 
@@ -1009,7 +1010,7 @@ fn branch_entries<'a>(tree: &'a [Json], leaf_id: &str) -> Option<Vec<&'a Json>> 
 }
 
 fn branch_todos(data: &Json) -> Result<Vec<OmpRewindTodo>> {
-    let invalid = || Error::new(Errc::Protocol, "omp did not provide its active todo branch");
+    let invalid = || omgui_util::error::err(Errc::Protocol, "omp did not provide its active todo branch");
     let Some(leaf) = nullable_id(data.get("leafId")).ok_or_else(invalid)? else { return Ok(Vec::new()) };
     let entries = data["tree"].as_array().and_then(|tree| branch_entries(tree, leaf)).ok_or_else(invalid)?;
     Ok(entries.into_iter().rev().filter_map(Json::as_object).find_map(todo::entry_snapshot).unwrap_or_default())
@@ -1149,7 +1150,7 @@ impl Shared {
             return Err(DeliveryError::Rejected(self.closed()));
         }
         if pending.is_some() {
-            return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "omp has not acknowledged the previous prompt; retry once it responds")));
+            return Err(DeliveryError::Rejected(omgui_util::error::err(Errc::Busy, "omp has not acknowledged the previous prompt; retry once it responds")));
         }
         Ok(pending)
     }
@@ -1195,7 +1196,7 @@ impl Shared {
         if let Err(error) = &settled {
             tracing::warn!(%error, "could not settle the omp journal");
         }
-        let delivery = pending.take().map(|delivery| (delivery, Error::new(Errc::Closed, message.clone())));
+        let delivery = pending.take().map(|delivery| (delivery, omgui_util::error::err(Errc::Closed, message.clone())));
         *self.failure.locked() = Some(message);
         self.state.send_replace(SessionState::Closed);
         self.events.locked().take();
@@ -1206,7 +1207,7 @@ impl Shared {
     }
 
     fn closed(&self) -> Error {
-        self.failure.locked().clone().map_or_else(|| Error::new(Errc::Closed, "the omp session is closed"), |msg| Error::new(Errc::Protocol, msg))
+        self.failure.locked().clone().map_or_else(|| omgui_util::error::err(Errc::Closed, "the omp session is closed"), |msg| omgui_util::error::err(Errc::Protocol, msg))
     }
 
     fn write(&self, set: impl FnOnce(&DomWriter, NodeId) -> Result<()>) -> Result<()> {
@@ -1308,16 +1309,16 @@ impl OmpSession {
 
     async fn read_rewind_tree(client: &RpcClient) -> Result<Json> {
         Ok(tokio::time::timeout(Duration::from_secs(10), client.request(Command::GetTree)).await
-            .map_err(|_| Error::new(Errc::Timeout, "omp did not provide its active tree"))??)
+            .map_err(|_| omgui_util::error::err(Errc::Timeout, "omp did not provide its active tree"))??)
     }
 
     async fn rewind_entry(&self, entry: Option<&str>, user_index: usize, text: &str) -> Result<(String, Json)> {
         let data = Self::read_rewind_tree(&self.client).await?;
-        let leaf = data["leafId"].as_str().ok_or_else(|| Error::new(Errc::NotFound, "no active leaf"))?;
+        let leaf = data["leafId"].as_str().ok_or_else(|| omgui_util::error::err(Errc::NotFound, "no active leaf"))?;
         let messages = branch_user_messages(data["tree"].as_array().map_or(&[], Vec::as_slice), leaf);
         let (id, _) = messages.get(user_index).filter(|(id, native_text)| {
             native_text == text && entry.is_none_or(|entry| entry == id)
-        }).ok_or_else(|| Error::new(Errc::NotFound, "The selected prompt did not match the active omp branch"))?;
+        }).ok_or_else(|| omgui_util::error::err(Errc::NotFound, "The selected prompt did not match the active omp branch"))?;
         Ok((id.clone(), data))
     }
 
@@ -1328,12 +1329,12 @@ impl OmpSession {
             Some(before) => before,
             None => Self::read_rewind_tree(client).await.map_err(Unchanged)?,
         };
-        let old_leaf = nullable_id(before.get("leafId")).ok_or_else(|| Unchanged(Error::new(Errc::Protocol, "omp did not report its active leaf")))?;
+        let old_leaf = nullable_id(before.get("leafId")).ok_or_else(|| Unchanged(omgui_util::error::err(Errc::Protocol, "omp did not report its active leaf")))?;
         let target = before["tree"].as_array().and_then(|tree| tree_entry(tree, entry))
             .filter(|entry| entry["type"] == "message" && entry["message"]["role"] == "user")
-            .ok_or_else(|| Unchanged(Error::new(Errc::NotFound, "omp did not report the selected user entry")))?;
+            .ok_or_else(|| Unchanged(omgui_util::error::err(Errc::NotFound, "omp did not report the selected user entry")))?;
         let parent = nullable_id(target.get("parentId"))
-            .ok_or_else(|| Unchanged(Error::new(Errc::Protocol, "omp did not report the selected entry's parent")))?;
+            .ok_or_else(|| Unchanged(omgui_util::error::err(Errc::Protocol, "omp did not report the selected entry's parent")))?;
         if restoring && old_leaf == parent {
             return Ok(before);
         }
@@ -1342,20 +1343,20 @@ impl OmpSession {
             Ok(Ok(response)) => response,
             Ok(Err(error)) if matches!(error.code(), Some("entry_not_found" | "session_busy")) => return Err(Unchanged(error.into())),
             Ok(Err(error)) => return Err(Unknown(error.into())),
-            Err(_) => return Err(Unknown(Error::new(Errc::Timeout, "omp did not acknowledge the requested rewind"))),
+            Err(_) => return Err(Unknown(omgui_util::error::err(Errc::Timeout, "omp did not acknowledge the requested rewind"))),
         };
         let Some(cancelled) = response["cancelled"].as_bool() else {
-            return Err(Unknown(Error::new(Errc::Protocol, "omp did not confirm the requested rewind")));
+            return Err(Unknown(omgui_util::error::err(Errc::Protocol, "omp did not confirm the requested rewind")));
         };
         let after = Self::read_rewind_tree(client).await.map_err(Unknown)?;
         let leaf = nullable_id(after.get("leafId"));
         if cancelled && leaf == Some(old_leaf) {
-            return Err(Unchanged(Error::new(Errc::Cancelled, "omp cancelled the requested rewind")));
+            return Err(Unchanged(omgui_util::error::err(Errc::Cancelled, "omp cancelled the requested rewind")));
         }
         if !cancelled && response["aborted"] != true && leaf == Some(parent) {
             return Ok(after);
         }
-        Err(Unknown(Error::new(Errc::Protocol, "omp did not verify the selected rewind point as its active leaf")))
+        Err(Unknown(omgui_util::error::err(Errc::Protocol, "omp did not verify the selected rewind point as its active leaf")))
     }
 
     fn unknown_rewind(&self, error: Error) -> RewindOutcome {
@@ -1393,7 +1394,7 @@ impl OmpSession {
                 Ok(true)
             }).map_err(DeliveryError::Uncertain)?;
             if !sent {
-                return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "The selected OMP turn is no longer running")));
+                return Err(DeliveryError::Rejected(omgui_util::error::err(Errc::Busy, "The selected OMP turn is no longer running")));
             }
             *pending = Some(PromptDelivery { id, reply });
             response
@@ -1456,7 +1457,7 @@ impl HarnessSession for OmpSession {
                     }
                 }
                 result
-            }).await.map_err(|error| Error::new(Errc::Internal, format!("omp shell abort task failed: {error}")))??;
+            }).await.map_err(|error| omgui_util::error::err(Errc::Internal, format!("omp shell abort task failed: {error}")))??;
         }
         if self.state() == SessionState::Idle {
             return Ok(());
@@ -1489,7 +1490,7 @@ impl HarnessSession for OmpSession {
     async fn set_model(&self, selection: ModelSelection) -> Result<()> {
         self.open()?;
         let split = omgui_settings::models::selector::ModelRef::split(&selection.model);
-        let (provider, model) = split.ok_or_else(|| Error::new(Errc::InvalidArgument, format!("model `{}` isn't a provider/model selector", selection.model)))?;
+        let (provider, model) = split.ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, format!("model `{}` isn't a provider/model selector", selection.model)))?;
         let model: ModelInfo = self.request(Command::SetModel { provider: provider.into(), model_id: model.into(), role: selection.role.clone() }).await?;
         self.shared.write(|w, session| w.set(session, attr::MODEL, model.selector()))
     }
@@ -1634,7 +1635,7 @@ impl HarnessSession for OmpSession {
             let result = ShellJob { writer: DomWriter::new(&*shared.sink), node }.finish(outcome);
             *active = ShellState::Idle;
             result
-        }).await.map_err(|error| Error::new(Errc::Internal, format!("omp shell task failed: {error}")))?
+        }).await.map_err(|error| omgui_util::error::err(Errc::Internal, format!("omp shell task failed: {error}")))?
     }
 
     async fn subagent_transcript(&self, id: &str) -> Result<SubagentTranscript> {
@@ -1689,21 +1690,21 @@ impl HarnessSession for OmpSession {
     async fn rewind_in_place(&self, binding: &RewindBinding, source: &Dom, user_index: usize, text: &str, record: &RewindRecorder) -> RewindOutcome {
         let _change = self.changes.lock().await;
         if !binding.matches_session(source, &self.session_id) {
-            return RewindOutcome::Unchanged(Error::new(Errc::InvalidArgument, "The rewind belongs to a different session or operation"));
+            return RewindOutcome::Unchanged(omgui_util::error::err(Errc::InvalidArgument, "The rewind belongs to a different session or operation"));
         }
         match self.state() {
             SessionState::Idle => {}
             SessionState::Closed => return RewindOutcome::Unchanged(self.shared.closed()),
-            _ => return RewindOutcome::Unchanged(Error::new(Errc::Busy, "Wait for the omp turn to finish before rewinding")),
+            _ => return RewindOutcome::Unchanged(omgui_util::error::err(Errc::Busy, "Wait for the omp turn to finish before rewinding")),
         }
         if self.shared.prompt_delivery.locked().is_some() {
-            return RewindOutcome::Unchanged(Error::new(Errc::Busy, "Wait for omp to acknowledge the previous prompt before rewinding"));
+            return RewindOutcome::Unchanged(omgui_util::error::err(Errc::Busy, "Wait for omp to acknowledge the previous prompt before rewinding"));
         }
         let Some(selected) = source.get(binding.target).filter(|node| node.is_user_message()) else {
-            return RewindOutcome::Unchanged(Error::new(Errc::NotFound, "The selected prompt is absent from the source session"));
+            return RewindOutcome::Unchanged(omgui_util::error::err(Errc::NotFound, "The selected prompt is absent from the source session"));
         };
         if selected.text != text {
-            return RewindOutcome::Unchanged(Error::new(Errc::InvalidArgument, "The selected prompt no longer matches the rewind draft"));
+            return RewindOutcome::Unchanged(omgui_util::error::err(Errc::InvalidArgument, "The selected prompt no longer matches the rewind draft"));
         }
         let entry = match native::message_entry_id(selected) {
             Ok(entry) => entry,
@@ -1759,7 +1760,7 @@ impl HarnessSession for OmpSession {
     async fn goal(&self, op: GoalOp) -> Result<Option<GoalInfo>> {
         self.open()?;
         let res: Json = self.request(Command::Goal { op }).await?;
-        res.get("goal").filter(|v| !v.is_null()).map(|v| serde_json::from_value(v.clone())).transpose().map_err(|e| Error::new(Errc::Protocol, e.to_string()))
+        res.get("goal").filter(|v| !v.is_null()).map(|v| serde_json::from_value(v.clone())).transpose().map_err(|e| omgui_util::error::err(Errc::Protocol, e.to_string()))
     }
 
     async fn handoff(&self, instructions: Option<String>) -> Result<()> {
@@ -1771,7 +1772,7 @@ impl HarnessSession for OmpSession {
     async fn export_html(&self, output_path: Option<String>) -> Result<String> {
         self.open()?;
         let res: Json = self.request(Command::ExportHtml { output_path }).await?;
-        res.get("path").and_then(Json::as_str).map(str::to_owned).ok_or_else(|| Error::new(Errc::Protocol, "export_html missing path"))
+        res.get("path").and_then(Json::as_str).map(str::to_owned).ok_or_else(|| omgui_util::error::err(Errc::Protocol, "export_html missing path"))
     }
 
     fn supports_live_voice(&self) -> bool {
@@ -1832,7 +1833,7 @@ impl HarnessSession for OmpSession {
         let Some(running) = reader.as_mut() else { return Ok(()) };
         let result = running.await;
         *reader = None;
-        result.map_err(|error| Error::new(Errc::Internal, format!("omp event reader failed: {error}")))?
+        result.map_err(|error| omgui_util::error::err(Errc::Internal, format!("omp event reader failed: {error}")))?
     }
 }
 

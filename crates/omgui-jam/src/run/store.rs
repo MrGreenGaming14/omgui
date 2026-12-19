@@ -1,6 +1,7 @@
 use super::{Run, RunStatus};
 use omgui_util::LockExt;
-use omgui_util::error::{Context, Errc, Error, Result, fail};
+use omgui_util::error::{Context, fail};
+use omgui_util_api::error::{Errc, Result};
 use omgui_util::fs::write_atomic;
 use serde::{Deserialize, de::{DeserializeOwned, IgnoredAny}};
 use std::collections::{HashMap, hash_map::DefaultHasher};
@@ -38,7 +39,7 @@ impl RootState {
         if let Some(revision) = self.revision { return Ok(revision); }
         let path = &self.revision_path;
         let revision = match optional_text(path)? {
-            Some(text) => text.trim().parse().map_err(|err| Error::new(Errc::Parse, format!("{}: {err}", path.display())))?,
+            Some(text) => text.trim().parse().map_err(|err| omgui_util::error::err(Errc::Parse, format!("{}: {err}", path.display())))?,
             None => 0,
         };
         self.revision = Some(revision);
@@ -46,7 +47,7 @@ impl RootState {
     }
 
     fn next_revision(&mut self) -> Result<u64> {
-        self.revision()?.checked_add(1).ok_or_else(|| Error::new(Errc::Internal, "Jam run store revision exhausted."))
+        self.revision()?.checked_add(1).ok_or_else(|| omgui_util::error::err(Errc::Internal, "Jam run store revision exhausted."))
     }
 }
 

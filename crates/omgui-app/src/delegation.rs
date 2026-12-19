@@ -26,7 +26,8 @@ use omgui_contracts_harness::{Feature, LaunchReviewFile, Prompt, SessionConfig, 
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec, supports_session_subagent};
 pub use omgui_contracts_base::tools::interop_tool;
 use omgui_core::schema::native_attr;
-use omgui_core::{CallStatus, Dom, Draft, ElementKind, JobKind, JobStatus, MessageKind, Node, NodeId, PatchSink, Role, TurnStatus, Value, attr};
+use omgui_core::{CallStatus, Dom, Draft, ElementKind, JobKind, JobStatus, MessageKind, Node, PatchSink, Role, TurnStatus, Value, attr};
+use omgui_core_api::NodeId;
 use omgui_mcp::HttpHost;
 use omgui_settings::app::InteropSettings;
 use omgui_settings::models::selector::{Selector, THINKING_LEVELS};
@@ -782,7 +783,7 @@ enum ParentJournal {
 }
 
 impl ParentJournal {
-    fn read<T>(&self, read: impl FnOnce(&Dom) -> T) -> omgui_util::error::Result<T> {
+    fn read<T>(&self, read: impl FnOnce(&Dom) -> T) -> omgui_util_api::error::Result<T> {
         match self {
             Self::Open(writer) => Ok(writer.with_dom(read)),
             Self::Stored(library, id) => match library.live(id) {
@@ -796,7 +797,7 @@ impl ParentJournal {
         self.read(read).unwrap_or_default()
     }
 
-    fn commit(&self, draft: Draft) -> omgui_util::error::Result<omgui_core::Patch> {
+    fn commit(&self, draft: Draft) -> omgui_util_api::error::Result<omgui_core::Patch> {
         match self {
             Self::Open(writer) => writer.commit(draft),
             Self::Stored(library, id) => library.commit(id, draft),
@@ -834,7 +835,7 @@ fn start_job(
         let root = dom.root().ok_or("parent_not_active")?;
         let limit = if graph { access_cap.min(run_source_access(app, parent_id, dom, root, native_mode.as_deref())) } else { access_cap };
         let access = limit.for_child(requested, adapter.delegation_access()).map_err(|error|
-            if error.msg == "access_escalation_denied" { "access_escalation_denied" } else { "target_access_unsupported" })?;
+            if error.message == "access_escalation_denied" { "access_escalation_denied" } else { "target_access_unsupported" })?;
         if matches!(args.harness.as_str(), "claude-code" | "codex") && requested.is_some_and(|level| level != access) {
             return Err("target_access_unsupported");
         }
@@ -1036,7 +1037,7 @@ fn check_capacity(app: &Runtime, parent_id: &str, id: &str, policy: &omgui_setti
     let (siblings, total) = running_counts(app, if graph { "" } else { parent_id }, id);
     check_delegation_limits(&ancestor_refs, id, siblings, total, policy.max_depth,
         if graph { usize::MAX } else { policy.max_children }, policy.max_live)
-        .map_err(|error| match error.msg.as_str() {
+        .map_err(|error| match error.message.as_str() {
             "depth_exceeded" => "depth_exceeded",
             "too_many_children" => "too_many_children",
             "ancestor_loop" => "ancestor_loop",

@@ -1,8 +1,9 @@
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Result};
 use std::{env, io::{self, Read, Write}, net::{Shutdown, SocketAddr, TcpStream}, time::Duration};
 
 pub(crate) fn bridge() -> Result<()> {
-    let invalid = || Error::new(Errc::InvalidArgument, "Invalid shared LSP route");
+    let invalid = || omgui_util::error::err(Errc::InvalidArgument, "Invalid shared LSP route");
     let endpoint: SocketAddr = env::var("OMGUI_LSP_ENDPOINT").ok().and_then(|s| s.parse().ok()).ok_or_else(invalid)?;
     if !endpoint.ip().is_loopback() || endpoint.port() == 0 { return Err(invalid()); }
     let file = std::fs::File::open(env::var_os("OMGUI_LSP_TOKEN_FILE").ok_or_else(invalid)?)?;

@@ -1,7 +1,7 @@
 use data_encoding::{BASE64, HEXLOWER};
 use omgui_net::{NetdClient, TlsVerifySigner, pipe};
 use omgui_trust::NodeIdentity;
-use omgui_util::error::Errc;
+use omgui_util_api::error::Errc;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -262,7 +262,7 @@ async fn call_compat<Req: serde::Serialize + ?Sized>(client: &NetdClient, params
 async fn expect_unsupported_compat(client: &NetdClient, params: Value, expected_msg: &str) {
     let err = client.call::<_, Value>("test.compat", &params).await.expect_err("unsupported operation must fail");
     assert_eq!(err.code, Errc::Unsupported, "unsupported operation code: {err:?}");
-    assert!(err.msg.contains(expected_msg), "unsupported operation message {err:?} should contain {expected_msg:?}");
+    assert!(err.message.contains(expected_msg), "unsupported operation message {err:?} should contain {expected_msg:?}");
 }
 
 #[tokio::test]

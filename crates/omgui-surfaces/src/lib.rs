@@ -10,17 +10,18 @@ pub use hub::{
     dom, normalize_url, visible_to,
 };
 
-use omgui_contracts_base::surface::{SurfaceMode, SurfaceUri};
-use omgui_util::error::{Errc, Error};
+use omgui_contracts_base::surface::SurfaceUri;
+use omgui_core_api::SurfaceMode;
+use omgui_util_api::error::{Errc, Error};
 
 pub(crate) fn protocol(message: impl Into<String>) -> Error {
-    Error::new(Errc::Protocol, message)
+    omgui_util::error::err(Errc::Protocol, message)
 }
 
 pub(crate) fn not_found(uri: &SurfaceUri) -> Error {
-    Error::new(Errc::NotFound, format!("no surface {uri}"))
+    omgui_util::error::err(Errc::NotFound, format!("no surface {uri}"))
 }
 
 pub(crate) fn mode_error(uri: &SurfaceUri, mode: SurfaceMode) -> Error {
-    Error::new(Errc::Unsupported, format!("{uri} is a {} surface", mode.as_str()))
+    omgui_util::error::err(Errc::Unsupported, format!("{uri} is a {} surface", <&str>::from(mode)))
 }

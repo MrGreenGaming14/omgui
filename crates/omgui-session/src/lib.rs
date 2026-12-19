@@ -7,12 +7,14 @@ pub mod rewind;
 use library::Library;
 use omgui_contracts_base::Summarize;
 use omgui_contracts_harness::{Adapter, Capabilities, Feature, HarnessSession, ModelSelection, ModelSwitch, SessionConfig, SessionState};
-use omgui_core::{Dom, Draft, ElementKind, Node, NodeId, PatchSink, Value, attr};
+use omgui_core::{Dom, Draft, ElementKind, Node, PatchSink, Value, attr};
+use omgui_core_api::NodeId;
 use omgui_settings::models::selector::Selector;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::fail;
+use omgui_util_api::error::{Errc, Error, Result};
 
 fn no_session() -> Error {
-    Error::new(Errc::NotFound, "session DOM has no root")
+    omgui_util::error::err(Errc::NotFound, "session DOM has no root")
 }
 
 fn session_id(dom: &Dom) -> Result<&str> {
@@ -155,7 +157,7 @@ pub struct RoleSelected {
 }
 
 pub fn model_of(candidate: &Selector) -> Result<&str> {
-    candidate.model_name().ok_or_else(|| Error::new(Errc::InvalidArgument, format!("role alias {candidate} cannot be selected as a model")))
+    candidate.model_name().ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, format!("role alias {candidate} cannot be selected as a model")))
 }
 
 pub async fn select_role(session: &dyn HarnessSession, capabilities: &Capabilities, sink: &dyn PatchSink, root: NodeId, role: &str, candidates: &[Selector]) -> Result<RoleSelected> {
@@ -164,7 +166,7 @@ pub async fn select_role(session: &dyn HarnessSession, capabilities: &Capabiliti
         ModelSwitch::PerTurn if session.state() != SessionState::Idle => return fail(Errc::Busy, "session is not idle"),
         _ => {}
     }
-    let mut last = Error::new(Errc::NotFound, format!("no model is assigned to the {role} role"));
+    let mut last = omgui_util::error::err(Errc::NotFound, format!("no model is assigned to the {role} role"));
     for selector in candidates {
         let model = match model_of(selector) {
             Ok(model) => model,

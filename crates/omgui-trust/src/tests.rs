@@ -6,8 +6,8 @@ use crate::token::token_scopes;
 use Action::*;
 use futures::executor::block_on;
 use data_encoding::BASE32_NOPAD;
-use omgui_core::NodeId;
-use omgui_util::error::{Errc, Error, Result};
+use omgui_core_api::NodeId;
+use omgui_util_api::error::{Errc, Error, Result};
 
 const NOW: i64 = 1_800_000_000_000;
 const TTL: i64 = 60_000;
@@ -25,7 +25,7 @@ fn verify(root: &NodeIdentity, store: &GrantStore, holder: &NodeIdentity, token:
 fn issue(root: &NodeIdentity, store: &GrantStore, holder: &NodeIdentity, scopes: Vec<Scope>, reshare: bool) -> IssuedGrant {
     store.issue(root, holder.public_key(), GrantSpec { scopes, ttl_ms: TTL, reshare, until_ms: None }, NOW).unwrap()
 }
-fn fails<T: std::fmt::Debug>(result: Result<T>, code: Errc, text: &str) -> bool { matches!(result, Err(Error { code: c, msg }) if c == code && msg.contains(text)) }
+fn fails<T: std::fmt::Debug>(result: Result<T>, code: Errc, text: &str) -> bool { matches!(result, Err(Error { code: c, message }) if c == code && message.contains(text)) }
 
 proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
@@ -148,7 +148,7 @@ fn renewal_refreshes_honours_the_end_and_stops_after_refusal() {
     assert!(fails(issuer.renew(&root, &issued.id, &key(99).public_key(), NOW), Errc::PermissionDenied, "doesn't hold"));
     let renew = |_: PublicKey, id: GrantId| {
         let answer = issuer.renew(&root, &id, &alice.public_key(), NOW + 40_000).map(|g| g.token);
-        async move { answer.map_err(|e| Error::new(Errc::Rejected, e.msg)) }
+        async move { answer.map_err(|e| omgui_util::error::err(Errc::Rejected, e.message)) }
     };
     let round = |now| block_on(holder.renew_due(&alice.public_key(), 30_000, now, renew)).unwrap();
     assert!(round(NOW + 20_000).is_empty());
@@ -216,7 +216,7 @@ fn persisted_key_does_not_inherit_access() {
 fn one_key_for_biscuit_and_the_bus() {
     let id = key(42);
     let public = id.public_key();
-    assert_eq!(PublicKey::from(omgui_bus::NodeKey::from(public)), public);
+    assert_eq!(PublicKey::from(omgui_bus_api::NodeKey::from(public)), public);
     assert_eq!(public.as_bytes(), public.to_string().parse::<PublicKey>().unwrap().as_bytes());
     let b32 = BASE32_NOPAD.encode(public.as_bytes());
     assert_eq!(b32.parse::<PublicKey>().unwrap(), public);

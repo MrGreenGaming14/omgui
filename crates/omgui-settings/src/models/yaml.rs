@@ -1,7 +1,8 @@
 use std::fmt::Display;
 use std::path::Path;
 
-use omgui_util::error::{Context, Errc, Error, Result, fail};
+use omgui_util::error::{Context, fail};
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::fs::Snapshot;
 use yaml_rust2::YamlLoader;
 use yaml_rust2::yaml::Hash;
@@ -9,7 +10,7 @@ use yaml_rust2::yaml::Hash;
 pub use yaml_rust2::Yaml;
 
 fn unsupported(what: &str, reason: impl Display) -> Error {
-    Error::new(Errc::Unsupported, format!("cannot edit {what}: {reason}"))
+    omgui_util::error::err(Errc::Unsupported, format!("cannot edit {what}: {reason}"))
 }
 
 pub(crate) fn load_doc(path: &Path) -> Result<(Snapshot, YamlDocument)> {
@@ -74,7 +75,7 @@ impl YamlDocument {
 }
 
 fn load_root(text: &str, what: &str) -> Result<Yaml> {
-    let docs = YamlLoader::load_from_str(text).map_err(|e| Error::new(Errc::Parse, format!("{what} does not parse: {e}")))?;
+    let docs = YamlLoader::load_from_str(text).map_err(|e| omgui_util::error::err(Errc::Parse, format!("{what} does not parse: {e}")))?;
     let mut docs = docs.into_iter();
     match (docs.next(), docs.next()) {
         (None, _) | (Some(Yaml::Null), None) => Ok(Yaml::Hash(Hash::new())),

@@ -3,7 +3,7 @@ use crate::protocol;
 use crate::vnc::proto::BPP;
 use flate2::{Decompress, FlushDecompress, Status};
 use omgui_contracts_base::surface::Rect;
-use omgui_util::error::Result;
+use omgui_util_api::error::Result;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 const MAX_ZRLE: u32 = 64 << 20;

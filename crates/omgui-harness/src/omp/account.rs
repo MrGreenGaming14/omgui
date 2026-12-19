@@ -11,7 +11,8 @@ use omgui_settings::models::login::OmpProviderAccount;
 use omgui_settings::models::rpc::{LoginProvider, LogoutAccount, ModelInfo, OmpRpc};
 use omgui_settings::models::selector::{Selector, THINKING_LEVELS};
 use omgui_util::LockExt;
-use omgui_util::error::{Context, Errc, Error, Result, fail};
+use omgui_util::error::{Context, fail};
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::exec::NoWindow;
 use omgui_util::workload::{Owner, track};
 use serde::Deserialize;
@@ -62,14 +63,14 @@ impl OmpLaunch {
 impl OmpFilesResolver for OmpLaunch {
     async fn resolve(&self) -> Result<OmpFiles> {
         let launch = self.clone();
-        tokio::task::spawn_blocking(move || launch.files()).await?
+        tokio::task::spawn_blocking(move || launch.files()).await.map_err(omgui_util::error::join_error)?
     }
 }
 
 fn rpc_error(err: RpcError) -> Error {
     match err {
-        RpcError::Command { command, message, .. } => Error::new(Errc::Rejected, format!("omp {command} failed: {message}")),
-        other => Error::new(Errc::Closed, format!("omp RPC connection failed: {other}")),
+        RpcError::Command { command, message, .. } => omgui_util::error::err(Errc::Rejected, format!("omp {command} failed: {message}")),
+        other => omgui_util::error::err(Errc::Closed, format!("omp RPC connection failed: {other}")),
     }
 }
 

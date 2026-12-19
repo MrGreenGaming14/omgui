@@ -1,9 +1,11 @@
 use crate::bus::Persist;
 use crate::proto;
-use omgui_core::{Dom, Draft, NodeId, Patch, Value, attr};
+use omgui_core::{Dom, Draft, Patch, Value, attr};
+use omgui_core_api::NodeId;
 use omgui_util::time::now_ms;
 use omgui_util::LockExt;
-use omgui_util::error::{Context, Errc, Error, Result, fail};
+use omgui_util::error::{Context, fail};
+use omgui_util_api::error::{Errc, Error, Result};
 use omgui_util::fs::sync_dir;
 use prost::Message as _;
 use std::collections::{HashMap, VecDeque};
@@ -131,7 +133,7 @@ pub fn lineage(root: NodeId, id: &str, parent: &str, at_seq: u64) -> [Draft; 3] 
 }
 
 fn corrupt(path: &Path, offset: u64, reason: impl std::fmt::Display) -> Error {
-    Error::new(Errc::Corrupt, format!("{}: corrupt record at byte {offset}: {reason}", path.display()))
+    omgui_util::error::err(Errc::Corrupt, format!("{}: corrupt record at byte {offset}: {reason}", path.display()))
 }
 
 fn put(buf: &mut Vec<u8>, msg: &impl prost::Message) -> Result<()> { put_frame(buf, msg, 0) }
@@ -189,7 +191,7 @@ fn read_header(path: &Path) -> Result<(Header, u32, u64, u64)> {
         Ok(Frame::Whole { len, batch: false }) => Header::decode(buf.as_slice()).ok().map(|h| (h, len)),
         _ => None,
     };
-    let (header, len) = header.ok_or_else(|| Error::new(Errc::Corrupt, format!("{}: header is corrupt", path.display())))?;
+    let (header, len) = header.ok_or_else(|| omgui_util::error::err(Errc::Corrupt, format!("{}: header is corrupt", path.display())))?;
     Ok((header, version, PREAMBLE as u64 + RECORD_HEADER + u64::from(len), file_len))
 }
 
@@ -345,7 +347,7 @@ impl Snapshot {
     }
 
     fn body<'a>(&self, file: &'a [u8]) -> Result<&'a [u8]> {
-        let bad = |reason| Error::new(Errc::Corrupt, format!("{}: {reason}", self.path.display()));
+        let bad = |reason| omgui_util::error::err(Errc::Corrupt, format!("{}: {reason}", self.path.display()));
         let body = file.get(SNAP_HEADER..).filter(|b| b.len() as u64 == self.body_len);
         let body = body.ok_or_else(|| bad("body length doesn't match the file"))?;
         if crc32fast::hash(body) != self.body_crc { return Err(bad("body checksum mismatch")); }
@@ -846,7 +848,7 @@ impl Inner {
         for patch in Patches::new(&self.path, offset, self.end, seq + 1)? {
             let patch = patch?;
             match patch.op {
-                omgui_core::Op::Insert { parent: NodeId::DOCUMENT, attrs, .. } => {
+                omgui_core::Op::Insert { parent: omgui_core_api::DOCUMENT, attrs, .. } => {
                     root = Some(patch.node);
                     lineage = SessionLineage::default();
                     set_lineage(&mut lineage, attr::PARENT_SESSION, attrs.get(attr::PARENT_SESSION));
