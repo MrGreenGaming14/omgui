@@ -5,12 +5,11 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-journal.workspace = true
 omgui-harness-api.workspace = true
-omgui-harness-runtime.workspace = true
 omgui-session-view.workspace = true
 napi.workspace = true
 napi-derive.workspace = true
-omgui-core.workspace = true
 omgui-core-api.workspace = true
 omgui-node-runtime = { path = "../runtime" }
 omgui-node-workspace = { path = "../workspace" }
@@ -28,6 +27,8 @@ rustix = { version = "1", features = ["fs"] }
 omgui-node-files = { path = "../files" }
 
 [dev-dependencies]
+omgui-core.workspace = true
+omgui-harness-runtime.workspace = true
 omgui-app-node = { path = "../..", features = ["testing"] }
 omgui-harness = { workspace = true, features = ["testing"] }
 omgui-node-runtime = { path = "../runtime", features = ["testing"] }

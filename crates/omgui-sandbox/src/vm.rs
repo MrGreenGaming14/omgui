@@ -5,7 +5,8 @@ use platform::{firecracker, kvm_available};
 use crate::provider::{Availability, Availability::*, Machine, Provider, Sandbox, SandboxSpec, WorkspaceMode, now, program};
 use crate::SandboxKind;
 use omgui_util_api::error::{Errc, Result, fail};
-use omgui_exec::exec::{NoWindow, which};
+use omgui_workload::process::NoWindow;
+use omgui_program::which;
 use std::path::Path;
 use tokio::process::Command;
 

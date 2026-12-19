@@ -5,7 +5,7 @@ use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
-use omgui_exec::workload::{Owner, track_tokio};
+use omgui_workload::{Owner, track_tokio};
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 

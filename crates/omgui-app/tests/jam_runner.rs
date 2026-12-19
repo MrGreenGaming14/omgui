@@ -8,7 +8,7 @@ use omgui_app::{Application, delegation::OrchestrationEvent};
 use omgui_harness_api::workspace::AppEvent;
 use omgui_bus::{JournalOptions, Store};
 use omgui_base_api::delegation::AccessLevel;
-use omgui_tools::{CallCtx, ToolOutput};
+use omgui_tools_api::{CallCtx, ToolOutput};
 use omgui_harness_runtime::Adapter;
 use omgui_harness_api::{Answer, Capabilities, Prompt};
 use omgui_core_api::{DecisionStatus, Draft, ElementKind, PatchSink, TurnStatus, attr};

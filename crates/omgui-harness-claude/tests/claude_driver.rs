@@ -1,11 +1,12 @@
-use omgui_session_view::editor_files::MessageAttachments;
+use omgui_journal::editor_files::MessageAttachments;
 use futures::FutureExt;
 use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
 use omgui_harness_api::{Answer, DeliveryError, Feature, ModelSelection, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, SessionEvent, SessionState};
 use omgui_account_api::{McpServerSpec, McpTransport};
 use omgui_base_api::delegation::AccessLevel;
-use omgui_tools::{CallCtx, ToolOutput, ToolSpec};
-use omgui_core::{DomWriter, MemorySink};
+use omgui_tools_api::{CallCtx, ToolOutput, ToolSpec};
+use omgui_core_api::writer::DomWriter;
+use omgui_core::MemorySink;
 use omgui_core_api::{Dom, ElementKind, Node, SessionMode, attr};
 use omgui_core_api::answer;
 use omgui_harness_claude::{ClaudeAdapter, HOST_SERVER};

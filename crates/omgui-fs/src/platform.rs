@@ -1,4 +1,4 @@
-use std::{fs, io, path::{Path, PathBuf}};
+use std::{fs, io, path::Path};
 
 #[cfg(unix)]
 pub(crate) fn permissions(mode: Option<u32>) -> Option<fs::Permissions> {
@@ -15,13 +15,3 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
     let _ = dir;
     Ok(())
 }
-
-pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
-    #[cfg(windows)]
-    return dunce::canonicalize(path);
-    #[cfg(not(windows))]
-    path.as_ref().canonicalize()
-}
-
-#[cfg(windows)]
-pub use dunce::simplified as simplify;

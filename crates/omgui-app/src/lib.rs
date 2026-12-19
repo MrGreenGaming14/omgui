@@ -170,10 +170,10 @@ pub fn omp_transcript(root: omgui_core_api::NodeId) -> impl omgui_harness::testi
     use omgui_harness_omp::{mapper::{Input, Mapper}, rpc::Incoming};
     struct Fixture(Mapper);
     impl omgui_harness::testing::Transcript for Fixture {
-        fn frame(&mut self, frame: serde_json::Value, writer: &omgui_core::DomWriter) {
+        fn frame(&mut self, frame: serde_json::Value, writer: &omgui_core_api::writer::DomWriter) {
             self.0.apply(Input::Frame(Incoming::from_json(frame)), writer).unwrap();
         }
-        fn answer(&mut self, id: omgui_core_api::NodeId, reply: &omgui_harness_api::Answer, writer: &omgui_core::DomWriter) {
+        fn answer(&mut self, id: omgui_core_api::NodeId, reply: &omgui_harness_api::Answer, writer: &omgui_core_api::writer::DomWriter) {
             self.0.answer(id, reply, writer).unwrap();
         }
     }

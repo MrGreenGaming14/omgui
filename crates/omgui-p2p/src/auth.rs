@@ -3,7 +3,7 @@ use crate::wire::{self, Body, Challenge as WireChallenge, Frame, Present, Presen
 use crate::{NodeId, protocol, refused};
 use omgui_bus::{Authorize, SessionId};
 use omgui_bus_api::NodeKey;
-use omgui_core::schema::is_host_only_field;
+use omgui_core_api::schema::is_host_only_field;
 use omgui_core_api::{Dom, Draft, ElementKind};
 use omgui_core_api::NodeId as DomNodeId;
 use omgui_trust::{Action, Challenge, GrantId, GrantStore, NodeIdentity, Proof, PublicKey, Request, Resource, Scope, SessionFacts, VerifiedGrant, prove};
@@ -189,7 +189,7 @@ fn target(draft: &Draft) -> DomNodeId {
 }
 
 fn writes_private_record(draft: &Draft, dom: &Dom) -> bool {
-    use omgui_session_view::session::is_opencode_record;
+    use omgui_journal::shared::is_opencode_record;
     use omgui_core_api::{attr, schema::TEXT};
 
     match draft {

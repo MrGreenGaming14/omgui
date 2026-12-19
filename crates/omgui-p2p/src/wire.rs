@@ -233,8 +233,8 @@ impl Envelope for FolderReply {
 }
 
 pub fn replica_patch(dom: &omgui_core_api::Dom, encoded: omgui_bus::proto::Patch) -> Result<omgui_core_api::Patch> {
-    use omgui_session_view::session::{is_opencode_record, shared_text};
-use omgui_core::schema::is_host_only_field;
+    use omgui_journal::shared::{is_opencode_record, shared_text};
+use omgui_core_api::schema::is_host_only_field;
     use omgui_core_api::{Op, Patch, schema::TEXT};
     let mut patch = Patch::try_from(encoded).map_err(|e| protocol(e.to_string()))?;
     let node = dom.get(patch.node);

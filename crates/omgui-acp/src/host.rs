@@ -1,5 +1,5 @@
-use omgui_harness::kit::RpcError;
-use omgui_harness::kit::proc::TailBuffer;
+use omgui_rpc::rpc::RpcError;
+use omgui_rpc::proc::TailBuffer;
 use omgui_util_api::LockExt;
 use crate::platform::{exit_signal, reap_terminal, spawn_terminal};
 use serde::Deserialize;
@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::{oneshot, watch};
 
-use omgui_harness::kit::jsonrpc::{INTERNAL, INVALID_PARAMS, METHOD_NOT_FOUND};
+use omgui_rpc::jsonrpc::{INTERNAL, INVALID_PARAMS, METHOD_NOT_FOUND};
 
 const RESOURCE_NOT_FOUND: i64 = -32002;
 
@@ -92,7 +92,7 @@ impl Terminal {
 
 impl Host {
     pub fn new(cwd: &Path) -> io::Result<Self> {
-        Ok(Self { root: omgui_fs::canonicalize(cwd)?, terminals: Mutex::default(), next: AtomicU64::new(1) })
+        Ok(Self { root: omgui_paths::canonicalize(cwd)?, terminals: Mutex::default(), next: AtomicU64::new(1) })
     }
 
     pub fn root(&self) -> &Path {
@@ -108,7 +108,7 @@ impl Host {
             }
             Err(_) => path,
         };
-        omgui_fs::confine(&self.root, rel)
+        omgui_paths::confine(&self.root, rel)
     }
 
     pub async fn serve(&self, method: &str, request: Json) -> Result<Json, RpcError> {

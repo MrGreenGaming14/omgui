@@ -354,7 +354,7 @@ mod tests {
 
     #[tokio::test]
     async fn streams_only_visible_assistant_text_until_a_correction_or_gap() {
-        use omgui_core::DomWriter;
+        use omgui_core_api::writer::DomWriter;
         use omgui_core_api::{ElementKind, TurnStatus, Value as Attr, attr};
 
         let dir = tempfile::tempdir().unwrap();
@@ -446,7 +446,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_delegated_tab_and_parent_stream_independently() {
-        use omgui_core::DomWriter;
+        use omgui_core_api::writer::DomWriter;
         use omgui_core_api::{ElementKind, TurnStatus, Value as Attr, attr};
 
         let dir = tempfile::tempdir().unwrap();

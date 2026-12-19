@@ -6,8 +6,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-workload.workspace = true
 omgui-settings-api = { path = "../omgui-settings-api" }
-omgui-exec.workspace = true
 process-wrap = { version = "10", default-features = false, features = ["tokio1", "kill-on-drop"] }
 rhai = { version = "1", features = ["no_module"] }
 serde.workspace = true

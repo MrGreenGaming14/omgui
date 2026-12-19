@@ -52,7 +52,7 @@ fn common_dir(cwd: &Path) -> Option<PathBuf> {
 
 fn directory(path: &Path) -> Option<PathBuf> {
     if !local_absolute(path) { return None; }
-    let path = omgui_fs::canonicalize(path).ok()?;
+    let path = omgui_paths::canonicalize(path).ok()?;
     (local_absolute(&path) && path.is_dir()).then_some(path)
 }
 

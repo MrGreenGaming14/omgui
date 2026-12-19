@@ -200,7 +200,7 @@ async fn start(lease: &Lease, app: &Arc<dyn Peers>, inner: &mut Inner) -> Result
                 (identity, KeySource::Memory { reason: error.to_string() })
             }
         };
-        Ok((grants, identity, key_source, config, omgui_exec::exec::which("tailscale").is_some()))
+        Ok((grants, identity, key_source, config, omgui_program::which("tailscale").is_some()))
     }).await?;
 
     let mut node = NodeConfig::new(p2p_data_dir(lease.data_dir()), hostname(), env!("CARGO_PKG_VERSION"));
@@ -294,7 +294,7 @@ fn scopes(mut resource: Resource, permission: Permission, future: bool, now: i64
             if !Path::new(&*path).is_absolute() {
                 return fail(Errc::InvalidArgument, format!("Can't share {path:?}: give the folder's full path"));
             }
-            let real = omgui_fs::canonicalize(&*path).with_context(|| format!("Can't share {path}"))?;
+            let real = omgui_paths::canonicalize(&*path).with_context(|| format!("Can't share {path}"))?;
             if !real.is_dir() {
                 return fail(Errc::InvalidArgument, format!("Can't share {path}: not a folder"));
             }
@@ -1316,7 +1316,7 @@ mod tests {
         assert_eq!(future[0].resource, Resource::FutureSessions { after_ms: now });
 
         let resolved = scopes(folder, Permission::Drive, false, now).unwrap();
-        let real = omgui_fs::canonicalize(&path).unwrap().into_os_string().into_string().unwrap();
+        let real = omgui_paths::canonicalize(&path).unwrap().into_os_string().into_string().unwrap();
         assert_eq!(resolved[0].resource, Resource::Folder { path: real });
         assert_eq!(resolved[0].actions, [Action::Read, Action::Write].into());
     }

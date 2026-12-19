@@ -2,8 +2,8 @@ use super::sessions;
 use super::{AccessLevel, Runtime, Child, Json, Operation, Reply, Request, SessionId, Effects, caller_access, response, problem, submit, working};
 use omgui_bus::SessionWriter;
 use omgui_harness_api::{Answer, SessionState};
-use omgui_tools::ToolSpec;
-use omgui_core::DomWriter;
+use omgui_tools_api::ToolSpec;
+use omgui_core_api::writer::DomWriter;
 use omgui_core_api::{DecisionStatus, Dom, Draft, ElementKind, Node, PatchSink, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::DecisionKind;
@@ -27,7 +27,7 @@ pub enum Values { Text(String), Choices(Vec<String>) }
 
 pub fn spec(send: &mpsc::Sender<Request>) -> ToolSpec {
     let send = send.clone();
-    ToolSpec::typed("task_answer", "Answer a waiting question from a task you delegated with answer_by: parent. Use the decision ID from the notice or task_status, with a string answer or an array of selected options.", move |ctx, args: Args| {
+    omgui_tools::typed("task_answer", "Answer a waiting question from a task you delegated with answer_by: parent. Use the decision ID from the notice or task_status, with a string answer or an array of selected options.", move |ctx, args: Args| {
         let send = send.clone();
         async move { Ok(match submit(send, ctx.session_id, Operation::Answer(args)).await {
             Some(Reply::Answer(Ok(value))) => response(value),
@@ -51,7 +51,7 @@ pub struct QuestionArgs {
 
 pub fn question_spec(send: &mpsc::Sender<Request>) -> ToolSpec {
     let send = send.clone();
-    ToolSpec::typed("task_question", "Ask a question when you need input to finish your delegated task. The tool waits for the user or your authorized parent to answer.", move |ctx, args: QuestionArgs| {
+    omgui_tools::typed("task_question", "Ask a question when you need input to finish your delegated task. The tool waits for the user or your authorized parent to answer.", move |ctx, args: QuestionArgs| {
         let send = send.clone();
         async move { Ok(match submit(send, ctx.session_id, Operation::Question(args)).await {
             Some(Reply::Question(Ok(value))) => response(value),

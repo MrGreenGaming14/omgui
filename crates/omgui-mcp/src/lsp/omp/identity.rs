@@ -1,5 +1,5 @@
 use super::{BTreeMap, Errc, Launch, Path, PathBuf, Result, Value, fail, json};
-use omgui_fs::canonicalize;
+use omgui_paths::canonicalize;
 use url::Url;
 
 pub(super) const ENV: &[&str] = &[

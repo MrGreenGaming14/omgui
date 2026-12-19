@@ -7,7 +7,7 @@ struct Args {
 
 #[tokio::test]
 async fn typed_tools_expose_schemas_and_dispatch_calls() {
-    let shout = ToolSpec::typed("shout", "uppercases", |ctx: CallCtx, args: Args| async move {
+    let shout = typed("shout", "uppercases", |ctx: CallCtx, args: Args| async move {
         Ok(match args.word.as_str() {
             "" => ToolOutput::error("empty"),
             w => ToolOutput::text(format!("{}:{}", ctx.session_id, w.to_uppercase())),

@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub(super) fn list(home: &Path, cwd: &Path) -> Inventory {
-    let config = omgui_harness::kit::native::tool_home("CLAUDE_CONFIG_DIR", home, ".claude");
-    let cache = omgui_harness::kit::native::tool_home("CLAUDE_CODE_PLUGIN_CACHE_DIR", &config, "plugins");
+    let config = omgui_paths::tool_home("CLAUDE_CONFIG_DIR", home, ".claude");
+    let cache = omgui_paths::tool_home("CLAUDE_CODE_PLUGIN_CACHE_DIR", &config, "plugins");
     list_at(&config, &cache, cwd)
 }
 
@@ -32,7 +32,7 @@ fn read_installed(path: &Path, config: &Path, cwd: &Path, out: &mut Listing) {
         Ok(None) => return,
         Err(err) => return out.notices.push(format!("Could not read Claude's installed plugin registry: {err}", err = err.message)),
     };
-    let cwd = omgui_fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+    let cwd = omgui_paths::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
     let git = git_root(&cwd);
     match value.get("version").and_then(Value::as_u64) {
         Some(2) => match serde_json::from_value::<Registry>(value) {
@@ -135,7 +135,7 @@ fn read_catalogs(path: &Path, installed: &mut [Plugin], out: &mut Listing) {
 fn visible(install: &Install, cwd: &Path, git: Option<&Path>) -> bool {
     match (install.scope.as_deref(), &install.project_path) {
         (Some("project" | "local"), Some(project)) => {
-            let project = omgui_fs::canonicalize(project).unwrap_or_else(|_| project.clone());
+            let project = omgui_paths::canonicalize(project).unwrap_or_else(|_| project.clone());
             cwd.starts_with(&project) || git.is_some_and(|git| git_root(&project) == Some(git))
         }
         (Some("project" | "local"), None) => false,

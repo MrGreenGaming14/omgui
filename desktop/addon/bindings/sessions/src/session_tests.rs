@@ -6,7 +6,7 @@ use omgui_node_runtime::test_host::{install_local, response, with_workspace};
 use crate::session_activity::*;
 use crate::session_controls::{session_controls, session_controls_set};
 use omgui_harness_api::{Capabilities, ModelSwitch};
-use omgui_core::DomWriter;
+use omgui_core_api::writer::DomWriter;
 use omgui_core_api::{ElementKind, attr};
 use omgui_harness::testing::ScriptedAdapter;
 use serde_json::json;
@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 async fn desktop(dir: &str) -> SessionHandle {
     let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
-    app.config().edit(|config| {
+    ConfigStore::in_dir(app.data_dir()).edit(|config| {
         for entry in omgui_node_runtime::factory().harnesses.entries.iter().filter(|entry| !entry.traits.server_url) {
             config.harness.executables.insert(entry.id.into(), Path::new(dir).join(entry.id));
         }
@@ -265,7 +265,7 @@ fn desktop_startup_without_a_workload_manager() {
 #[cfg(windows)]
 async fn check_windows_stop(dir: &str) {
     use crate::workloads::*;
-    use omgui_exec::workload::{Owner, track};
+    use omgui_workload::{Owner, track};
     let mut command = std::process::Command::new("cmd.exe");
     command.args(["/d", "/q"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null());
     let mut child = track(&mut command, Owner::Terminal { id: 1, label: "shell".into() }).unwrap().spawn().unwrap();

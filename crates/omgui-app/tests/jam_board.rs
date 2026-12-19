@@ -6,7 +6,7 @@ use common::{application, start, until};
 use omgui_app::Application;
 use omgui_bus::SessionWriter;
 use omgui_base_api::delegation::AccessLevel;
-use omgui_tools::{CallCtx, ToolOutput};
+use omgui_tools_api::{CallCtx, ToolOutput};
 use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
 use omgui_harness_api::{Answer, Availability, Capabilities, Prompt};
 use omgui_core_api::{CallStatus, DecisionStatus, Dom, Draft, ElementKind, Patch, PatchSink, TextUpdate, TurnStatus, Value, attr};
@@ -112,7 +112,7 @@ impl Adapter for RejectedLaunch {
     fn capabilities(&self) -> Capabilities { Capabilities::builder().host_tools().build() }
     fn delegation_access(&self) -> &'static [AccessLevel] { &[AccessLevel::ReadOnly] }
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
-        omgui_harness::kit::insert_root(&omgui_core::DomWriter::new(&*sink), self.harness(), &config)?;
+        omgui_harness_runtime::insert_root(&omgui_core_api::writer::DomWriter::new(&*sink), self.harness(), &config)?;
         self.inserted.notify_one();
         self.reject.notified().await;
         fail(Errc::Unsupported, "Test harness declined to launch")

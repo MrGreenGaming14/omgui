@@ -315,7 +315,7 @@ async fn local_editor_attributes_belong_to_the_owner_even_with_drive_and_fork_gr
     assert_eq!(view.drive(Draft::set(visible_message, "x-shared", "public")).await.unwrap(), DriveOutcome::Applied { source_seq: before + 1 });
     let forked = guest.node.fork_remote(&owner_key, id).await.unwrap();
     let fork = guest.library.store().open(&forked).unwrap().load().unwrap();
-    assert!(fork.iter().all(|node| node.attrs.keys().all(|name| !omgui_core::schema::is_host_only_attr(name))));
+    assert!(fork.iter().all(|node| node.attrs.keys().all(|name| !omgui_core_api::schema::is_host_only_attr(name))));
     assert_eq!(fork.get(first_message(&fork)).unwrap().str_attr("x-shared"), Some("public"));
 }
 
@@ -473,7 +473,7 @@ async fn added_protocols_serve_only_peers_with_a_covering_grant() {
 async fn folder_grants_list_read_and_write_only_inside_the_folder() {
     let (owner, guest) = pair("owner-box", "guest-box").await;
     let files = tempfile::tempdir().unwrap();
-    let base = omgui_fs::canonicalize(files.path()).unwrap();
+    let base = omgui_paths::canonicalize(files.path()).unwrap();
     let share = base.join("share");
     std::fs::create_dir_all(share.join("docs")).unwrap();
     std::fs::write(base.join("secret.txt"), "outside").unwrap();
@@ -530,7 +530,7 @@ async fn folder_grants_list_read_and_write_only_inside_the_folder() {
 async fn folder_operations_fail_closed_on_unsupported_platforms() {
     let (owner, guest) = pair("owner-box", "guest-box").await;
     let files = tempfile::tempdir().unwrap();
-    let share = omgui_fs::canonicalize(files.path()).unwrap();
+    let share = omgui_paths::canonicalize(files.path()).unwrap();
     std::fs::write(share.join("notes.txt"), "hello").unwrap();
     let folder = share.to_str().unwrap().to_owned();
     let (owner_key, g) = (owner.node.key().to_string(), &guest.node);
@@ -624,7 +624,7 @@ async fn folder_list_frame_and_entry_caps_work_end_to_end() {
     meet(&owner.node, &guest.node).await;
 
     let dir = tempfile::tempdir().unwrap();
-    let share = omgui_fs::canonicalize(dir.path()).unwrap();
+    let share = omgui_paths::canonicalize(dir.path()).unwrap();
     for i in 0..8 {
         std::fs::write(share.join(format!("item_{i:02}_long_filename.txt")), b"data").unwrap();
     }

@@ -1,0 +1,11 @@
+[package]
+name = "omgui-program"
+description = "Executable discovery and PATH resolution"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+tempfile.workspace = true

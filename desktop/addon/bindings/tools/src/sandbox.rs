@@ -10,7 +10,8 @@ use omgui_bus::SessionWriter;
 use omgui_harness_runtime::{HarnessSession, SessionConfig};
 use omgui_core_api::{Dom, Node, SessionMode, attr};
 use omgui_sandbox::isolation::apply_patch_verified;
-use omgui_sandbox::{Admission, Approvals, Availability, CallCtx, Cancel, CancelTrigger, Observer, OpenJournal, ProviderStatus, RunEntry, RunLog, RunState, SandboxEvent, SandboxKind, SandboxService, TOOL};
+use omgui_sandbox::{Admission, Approvals, Availability, Cancel, CancelTrigger, Observer, OpenJournal, ProviderStatus, RunEntry, RunLog, RunState, SandboxEvent, SandboxKind, SandboxService, TOOL};
+use omgui_tools_api::CallCtx;
 use omgui_settings::app::ConfigStore;
 use omgui_settings_api::SandboxSettings;
 use omgui_util_api::LockExt;
@@ -411,7 +412,7 @@ impl Guard {
         }
         let recorded = root.str_attr(attr::CWD).map(PathBuf::from)
             .ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, "the session has no workspace"))?;
-        if omgui_fs::canonicalize(&recorded).ok().as_deref() != Some(self.cwd.as_path()) {
+        if omgui_paths::canonicalize(&recorded).ok().as_deref() != Some(self.cwd.as_path()) {
             return deny("the session's workspace changed, so the sandbox admission is stale");
         }
         if root.str_attr(attr::PROJECT) != self.project.as_deref() {
@@ -424,11 +425,11 @@ impl Guard {
                 "sandbox workers need omp Full access; this session is in {current}"
             ));
         }
-        let current = self.app.config().load()?;
-        if current.sandbox != self.settings {
+        let (tools, sandbox) = self.app.tool_settings(self.project.as_deref().unwrap_or_default())?;
+        if sandbox != self.settings {
             return deny("sandbox settings changed; reconnect the session to use them");
         }
-        if current.projects.get(self.project.as_deref().unwrap_or_default()).is_some_and(|tools| tools.disabled_tools.contains(TOOL)) {
+        if tools.disabled_tools.contains(TOOL) {
             return deny("sandbox_task is disabled for this project");
         }
         self.follow(&running)?;
@@ -465,13 +466,13 @@ pub async fn contribute(app: &SessionHandle, harness: &str, session: Option<&str
     if resolved.delegated_access.is_some() || resolved.mode == Some(SessionMode::Plan) { return }
     if !full_access(harness, resolved.approval_mode.as_deref()) { return }
     if resolved.model.is_none() && resolved.model_role.is_some() { return }
-    let Ok(cwd) = omgui_fs::canonicalize(&resolved.cwd) else { return };
+    let Ok(cwd) = omgui_paths::canonicalize(&resolved.cwd) else { return };
     if !cwd.is_dir() { return }
     let mut resolved = resolved;
     resolved.cwd = cwd.clone();
-    let Ok(saved) = app.config().load() else { return };
+    let Ok((_, sandbox)) = app.tool_settings(resolved.project.as_deref().unwrap_or_default()) else { return };
     let board = board(app.data_dir());
-    let service = service(app, Arc::clone(&board), saved.sandbox.clone());
+    let service = service(app, Arc::clone(&board), sandbox.clone());
     let ready: Vec<_> = service.probe().await.into_iter()
         .filter(|status| DESKTOP_KINDS.contains(&status.kind) && status.availability == Availability::Ready)
         .map(|status| status.kind)
@@ -480,7 +481,7 @@ pub async fn contribute(app: &SessionHandle, harness: &str, session: Option<&str
     let (cancel, trigger) = Cancel::pair();
     let guard = Guard {
         app: app.clone(), board, session: session_id, harness: harness.to_owned(), cwd, project: resolved.project.clone(),
-        settings: saved.sandbox,
+        settings: sandbox,
         binding: Mutex::default(), cancel: trigger, registered: Mutex::default(),
     };
     let admission = Admission {
@@ -504,11 +505,11 @@ fn apply_run(board: &Board, run: u64, parent_cwd: Option<&Path>) -> AppResult<()
             .ok_or_else(|| omgui_util_api::error::err(Errc::Conflict, "this run has no patch left to apply"))?.to_owned();
         (patch, entry.run.workspace.clone(), entry.run.identity.clone())
     };
-    let current = omgui_fs::canonicalize(&workspace)
+    let current = omgui_paths::canonicalize(&workspace)
         .map_err(|e| omgui_util_api::error::err(Errc::Io, format!("the sandbox workspace is gone: {e}")))?;
     if current != workspace { return deny("the sandbox workspace changed since the run") }
     if !current.is_dir() { return deny("the sandbox workspace is not a folder") }
-    if parent_cwd.is_some_and(|cwd| omgui_fs::canonicalize(cwd).ok().as_deref() != Some(current.as_path())) {
+    if parent_cwd.is_some_and(|cwd| omgui_paths::canonicalize(cwd).ok().as_deref() != Some(current.as_path())) {
         return deny("the session that produced this patch now uses another workspace");
     }
     let identity = identity.ok_or_else(|| omgui_util_api::error::err(Errc::Conflict, "this run recorded no checkout identity, so its patch can't be applied"))?;
@@ -887,8 +888,8 @@ mod tests {
         let (_cancel, trigger) = Cancel::pair();
         Guard {
             app: app.clone(), board: Arc::new(Board::default()), session: "parent".into(), harness: "omp".into(),
-            cwd: omgui_fs::canonicalize(cwd).unwrap(), project: project.map(str::to_owned),
-            settings: app.config().load().unwrap().sandbox,
+            cwd: omgui_paths::canonicalize(cwd).unwrap(), project: project.map(str::to_owned),
+            settings: ConfigStore::in_dir(app.data_dir()).load().unwrap().sandbox,
             binding: Mutex::default(), cancel: trigger, registered: Mutex::default(),
         }
     }
@@ -938,13 +939,13 @@ mod tests {
         let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (app, _) = bound(dir.path(), cwd.path(), None);
         let ctx = CallCtx { session_id: "parent".into(), ..Default::default() };
-        let mut saved = app.config().load().unwrap();
+        let mut saved = ConfigStore::in_dir(app.data_dir()).load().unwrap();
         saved.sandbox.docker_network = true;
-        app.config().save(&saved).unwrap();
+        ConfigStore::in_dir(app.data_dir()).save(&saved).unwrap();
         let guard = guard_for(&app, cwd.path(), None);
         guard.check(&ctx).unwrap();
         saved.sandbox.docker_network = false;
-        app.config().save(&saved).unwrap();
+        ConfigStore::in_dir(app.data_dir()).save(&saved).unwrap();
         let error = guard.check(&ctx).unwrap_err();
         assert_eq!(error.code, Errc::PermissionDenied);
         assert!(error.message.contains("reconnect"), "{error}");
@@ -1025,7 +1026,7 @@ mod tests {
         std::fs::write(repo.join("tracked.txt"), "original\n").unwrap();
         git(&repo, &["add", "."]);
         git(&repo, &["-c", "user.name=Test", "-c", "user.email=t@example.org", "commit", "-qm", "baseline"]);
-        omgui_fs::canonicalize(&repo).unwrap()
+        omgui_paths::canonicalize(&repo).unwrap()
     }
 
     const PATCH: &str = "diff --git a/tracked.txt b/tracked.txt\n--- a/tracked.txt\n+++ b/tracked.txt\n@@ -1 +1 @@\n-original\n+changed\n";

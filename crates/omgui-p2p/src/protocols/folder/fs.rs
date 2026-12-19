@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn ordinary_operations_and_commit_rollback_work_within_anchored_root() {
         let temp = tempfile::tempdir().unwrap();
-        let base = omgui_fs::canonicalize(temp.path()).unwrap();
+        let base = omgui_paths::canonicalize(temp.path()).unwrap();
         let share = base.join("share");
         std::fs::create_dir_all(share.join("docs")).unwrap();
         std::fs::write(share.join("notes.txt"), b"original").unwrap();
@@ -256,7 +256,7 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let temp = tempfile::tempdir().unwrap();
-        let base = omgui_fs::canonicalize(temp.path()).unwrap();
+        let base = omgui_paths::canonicalize(temp.path()).unwrap();
         let share = base.join("share");
         let outside = base.join("outside");
         std::fs::create_dir_all(&share).unwrap();
@@ -290,7 +290,7 @@ mod tests {
     #[test]
     fn windows_retained_root_stays_anchored_across_rename_and_replacement() {
         let temp = tempfile::tempdir().unwrap();
-        let base = omgui_fs::canonicalize(temp.path()).unwrap();
+        let base = omgui_paths::canonicalize(temp.path()).unwrap();
         let share = base.join("share");
         let replacement = base.join("share_renamed");
         std::fs::create_dir_all(&share).unwrap();

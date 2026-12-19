@@ -4,7 +4,7 @@ pub use platform::pipe;
 use futures::future::BoxFuture;
 use omgui_trust::{NodeIdentity, PublicKey};
 use omgui_util_api::error::{Errc, Error, Result, fail};
-use omgui_exec::workload::{Owner, track_tokio};
+use omgui_workload::{Owner, track_tokio};
 use omgui_util_api::{LockExt, RwLockExt};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -49,7 +49,7 @@ pub fn find_netd() -> Option<PathBuf> {
             let path = dir.join(platform::NETD);
             if path.is_file() { return Some(path); }
         }
-    omgui_exec::exec::which("omgui-netd")
+    omgui_program::which("omgui-netd")
 }
 
 fn rpc_error(code: &str, msg: &str) -> Error {

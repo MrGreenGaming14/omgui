@@ -5,7 +5,8 @@ use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
 use crate::workspace::{Activity, Delivery, Jam};
 use omgui_harness_api::workspace::{AppEvent, CloseHook, Controls, LaunchAdmissionStatus, LaunchChoices, Selection};
 use omgui_core_api::Dom;
-use omgui_settings::{app::ConfigStore, models::files::OmpFiles};
+use omgui_settings_api::{ProjectTools, SandboxSettings};
+use omgui_settings_api::OmpFiles;
 use tokio::sync::broadcast;
 use std::sync::Arc;
 use omgui_util_api::error::Result;
@@ -16,7 +17,7 @@ pub type CloseGuard = Box<dyn Send + Sync>;
 
 pub trait History: Send + Sync {
     fn library(&self) -> &Arc<Library>;
-    fn config(&self) -> &ConfigStore;
+    fn tool_settings(&self, project: &str) -> Result<(ProjectTools, SandboxSettings)>;
     fn node(&self) -> &str;
     fn data_dir(&self) -> &Path;
     fn list(&self) -> Result<Vec<SessionRow>>;

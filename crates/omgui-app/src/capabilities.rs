@@ -9,7 +9,8 @@ use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
 use omgui_session::workspace::{Activity, Delivery, Jam};
 use omgui_harness_api::workspace::{AppEvent, CloseHook, Controls, LaunchAdmissionStatus, LaunchChoices, Selection};
 use omgui_core_api::Dom;
-use omgui_settings::{app::ConfigStore, models::files::OmpFiles};
+use omgui_settings_api::{ProjectTools, SandboxSettings};
+use omgui_settings_api::OmpFiles;
 use tokio::sync::broadcast;
 use omgui_harness_api::{Answer, BtwRecord, DeliveryError, Prompt};
 use omgui_session_view::session_activity::SessionActivitySnapshot;
@@ -261,8 +262,9 @@ impl History for Application {
         Application::library(self)
     }
 
-    fn config(&self) -> &ConfigStore {
-        Application::config(self)
+    fn tool_settings(&self, project: &str) -> Result<(ProjectTools, SandboxSettings)> {
+        let mut config = self.config().load()?;
+        Ok((config.projects.remove(project).unwrap_or_default(), config.sandbox))
     }
 
     fn node(&self) -> &str {

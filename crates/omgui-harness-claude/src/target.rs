@@ -6,10 +6,10 @@ use omgui_util_api::error::{Errc, Result, fail};
 use serde_json::{Value, json};
 use std::{fs, io, path::Path};
 
-pub(super) const LEVELS: &[AccessLevel] = if omgui_harness::platform::DELEGATION_SUPPORTED { &AccessLevel::ALL } else { &[] };
+pub(super) const LEVELS: &[AccessLevel] = if omgui_rpc::platform::DELEGATION_SUPPORTED { &AccessLevel::ALL } else { &[] };
 
 pub(super) fn review(cwd: &Path) -> Result<Vec<LaunchReviewFile>> {
-    omgui_harness::launch_review::review(cwd, &[".claude/settings.json", ".claude/settings.local.json", ".mcp.json"])
+    omgui_backend::launch_review::review(cwd, &[".claude/settings.json", ".claude/settings.local.json", ".mcp.json"])
 }
 
 pub(super) fn inherit(config: &mut SessionConfig, dom: &Dom) -> Result<()> {

@@ -5,7 +5,7 @@ use omgui_core_api::{Dom, ElementKind as E, JobKind, Node, Op, Patch, attr, sche
 use omgui_core_api::NodeId;
 use serde::{Deserialize, Serialize};
 
-pub const USAGE_MODE: &str = "x-omgui-usage-mode";
+use omgui_journal::usage::{USAGE_MODE, UsageMode};
 pub const CONTEXT_ESTIMATED: &str = "x-omgui-context-estimated";
 const MAX_SAFE_NUMBER: i64 = 9_007_199_254_740_991;
 const DETAIL_CHARS: usize = 240;
@@ -72,30 +72,6 @@ pub struct Context {
     pub window: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub estimated: Option<bool>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum UsageMode {
-    Step,
-    Cumulative,
-}
-
-impl UsageMode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Step => "step",
-            Self::Cumulative => "cumulative",
-        }
-    }
-
-    fn recorded(node: &Node) -> Option<Self> {
-        match node.str_attr(USAGE_MODE)? {
-            "step" => Some(Self::Step),
-            "cumulative" => Some(Self::Cumulative),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

@@ -1,8 +1,9 @@
 use super::{HARNESS, canonical, str_at};
-use omgui_harness::kit::residual::{join_parts, split_parts};
-use omgui_harness::kit::{NativeCodec, NativeSession, native};
-use omgui_session_view::activity_timeline::{USAGE_MODE, UsageMode};
-use omgui_core::DomWriter;
+use omgui_codec::residual::{join_parts, split_parts};
+use omgui_codec::native::{NativeCodec, NativeSession};
+use omgui_codec::native;
+use omgui_journal::usage::{USAGE_MODE, UsageMode};
+use omgui_core_api::writer::DomWriter;
 use omgui_core_api::{CallStatus, Dom, ElementKind as E, MessageKind, MessageStatus, Node, PatchSink, Role, SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_util_api::error::{Errc, Error, Result, fail};

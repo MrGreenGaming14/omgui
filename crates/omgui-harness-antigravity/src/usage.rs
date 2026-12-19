@@ -45,8 +45,8 @@ impl Recorder {
                 (private.join("gemini").join(super::SETTINGS_FOLDER), private.join("usage-cursor.json"), config.usage_parent.clone())
             }
             None => (
-                omgui_fs::home()?.join(".gemini").join("antigravity-cli"),
-                omgui_fs::data_dir("omgui")?.join("antigravity-usage-cursor.json"),
+                omgui_paths::home()?.join(".gemini").join("antigravity-cli"),
+                omgui_paths::data_dir("omgui")?.join("antigravity-usage-cursor.json"),
                 None,
             ),
         };
@@ -426,7 +426,7 @@ async fn fetch_live_with_timeout(program: &Path, timeout: Duration) -> Result<Ve
     let args = ["usage".to_owned(), "--json".to_owned()];
     let env = [("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned())];
     let command = omgui_exec::exec::command(program, &args, &env, None);
-    let mut command = omgui_exec::workload::track_tokio(command, omgui_exec::workload::Owner::Job("Antigravity usage".into()))
+    let mut command = omgui_workload::track_tokio(command, omgui_workload::Owner::Job("Antigravity usage".into()))
         .map_err(|err| LiveUsageError::Read(format!("could not track command ({})", err.kind())))?;
     let output = tokio::time::timeout(timeout, omgui_exec::exec::output(&mut command))
         .await

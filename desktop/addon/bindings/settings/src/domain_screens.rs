@@ -7,10 +7,10 @@ use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_mcp::bridge::{self, OmpBridgeConfig};
 use omgui_models::service::{Backend, SettingsDocuments, SettingsLoad};
-use omgui_settings::models::{
+use omgui_settings_api::selector::{Selector, THINKING_LEVELS};
+use omgui_model_config::{
     agents::{self, AgentDefinition, AgentFile, AgentSource, ModelSpec, Overwrite},
     models_yml::{APIS, ApiKeySetting, AuthMode},
-    selector::{Selector, THINKING_LEVELS},
     settings::{CustomProvider, FieldKind, FieldValue, ModelOverride, ModelSettings, OverrideField, OVERRIDE_FIELDS, Section},
     workflows::{self, ManagedFields, RuleBlock, RoutingNote, Rules, Workflow},
 };
@@ -287,7 +287,7 @@ async fn agent_tools(lease: &Lease, project: Option<&Path>) -> Result<(Vec<Strin
     let executable = omp_executable(lease)?;
     let workspace = match project {
         Some(project) => project.to_owned(),
-        None => omgui_fs::home().ok_or_else(|| Error::from_reason("Cannot locate home folder"))?,
+        None => omgui_paths::home().ok_or_else(|| Error::from_reason("Cannot locate home folder"))?,
     };
     let state = tempfile::tempdir().map_err(|err| operation_error("Prepare omp tool discovery", err))?;
     let mut config = OmpBridgeConfig::new(workspace, state.path());
@@ -674,7 +674,7 @@ mod tests {
 
             fs::create_dir_all(moved.join(".omp")).unwrap();
             fs::write(moved.join(".omp/config.yml"), "modelRoles:\n  default: test/larger\n").unwrap();
-            let moved = omgui_fs::canonicalize(&moved).unwrap();
+            let moved = omgui_paths::canonicalize(&moved).unwrap();
             let settings = ProjectSettings { folder: Some(moved.clone()), ..ProjectSettings::default() };
             fs::write(root.join("projects/checkout.json"), serde_json::to_vec(&settings).unwrap()).unwrap();
             let remapped = models_settings_stamp(dir.into(), Some(project.clone())).await.unwrap();

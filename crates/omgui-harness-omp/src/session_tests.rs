@@ -200,7 +200,7 @@ fn sandbox_launch_needs_every_isolation_flag_and_strict_no_tools() {
 fn sandbox_policy_allows_only_registered_host_tools() {
     let tool = |name: &str| ToolSpec {
         name: name.into(), description: String::new(), input_schema: json!({}), read_only: false, destructive: false,
-        run: Arc::new(|_, _| Box::pin(async { Ok(omgui_tools::ToolOutput::text("")) })),
+        run: Arc::new(|_, _| Box::pin(async { Ok(omgui_tools_api::ToolOutput::text("")) })),
     };
     let tools = vec![tool("sandbox_bash"), tool("sandbox_read")];
     let policy = sandbox_policy(&tools);
@@ -215,7 +215,7 @@ fn omp_allows_read_only_host_tools_and_still_asks_for_the_rest() {
     let dir = tempfile::tempdir().unwrap();
     let tool = |name: &str, read_only, destructive| ToolSpec {
         name: name.into(), description: String::new(), input_schema: json!({}), read_only, destructive,
-        run: std::sync::Arc::new(|_, _| Box::pin(async { Ok(omgui_tools::ToolOutput::text("")) })),
+        run: std::sync::Arc::new(|_, _| Box::pin(async { Ok(omgui_tools_api::ToolOutput::text("")) })),
     };
     let session = SessionConfig {
         session_id: "s1".into(),
@@ -237,7 +237,7 @@ fn disabled_host_tools_are_removed_from_discovery_and_denied_in_policy() {
     let dir = tempfile::tempdir().unwrap();
     let tool = |name: &str, read_only| ToolSpec {
         name: name.into(), description: String::new(), input_schema: json!({}), read_only, destructive: false,
-        run: std::sync::Arc::new(|_, _| Box::pin(async { Ok(omgui_tools::ToolOutput::text("")) })),
+        run: std::sync::Arc::new(|_, _| Box::pin(async { Ok(omgui_tools_api::ToolOutput::text("")) })),
     };
     let session = SessionConfig {
         session_id: "s1".into(),
@@ -584,7 +584,7 @@ fn native_worker_config() -> NativeWorkerConfig {
 #[tokio::test]
 async fn native_worker_private_lane_scopes_tools_and_revokes_cancelled_attempts() {
     use omgui_harness::testing::FakeProcess;
-    use omgui_tools::ToolOutput;
+    use omgui_tools_api::ToolOutput;
     use omgui_harness_api::NativeWorkerState;
 
     let dir = tempfile::tempdir().unwrap();
@@ -626,22 +626,22 @@ jam > {"type":"response","id":"{{missing}}","command":"get_jam_worker","success"
     opts.ctx.session_id = "lead".into();
     opts.jam_extension = Some(dir.path().join("jam-launcher.ts"));
     opts.host_tools = vec![
-        ToolSpec::typed("identity", "Caller identity", identity),
-        ToolSpec::typed("lead_only", "Lead-only identity", identity),
+        omgui_tools::typed("identity", "Caller identity", identity),
+        omgui_tools::typed("lead_only", "Lead-only identity", identity),
     ];
     let (client, _events) = RpcClient::spawn(opts).await.unwrap();
     assert_eq!(client.native_worker_access(), [AccessLevel::ReadOnly]);
     let mut elevated = native_worker_config();
     elevated.access = AccessLevel::Full;
     assert_eq!(client.start_native_worker(elevated, Vec::new()).await.unwrap_err().code, Errc::Unsupported);
-    let tool = ToolSpec::typed("identity", "Worker identity", identity);
+    let tool = omgui_tools::typed("identity", "Worker identity", identity);
     let parameters = tool.input_schema.clone();
     let started = client.start_native_worker(native_worker_config(), vec![tool]).await.unwrap();
     assert_eq!((started.worker_id.as_str(), started.state), ("native-7", NativeWorkerState::Running));
     assert_eq!(client.start_native_worker(native_worker_config(), Vec::new()).await.unwrap_err().code, Errc::Conflict);
     let mut sibling = native_worker_config();
     sibling.attempt_id = "other-worker".into();
-    let tool = ToolSpec::typed("identity", "Sibling identity", identity);
+    let tool = omgui_tools::typed("identity", "Sibling identity", identity);
     assert_eq!(client.start_native_worker(sibling, vec![tool]).await.unwrap().worker_id, "native-8");
     assert_eq!(client.cancel_native_worker("attempt-1").await.unwrap().state, NativeWorkerState::Running);
     assert_eq!(client.native_worker_status("attempt-1").await.unwrap().state, NativeWorkerState::Cancelled);

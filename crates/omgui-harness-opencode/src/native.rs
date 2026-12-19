@@ -1,7 +1,7 @@
 use super::mapper::{EXT_MESSAGE, EXT_PART, HARNESS, Mapper, X_FILE, X_MESSAGE, X_OC, X_PART, int_at, parse_object, str_at};
-use omgui_harness::kit::{NativeCodec, NativeSession};
+use omgui_codec::native::{NativeCodec, NativeSession};
 use omgui_harness_runtime::SessionConfig;
-use omgui_core::DomWriter;
+use omgui_core_api::writer::DomWriter;
 use omgui_core_api::{CallStatus, Dom, ElementKind as K, Node, PatchSink, attr};
 use omgui_core_api::NodeId;
 use omgui_util_api::LockExt;

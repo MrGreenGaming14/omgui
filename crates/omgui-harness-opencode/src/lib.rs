@@ -4,12 +4,12 @@ mod native;
 pub use mapper::HARNESS;
 pub use native::OpenCodeNative;
 
-use omgui_harness::kit::NativeCodec;
+use omgui_codec::native::NativeCodec;
 use async_trait::async_trait;
 use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig, refuse_sandbox_launch};
 use omgui_harness_api::{Answer, Availability, AvailabilityStatus, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, ModelSelection, ModelSwitch, Prompt, SessionState, unsupported};
 use omgui_account_api::McpTransport;
-use omgui_core::DomWriter;
+use omgui_core_api::writer::DomWriter;
 use omgui_core_api::{Dom, PatchSink, SCHEMA_VERSION, SessionMode, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::DecisionKind;
@@ -219,12 +219,12 @@ impl Inner {
     fn write<T>(&self, f: impl FnOnce(&mut Mapper, &DomWriter) -> Result<T>) -> Result<T> {
         let mut mapper = self.mapper.locked();
         let result = f(&mut mapper, &DomWriter::new(&*self.sink));
-        omgui_harness::kit::engine::publish(&self.state, mapper.state());
+        omgui_harness_runtime::publish_state(&self.state, mapper.state());
         result
     }
 
     fn model(model: &str) -> Result<Json> {
-        let Some((provider, model)) = omgui_settings::models::selector::ModelRef::split(model) else { return fail(Errc::InvalidArgument, "the model must be provider/model") };
+        let Some((provider, model)) = omgui_settings_api::selector::ModelRef::split(model) else { return fail(Errc::InvalidArgument, "the model must be provider/model") };
         Ok(json!({ "providerID": provider, "modelID": model }))
     }
 
@@ -272,7 +272,7 @@ async fn read_events(inner: Arc<Inner>, mut events: Response) {
         buf.drain(..start);
     };
     *inner.failure.locked() = Some(reason);
-    omgui_harness::kit::engine::publish(&inner.state, SessionState::Closed);
+    omgui_harness_runtime::publish_state(&inner.state, SessionState::Closed);
     if let Err(error) = inner.write(Mapper::cancel_turn) {
         tracing::warn!(%error, "could not settle the OpenCode journal after losing its event stream");
     }
@@ -421,7 +421,7 @@ impl HarnessSession for OpenCodeSession {
     }
 
     async fn shutdown(&self) -> Result<()> {
-        omgui_harness::kit::engine::publish(&self.inner.state, SessionState::Closed);
+        omgui_harness_runtime::publish_state(&self.inner.state, SessionState::Closed);
         self.worker.abort();
         Ok(())
     }

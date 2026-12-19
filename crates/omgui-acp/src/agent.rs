@@ -1,5 +1,5 @@
 use omgui_harness_runtime::SessionConfig;
-use omgui_harness::kit::RpcError;
+use omgui_rpc::rpc::RpcError;
 use omgui_util_api::error::{Error, Result};
 use serde_json::Value as Json;
 use std::path::Path;

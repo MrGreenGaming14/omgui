@@ -8,10 +8,10 @@ use serde_json::{Value as Json, json};
 use std::{fs, io::{ErrorKind, Read}, path::{Path, PathBuf}};
 use tokio::process::Command;
 
-pub(super) const LEVELS: &[AccessLevel] = if omgui_harness::platform::DELEGATION_SUPPORTED { &[AccessLevel::ReadOnly, AccessLevel::Ask, AccessLevel::Full] } else { &[] };
+pub(super) const LEVELS: &[AccessLevel] = if omgui_rpc::platform::DELEGATION_SUPPORTED { &[AccessLevel::ReadOnly, AccessLevel::Ask, AccessLevel::Full] } else { &[] };
 
 pub(super) fn launch_review(cwd: &Path) -> Result<Vec<LaunchReviewFile>> {
-    omgui_harness::launch_review::review(cwd, &[".codex/config.toml", ".codex/hooks.json"])
+    omgui_backend::launch_review::review(cwd, &[".codex/config.toml", ".codex/hooks.json"])
 }
 
 pub(super) struct Policy {
@@ -33,7 +33,7 @@ impl Policy {
             AccessLevel::Full => &permission::FULL,
             AccessLevel::Edits => return fail(Errc::Unsupported, "target_access_unsupported"),
         };
-        config.cwd = omgui_fs::canonicalize(&config.cwd)?;
+        config.cwd = omgui_paths::canonicalize(&config.cwd)?;
         if config.cwd.to_str().is_none() {
             return fail(Errc::InvalidArgument, "Delegated Codex requires a UTF-8 workspace path");
         }
@@ -44,7 +44,7 @@ impl Policy {
         }
         if access != AccessLevel::Full {
             let native_home = if let Some(dir) = &codex_home {
-                omgui_fs::canonicalize(dir)?
+                omgui_paths::canonicalize(dir)?
             } else {
                 let Some(home) = std::env::home_dir() else { return fail(Errc::InvalidArgument, "Cannot locate Codex sign-in directory") };
                 home.join(".codex")

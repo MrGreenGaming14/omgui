@@ -7,9 +7,8 @@ use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_models::service::Backend;
 use omgui_settings::app::{Config, ConfigStore};
-use omgui_settings::models::login::{
-    Auth, Credential, LoginUpdate, ProviderEntry, ProviderKey, Removal, UrlOpener,
-};
+use omgui_account_api::{LoginUpdate, UrlOpener};
+use omgui_models::login::{Auth, Credential, ProviderEntry, ProviderKey, Removal};
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Result as UtilResult, fail};
 use omgui_id::random_hex;
@@ -711,7 +710,7 @@ pub(crate) async fn accounts_sign_out(
 
 #[cfg(any(test, feature = "testing"))]
 pub async fn with_model_files(run: impl AsyncFnOnce(&str)) {
-    use omgui_settings::models::files::OmpFiles;
+    use omgui_settings_api::OmpFiles;
 
     omgui_node_workspace::test_host::with_workspace(async |dir| {
         let root = Path::new(dir);

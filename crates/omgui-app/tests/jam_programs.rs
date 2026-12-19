@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use common::{application, start, until};
 use omgui_app::Application;
 use omgui_harness_api::workspace::JamAction;
-use omgui_tools::{CallCtx, ToolOutput};
+use omgui_tools_api::{CallCtx, ToolOutput};
 use omgui_jam::board::{Board, Boards};
 use omgui_jam::graph;
 use omgui_jam::run::{Control, NodeState, ResolvedInvocation, Run, RunStatus};
@@ -396,7 +396,7 @@ fn install_bundle(cwd: &Path, name: &str, source: &str) -> PathBuf {
     let folder = cwd.join(".omp/jams").join(name);
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join(format!("{name}.jam")), source).unwrap();
-    omgui_fs::canonicalize(folder).unwrap()
+    omgui_paths::canonicalize(folder).unwrap()
 }
 
 #[tokio::test]
@@ -504,8 +504,8 @@ async fn folder_jam_programs_run_their_scripts_and_sibling_graphs() {
     jam.settle_programs().await;
     let run = jam.record();
     let summary = |path: &str| run.nodes.iter().find(|node| node.path == path).and_then(|node| node.summary.as_deref());
-    let folder = omgui_fs::canonicalize(folder).unwrap();
-    let cwd = omgui_fs::canonicalize(cwd).unwrap();
+    let folder = omgui_paths::canonicalize(folder).unwrap();
+    let cwd = omgui_paths::canonicalize(cwd).unwrap();
     assert_eq!(summary("check").unwrap(), format!("{}|first arg|{}", folder.display(), cwd.display()));
     assert_eq!(summary("step/inner"), Some("inner ran"));
     assert_eq!(run.status, RunStatus::Finished { outcome: Some("done".into()) });

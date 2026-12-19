@@ -1,5 +1,5 @@
-use omgui_harness::kit::NativeCodec;
-use omgui_harness::kit::NativeSession;
+use omgui_codec::native::NativeCodec;
+use omgui_codec::native::NativeSession;
 use std::io::Read;
 use std::path::Path;
 

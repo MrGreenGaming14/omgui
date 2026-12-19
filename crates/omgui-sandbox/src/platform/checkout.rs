@@ -41,7 +41,7 @@ impl Ovnfs {
 
     fn open(binary: PathBuf, repo: &Path, name: &str) -> Result<(Self, PathBuf)> {
         let scratch = tempfile::Builder::new().prefix("omgui-ovnfs-").tempdir()?;
-        let directory = omgui_fs::canonicalize(scratch.path())?;
+        let directory = omgui_paths::canonicalize(scratch.path())?;
         let mount = directory.join("mount");
         let state = directory.join("state");
         fs::create_dir(&mount)?;
@@ -51,13 +51,13 @@ impl Ovnfs {
         daemon.checkout = Some(name.to_owned());
         let stdout = checkout_output(daemon.command().args(["new", "--name", name, "--rule", "hidden ignored & !tracked"]))?;
         let path = Path::new(std::str::from_utf8(&stdout).map_err(|_| error("ovnfs returned a non-UTF-8 path"))?.trim());
-        let root = omgui_fs::canonicalize(path)?;
-        let expected = omgui_fs::canonicalize(&daemon.mount)?.join(name);
+        let root = omgui_paths::canonicalize(path)?;
+        let expected = omgui_paths::canonicalize(&daemon.mount)?.join(name);
         if !path.is_absolute() || root != expected || root.starts_with(repo) || native_id(&daemon.mount)? == before || toplevel(&root)? != root {
             return Err(error("ovnfs did not return a private mounted Git checkout"));
         }
         let git_dir = output(git(&root).args(["rev-parse", "--absolute-git-dir"]))?;
-        let git_dir = omgui_fs::canonicalize(String::from_utf8_lossy(&git_dir).trim_end())?;
+        let git_dir = omgui_paths::canonicalize(String::from_utf8_lossy(&git_dir).trim_end())?;
         if !git_dir.starts_with(directory) {
             return Err(error("ovnfs checkout does not have private Git metadata"));
         }
@@ -85,7 +85,7 @@ impl Drop for Ovnfs {
 
 pub(super) fn ovnfs_binary() -> Option<PathBuf> {
     #[cfg(all(feature = "ovnfs", unix))]
-    { omgui_exec::exec::which("ovnfs").and_then(|path| omgui_fs::canonicalize(path).ok()) }
+    { omgui_program::which("ovnfs").and_then(|path| omgui_paths::canonicalize(path).ok()) }
     #[cfg(not(all(feature = "ovnfs", unix)))]
     { None }
 }
@@ -157,7 +157,7 @@ pub(super) fn copy_link(src: &Path, dst: &Path, _: &Path) -> Result<()> {
 
 #[cfg(not(unix))]
 pub(super) fn copy_link(src: &Path, dst: &Path, boundary: &Path) -> Result<()> {
-    let resolved = omgui_fs::canonicalize(src).map_err(|e| error(format!("link {} can't be resolved: {e}", src.display())))?;
+    let resolved = omgui_paths::canonicalize(src).map_err(|e| error(format!("link {} can't be resolved: {e}", src.display())))?;
     if !resolved.starts_with(boundary) {
         return Err(error(format!("link {} points outside the workspace; refusing to copy it", src.display())));
     }

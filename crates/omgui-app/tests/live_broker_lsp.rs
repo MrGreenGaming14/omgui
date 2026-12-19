@@ -5,7 +5,7 @@ use omgui_app::Application;
 use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
 use omgui_bus_api::NodeKey;
 use omgui_base_api::delegation::AccessLevel;
-use omgui_tools::ToolRun;
+use omgui_tools_api::ToolRun;
 use omgui_harness_runtime::{Adapter, SessionConfig};
 use omgui_harness_api::Capabilities;
 use omgui_core_api::{Dom, Draft};
@@ -16,7 +16,8 @@ use omgui_app::bridge::OmpExecutor;
 use omgui_session::library::Library;
 use omgui_settings::app::ApprovalPreference;
 use sha2::{Digest, Sha256};
-use omgui_exec::exec::{shell_quote, which, write_executable};
+use omgui_exec::exec::{shell_quote, write_executable};
+use omgui_program::which;
 use omgui_util_api::error::{Errc, Result, fail};
 use serde_json::{Value, json};
 use std::{

@@ -1,7 +1,8 @@
 use super::*;
 use omgui_harness_api::Prompt;
-use omgui_core::{DomWriter, MemorySink};
-use omgui_harness::kit::insert_root;
+use omgui_core_api::writer::DomWriter;
+use omgui_core::MemorySink;
+use omgui_harness_runtime::insert_root;
 use usage::Recorder;
 
 impl Drop for Session {

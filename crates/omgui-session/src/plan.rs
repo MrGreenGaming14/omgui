@@ -8,7 +8,7 @@ use omgui_util_api::LockExt;
 use super::no_session;
 use omgui_harness_api::Answer;
 use omgui_harness_runtime::HarnessSession;
-use omgui_core::DomWriter;
+use omgui_core_api::writer::DomWriter;
 use omgui_core_api::{DecisionStatus, Dom, Draft, ElementKind, MessageKind, Node, Op, Patch, PatchSink, Role, SessionMode, TodoState, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};

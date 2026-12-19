@@ -2,7 +2,7 @@ use omgui_harness_runtime::{Adapter, SessionConfig};
 use omgui_harness_api::{Answer, AvailabilityStatus, Prompt};
 use omgui_core_api::{ElementKind as K, attr};
 use omgui_core_api::answer;
-use omgui_harness::kit::EngineAdapter;
+use omgui_engine::EngineAdapter;
 use omgui_harness_omp2::DIALECT;
 use omgui_harness::testing::{FakeProcess, WatchSink};
 use serde_json::json;

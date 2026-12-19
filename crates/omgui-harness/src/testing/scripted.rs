@@ -1,4 +1,4 @@
-use omgui_session_view::editor_files::JournalPrompt;
+use omgui_journal::editor_files::JournalPrompt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use omgui_base_api::delegation::AccessLevel;
 use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
 use omgui_harness_api::{Answer, Availability, Capabilities, DeliveryError, HarnessModel, LaunchReviewFile, ModelSelection, Prompt, QueueKind, SessionState, SubagentTranscript, unsupported};
-use omgui_tools::{ToolOutput, ToolRun, ToolSpec};
-use omgui_core::DomWriter;
+use omgui_tools_api::{ToolOutput, ToolRun, ToolSpec};
+use omgui_core_api::writer::DomWriter;
 use omgui_core_api::{DecisionStatus, Dom, Draft, ElementKind, PatchSink, Role, SessionMode, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
@@ -127,7 +127,7 @@ impl Adapter for ScriptedAdapter {
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let w = DomWriter::new(&*sink);
-        let root = crate::kit::ledger::insert_root(&w, self.id, &config)?;
+        let root = omgui_harness_runtime::insert_root(&w, self.id, &config)?;
         w.set(root, attr::NATIVE_ID, format!("native-{}", config.session_id))?;
         Ok(self.session(config, sink, root))
     }

@@ -2941,20 +2941,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-account-runtime"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "omgui-account-api",
+ "omgui-util-api",
+ "tokio",
+]
+
+[[package]]
 name = "omgui-acp"
 version = "0.1.0"
 dependencies = [
  "omgui-account-api",
  "omgui-base-api",
+ "omgui-codec",
  "omgui-core",
  "omgui-core-api",
+ "omgui-engine",
  "omgui-exec",
- "omgui-fs",
- "omgui-harness",
  "omgui-harness-api",
  "omgui-harness-runtime",
- "omgui-session-view",
+ "omgui-journal",
+ "omgui-paths",
+ "omgui-rpc",
  "omgui-util-api",
+ "omgui-workload",
  "serde",
  "serde_json",
  "tempfile",
@@ -2983,6 +2996,7 @@ dependencies = [
  "omgui-base-api",
  "omgui-bus",
  "omgui-bus-api",
+ "omgui-codec",
  "omgui-core",
  "omgui-core-api",
  "omgui-exec",
@@ -2999,20 +3013,27 @@ dependencies = [
  "omgui-harness-runtime",
  "omgui-id",
  "omgui-jam",
+ "omgui-journal",
  "omgui-mcp",
+ "omgui-model-config",
  "omgui-models",
  "omgui-p2p",
+ "omgui-paths",
+ "omgui-program",
  "omgui-projects",
  "omgui-remote",
+ "omgui-rpc",
  "omgui-session",
  "omgui-session-view",
  "omgui-settings",
  "omgui-settings-api",
  "omgui-task",
  "omgui-tools",
+ "omgui-tools-api",
  "omgui-trust",
  "omgui-updater",
  "omgui-util-api",
+ "omgui-workload",
  "process-wrap",
  "rmcp",
  "schemars",
@@ -3052,6 +3073,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-backend"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "omgui-account-api",
+ "omgui-account-runtime",
+ "omgui-base-api",
+ "omgui-exec",
+ "omgui-fs",
+ "omgui-harness-api",
+ "omgui-harness-runtime",
+ "omgui-paths",
+ "omgui-program",
+ "omgui-rpc",
+ "omgui-util-api",
+ "omgui-workload",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml_edit",
+]
+
+[[package]]
 name = "omgui-base-api"
 version = "0.1.0"
 dependencies = [
@@ -3084,9 +3128,9 @@ version = "0.1.0"
 name = "omgui-button-script"
 version = "0.1.0"
 dependencies = [
- "omgui-exec",
  "omgui-settings",
  "omgui-settings-api",
+ "omgui-workload",
  "process-wrap",
  "rhai",
  "serde",
@@ -3191,11 +3235,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-codec"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "omgui-core-api",
+ "omgui-harness-api",
+ "omgui-journal",
+ "omgui-util-api",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "omgui-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "omgui-core-api",
+ "omgui-journal",
  "omgui-util-api",
 ]
 
@@ -3208,24 +3267,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-engine"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "omgui-base-api",
+ "omgui-codec",
+ "omgui-core",
+ "omgui-core-api",
+ "omgui-harness-api",
+ "omgui-harness-runtime",
+ "omgui-program",
+ "omgui-rpc",
+ "omgui-util-api",
+ "omgui-workload",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "omgui-exec"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.3.4",
+ "omgui-program",
  "omgui-util-api",
- "process-wrap",
- "serde",
- "serde_json",
+ "omgui-workload",
  "tempfile",
  "tokio",
- "windows",
 ]
 
 [[package]]
 name = "omgui-fs"
 version = "0.1.0"
 dependencies = [
- "dunce",
  "omgui-util-api",
  "serde",
  "serde_json",
@@ -3237,29 +3312,20 @@ name = "omgui-harness"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "base64 0.23.1",
- "futures",
- "libc",
- "omgui-account-api",
  "omgui-base-api",
+ "omgui-codec",
  "omgui-core",
  "omgui-core-api",
- "omgui-exec",
- "omgui-fs",
  "omgui-harness-api",
  "omgui-harness-runtime",
+ "omgui-journal",
  "omgui-session-view",
- "omgui-tools",
+ "omgui-tools-api",
  "omgui-util-api",
- "process-wrap",
  "proptest",
- "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
- "toml_edit",
- "tracing",
 ]
 
 [[package]]
@@ -3270,10 +3336,11 @@ dependencies = [
  "omgui-acp",
  "omgui-core",
  "omgui-core-api",
- "omgui-exec",
+ "omgui-engine",
  "omgui-harness",
  "omgui-harness-api",
  "omgui-harness-runtime",
+ "omgui-program",
  "omgui-util-api",
  "serde_json",
  "tempfile",
@@ -3286,17 +3353,23 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "omgui-account-api",
+ "omgui-account-runtime",
  "omgui-acp",
+ "omgui-backend",
  "omgui-base-api",
  "omgui-core",
  "omgui-core-api",
+ "omgui-engine",
  "omgui-exec",
  "omgui-fs",
  "omgui-harness",
  "omgui-harness-api",
  "omgui-harness-runtime",
+ "omgui-paths",
+ "omgui-rpc",
  "omgui-time",
  "omgui-util-api",
+ "omgui-workload",
  "rusqlite",
  "serde_json",
  "tempfile",
@@ -3324,21 +3397,27 @@ dependencies = [
  "futures",
  "libc",
  "omgui-account-api",
+ "omgui-account-runtime",
+ "omgui-backend",
  "omgui-base-api",
  "omgui-bus",
  "omgui-bus-api",
+ "omgui-codec",
  "omgui-core",
  "omgui-core-api",
  "omgui-exec",
- "omgui-fs",
  "omgui-harness",
  "omgui-harness-api",
  "omgui-harness-runtime",
+ "omgui-journal",
+ "omgui-paths",
+ "omgui-rpc",
  "omgui-session",
- "omgui-session-view",
  "omgui-time",
  "omgui-tools",
+ "omgui-tools-api",
  "omgui-util-api",
+ "omgui-workload",
  "proptest",
  "regex",
  "serde",
@@ -3356,18 +3435,24 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "omgui-account-api",
+ "omgui-account-runtime",
+ "omgui-backend",
  "omgui-base-api",
+ "omgui-codec",
  "omgui-core",
  "omgui-core-api",
- "omgui-exec",
- "omgui-fs",
  "omgui-harness",
  "omgui-harness-api",
  "omgui-harness-runtime",
+ "omgui-journal",
+ "omgui-paths",
+ "omgui-rpc",
  "omgui-session-view",
  "omgui-time",
  "omgui-tools",
+ "omgui-tools-api",
  "omgui-util-api",
+ "omgui-workload",
  "proptest",
  "serde_json",
  "tempfile",
@@ -3385,11 +3470,15 @@ dependencies = [
  "futures",
  "libc",
  "omgui-account-api",
+ "omgui-account-runtime",
+ "omgui-backend",
  "omgui-base-api",
  "omgui-bus",
  "omgui-bus-api",
+ "omgui-codec",
  "omgui-core",
  "omgui-core-api",
+ "omgui-engine",
  "omgui-exec",
  "omgui-fs",
  "omgui-harness",
@@ -3397,13 +3486,20 @@ dependencies = [
  "omgui-harness-omp2",
  "omgui-harness-runtime",
  "omgui-id",
+ "omgui-journal",
+ "omgui-model-config",
+ "omgui-models",
+ "omgui-paths",
+ "omgui-program",
+ "omgui-rpc",
  "omgui-session",
- "omgui-session-view",
- "omgui-settings",
+ "omgui-settings-api",
  "omgui-task",
  "omgui-time",
  "omgui-tools",
+ "omgui-tools-api",
  "omgui-util-api",
+ "omgui-workload",
  "quick-xml 0.42.0",
  "serde",
  "serde_json",
@@ -3416,13 +3512,16 @@ dependencies = [
 name = "omgui-harness-omp2"
 version = "0.1.0"
 dependencies = [
+ "omgui-codec",
  "omgui-core",
  "omgui-core-api",
+ "omgui-engine",
  "omgui-harness",
  "omgui-harness-api",
  "omgui-harness-runtime",
- "omgui-session-view",
- "omgui-settings",
+ "omgui-journal",
+ "omgui-rpc",
+ "omgui-settings-api",
  "omgui-util-api",
  "serde",
  "serde_json",
@@ -3438,13 +3537,13 @@ dependencies = [
  "axum",
  "futures",
  "omgui-account-api",
+ "omgui-codec",
  "omgui-core",
  "omgui-core-api",
- "omgui-harness",
  "omgui-harness-api",
  "omgui-harness-runtime",
- "omgui-session-view",
- "omgui-settings",
+ "omgui-journal",
+ "omgui-settings-api",
  "omgui-util-api",
  "reqwest",
  "serde",
@@ -3459,10 +3558,11 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "omgui-account-api",
+ "omgui-account-runtime",
  "omgui-base-api",
  "omgui-core-api",
  "omgui-harness-api",
- "omgui-tools",
+ "omgui-tools-api",
  "omgui-util-api",
  "serde_json",
  "tokio",
@@ -3484,8 +3584,10 @@ dependencies = [
  "omgui-bus",
  "omgui-bus-api",
  "omgui-core-api",
- "omgui-exec",
  "omgui-fs",
+ "omgui-model-config",
+ "omgui-paths",
+ "omgui-program",
  "omgui-settings",
  "omgui-settings-api",
  "omgui-util-api",
@@ -3496,6 +3598,17 @@ dependencies = [
  "toml",
  "toml_edit",
  "zip",
+]
+
+[[package]]
+name = "omgui-journal"
+version = "0.1.0"
+dependencies = [
+ "omgui-core-api",
+ "omgui-harness-api",
+ "omgui-util-api",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3516,11 +3629,15 @@ dependencies = [
  "omgui-exec",
  "omgui-fs",
  "omgui-id",
+ "omgui-paths",
  "omgui-settings",
+ "omgui-settings-api",
  "omgui-task",
  "omgui-tls",
  "omgui-tools",
+ "omgui-tools-api",
  "omgui-util-api",
+ "omgui-workload",
  "process-wrap",
  "reqwest",
  "rmcp",
@@ -3538,17 +3655,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-model-config"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "omgui-fs",
+ "omgui-settings-api",
+ "omgui-util-api",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "yaml-rust2",
+]
+
+[[package]]
 name = "omgui-models"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "futures",
  "omgui-account-api",
+ "omgui-account-runtime",
  "omgui-exec",
  "omgui-fs",
- "omgui-harness-runtime",
- "omgui-settings",
+ "omgui-model-config",
+ "omgui-settings-api",
  "omgui-util-api",
+ "omgui-workload",
  "serde_json",
  "tempfile",
  "tokio",
@@ -3564,8 +3698,10 @@ dependencies = [
  "libc",
  "omgui-exec",
  "omgui-id",
+ "omgui-program",
  "omgui-trust",
  "omgui-util-api",
+ "omgui-workload",
  "process-wrap",
  "serde",
  "serde_json",
@@ -3580,12 +3716,15 @@ dependencies = [
  "futures",
  "napi",
  "napi-derive",
+ "omgui-account-api",
  "omgui-app-node",
  "omgui-harness-api",
  "omgui-id",
+ "omgui-model-config",
  "omgui-models",
  "omgui-node-workspace",
  "omgui-settings",
+ "omgui-settings-api",
  "omgui-time",
  "omgui-util-api",
  "serde",
@@ -3630,14 +3769,14 @@ dependencies = [
  "napi-derive",
  "omgui-app-node",
  "omgui-core-api",
- "omgui-exec",
- "omgui-fs",
  "omgui-harness-api",
  "omgui-node-runtime",
  "omgui-node-tools",
  "omgui-node-transcript",
  "omgui-node-workspace",
  "omgui-p2p",
+ "omgui-paths",
+ "omgui-program",
  "omgui-remote",
  "omgui-session-view",
  "omgui-settings",
@@ -3663,14 +3802,13 @@ dependencies = [
  "omgui-bus",
  "omgui-bus-api",
  "omgui-button-script",
- "omgui-core",
  "omgui-core-api",
- "omgui-fs",
  "omgui-harness-api",
  "omgui-id",
  "omgui-node-runtime",
  "omgui-node-settings",
  "omgui-node-workspace",
+ "omgui-paths",
  "omgui-projects",
  "omgui-session",
  "omgui-settings",
@@ -3693,7 +3831,6 @@ dependencies = [
  "napi-derive",
  "omgui-bus",
  "omgui-bus-api",
- "omgui-core",
  "omgui-core-api",
  "omgui-harness-api",
  "omgui-harness-runtime",
@@ -3723,12 +3860,11 @@ dependencies = [
  "omgui-app-node",
  "omgui-core",
  "omgui-core-api",
- "omgui-exec",
- "omgui-fs",
  "omgui-harness",
  "omgui-harness-api",
  "omgui-harness-runtime",
  "omgui-id",
+ "omgui-journal",
  "omgui-node-accounts",
  "omgui-node-runtime",
  "omgui-node-settings",
@@ -3737,12 +3873,14 @@ dependencies = [
  "omgui-node-transcript",
  "omgui-node-updates",
  "omgui-node-workspace",
+ "omgui-paths",
  "omgui-projects",
  "omgui-session",
  "omgui-session-view",
  "omgui-settings",
  "omgui-trust",
  "omgui-util-api",
+ "omgui-workload",
  "roxmltree",
  "serde",
  "serde_json",
@@ -3762,10 +3900,12 @@ dependencies = [
  "omgui-harness-api",
  "omgui-harness-runtime",
  "omgui-mcp",
+ "omgui-model-config",
  "omgui-models",
  "omgui-node-accounts",
  "omgui-node-runtime",
  "omgui-node-workspace",
+ "omgui-paths",
  "omgui-projects",
  "omgui-settings",
  "omgui-settings-api",
@@ -3793,15 +3933,16 @@ dependencies = [
  "omgui-base-api",
  "omgui-core",
  "omgui-core-api",
- "omgui-fs",
  "omgui-harness-api",
  "omgui-harness-runtime",
+ "omgui-journal",
  "omgui-mcp",
  "omgui-node-files",
  "omgui-node-runtime",
  "omgui-node-settings",
  "omgui-node-tools",
  "omgui-node-workspace",
+ "omgui-paths",
  "omgui-session-view",
  "omgui-settings",
  "omgui-surface-stream",
@@ -3851,6 +3992,7 @@ dependencies = [
  "omgui-node-settings",
  "omgui-node-workspace",
  "omgui-p2p",
+ "omgui-paths",
  "omgui-plugins",
  "omgui-projects",
  "omgui-remote",
@@ -3859,7 +4001,7 @@ dependencies = [
  "omgui-settings",
  "omgui-settings-api",
  "omgui-task",
- "omgui-tools",
+ "omgui-tools-api",
  "omgui-trust",
  "omgui-util-api",
  "serde",
@@ -3882,6 +4024,7 @@ dependencies = [
  "omgui-harness",
  "omgui-harness-api",
  "omgui-harness-runtime",
+ "omgui-journal",
  "omgui-node-files",
  "omgui-node-runtime",
  "omgui-node-workspace",
@@ -3904,11 +4047,11 @@ dependencies = [
  "napi",
  "napi-derive",
  "omgui-app-node",
- "omgui-exec",
- "omgui-fs",
  "omgui-harness-runtime",
  "omgui-node-runtime",
  "omgui-node-workspace",
+ "omgui-paths",
+ "omgui-program",
  "omgui-settings",
  "omgui-updater",
  "omgui-util-api",
@@ -3945,15 +4088,16 @@ dependencies = [
  "futures",
  "omgui-bus",
  "omgui-bus-api",
+ "omgui-codec",
  "omgui-core",
  "omgui-core-api",
- "omgui-exec",
- "omgui-fs",
- "omgui-harness",
  "omgui-harness-api",
  "omgui-harness-opencode",
  "omgui-id",
+ "omgui-journal",
  "omgui-net",
+ "omgui-paths",
+ "omgui-program",
  "omgui-session",
  "omgui-session-view",
  "omgui-settings-api",
@@ -3972,21 +4116,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-paths"
+version = "0.1.0"
+dependencies = [
+ "dunce",
+ "tempfile",
+]
+
+[[package]]
 name = "omgui-plugins"
 version = "0.1.0"
 dependencies = [
  "jsonc-parser",
  "libc",
+ "omgui-backend",
  "omgui-exec",
  "omgui-fs",
- "omgui-harness",
+ "omgui-paths",
+ "omgui-program",
+ "omgui-rpc",
  "omgui-util-api",
+ "omgui-workload",
  "semver",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "omgui-program"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]
@@ -4007,15 +4170,17 @@ dependencies = [
  "omgui-base-api",
  "omgui-bus",
  "omgui-bus-api",
- "omgui-core",
  "omgui-core-api",
  "omgui-fs",
+ "omgui-journal",
+ "omgui-paths",
  "omgui-session",
  "omgui-session-view",
  "omgui-settings",
  "omgui-settings-api",
  "omgui-task",
  "omgui-tools",
+ "omgui-tools-api",
  "omgui-util-api",
  "schemars",
  "serde",
@@ -4035,22 +4200,45 @@ dependencies = [
  "omgui-account-api",
  "omgui-core-api",
  "omgui-exec",
- "omgui-fs",
  "omgui-id",
  "omgui-mcp",
  "omgui-net",
+ "omgui-paths",
  "omgui-settings-api",
  "omgui-ssh",
  "omgui-task",
  "omgui-tools",
+ "omgui-tools-api",
  "omgui-trust",
  "omgui-util-api",
+ "omgui-workload",
  "rusqlite",
  "schemars",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "omgui-rpc"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "libc",
+ "omgui-exec",
+ "omgui-harness-api",
+ "omgui-program",
+ "omgui-util-api",
+ "omgui-workload",
+ "process-wrap",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -4062,15 +4250,18 @@ dependencies = [
  "omgui-bus-api",
  "omgui-core-api",
  "omgui-exec",
- "omgui-fs",
  "omgui-harness-api",
  "omgui-harness-runtime",
  "omgui-id",
+ "omgui-paths",
+ "omgui-program",
  "omgui-settings",
  "omgui-settings-api",
  "omgui-ssh",
  "omgui-tools",
+ "omgui-tools-api",
  "omgui-util-api",
+ "omgui-workload",
  "postcard",
  "schemars",
  "serde",
@@ -4087,7 +4278,7 @@ name = "omgui-sandbox-stub"
 version = "0.1.0"
 dependencies = [
  "libc",
- "omgui-exec",
+ "omgui-program",
  "omgui-sandbox",
  "omgui-util-api",
  "process-wrap",
@@ -4106,8 +4297,9 @@ dependencies = [
  "omgui-core-api",
  "omgui-harness-api",
  "omgui-harness-runtime",
+ "omgui-journal",
  "omgui-session-view",
- "omgui-settings",
+ "omgui-settings-api",
  "omgui-util-api",
  "serde",
  "serde_json",
@@ -4121,8 +4313,7 @@ name = "omgui-session-view"
 version = "0.1.0"
 dependencies = [
  "omgui-core-api",
- "omgui-harness-api",
- "omgui-util-api",
+ "omgui-journal",
  "serde",
  "serde_json",
 ]
@@ -4131,11 +4322,9 @@ dependencies = [
 name = "omgui-settings"
 version = "0.1.0"
 dependencies = [
- "async-trait",
  "omgui-account-api",
  "omgui-core-api",
  "omgui-fs",
- "omgui-harness-runtime",
  "omgui-settings-api",
  "omgui-util-api",
  "serde",
@@ -4143,9 +4332,7 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "tempfile",
- "tokio",
  "toml",
- "yaml-rust2",
  "zip",
 ]
 
@@ -4153,6 +4340,7 @@ dependencies = [
 name = "omgui-settings-api"
 version = "0.1.0"
 dependencies = [
+ "omgui-util-api",
  "serde",
 ]
 
@@ -4160,7 +4348,7 @@ dependencies = [
 name = "omgui-ssh"
 version = "0.1.0"
 dependencies = [
- "omgui-fs",
+ "omgui-paths",
  "omgui-util-api",
  "tempfile",
 ]
@@ -4200,10 +4388,14 @@ dependencies = [
  "omgui-fs",
  "omgui-harness-runtime",
  "omgui-mcp",
+ "omgui-paths",
+ "omgui-program",
  "omgui-surface-stream",
  "omgui-task",
  "omgui-tools",
+ "omgui-tools-api",
  "omgui-util-api",
+ "omgui-workload",
  "proptest",
  "quick-xml 0.42.0",
  "resvg",
@@ -4236,6 +4428,7 @@ dependencies = [
  "fontdb",
  "image",
  "omgui-fs",
+ "omgui-paths",
  "omgui-settings",
  "omgui-util-api",
  "resvg",
@@ -4278,13 +4471,22 @@ dependencies = [
 name = "omgui-tools"
 version = "0.1.0"
 dependencies = [
- "bytes",
  "futures",
+ "omgui-tools-api",
  "omgui-util-api",
  "schemars",
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "omgui-tools-api"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "omgui-util-api",
+ "serde_json",
 ]
 
 [[package]]
@@ -4329,6 +4531,8 @@ dependencies = [
  "omgui-fs",
  "omgui-harness-api",
  "omgui-harness-runtime",
+ "omgui-paths",
+ "omgui-program",
  "omgui-task",
  "omgui-tls",
  "omgui-util-api",
@@ -4353,6 +4557,20 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "omgui-workload"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "omgui-util-api",
+ "process-wrap",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "windows",
 ]
 
 [[package]]

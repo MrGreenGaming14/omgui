@@ -19,7 +19,7 @@ use crate::not_found;
 use crate::vnc::RfbServer;
 use omgui_surface_stream::Surface;
 use omgui_base_api::surface::{SurfaceInfo, SurfaceUri};
-use omgui_tools::ToolSpec;
+use omgui_tools_api::ToolSpec;
 use omgui_mcp::Manager;
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Result};
@@ -76,7 +76,7 @@ impl HubConfig {
             fonts: Fonts::system(),
             screenshot_dir: state_dir.join("screenshots"),
             capture: CaptureMode::Screencast,
-            virtual_display: VirtualDisplaySetup::find(path.as_deref(), omgui_fs::home().as_deref()),
+            virtual_display: VirtualDisplaySetup::find(path.as_deref(), omgui_paths::home().as_deref()),
         }
     }
 }

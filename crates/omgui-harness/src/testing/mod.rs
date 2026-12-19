@@ -2,7 +2,7 @@ mod scripted;
 
 pub use scripted::{ScriptedAdapter, Seen};
 
-use crate::kit::NativeCodec;
+use omgui_codec::native::NativeCodec;
 use omgui_core::MemorySink;
 use omgui_core_api::{Dom, Draft, Patch, PatchSink, TextUpdate};
 use omgui_core_api::NodeId;
@@ -149,6 +149,6 @@ pub fn arbitrary_json() -> impl proptest::strategy::Strategy<Value = serde_json:
 }
 
 pub trait Transcript {
-    fn frame(&mut self, frame: serde_json::Value, writer: &omgui_core::DomWriter);
-    fn answer(&mut self, id: NodeId, reply: &omgui_harness_api::Answer, writer: &omgui_core::DomWriter);
+    fn frame(&mut self, frame: serde_json::Value, writer: &omgui_core_api::writer::DomWriter);
+    fn answer(&mut self, id: NodeId, reply: &omgui_harness_api::Answer, writer: &omgui_core_api::writer::DomWriter);
 }

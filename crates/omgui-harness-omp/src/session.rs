@@ -1,32 +1,35 @@
-use omgui_session_view::editor_files::MessageAttachments;
+use omgui_journal::editor_files::MessageAttachments;
 use super::audio;
-use omgui_session_view::commands::COMMANDS_SINCE;
+use omgui_journal::commands::COMMANDS_SINCE;
 use super::mapper::{Input, Mapper, RENAME, Reply};
 use super::native::{self, X_SESSION_FILE};
-use omgui_settings::models::rpc::ModelInfo;
+use omgui_model_config::rpc::ModelInfo;
 use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, PromoteQueuedResult, PromptAck, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, StartFailure, WeakRpcClient, WordPrediction};
 use super::{GOAL_CONTINUATION, HARNESS, MEMORY_OFF};
 use super::todo::{self, CurrentTodos};
-use omgui_harness::kit::proc::ExitCause;
-use omgui_harness::kit::rpc::RpcError;
-use omgui_harness::kit::insert_root;
+use omgui_rpc::proc::ExitCause;
+use omgui_rpc::rpc::RpcError;
+use omgui_harness_runtime::insert_root;
 use async_trait::async_trait;
 use omgui_account_api::{McpServerSpec, McpTransport};
 use omgui_base_api::delegation::AccessLevel;
-use omgui_harness::kit::probe::{ProbeFlights, probe};
+use omgui_rpc::probe::{ProbeFlights, probe};
 use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
 use omgui_harness_api::{Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, ModelSelection, ModelSwitch, OMP_REWIND_TODOS_ATTR, OmpRewindTodo, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
 use omgui_harness_api::{AvailabilityStatus, NativeWorkerConfig, NativeWorkerStatus};
-use omgui_tools::{CallCtx, ToolSpec, interop_tool};
-use omgui_core::{DomWriter, MemorySink};
+use omgui_tools_api::{CallCtx, ToolSpec};
+use omgui_tools::interop_tool;
+use omgui_core_api::writer::DomWriter;
+use omgui_core::MemorySink;
 use omgui_core_api::{Dom, ElementKind, JobKind, JobStatus, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::DecisionKind;
 use omgui_util_api::LockExt;
 use omgui_util_api::error::fail;
-use omgui_exec::exec::{NoWindow, retry_busy};
+use omgui_workload::process::NoWindow;
+use omgui_exec::exec::retry_busy;
 use omgui_util_api::error::{Errc, Error, Result};
-use omgui_exec::workload::{Owner, track_tokio};
+use omgui_workload::{Owner, track_tokio};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
@@ -174,7 +177,7 @@ impl OmpAdapterConfig {
 
     async fn add_goal_default(&self, session: &SessionConfig, options: &mut SpawnOptions) -> Result<()> {
         for scope in ["global", "project"] {
-            let command = omgui_harness::kit::proc::session_command(session, &self.executable);
+            let command = omgui_rpc::proc::session_command(session.executable.as_deref().unwrap_or(&self.executable), &session.cwd, &session.env);
             let Ok(output) = access_probe(command, "config", &["list", "--scope", scope, "--json"]).await else {
                 return Ok(());
             };
@@ -475,7 +478,7 @@ struct PluginDir { root: PathBuf }
 impl PluginDir {
     fn create(state_dir: &Path, servers: &[McpServerSpec]) -> Result<Self> {
         let parent = std::path::absolute(state_dir)?.join("mcp");
-        let mut builder = omgui_harness::platform::private_dir();
+        let mut builder = omgui_rpc::platform::private_dir();
         builder.recursive(true).create(&parent)?;
         builder.recursive(false);
         let root = loop {
@@ -605,7 +608,7 @@ impl OmpAdapter {
             if !config.mcp_servers.is_empty() {
                 return fail(Errc::PermissionDenied, "a sandbox worker can't load MCP servers");
             }
-            let probe = omgui_harness::kit::proc::session_command(&config, &self.config.executable);
+            let probe = omgui_rpc::proc::session_command(config.executable.as_deref().unwrap_or(&self.config.executable), &config.cwd, &config.env);
             let help = access_probe(probe, "--help", &[]).await?;
             if !sandbox_support(&String::from_utf8_lossy(&help)) {
                 return fail(Errc::Unsupported, "OMP lacks the flags to run a sandbox-only session without native tools, extensions or MCP; update OMP");
@@ -615,7 +618,7 @@ impl OmpAdapter {
             if config.sandbox_only || config.delegated_access.is_some() {
                 return fail(Errc::PermissionDenied, "a plan launch can't also be a sandbox worker or a delegated session");
             }
-            let probe = omgui_harness::kit::proc::session_command(&config, &self.config.executable);
+            let probe = omgui_rpc::proc::session_command(config.executable.as_deref().unwrap_or(&self.config.executable), &config.cwd, &config.env);
             let help = access_probe(probe, "--help", &[]).await?;
             let help = String::from_utf8_lossy(&help);
             if !sandbox_support(&help) {
@@ -636,7 +639,7 @@ impl OmpAdapter {
             if !config.mcp_servers.is_empty() {
                 return fail(Errc::Unsupported, "target_access_unsupported");
             }
-            let probe = || omgui_harness::kit::proc::session_command(&config, &self.config.executable);
+            let probe = || omgui_rpc::proc::session_command(config.executable.as_deref().unwrap_or(&self.config.executable), &config.cwd, &config.env);
             let source = config.delegation_source_cwd.as_deref();
             if source.is_none() && access != AccessLevel::ReadOnly {
                 return fail(Errc::Unsupported, "OMP can't delegate writable access without the lead's original project folder");
@@ -693,8 +696,8 @@ impl OmpAdapter {
                     Some(add_config(&mut options, &self.config.state_dir, &json!({"extensions": [], "mcp": {"enableProjectConfig": false}, "tools": {"approval": approvals}}))?)
                 }
                 AccessLevel::Ask | AccessLevel::Edits => {
-                    let home = config.env.get(omgui_harness::platform::HOME_KEY)
-                        .map(PathBuf::from).or_else(omgui_fs::home);
+                    let home = config.env.get(omgui_rpc::platform::HOME_KEY)
+                        .map(PathBuf::from).or_else(omgui_paths::home);
                     if home.and_then(|home| home.canonicalize().ok()).is_some_and(|home| config.cwd.canonicalize().is_ok_and(|cwd| cwd == home)) {
                         return fail(Errc::Unsupported, "OMP changes its working directory at home startup; choose a project folder to delegate writable access");
                     }
@@ -713,7 +716,7 @@ impl OmpAdapter {
         }
         if config.delegated_access.is_none() && !config.sandbox_only && !config.app_plan && config.disabled_tools.is_empty()
             && let Some(extension) = options.jam_extension_mut() {
-            let probe = omgui_harness::kit::proc::session_command(&config, &self.config.executable);
+            let probe = omgui_rpc::proc::session_command(config.executable.as_deref().unwrap_or(&self.config.executable), &config.cwd, &config.env);
             if access_probe(probe, "--version", &[]).await.as_deref().is_ok_and(crate::platform::compatible) {
                 let launcher = concat!(include_str!("platform.ts"), "\n", include_str!("launch-admission.ts"), "\n", include_str!("jam-launcher.ts"));
                 *extension = write_state_file(&self.config.state_dir, "jam-launcher.ts", launcher)
@@ -727,7 +730,7 @@ impl OmpAdapter {
                 Err(StartFailure { error: RpcError::Exited { stderr, cause: ExitCause::Other, .. }, .. }) if drop_unavailable_tools(&mut options, &stderr) => {}
                 Err(StartFailure { stage: "ready", error: RpcError::Exited { cause: ExitCause::Other, .. } }
                     | StartFailure { stage: "spawn", error: RpcError::Io(_) }) if options.jam_extension_mut().and_then(Option::take).is_some() => {}
-                Err(StartFailure { stage, error }) => return Err(omgui_harness::kit::rpc::startup_error(HARNESS, stage, error)),
+                Err(StartFailure { stage, error }) => return Err(omgui_rpc::rpc::startup_error(HARNESS, stage, error)),
             }
         };
         let setup = async {
@@ -745,13 +748,13 @@ impl OmpAdapter {
             }
             client.request::<rpc::SessionState>(Command::GetState).await.map_err(|error| ("get_state", error))
         };
-        let startup = match tokio::time::timeout(omgui_harness::kit::rpc::STARTUP_TIMEOUT, setup).await {
+        let startup = match tokio::time::timeout(omgui_rpc::rpc::STARTUP_TIMEOUT, setup).await {
             Ok(Ok(state)) if expected_id.is_some_and(|id| state.session_id != id) => {
                 Err(omgui_util_api::error::err(Errc::Conflict, "omp opened a different native session; the rewind was not sent"))
             }
             Ok(Ok(state)) => Ok(state),
-            Ok(Err((stage, error))) => Err(omgui_harness::kit::rpc::startup_error(HARNESS, stage, error)),
-            Err(_) => Err(omgui_harness::kit::rpc::startup_error(HARNESS, "startup", RpcError::StartTimeout(omgui_harness::kit::rpc::STARTUP_TIMEOUT))),
+            Ok(Err((stage, error))) => Err(omgui_rpc::rpc::startup_error(HARNESS, stage, error)),
+            Err(_) => Err(omgui_rpc::rpc::startup_error(HARNESS, "startup", RpcError::StartTimeout(omgui_rpc::rpc::STARTUP_TIMEOUT))),
         };
         let state = match startup {
             Ok(state) => state,
@@ -937,7 +940,7 @@ impl Adapter for OmpAdapter {
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let (root, file, titled) = session_file(dom)?;
-        omgui_harness::kit::ledger::cancel_stale(dom, &DomWriter::new(&*sink))?;
+        omgui_codec::ledger::cancel_stale(dom, &DomWriter::new(&*sink))?;
         Ok(Box::new(self.launch(config, LaunchSource::Reopen { file: &file, dom }, sink, root, titled).await?))
     }
 
@@ -1399,7 +1402,7 @@ impl OmpSession {
         let mut images = Vec::new();
         let mut remaining_image_bytes = 20 * 1024 * 1024;
         for attachment in &prompt.attachments {
-            if let Some((mime, data)) = omgui_harness::kit::attachment::image_base64(attachment, &mut remaining_image_bytes).await.map_err(DeliveryError::Rejected)? {
+            if let Some((mime, data)) = omgui_codec::attachment::image_base64(attachment, &mut remaining_image_bytes).await.map_err(DeliveryError::Rejected)? {
                 images.push(ImageContent { data, mime_type: mime.into() });
             }
         }
@@ -1518,7 +1521,7 @@ impl HarnessSession for OmpSession {
 
     async fn set_model(&self, selection: ModelSelection) -> Result<()> {
         self.open()?;
-        let split = omgui_settings::models::selector::ModelRef::split(&selection.model);
+        let split = omgui_settings_api::selector::ModelRef::split(&selection.model);
         let (provider, model) = split.ok_or_else(|| omgui_util_api::error::err(Errc::InvalidArgument, format!("model `{}` isn't a provider/model selector", selection.model)))?;
         let model: ModelInfo = self.request(Command::SetModel { provider: provider.into(), model_id: model.into(), role: selection.role.clone() }).await?;
         self.shared.write(|w, session| w.set(session, attr::MODEL, model.selector()))
@@ -1659,7 +1662,7 @@ impl HarnessSession for OmpSession {
         let shared = self.shared.clone();
         tokio::spawn(async move {
             let _lease = lease;
-            let outcome = reply.await.and_then(omgui_harness::kit::rpc::decode).map_err(Error::from);
+            let outcome = reply.await.and_then(omgui_rpc::rpc::decode).map_err(Error::from);
             let mut active = shared.active_shell.locked();
             let result = ShellJob { writer: DomWriter::new(&*shared.sink), node }.finish(outcome);
             *active = ShellState::Idle;

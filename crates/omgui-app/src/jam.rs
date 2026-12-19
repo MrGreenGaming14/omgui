@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use omgui_bus::SessionId;
 use omgui_harness_api::{Answer, Prompt};
-use omgui_tools::{ToolOutput, ToolSpec};
+use omgui_tools_api::{ToolOutput, ToolSpec};
 use omgui_core_api::{Dom, ElementKind, Node, TurnStatus, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::answer;
@@ -98,7 +98,7 @@ fn board_specs(send: &BoardCaller) -> Vec<ToolSpec> {
 
 fn spec<A: DeserializeOwned + JsonSchema + Send + 'static>(send: &BoardCaller, name: &'static str, description: &'static str, op: fn(A) -> Op) -> ToolSpec {
     let send = send.clone();
-    ToolSpec::typed(name, description, move |ctx, args| {
+    omgui_tools::typed(name, description, move |ctx, args| {
         let send = send.clone();
         async move {
             let op = op(args);

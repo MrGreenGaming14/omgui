@@ -332,7 +332,7 @@ impl HarnessSession for ReserveOnPlan {
         assert_eq!(answer.values, [answer::DENY]);
         if answer.by == "operator" { tokio::task::yield_now().await; }
         (self.reserve)();
-        omgui_core::DomWriter::new(&*self.sink).answer(decision, answer.values, &answer.by, answer.reason.as_deref())?;
+        omgui_core_api::writer::DomWriter::new(&*self.sink).answer(decision, answer.values, &answer.by, answer.reason.as_deref())?;
         Ok(())
     }
 }
@@ -1299,11 +1299,11 @@ async fn resume_rearms_cancelled_plan_review_once() {
 
 #[tokio::test]
 async fn plan_relaunch_preserves_effective_launch_inputs() {
-    use omgui_tools::{CallCtx, ToolOutput, ToolSpec};
+    use omgui_tools_api::{CallCtx, ToolOutput};
     let (data, app, adapter) = plan_application();
     let mut feed = app.subscribe();
     let executable = data.path().join("managed-omp");
-    let contributed = ToolSpec::typed("project_read", "A contributed tool", |_: CallCtx, _: serde_json::Value| async move {
+    let contributed = omgui_tools::typed("project_read", "A contributed tool", |_: CallCtx, _: serde_json::Value| async move {
         Ok(ToolOutput::text(""))
     });
     let config = SessionConfig {

@@ -1,6 +1,6 @@
 use omgui_harness_api::OmpRewindTodo;
-use omgui_core::omp_root_todos;
-use omgui_core::DomWriter;
+use omgui_journal::todo::omp_root_todos;
+use omgui_core_api::writer::DomWriter;
 use omgui_core_api::{Dom, ElementKind, TodoState, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_util_api::error::Result;

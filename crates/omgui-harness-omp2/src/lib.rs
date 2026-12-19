@@ -4,8 +4,9 @@ pub mod wire;
 
 pub use mapper::Omp2Mapper;
 
-use omgui_harness::kit::rpc::{id_key, v1_command, v1_result};
-use omgui_harness::kit::{Cmd, Dialect, Engine, Frame, Framing, Fut, Incoming, Probe, RpcError, Start};
+use omgui_rpc::rpc::{id_key, v1_command, v1_result};
+use omgui_engine::{Cmd, Dialect, Engine, Frame, Fut, Probe, Start};
+use omgui_rpc::rpc::{Framing, Incoming, RpcError};
 use omgui_harness_api::{Capabilities, DeliveryError, Feature, HarnessModel, ModelSwitch, Prompt, unsupported};
 use omgui_harness_runtime::SessionConfig;
 use omgui_core_api::{SCHEMA_VERSION, SessionMode, TurnStatus};
@@ -135,7 +136,7 @@ fn command(e: Engine<Omp2Mapper>, cmd: Cmd) -> Fut<'static, Json> {
                 if selection.role.is_some() {
                     return Err(unsupported(HARNESS, "setting a model role over RPC"));
                 }
-                let Some((provider, model)) = omgui_settings::models::selector::ModelRef::split(&selection.model) else {
+                let Some((provider, model)) = omgui_settings_api::selector::ModelRef::split(&selection.model) else {
                     return fail(Errc::InvalidArgument, format!("omp2 models are `provider/model`, got `{}`", selection.model));
                 };
                 e.request("set_model", json!({ "provider": provider, "modelId": model })).await
@@ -152,7 +153,7 @@ async fn prompt_params(prompt: &Prompt) -> Result<Json> {
     let (mut params, mut images) = (json!({ "message": prompt.model_text() }), Vec::new());
     let mut remaining_image_bytes = 20 * 1024 * 1024;
     for attachment in &prompt.attachments {
-        let (mime, data) = omgui_harness::kit::attachment::image_base64(attachment, &mut remaining_image_bytes).await?.ok_or_else(|| unsupported(HARNESS, "attachments other than images"))?;
+        let (mime, data) = omgui_codec::attachment::image_base64(attachment, &mut remaining_image_bytes).await?.ok_or_else(|| unsupported(HARNESS, "attachments other than images"))?;
         images.push(json!({ "data": data, "mimeType": mime }));
     }
     if !images.is_empty() {
@@ -163,7 +164,7 @@ async fn prompt_params(prompt: &Prompt) -> Result<Json> {
 
 fn models(data: Json) -> Result<Vec<HarnessModel>> {
     let models = Vec::<ModelEntry>::deserialize(&data["models"]).map_err(|e| omgui_util_api::error::err(Errc::Protocol, format!("get_available_models: {e}")))?;
-    let efforts = |reasoning: bool| if reasoning { omgui_settings::models::selector::EFFORTS.map(str::to_owned).to_vec() } else { Vec::new() };
+    let efforts = |reasoning: bool| if reasoning { omgui_settings_api::selector::EFFORTS.map(str::to_owned).to_vec() } else { Vec::new() };
     Ok(models.into_iter().map(|m| HarnessModel { id: format!("{}/{}", m.provider, m.id), name: if m.name.is_empty() { m.id } else { m.name }, efforts: efforts(m.reasoning), provider: m.provider }).collect())
 }
 
@@ -174,6 +175,6 @@ pub const BACKEND: omgui_harness_runtime::registry::Harness = omgui_harness_runt
     program: "omp (from PATH)",
     executable: EXECUTABLE,
     traits: omgui_harness_runtime::registry::PLAIN,
-    build: |_, exe| Arc::new(omgui_harness::kit::EngineAdapter::new(&DIALECT, exe.unwrap_or_else(|| EXECUTABLE.into()))),
+    build: |_, exe| Arc::new(omgui_engine::EngineAdapter::new(&DIALECT, exe.unwrap_or_else(|| EXECUTABLE.into()))),
     account: |_| None,
 };

@@ -151,9 +151,8 @@ impl UpdaterState {
 #[cfg(test)]
 mod tests;
 
-pub async fn launch_session<T, F: Future<Output = Result<T>>>(installation: Option<(Updater, String)>, mut config: omgui_harness_runtime::SessionConfig, start: impl FnOnce(omgui_harness_runtime::SessionConfig) -> F) -> Result<T> {
-    let Some((updater, product)) = installation else { return start(config).await };
+pub async fn launch_session<T, F: Future<Output = Result<T>>>(installation: Option<(Updater, String)>, start: impl FnOnce(Option<PathBuf>) -> F) -> Result<T> {
+    let Some((updater, product)) = installation else { return start(None).await };
     let lease = updater.launch(&product).await?;
-    if let Some(executable) = lease.executable() { config.executable = Some(executable.to_owned()); }
-    start(config).await
+    start(lease.executable().map(Path::to_owned)).await
 }

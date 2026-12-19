@@ -1,5 +1,5 @@
 use super::super::chrome::playwright_browsers;
-use omgui_exec::exec::is_executable;
+use omgui_program::is_executable;
 use std::path::{Path, PathBuf};
 
 #[cfg(not(windows))]

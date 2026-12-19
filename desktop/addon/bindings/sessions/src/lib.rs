@@ -150,7 +150,7 @@ async fn session_project_root(
             return Err(Error::from_reason("This chat's working folder no longer matches its registered project folder"));
         }
         if protect_data == Some(true) {
-            let data = omgui_fs::canonicalize(lease.data_dir()).map_err(|_| unavailable())?;
+            let data = omgui_paths::canonicalize(lease.data_dir()).map_err(|_| unavailable())?;
             if data.starts_with(&folder) || folder.starts_with(&data) {
                 return Err(unavailable());
             }
@@ -251,7 +251,7 @@ async fn start_session(data_dir: String, harness: String, cwd: String, choices: 
             if !cwd.is_absolute() {
                 return Err(Error::new(Status::InvalidArg, "Choose an absolute workspace folder"));
             }
-            let cwd = omgui_fs::canonicalize(&cwd).map_err(|error| operation_error("Open workspace folder", error))?;
+            let cwd = omgui_paths::canonicalize(&cwd).map_err(|error| operation_error("Open workspace folder", error))?;
             if !cwd.is_dir() {
                 return Err(Error::new(Status::InvalidArg, "The workspace folder must be a directory"));
             }
@@ -539,15 +539,15 @@ async fn answer(data_dir: String, id: String, decision: String, values: Vec<Stri
 }
 #[napi]
 fn init_workload() -> Option<String> {
-    match omgui_exec::workload::init() {
-        omgui_exec::workload::Protection::Unavailable(reason) if platform::REPORT_UNAVAILABLE => Some(reason),
+    match omgui_workload::init() {
+        omgui_workload::Protection::Unavailable(reason) if platform::REPORT_UNAVAILABLE => Some(reason),
         _ => None,
     }
 }
 
 #[napi]
 fn shutdown_workload() {
-    omgui_exec::workload::shutdown();
+    omgui_workload::shutdown();
 }
 
 #[cfg(test)]

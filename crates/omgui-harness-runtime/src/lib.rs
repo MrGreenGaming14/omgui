@@ -5,9 +5,9 @@ pub mod registry;
 use async_trait::async_trait;
 use omgui_account_api::McpServerSpec;
 use omgui_base_api::delegation::AccessLevel;
-use omgui_core_api::{Dom, Draft, NodeId, PatchSink, SessionMode};
+use omgui_core_api::{Dom, Draft, ElementKind, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, Value, attr, writer::DomWriter};
 use omgui_harness_api::*;
-use omgui_tools::ToolSpec;
+use omgui_tools_api::ToolSpec;
 use omgui_util_api::error::{Errc, Error, Result};
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -353,4 +353,21 @@ pub trait HarnessSession: Send + Sync {
     async fn wait_idle(&self) -> Result<()>;
 
     async fn shutdown(&self) -> Result<()>;
+}
+
+pub fn publish_state(state: &tokio::sync::watch::Sender<SessionState>, next: SessionState) {
+    state.send_if_modified(|current| {
+        if *current == SessionState::Closed || *current == next { return false; }
+        *current = next;
+        true
+    });
+}
+
+pub fn insert_root(w: &DomWriter, harness: &str, config: &SessionConfig) -> Result<NodeId> {
+    let mut attrs = vec![(attr::ID, Value::from(config.session_id.as_str())), (attr::HARNESS, harness.into()), (attr::NODE, config.node.as_str().into())];
+    attrs.extend([(attr::CREATED, Value::Int(w.now())), (attr::SCHEMA, Value::Int(i64::from(SCHEMA_VERSION))), (attr::CWD, config.cwd.to_string_lossy().as_ref().into())]);
+    let optional = [(attr::PROJECT, &config.project), (attr::MODEL, &config.model), (attr::MODEL_ROLE, &config.model_role), (attr::EFFORT, &config.effort)];
+    attrs.extend(optional.into_iter().filter_map(|(name, value)| Some((name, value.as_deref()?.into()))));
+    attrs.extend(config.mode.map(|mode| (attr::MODE, mode.into())));
+    w.insert(omgui_core_api::DOCUMENT, ElementKind::Session, attrs, "")
 }

@@ -412,7 +412,7 @@ fn final_path(file: &File) -> Result<String, FsError> {
         return Err(io::Error::last_os_error().into());
     }
     let os = OsString::from_wide(&buf[..written as usize]);
-    let simplified = omgui_fs::simplify(Path::new(&os));
+    let simplified = omgui_paths::simplify(Path::new(&os));
     simplified.to_str().map(str::to_owned).ok_or(FsError::Outside)
 }
 
@@ -698,7 +698,7 @@ mod tests {
     #[test]
     fn visit_lists_shared_root_repeatedly_and_across_root_rename() {
         let temp = tempfile::tempdir().unwrap();
-        let base = omgui_fs::canonicalize(temp.path()).unwrap();
+        let base = omgui_paths::canonicalize(temp.path()).unwrap();
         let share = base.join("share");
         let moved = base.join("share_moved");
         std::fs::create_dir_all(share.join("docs")).unwrap();
@@ -725,7 +725,7 @@ mod tests {
     #[test]
     fn descendant_directory_guards_block_moves_while_in_use_without_breaking_root_rename() {
         let temp = tempfile::tempdir().unwrap();
-        let base = omgui_fs::canonicalize(temp.path()).unwrap();
+        let base = omgui_paths::canonicalize(temp.path()).unwrap();
         let share = base.join("share");
         std::fs::create_dir_all(share.join("a/b")).unwrap();
         std::fs::write(share.join("a/b/file.txt"), b"inside").unwrap();
@@ -759,7 +759,7 @@ mod tests {
     #[test]
     fn final_grant_callback_and_mkdir_rollback_clean_up_on_denial() {
         let temp = tempfile::tempdir().unwrap();
-        let base = omgui_fs::canonicalize(temp.path()).unwrap();
+        let base = omgui_paths::canonicalize(temp.path()).unwrap();
         let share = base.join("share");
         std::fs::create_dir_all(&share).unwrap();
         std::fs::write(share.join("existing.txt"), b"old").unwrap();

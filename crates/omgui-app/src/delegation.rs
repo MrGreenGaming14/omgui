@@ -27,16 +27,17 @@ use omgui_base_api::delegation::AccessLevel;
 use omgui_harness_runtime::delegation::mode_access;
 use omgui_harness_api::{Feature, LaunchReviewFile, Prompt, UsageParent, same_launch_review};
 use omgui_harness_runtime::SessionConfig;
-use omgui_tools::{CallCtx, ToolOutput, ToolSpec, supports_session_subagent};
+use omgui_tools_api::{CallCtx, ToolOutput, ToolSpec};
+use omgui_tools::supports_session_subagent;
 pub use omgui_tools::interop_tool;
 use omgui_core_api::schema::native_attr;
 use omgui_core_api::{CallStatus, Dom, Draft, ElementKind, JobKind, JobStatus, MessageKind, Node, PatchSink, Role, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_mcp::HttpHost;
 use omgui_settings::app::InteropSettings;
-use omgui_settings::models::selector::{Selector, THINKING_LEVELS};
+use omgui_settings_api::selector::{Selector, THINKING_LEVELS};
 use omgui_util_api::{LockExt, time::now_ms};
-use omgui_exec::workload::{Owner, track};
+use omgui_workload::{Owner, track};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
@@ -333,7 +334,7 @@ async fn launch_tool(send: mpsc::Sender<Request>, ctx: CallCtx, operation: Opera
 
 pub fn tool_specs(requests: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
         let send = requests.clone();
-        let info = ToolSpec::typed("session_info", "Read the calling session's identity, harness, approval mode, effective caller access and parent.", move |ctx, _: NoArgs| {
+        let info = omgui_tools::typed("session_info", "Read the calling session's identity, harness, approval mode, effective caller access and parent.", move |ctx, _: NoArgs| {
             let send = send.clone();
             async move { Ok(match submit(send, ctx.session_id, Operation::Info).await {
                 Some(Reply::Info(Ok(value))) => response(value),
@@ -342,7 +343,7 @@ pub fn tool_specs(requests: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
             }) }
         }).read_only();
         let send = requests.clone();
-        let caps = ToolSpec::typed("interop_capabilities", "List available delegation targets, known models and grantable access.", move |ctx, _: NoArgs| {
+        let caps = omgui_tools::typed("interop_capabilities", "List available delegation targets, known models and grantable access.", move |ctx, _: NoArgs| {
             let send = send.clone();
             async move {
                 let result = submit(send, ctx.session_id, Operation::Capabilities).await;
@@ -354,7 +355,7 @@ pub fn tool_specs(requests: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
             }
         }).read_only();
         let send = requests.clone();
-        let workload = ToolSpec::typed("workload_status", "Read current memory pressure, the largest workload's memory charge and the background launch queue.", move |ctx, _: NoArgs| {
+        let workload = omgui_tools::typed("workload_status", "Read current memory pressure, the largest workload's memory charge and the background launch queue.", move |ctx, _: NoArgs| {
             let send = send.clone();
             async move { Ok(match submit(send, ctx.session_id, Operation::Workload).await {
                 Some(Reply::Workload(Ok(value))) => response(value),
@@ -363,19 +364,19 @@ pub fn tool_specs(requests: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
             }) }
         }).read_only();
         let send = requests.clone();
-        let delegate = ToolSpec::typed("delegate", "Start an independent child session with an explicitly selected harness. Optional `cwd` selects an absolute folder in the caller's Git checkout or a registered worktree of the same repository; it cannot be combined with `isolation: worktree`. Use interop_capabilities to see target access. Set answer_by to parent to receive the child's questions. For Antigravity, `read-only` pre-approves safe workspace reads and refuses edits, commands and MCP calls. Access `edits` pre-approves workspace reads and writes; `full` also runs allowed build and test commands with your OS privileges. An allow-listed npx runner may download its package.", move |ctx, args: Delegate| {
+        let delegate = omgui_tools::typed("delegate", "Start an independent child session with an explicitly selected harness. Optional `cwd` selects an absolute folder in the caller's Git checkout or a registered worktree of the same repository; it cannot be combined with `isolation: worktree`. Use interop_capabilities to see target access. Set answer_by to parent to receive the child's questions. For Antigravity, `read-only` pre-approves safe workspace reads and refuses edits, commands and MCP calls. Access `edits` pre-approves workspace reads and writes; `full` also runs allowed build and test commands with your OS privileges. An allow-listed npx runner may download its package.", move |ctx, args: Delegate| {
             let (mode, timeout) = (args.mode.clone(), args.timeout_ms);
             let send = send.clone();
             async move { Ok(launch_tool(send, ctx, Operation::Delegate(args), mode, timeout).await) }
         });
         let send = requests.clone();
-        let subagent = ToolSpec::typed("subagent", "Start a worker on your current harness, if that harness supports restricted child sessions. Use this for ordinary subagent work; use delegate to explicitly start an independent session. Set mode to async to return the child ID immediately, or answer_by to parent to receive the child's questions.", move |ctx, args: Subagent| {
+        let subagent = omgui_tools::typed("subagent", "Start a worker on your current harness, if that harness supports restricted child sessions. Use this for ordinary subagent work; use delegate to explicitly start an independent session. Set mode to async to return the child ID immediately, or answer_by to parent to receive the child's questions.", move |ctx, args: Subagent| {
             let (mode, timeout) = (args.mode.clone(), args.timeout_ms);
             let send = send.clone();
             async move { Ok(launch_tool(send, ctx, Operation::Subagent(args), mode, timeout).await) }
         });
         let send = requests.clone();
-        let status = ToolSpec::typed("task_status", "Read a delegated task’s status and acknowledge its result when it finishes.", move |ctx, args: TaskId| {
+        let status = omgui_tools::typed("task_status", "Read a delegated task’s status and acknowledge its result when it finishes.", move |ctx, args: TaskId| {
             let send = send.clone();
             async move { Ok(match submit(send, ctx.session_id, Operation::Status(args.id)).await {
                 Some(Reply::Status(Ok(value))) => response(value),
@@ -384,7 +385,7 @@ pub fn tool_specs(requests: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
             }) }
         }).read_only();
         let send = requests.clone();
-        let wait = ToolSpec::typed("task_wait", "Wait for a task you delegated to finish or need input, up to the timeout, and return its result. Returns working if it is still running when the wait ends. The default timeout is 10 minutes and the cap is 25 minutes.", move |ctx, args: TaskWait| {
+        let wait = omgui_tools::typed("task_wait", "Wait for a task you delegated to finish or need input, up to the timeout, and return its result. Returns working if it is still running when the wait ends. The default timeout is 10 minutes and the cap is 25 minutes.", move |ctx, args: TaskWait| {
             let send = send.clone();
             async move {
                 let timeout = wait_timeout(args.timeout_ms);
@@ -400,7 +401,7 @@ pub fn tool_specs(requests: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
             }
         }).read_only();
         let send = requests.clone();
-        let cancel = ToolSpec::typed("task_cancel", "Interrupt and close a task you delegated, including its descendants.", move |ctx, args: TaskId| {
+        let cancel = omgui_tools::typed("task_cancel", "Interrupt and close a task you delegated, including its descendants.", move |ctx, args: TaskId| {
             let send = send.clone();
             async move { Ok(match submit(send, ctx.session_id, Operation::Cancel(args.id)).await {
                 Some(Reply::Cancel(Ok(value))) => response(value),
@@ -560,7 +561,7 @@ pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -
             status["resources"] = resources.status();
         }
         return Effects::job(move |_| async move {
-            let snapshot = tokio::task::spawn_blocking(omgui_exec::workload::snapshot).await;
+            let snapshot = tokio::task::spawn_blocking(omgui_workload::snapshot).await;
             status["largest_workload"] = snapshot.ok().and_then(|snapshot| {
                 let group = snapshot.largest_workload()?;
                 Some(json!({
@@ -1262,7 +1263,7 @@ pub fn record_lineage(writer: &SessionWriter, parent: &str, call: NodeId, title:
 pub struct Worktree { source: PathBuf, root: PathBuf, pub cwd: PathBuf, keep: bool }
 
 fn git_command(cwd: &Path, args: &[&str], path: Option<&Path>) -> std::process::Command {
-    use omgui_exec::exec::NoWindow;
+    use omgui_workload::process::NoWindow;
     let mut command = std::process::Command::new("git");
     command.no_window().current_dir(cwd).args(args).args(path);
     for key in ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX",
@@ -1289,7 +1290,7 @@ impl Worktree {
         let relative = cwd.strip_prefix(&source).map_err(|error| error.to_string())?;
         let parent = path.parent().ok_or("worktree_unavailable")?;
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        let parent = omgui_fs::canonicalize(parent).map_err(|error| error.to_string())?;
+        let parent = omgui_paths::canonicalize(parent).map_err(|error| error.to_string())?;
         let root = parent.join(path.file_name().ok_or("worktree_unavailable")?);
         let disabled_hooks = tempfile::tempdir_in(&parent).map_err(|error| error.to_string())?;
         let no_hooks = format!("core.hooksPath={}", disabled_hooks.path().display());

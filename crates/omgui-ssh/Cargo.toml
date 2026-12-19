@@ -6,7 +6,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-omgui-fs.workspace = true
+omgui-paths.workspace = true
 omgui-util-api.workspace = true
 
 [dev-dependencies]

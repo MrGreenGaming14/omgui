@@ -1,5 +1,5 @@
 use super::platform::{PLAYWRIGHT, installed_browsers};
-use omgui_exec::exec::{is_executable, which_in};
+use omgui_program::{is_executable, which_in};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -17,7 +17,7 @@ pub struct BrowserConfig {
 impl BrowserConfig {
     pub fn discover() -> Option<Self> {
         let path = std::env::var_os("PATH");
-        let executable = find_chrome(path.as_deref(), omgui_fs::home().as_deref(), false)?;
+        let executable = find_chrome(path.as_deref(), omgui_paths::home().as_deref(), false)?;
         Some(Self { executable, profile_root: None, sandbox: true, xvfb: None })
     }
 }

@@ -260,3 +260,20 @@ impl ElementSpec {
         self.attrs.iter().find(|a| a.name == name)
     }
 }
+
+pub fn is_host_only_attr(name: &str) -> bool {
+    matches!(name, attr::NATIVE_ID | attr::EDITOR_FILES | attr::PENDING_REWIND | attr::RUN_DETAILS | attr::APP_CONTEXT)
+        || native_attr::contains(name) || name.starts_with("x-omgui-host-")
+}
+
+pub fn is_host_only_field(kind: ElementKind, name: &str) -> bool {
+    is_host_only_attr(name) || (name == attr::ID && matches!(kind, ElementKind::Turn | ElementKind::Message))
+}
+
+pub fn is_shared_field(kind: ElementKind, name: &str, whole_session: bool) -> bool {
+    match kind {
+        ElementKind::Session => matches!(name, attr::ID | attr::SCHEMA | attr::HARNESS | attr::NODE | attr::CREATED)
+            || (whole_session && name == attr::TITLE),
+        _ => !is_host_only_field(kind, name),
+    }
+}

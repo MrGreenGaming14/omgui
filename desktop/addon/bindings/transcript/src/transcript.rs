@@ -1,15 +1,15 @@
-use omgui_session_view::editor_files::MessageAttachments;
+use omgui_journal::editor_files::MessageAttachments;
 #[cfg(test)]
-use omgui_session_view::editor_files::JournalPrompt;
+use omgui_journal::editor_files::JournalPrompt;
 use std::collections::HashMap;
 
-use omgui_core::current_todos;
+use omgui_journal::todo::current_todos;
 use omgui_core_api::{CallStatus, DecisionStatus, Dom, ElementKind, JobKind, JobStatus, MessageStatus, Node, Role, TodoState, TurnStatus, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
 use omgui_core_api::schema::native_attr;
 use omgui_harness_api::DraftAttachments;
-use omgui_session_view::commands::{COMMANDS_SINCE, latest_omp_commands, latest_acp_commands};
+use omgui_journal::commands::{COMMANDS_SINCE, latest_omp_commands, latest_acp_commands};
 const HARNESS: &str = "omp";
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Map, Value};
@@ -743,7 +743,8 @@ fn project_notice(node: &Node) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omgui_core::{DomWriter, MemorySink};
+    use omgui_core_api::writer::DomWriter;
+    use omgui_core::MemorySink;
     use omgui_core_api::{Draft, Value as Attr};
     use omgui_harness::testing::Transcript;
     use serde_json::json;
@@ -985,7 +986,7 @@ mod tests {
         omp_frame(&sink, &mut omgui_app_node::omp_transcript(root), 3, frame);
         assert_eq!(commands(), Some(json!([{"name":"old"}])));
 
-        use omgui_session_view::commands::COMMANDS;
+        use omgui_journal::commands::COMMANDS;
         writer.ext(root, "acp", COMMANDS, json!({"commands":[{"name":"foreign"}]})).unwrap();
         assert_eq!(commands(), None, "a foreign update cannot revive the prior list");
         writer.ext(root, HARNESS, COMMANDS, "{not json").unwrap();

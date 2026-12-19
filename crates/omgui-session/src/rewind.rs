@@ -1,7 +1,7 @@
-use omgui_session_view::editor_files::MessageAttachments;
+use omgui_journal::editor_files::MessageAttachments;
 use crate::library::Live;
 use omgui_harness_api::{OMP_REWIND_TODOS_ATTR, OmpRewindTodo, RewindBinding, RewindReceipt};
-use omgui_core::omp_root_todos;
+use omgui_journal::todo::omp_root_todos;
 use omgui_core_api::{Dom, Draft, ElementKind, Node, Op, PatchSink, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_util_api::LockExt;

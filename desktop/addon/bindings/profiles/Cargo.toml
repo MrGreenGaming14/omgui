@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-paths.workspace = true
 omgui-harness-api.workspace = true
 async-trait.workspace = true
 napi.workspace = true
@@ -19,7 +20,6 @@ omgui-session = { path = "../../../../crates/omgui-session" }
 omgui-settings = { path = "../../../../crates/omgui-settings" }
 omgui-tile-runtime = { path = "../../../../crates/omgui-tile-runtime" }
 omgui-trust = { path = "../../../../crates/omgui-trust" }
-omgui-fs.workspace = true
 omgui-id.workspace = true
 omgui-util-api.workspace = true
 serde.workspace = true
@@ -28,7 +28,6 @@ tokio.workspace = true
 
 [dev-dependencies]
 omgui-app-node = { path = "../.." }
-omgui-core.workspace = true
 omgui-bus = { path = "../../../../crates/omgui-bus" }
 omgui-bus-api = { path = "../../../../crates/omgui-bus-api" }
 omgui-node-runtime = { path = "../runtime", features = ["testing"] }

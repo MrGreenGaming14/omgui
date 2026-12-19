@@ -13,8 +13,8 @@ use omgui_session::rewind::recovery_block;
 use omgui_util_api::LockExt;
 use omgui_id::random_hex;
 use omgui_util_api::text::ellipsize;
-use omgui_exec::workload::{
-    self, Control, Group, Limits, Owner, PressureReason, PressureScope, PressureState, PressureStatus,
+use omgui_workload::{
+    Control, Group, Limits, Owner, PressureReason, PressureScope, PressureState, PressureStatus,
     Protection, Snapshot,
 };
 use serde::Serialize;
@@ -156,7 +156,7 @@ struct WorkloadSnapshotReport {
     largest_group_id: Option<String>,
     total: ExportUsage,
     groups: Vec<ExportGroup>,
-    recent_memory: Vec<workload::MemorySample>,
+    recent_memory: Vec<omgui_workload::MemorySample>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -358,7 +358,7 @@ fn finite(value: Option<f64>) -> Option<f64> {
 
 fn export_pressure(pressure: PressureStatus) -> ExportPressure {
     let available = pressure.available || pressure.state != PressureState::Normal;
-    let psi = |readings: workload::PressureReadings| {
+    let psi = |readings: omgui_workload::PressureReadings| {
         (finite(readings.memory_some_avg10_pct), finite(readings.memory_full_avg10_pct))
     };
     let (some, full) = psi(pressure.signals.cgroup);
@@ -475,7 +475,7 @@ fn build_report(
         largest_group_id,
         total: snapshot.total.into(),
         groups,
-        recent_memory: workload::recent_memory(),
+        recent_memory: omgui_workload::recent_memory(),
     }
 }
 
@@ -498,8 +498,8 @@ pub(crate) async fn process_manager_snapshot(data_dir: String) -> Result<String>
     blocking(move || {
         let sampled_ms = monotonic_ms();
         let sampled_at_unix_ms = u64::try_from(omgui_util_api::time::now_ms().max(0)).unwrap_or(0);
-        let snapshot = workload::snapshot();
-        let pressure = workload::pressure_status();
+        let snapshot = omgui_workload::snapshot();
+        let pressure = omgui_workload::pressure_status();
         let sessions = collect_session_meta(app.as_ref(), &snapshot.groups);
         let admission = app.as_ref().map(|app| {
             let status = app.launch_admission_status();
@@ -535,7 +535,7 @@ pub(crate) async fn process_manager_interrupt(data_dir: String, group_id: String
         .cloned()
         .ok_or_else(|| Error::from_reason("No active workspace sessions are running"))?;
     let (session_id, binding) = blocking(move || {
-        let snapshot = workload::snapshot();
+        let snapshot = omgui_workload::snapshot();
         let group = active_group_from_snapshot(&snapshot, id)?;
         if group.paused {
             return Err(Error::from_reason("Cannot interrupt a paused workload"));
@@ -593,7 +593,7 @@ async fn control_terminal_group(data_dir: String, group_id: String, action: Cont
     let lease = Lease::acquire(data_dir).await?;
     blocking(move || {
         let _lease = lease;
-        let snapshot = workload::snapshot();
+        let snapshot = omgui_workload::snapshot();
         let group = active_group_from_snapshot(&snapshot, id)?;
         if !matches!(group.owner, Owner::Terminal { .. }) {
             return Err(Error::from_reason(
@@ -615,7 +615,7 @@ async fn control_terminal_group(data_dir: String, group_id: String, action: Cont
         } else {
             "Resume"
         };
-        workload::control(id, action)
+        omgui_workload::control(id, action)
             .map_err(|error| operation_error(&format!("{verb} workload (group #{id})"), error))
     })
     .await
@@ -632,7 +632,7 @@ pub(crate) async fn process_manager_request_stop(
     let app = lease.app().cloned();
     drop(lease);
     blocking(move || {
-        let snapshot = workload::snapshot();
+        let snapshot = omgui_workload::snapshot();
         let group = active_group_from_snapshot(&snapshot, id)?;
         let title = match (&group.owner, app.as_ref()) {
             (Owner::Session(session_id), Some(app)) => {
@@ -710,14 +710,14 @@ pub(crate) async fn process_manager_confirm_stop(
             Error::from_reason("The force stop confirmation expired. Choose Force Stop again.")
         })?;
 
-        let snapshot = workload::snapshot();
+        let snapshot = omgui_workload::snapshot();
         let group = active_group_from_snapshot(&snapshot, id)?;
         if group.owner != expected.owner {
             return Err(Error::from_reason(
                 "This workload was replaced. Refresh before stopping it.",
             ));
         }
-        workload::control(id, Control::Kill)
+        omgui_workload::control(id, Control::Kill)
             .map_err(|error| operation_error(&format!("Force stop workload (group #{id})"), error))
     })
     .await
@@ -725,12 +725,13 @@ pub(crate) async fn process_manager_confirm_stop(
 
 #[cfg(test)]
 mod tests {
-    use omgui_exec::workload::Usage;
+    use omgui_workload::Usage;
     use super::*;
     use omgui_node_runtime::test_host::with_workspace;
-    use omgui_core::{DomWriter, MemorySink};
+    use omgui_core_api::writer::DomWriter;
+    use omgui_core::MemorySink;
     use omgui_core_api::Value as Attr;
-    use omgui_exec::workload::{
+    use omgui_workload::{
         PressureReadings, PressureSignals, PressureThresholds, PressureTransition,
     };
 

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 pub(crate) fn project_path(path: &Path) -> &Path {
     #[cfg(windows)]
-    { omgui_fs::simplify(path) }
+    { omgui_paths::simplify(path) }
     #[cfg(not(windows))]
     path
 }

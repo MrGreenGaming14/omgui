@@ -1,7 +1,8 @@
-use omgui_harness::kit::insert_root;
+use omgui_harness_runtime::insert_root;
 use omgui_harness_runtime::SessionConfig;
 use omgui_harness_api::SubagentTranscript;
-use omgui_core::{DomWriter, MemorySink};
+use omgui_core_api::writer::DomWriter;
+use omgui_core::MemorySink;
 use omgui_core_api::{ElementKind, JobKind, JobStatus, MessageStatus, Node, Role, TurnStatus, Value as V, attr};
 use omgui_core_api::NodeId;
 use omgui_util_api::error::Result;

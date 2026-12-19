@@ -5,10 +5,11 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-paths.workspace = true
+omgui-tools-api.workspace = true
 omgui-account-api.workspace = true
 omgui-harness-api.workspace = true
 omgui-harness-runtime.workspace = true
-omgui-tools.workspace = true
 async-trait.workspace = true
 futures.workspace = true
 napi.workspace = true

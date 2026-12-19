@@ -365,7 +365,7 @@ async fn live_usage_async_reader_runs_agy_usage_json_with_bounded_timeout() {
         }
     })
     .to_string();
-    let ok_agy = omgui_harness::account_support::fake_program(
+    let ok_agy = omgui_backend::account_support::fake_program(
         dir.path(),
         "agy-ok",
         &format!(
@@ -381,17 +381,17 @@ async fn live_usage_async_reader_runs_agy_usage_json_with_bounded_timeout() {
     assert_eq!(parsed[0].resets_at, Some(1_767_323_045_000));
 
     for payload in ["not-json", r#"{"command":{"data":{"groups":[{"buckets":"invalid"}]}}}"#] {
-        let malformed = omgui_harness::account_support::fake_program(dir.path(), "agy-bad-json", &format!("printf '%s\\n' '{payload}'"));
+        let malformed = omgui_backend::account_support::fake_program(dir.path(), "agy-bad-json", &format!("printf '%s\\n' '{payload}'"));
         assert!(matches!(fetch_live(&malformed).await, Err(LiveUsageError::Read(_))));
     }
-    let empty = omgui_harness::account_support::fake_program(dir.path(), "agy-empty", r#"printf '%s\n' '{"command":{"data":{"groups":[]}}}'"#);
+    let empty = omgui_backend::account_support::fake_program(dir.path(), "agy-empty", r#"printf '%s\n' '{"command":{"data":{"groups":[]}}}'"#);
     assert!(fetch_live(&empty).await.unwrap().is_empty());
 
-    let failing = omgui_harness::account_support::fake_program(dir.path(), "agy-fail", "echo private-account >&2; exit 2");
+    let failing = omgui_backend::account_support::fake_program(dir.path(), "agy-fail", "echo private-account >&2; exit 2");
     let error = fetch_live(&failing).await.unwrap_err();
     assert!(matches!(error, LiveUsageError::Read(_)));
     assert!(!error.to_string().contains("private-account"));
 
-    let slow = omgui_harness::account_support::fake_program(dir.path(), "agy-slow", "sleep 2");
+    let slow = omgui_backend::account_support::fake_program(dir.path(), "agy-slow", "sleep 2");
     assert!(matches!(fetch_live_with_timeout(&slow, Duration::from_millis(50)).await, Err(LiveUsageError::Timeout)));
 }

@@ -1,7 +1,7 @@
 use omgui_core::DomEdit;
 use omgui_bus::{Authorize, Event, JournalOptions, Listing, Parent, Persist, Policy, SessionId, SessionWriter, Store, WriterConfig};
 use omgui_bus_api::NodeKey;
-use omgui_core::DomWriter;
+use omgui_core_api::writer::DomWriter;
 use omgui_core_api::{Dom, Draft, ElementKind, Op, Patch, PatchSink, Role, TextUpdate, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_util_api::error::{Errc, Result, fail};

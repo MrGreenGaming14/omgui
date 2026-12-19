@@ -1,11 +1,12 @@
 use super::{Resources, LanguageServers, CAPACITY, IDLE};
 use crate::{Application, platform};
-use omgui_exec::exec::{is_executable, which};
-use omgui_fs::{canonicalize, read_json, write_atomic};
+use omgui_program::{is_executable, which};
+use omgui_paths::canonicalize;
+use omgui_fs::{read_json, write_atomic};
 use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Result, fail};
 use omgui_mcp::lsp::OmpLspMux;
-use omgui_exec::workload::broker::Pool;
+use omgui_workload::broker::Pool;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

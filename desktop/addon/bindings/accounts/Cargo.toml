@@ -8,6 +8,9 @@ publish.workspace = true
 testing = ["omgui-node-workspace/testing"]
 
 [dependencies]
+omgui-settings-api = { path = "../../../../crates/omgui-settings-api" }
+omgui-account-api.workspace = true
+omgui-model-config.workspace = true
 omgui-harness-api.workspace = true
 napi.workspace = true
 napi-derive.workspace = true

@@ -107,7 +107,7 @@ fn is_file(path: &Path) -> bool {
 }
 
 fn object(root: &Path, relative: &str) -> Result<Option<Value>, String> {
-    let path = omgui_fs::confine(root, Path::new(relative)).map_err(|err| format!("{relative}: {err}"))?;
+    let path = omgui_paths::confine(root, Path::new(relative)).map_err(|err| format!("{relative}: {err}"))?;
     match std::fs::symlink_metadata(&path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(format!("{relative}: {err}")),
@@ -165,7 +165,7 @@ fn listed(items: &[String]) -> String {
 }
 
 fn children(root: &Path, relative: &str) -> Result<Vec<(PathBuf, String)>, String> {
-    let dir = omgui_fs::confine(root, Path::new(relative)).map_err(|err| format!("{relative}: {err}"))?;
+    let dir = omgui_paths::confine(root, Path::new(relative)).map_err(|err| format!("{relative}: {err}"))?;
     match std::fs::symlink_metadata(&dir) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(format!("{relative}: {err}")),

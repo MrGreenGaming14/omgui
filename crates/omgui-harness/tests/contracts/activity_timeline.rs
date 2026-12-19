@@ -1,4 +1,5 @@
 use omgui_session_view::activity_timeline::*;
+use omgui_journal::usage::{USAGE_MODE, UsageMode};
 use omgui_core::DomEdit;
 use omgui_core_api::{Dom, ElementKind as E, NodeId, attr};
 use omgui_core_api::{Draft, IntoAttrs, Value};

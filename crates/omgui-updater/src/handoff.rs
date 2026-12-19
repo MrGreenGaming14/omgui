@@ -16,7 +16,7 @@ pub fn app_handoff(root: &Path, running: &Version) -> Option<PathBuf> {
     stage::verify_archive(&staged).ok()?;
     stage::verify_payload(&staged).ok()?;
     let exe = format!("omgui{}", std::env::consts::EXE_SUFFIX);
-    omgui_fs::confine(&staged.payload(), Path::new(&exe)).ok().filter(|path| path.is_file())
+    omgui_paths::confine(&staged.payload(), Path::new(&exe)).ok().filter(|path| path.is_file())
 }
 
 #[cfg(test)]
