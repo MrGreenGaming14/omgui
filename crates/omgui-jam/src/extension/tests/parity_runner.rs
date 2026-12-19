@@ -527,6 +527,8 @@ fn legacy_board_runs_migrate_on_boot() {
 fn sessions_in_the_same_project_choose_independent_jam_defaults_and_keep_live_runs_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let app = Fixture::new(dir.path());
+    let cwd = dir.path().join(".");
+    app.host.borrow_mut().cwd = cwd.clone();
     let (alpha, beta) = ("alpha", "beta");
     app.request(ExtensionCall::Initialize { protocol: PROTOCOL, manifest: Box::new(manifest()), grants: manifest().permissions,
         settings: json!({"project_dir":"app-jams","graph_dirs":["~/shared-jams"],"model":"test/app","effort":"low"}) }).unwrap();
@@ -535,7 +537,7 @@ fn sessions_in_the_same_project_choose_independent_jam_defaults_and_keep_live_ru
     let source = |title: &str| format!("name = '{title}'\n[[node]]\nid = 'check'\nprompt = 'Check {title}.'\noutcomes = ['ok']\n");
     let boards = app.boards();
     for root in [alpha, beta] { boards.create(root, "lead", "ask").unwrap(); }
-    let extra = file(dir.path().join("shared-jams/extra.toml"), &source("shared"));
+    let extra = file(dir.path().join("shared-jams").join("extra.toml"), &source("shared"));
     boards.set_settings(alpha, &JamOverrides {
         project_dir: Some("alpha-jams".into()), model: Some("test/alpha".into()), effort: Some("high".into()),
         max_live: Some(1), ..Default::default()
@@ -552,7 +554,7 @@ fn sessions_in_the_same_project_choose_independent_jam_defaults_and_keep_live_ru
         }
         let listed = catalog(root);
         let path = |name: &str| listed["configs"].as_array().unwrap().iter().find(|info| info["name"] == name).unwrap()["path"].clone();
-        assert_eq!(path("build"), json!(dir.path().join(directory).join("build.toml")));
+        assert_eq!(path("build"), json!(cwd.join(directory).join("build.toml")));
         assert_eq!(path("extra"), json!(extra));
         command(&app, root, "build");
     }
