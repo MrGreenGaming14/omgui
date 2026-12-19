@@ -47,7 +47,9 @@ const help = {
   features: 'features — list feature directories and registered checks',
   dependencies: 'dependencies <feature> — production imports and their reverse edges',
   'graph-health': `graph-health [--json] — rank crates and features by reverse transitive dependents (excluding self).
-    Desktop blast radius includes app and ui as modules; cycles count only direct feature imports.
+    Desktop ranks each feature by its largest single-project rebuild cone, including test projects.
+    Unchanged declarations stop propagation. For changed declarations, direct counts immediate consumers
+    and revTrans bounds the cascade if all re-emit changes. Cycles use production feature imports only.
     Rust uses normal workspace dependencies. Estimated private-edit rebuilds include the edited crate.`,
   coverage: `coverage [feature|feature.behavior] [--tier <name> | --max-tier <name>] [--check]
     coverage --diff <ref> [--check] — compare obligation and dependency changes across platforms;
