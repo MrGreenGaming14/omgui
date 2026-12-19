@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {useSlots} from './slots';
+import {useSlots} from './slots/preferences';
 
 test('a separate React root reports its missing workspace provider', () => {
   function Panel() {

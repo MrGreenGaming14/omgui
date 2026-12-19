@@ -243,9 +243,6 @@
       "path": "./tsconfig.project.shared.json"
     },
     {
-      "path": "./tsconfig.project.slots.json"
-    },
-    {
       "path": "./tsconfig.project.tests.json"
     },
     {

@@ -5,7 +5,7 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {Token} from '@astryxdesign/core/Token';
 import type {Transcript} from '../../../app/shared/api';
-import {useSlots} from '../../../ui/slots';
+import {useSlots} from '../../../ui/slots/composer';
 import {FileChipIcon} from '../../../ui/FileChipIcon';
 import {formatFileSize} from '../shared/api';
 import {activeImages} from './promptDraft';

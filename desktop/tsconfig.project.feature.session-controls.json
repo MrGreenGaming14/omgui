@@ -30,9 +30,6 @@
       "path": "./tsconfig.project.shared.json"
     },
     {
-      "path": "./tsconfig.project.slots.json"
-    },
-    {
       "path": "./tsconfig.project.ui.json"
     }
   ]

@@ -15,6 +15,7 @@
     "ui/resizeOwners.ts",
     "ui/responsive.ts",
     "ui/sharedResizeObserver.ts",
+    "ui/slots.ts",
     "ui/useDomainResource.ts",
     "ui/usePaneSlot.ts"
   ],

@@ -28,7 +28,8 @@
     "features/composer/renderer/wiring.ts",
     "features/composer/shared/promptFiles.ts",
     "features/composer/shared/wiring.ts",
-    "features/composer/verify/api.ts"
+    "features/composer/verify/api.ts",
+    "ui/slots/composer.ts"
   ],
   "references": [
     {
@@ -36,6 +37,9 @@
     },
     {
       "path": "./tsconfig.project.feature.files.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.images.slots.json"
     },
     {
       "path": "./tsconfig.project.feature.preferences.json"
@@ -50,10 +54,10 @@
       "path": "./tsconfig.project.feature.sessions.contracts.json"
     },
     {
-      "path": "./tsconfig.project.shared.json"
+      "path": "./tsconfig.project.feature.transcript.contracts.json"
     },
     {
-      "path": "./tsconfig.project.slots.json"
+      "path": "./tsconfig.project.shared.json"
     },
     {
       "path": "./tsconfig.project.ui.json"
