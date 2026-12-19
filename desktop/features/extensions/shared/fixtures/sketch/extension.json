@@ -1,0 +1,36 @@
+{
+  "manifest": 1,
+  "id": "sketch",
+  "title": "Sketch",
+  "version": "1.0.0",
+  "trust": "trusted",
+  "enabledByDefault": true,
+  "permissions": [
+    "ui"
+  ],
+  "entry": {
+    "runtime": "js",
+    "main": "sketch.js"
+  },
+  "contributes": {
+    "tiles": [
+      {
+        "id": "sketch.panel",
+        "title": "Sketch panel",
+        "view": {
+          "kind": "frame",
+          "entry": "sketch.js"
+        }
+      }
+    ],
+    "gatedActions": [
+      {
+        "action": "sketch.clear",
+        "tiles": [
+          "sketch.panel"
+        ],
+        "surfaces": []
+      }
+    ]
+  }
+}

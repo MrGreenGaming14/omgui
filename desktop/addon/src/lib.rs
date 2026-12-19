@@ -1,6 +1,7 @@
 mod appearance;
 mod configuration;
 mod diagram;
+mod extensions;
 mod maintenance;
 mod network;
 mod platform;

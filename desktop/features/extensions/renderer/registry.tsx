@@ -2,6 +2,7 @@ import {useMemo, useSyncExternalStore, type ComponentType, type ReactNode} from 
 import {Text} from '@astryxdesign/core/Text';
 import {extensionRegistry, type ExtensionRegistry} from '../shared/api';
 import type {ExtensionSlotProps} from './api';
+import {ExtensionFrame} from './ExtensionFrame';
 
 type SlotComponent = ComponentType<Omit<ExtensionSlotProps, 'slot'>>;
 interface RendererExtension {
@@ -40,6 +41,10 @@ export function extensionRenderers(extensions: readonly RendererExtension[], reg
       if (!registry.isEnabled(extension.id)) continue;
       const views = extension.tiles?.(sessionId);
       for (const tile of registry.get(extension.id)!.contributes.tiles ?? []) {
+        if (tile.view.kind === 'frame') {
+          renderers.set(tile.id, () => <ExtensionFrame tile={tile.id} registry={registry} />);
+          continue;
+        }
         const render = views?.[tile.view.entry];
         if (!render) throw new Error('Missing tile renderer: ' + tile.id);
         renderers.set(tile.id, render);

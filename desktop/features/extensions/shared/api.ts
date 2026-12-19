@@ -228,3 +228,43 @@ export interface HostRpcParams {
   'host.id': NoParams;
   'host.notify': {message: string};
 }
+
+export interface ExtensionState {
+  manifest: ExtensionManifest;
+  revision: string;
+  enabled: boolean;
+  approved: boolean;
+  granted: Capability[];
+}
+
+export type ExtensionChange = 'enable' | 'disable' | 'approve' | 'revoke';
+export interface ExtensionSettingsApi {
+  extensionList(): Promise<ExtensionState[]>;
+  extensionChange(id: string, revision: string, change: ExtensionChange): Promise<ExtensionState>;
+  extensionFrameAction(tile: string, action: string, payload: string): Promise<unknown>;
+}
+
+export const EXTENSIONS_CHANGED = 'omgui-extensions-changed';
+
+export function applyExtensionStates(states: readonly ExtensionState[]) {
+  for (const {manifest, enabled} of states) {
+    if (extensionRegistry.get(manifest.id)) extensionRegistry.setEnabled(manifest.id, enabled);
+  }
+}
+
+export function frameURL(manifest: ExtensionManifest, tile: string): string | undefined {
+  if (manifest.trust !== 'bundled' && manifest.trust !== 'trusted') return;
+  const view = manifest.contributes.tiles?.find(item => item.id === tile)?.view;
+  if (view?.kind !== 'frame' || !view.entry.split('/').every(part => /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(part))) return;
+  return `omgui-frame://${manifest.id}/${view.entry}`;
+}
+
+export function frameActionOwner(tile: string, action: string, registry = extensionRegistry) {
+  const owner = registry.tile(tile)?.owner;
+  const manifest = owner && registry.get(owner);
+  if (!manifest || !registry.isEnabled(manifest.id) || !frameURL(manifest, tile) ||
+      !manifest.contributes.gatedActions?.some(gate => gate.action === action && gate.tiles.includes(tile))) {
+    throw new Error('Undeclared or disabled extension frame action');
+  }
+  return manifest.id;
+}
