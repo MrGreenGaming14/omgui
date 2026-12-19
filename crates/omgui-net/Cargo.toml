@@ -22,7 +22,6 @@ data-encoding = "2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [dev-dependencies]
-# Verify the real signer accepts CertificateVerify but rejects grant-proof payloads.
 omgui-trust = { path = "../omgui-trust" }
 
 [target.'cfg(unix)'.dev-dependencies]

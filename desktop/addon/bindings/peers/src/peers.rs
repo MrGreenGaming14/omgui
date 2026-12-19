@@ -11,7 +11,7 @@ use omgui_p2p::{
     NearbySource, Node, NodeConfig, NodeId, RemoteSession, TransportKind, data_dir as p2p_data_dir, resource_label,
 };
 use omgui_settings_api::{TailscaleMode, TailscaleSettings};
-use omgui_bus_api::trust::{Action, GrantId, Resource, Scope};
+use omgui_bus_api::trust::{Action, GrantId, KeySource, Resource, Scope};
 use omgui_util_api::error::{Context as _, fail};
 use omgui_util_api::error::{Errc, Error as UtilError, Result as UtilResult};
 use omgui_util_api::time::ago;

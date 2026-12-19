@@ -1,4 +1,4 @@
-use crate::workload_platform::ExportUsage;
+use crate::platform::workload::ExportUsage;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
@@ -328,7 +328,7 @@ fn group_status(group: &Group, session: Option<&SessionMeta>, unique_session: bo
         return (GroupStatus::Paused, "Paused".into());
     }
     if group.usage.tasks == 0 {
-        return (GroupStatus::Exited, crate::workload_platform::EMPTY_GROUP.into());
+        return (GroupStatus::Exited, crate::platform::workload::EMPTY_GROUP.into());
     }
     if unique_session
         && let Some(session) = session
@@ -431,7 +431,7 @@ fn build_report(
             let label = group_label(&group.owner, session_meta.and_then(|meta| meta.title.as_deref()));
             let (state, state_detail) = group_status(&group, session_meta, unique_session);
             let active = active_protection && group.usage.tasks > 0;
-            let is_terminal = crate::workload_platform::TERMINAL_SIGNALS && matches!(group.owner, Owner::Terminal { .. });
+            let is_terminal = crate::platform::workload::TERMINAL_SIGNALS && matches!(group.owner, Owner::Terminal { .. });
             let can_interrupt = active
                 && !group.paused
                 && unique_session

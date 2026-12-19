@@ -3,6 +3,7 @@ mod configuration;
 mod diagram;
 mod maintenance;
 mod network;
+mod platform;
 mod profile_actions;
 mod runtime;
 mod session_actions;

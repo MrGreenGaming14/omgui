@@ -25,7 +25,8 @@ test('streamed text belongs to a changed session and has an ordered, safe range'
   const delta = {session: 's', stream: 'token', from: 0, to: 1, id: '42', role: 'assistant', text: 'hello'};
   const batch = {cursor: '1', resync: false, changed: ['s'], removed: [], deltas: [delta]};
   assert.deepEqual(parseSessionChanges(batch), batch);
-  for (const bad of [{session: 'other'}, {stream: ''}, {id: '0'}, {role: 'tool'}, {to: 0}, {from: -1},
+  assert.throws(() => parseSessionChanges({...batch, deltas: [{...delta, stream: ''}]}), /Invalid message stream/);
+  for (const bad of [{session: 'other'}, {id: '0'}, {role: 'tool'}, {to: 0}, {from: -1},
     {to: 1.5}, {to: Number.MAX_SAFE_INTEGER + 1}, {text: []}, {raw: 'internal'}]) {
     assert.throws(() => parseSessionChanges({...batch, deltas: [{...delta, ...bad}]}), /Invalid transcript/);
   }

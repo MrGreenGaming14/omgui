@@ -1,7 +1,6 @@
 mod platform;
 mod session_changes;
 mod transcript_stream;
-mod workload_platform;
 mod workloads;
 pub mod decisions;
 pub mod sent_files;
@@ -154,7 +153,7 @@ pub async fn interrupt(data_dir: String, id: String) -> Result<()> {
 #[napi]
 fn init_workload() -> Option<String> {
     match omgui_workload::init() {
-        omgui_workload::Protection::Unavailable(reason) if workload_platform::REPORT_UNAVAILABLE => Some(reason),
+        omgui_workload::Protection::Unavailable(reason) if platform::workload::REPORT_UNAVAILABLE => Some(reason),
         _ => None,
     }
 }

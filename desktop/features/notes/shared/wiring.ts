@@ -41,7 +41,7 @@ export function createNotesCloseBridge(ipc: Pick<IpcRenderer, 'on' | 'removeList
       active = false;
       subscribed = false;
       ipc.removeListener(NOTES_CLOSE_CHANNEL, dispatch);
-      ipc.sendSync(request.channel, false);
+      ipc.sendSync(channel, false);
     };
   };
 }

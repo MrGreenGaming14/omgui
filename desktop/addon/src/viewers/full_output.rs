@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::runtime::Lease;
 use omgui_napi::validate_session_id;
-use crate::viewers::platform::open_scoped_file;
+use crate::platform::viewers::open_scoped_file;
 
 #[derive(PartialEq, Eq)]
 struct Origin<'a> {

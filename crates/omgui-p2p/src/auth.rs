@@ -274,6 +274,7 @@ impl GrantService {
         Self { access, store, renew_margin_ms, undelivered: Mutex::default() }
     }
 
+    #[cfg(test)]
     pub fn key(&self) -> PublicKey { self.store.public_key().into() }
 
     pub async fn challenge(&self, peer: NodeId, stream: &mut Stream) -> Result<Vec<VerifiedGrant>> {

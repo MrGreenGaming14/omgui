@@ -16,32 +16,20 @@ fn layer(name: &str) -> Option<Layer> {
         name if api(name) => Contract,
         "omgui-app" | "omgui-app-node" => Root,
 
-        // Projects and updater use filesystem and subprocess operations.
         "omgui-fs" | "omgui-exec" => Primitive,
-        // MCP and sandbox both supervise process trees.
         "omgui-workload" => Primitive,
-        // Peer and remote services generate IDs and supervise asynchronous tasks.
         "omgui-id" | "omgui-task" => Primitive,
-        // ISO timestamps in provider transcripts and the models binding's usage log.
         "omgui-time" => Primitive,
-        // TLS for MCP and updater, SSH for remote and sandbox, transport for p2p and remote.
         "omgui-tls" | "omgui-ssh" | "omgui-net" => Primitive,
-        // Sessions and p2p both edit DOMs, distribute patches and read journals.
         "omgui-core" | "omgui-bus" | "omgui-journal" => Primitive,
-        // Typed dispatch in projects, remote and sandbox.
         "omgui-tools" => Primitive,
-        // Session, sandbox and surfaces all manage adapter lifecycles.
         "omgui-harness-runtime" => Primitive,
-        // Resource leases and errors for models, projects, p2p, session and surfaces bindings.
         "omgui-napi" => Primitive,
 
-        // Only provider drivers and the composition roots share these implementation details.
         "omgui-acp" | "omgui-backend" | "omgui-codec" | "omgui-engine" | "omgui-rpc" => Internal("providers"),
 
         "omgui-api-lint" => Domain("lint"),
         "omgui-ci-features" => Domain("ci"),
-        // Plugin inventory and installation target the same provider CLIs. Their use of
-        // RPC child handles doesn't make the rest of the provider transport general-purpose.
         "omgui-plugins" | "omgui-harness" | "omgui-harness-antigravity" | "omgui-harness-claude"
         | "omgui-harness-codex" | "omgui-harness-omp" | "omgui-harness-omp2" | "omgui-harness-opencode" => Domain("providers"),
         "omgui-jam" => Domain("jam"),
@@ -79,7 +67,6 @@ pub(super) fn classified(name: &str, manifest: &std::path::Path) -> bool {
 
 pub(super) fn root(name: &str) -> bool { matches!(layer(name), Some(Layer::Root)) }
 
-// Count distinct production owners, not roots, tests, shared utilities or individual drivers.
 pub(super) fn check_primitives(packages: &[super::Package], problems: &mut super::Problems) {
     use Layer::*;
     let mut consumers = std::collections::BTreeMap::<_, std::collections::BTreeSet<_>>::new();
@@ -98,8 +85,6 @@ pub(super) fn check_primitives(packages: &[super::Package], problems: &mut super
     }
 }
 
-// Even a justified test dependency must not expose internals or link sibling drivers.
-// omgui-harness itself supplies test fixtures, not a concrete driver.
 pub(super) fn private_edge(from: &str, to: &str) -> bool {
     use Layer::*;
     match (layer(from), layer(to)) {

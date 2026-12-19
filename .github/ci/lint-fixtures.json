@@ -19,19 +19,28 @@
     "API cycles traverse private re-exports and type edges but exclude upstream APIs and local cycles",
     "a comment violation does not hide an import violation in the same file",
     "app shared contracts cannot depend on features and only composition entries can consume their APIs",
+    "desktop/ui cannot import features even through per-consumer slot files",
     "directory imports and repository fixtures resolve on disk",
     "driver helpers are restricted to verification and tests, including the native test harness",
     "dynamic imports, requires and literal URLs use syntax, not JSX text",
     "feature APIs reject wildcard and default exports but private files may use them",
     "feature APIs respect layers and type-only crossings",
+    "feature imports cannot bypass layer APIs via wiring, directories or repository paths",
     "features can consume host contracts but not private host modules",
     "features can consume public APIs and app shared contracts",
+    "global interfaces and module augmentation cannot aggregate feature APIs",
+    "leaf contracts reject relative type dependencies in every syntax",
     "missing relative targets and unowned files fail",
+    "neutral code cannot name features in identifiers, literals, templates or paths",
     "only a layer api.ts is public, including for dynamic and type imports",
     "only app entries and tests can use composition, which consumes public shared APIs",
+    "only composition can collect more than one renderer slot contract",
+    "renderer contracts cannot expose state, even as types or through a renamed store",
     "renderers and web consume UI, but only web can reuse the app renderer entry",
     "runtime packages allow type imports and tests only",
     "same-feature imports respect layers",
+    "shared feature APIs stay standalone leaf contracts without internal re-exports",
+    "unrelated private files can close a feature cycle across layers, but tests do not",
     "wiring stays private to app composition and still respects layers"
   ],
   "tooling/lint/input.test.ts": [
@@ -48,6 +57,10 @@
     "platform lint catches OS names, path flavors, and Node platform access",
     "platform modules, tooling, packaging, tests and verification scenarios are exempt"
   ],
+  "tooling/lint/projects.test.ts": [
+    "app projects may consume only wiring and tests cannot reach into another feature",
+    "neither a feature implementation nor a contract can pull in a private feature project"
+  ],
   "tooling/lint/rust-platform.test.ts": [
     "Rust build scripts, test files and inline test modules are exempt",
     "Rust platform APIs include grouped imports and qualified paths",
@@ -56,13 +69,22 @@
     "Rust strings, comments and portable names are not platform code"
   ],
   "crates/omgui-api-lint/tests/spine.rs": [
+    "an_api_suffix_does_not_reclassify_a_binding_as_a_contract",
+    "binding_build_scripts_cannot_link_other_bindings",
     "declarations_and_local_exports_pass_and_only_implementation_edges_are_reported",
+    "drivers_and_roots_do_not_make_a_provider_utility_cross_domain",
+    "forbidden_boundary_edges_are_rejected_even_if_allowlisted",
     "forbidden_items_report_source_lines_even_in_nested_and_conditional_modules",
+    "foreign_dev_edges_require_a_separate_current_justification",
+    "foreign_implementations_are_forbidden_even_when_allowlisted",
     "helpers_constructors_and_extension_traits_need_no_dependencies",
+    "isolated_packages_still_need_a_layer",
     "manifests_reject_build_scripts_proc_macros_and_forbidden_edges",
-    "normal_edges_must_match_the_ratcheted_budget",
+    "normal_edges_must_match_the_explicit_allowlist_and_cannot_swap",
+    "provider_internals_and_sibling_drivers_cannot_be_allowlisted",
     "pure_vocabulary_impls_can_convert_and_format_declared_types",
     "rejects_impure_methods_and_undeclared_types",
+    "renamed_dev_dependencies_cannot_hide_the_addon_or_another_domain",
     "vocabulary_macros_can_generate_types_used_by_inherent_methods"
   ]
 }

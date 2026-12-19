@@ -208,7 +208,7 @@ fn apply_project_settings_edit(current: ProjectSettings, edit: ProjectSettingsEd
     }
 }
 
-pub use crate::configuration::platform::is_local_absolute;
+pub use crate::platform::configuration::is_local_absolute;
 
 pub fn registered_folder_available(folder: &Path) -> bool {
     is_local_absolute(folder)

@@ -32,7 +32,6 @@ tracing.workspace = true
 data-encoding = "2"
 
 [dev-dependencies]
-# The two-node and protocol fixtures exercise real journal, grant and revocation behavior.
 omgui-session = { path = "../omgui-session" }
 omgui-trust = { path = "../omgui-trust" }
 tempfile.workspace = true

@@ -1,4 +1,3 @@
-mod platform;
 mod domain_screens;
 pub mod notes;
 pub mod preferences;

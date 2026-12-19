@@ -33,7 +33,7 @@ fn plain_component(s: &str) -> bool {
         && !s.ends_with('.')
         && !s.ends_with(' ')
         && s.chars().all(|c| !c.is_control())
-        && !super::RESERVED.iter().any(|r| stem.eq_ignore_ascii_case(r))
+        && !omgui_settings_api::theme::reserved_device_name(stem)
 }
 
 fn entry_rel(name: &str) -> Result<Option<PathBuf>> {

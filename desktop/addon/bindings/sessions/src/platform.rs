@@ -1,3 +1,4 @@
+pub(crate) mod workload;
 use crate::sent_images::MAX_BYTES;
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -70,7 +71,7 @@ pub(crate) fn open_image(data_dir: &Path, session: &str, batch: &str, name: &str
 
 #[cfg(windows)]
 pub(crate) fn open_image(data_dir: &Path, session: &str, batch: &str, name: &str) -> io::Result<File> {
-    omgui_napi::windows_image_file::open(data_dir, &crate::sent_images::session_dir(Path::new(""), session).join(batch).join(name))
+    omgui_napi::platform::windows_image_file::open(data_dir, &crate::sent_images::session_dir(Path::new(""), session).join(batch).join(name))
 }
 
 #[cfg(not(any(unix, windows)))]

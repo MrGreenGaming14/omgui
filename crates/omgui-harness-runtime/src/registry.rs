@@ -14,6 +14,8 @@ pub struct HarnessEnv {
 
 pub type Login = dyn LoginStrategy<mpsc::Receiver<LoginControl>, mpsc::Sender<LoginUpdate>>;
 
+type AccountFactory = fn(Option<PathBuf>) -> Option<Arc<dyn HarnessAccount<Login>>>;
+
 pub struct Harness {
     pub id: &'static str,
     pub label: &'static str,
@@ -22,7 +24,7 @@ pub struct Harness {
     pub executable: &'static str,
     pub traits: HarnessTraits,
     pub build: fn(&HarnessEnv, Option<PathBuf>) -> Arc<dyn Adapter>,
-    pub account: fn(Option<PathBuf>) -> Option<Arc<dyn HarnessAccount<Login>>>,
+    pub account: AccountFactory,
 }
 
 pub struct Registry {

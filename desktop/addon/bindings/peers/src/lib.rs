@@ -11,11 +11,12 @@ use omgui_p2p::{NetdSlot, NodeConfig, binding::Peers};
 use omgui_settings_api::TailscaleSettings;
 
 pub type Edit = Box<dyn FnOnce(&mut TailscaleSettings) + Send>;
+type Load = for<'a> fn(&'a Lease) -> BoxFuture<'a, Result<Arc<dyn Peers>>>;
 type Save = fn(&Path, Edit) -> Result<std::result::Result<TailscaleSettings, String>>;
 type Decision = fn(&Dom, &str, Vec<String>, String) -> Result<(NodeId, Answer)>;
 
 pub struct PeerHost {
-    pub load: for<'a> fn(&'a Lease) -> BoxFuture<'a, Result<Arc<dyn Peers>>>,
+    pub load: Load,
     pub netd: fn(&State) -> NetdSlot,
     pub configure: fn(&Path, &mut NodeConfig),
     pub sharing: fn(&Path) -> (Vec<String>, bool),

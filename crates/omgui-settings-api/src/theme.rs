@@ -12,8 +12,12 @@ const RESERVED: &[&str] = &[
     "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ];
 
+pub fn reserved_device_name(stem: &str) -> bool {
+    RESERVED.iter().any(|name| stem.eq_ignore_ascii_case(name))
+}
+
 pub fn valid_slug(slug: &str) -> bool {
-    valid_control_id(slug) && !RESERVED.contains(&slug)
+    valid_control_id(slug) && !reserved_device_name(slug)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

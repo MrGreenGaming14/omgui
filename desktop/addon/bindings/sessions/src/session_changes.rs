@@ -504,17 +504,18 @@ mod tests {
 
     #[tokio::test]
     async fn pending_reader_wakes_for_setup_resync_and_shutdown() {
+        use std::task::Poll;
         let feed = Feed::new();
         let first = read(&feed, None).await;
         let waiting = feed.watch(first["cursor"].as_str(), Duration::from_secs(1));
         tokio::pin!(waiting);
-        assert!(futures::poll!(&mut waiting).is_pending());
+        assert!(std::future::poll_fn(|cx| Poll::Ready(waiting.as_mut().poll(cx))).await.is_pending());
         feed.reconcile([Change::Resync]);
         let batch: Value = serde_json::from_str(&waiting.await.unwrap()).unwrap();
         assert_eq!(batch["resync"], true);
         let waiting = feed.watch(batch["cursor"].as_str(), Duration::from_secs(1));
         tokio::pin!(waiting);
-        assert!(futures::poll!(&mut waiting).is_pending());
+        assert!(std::future::poll_fn(|cx| Poll::Ready(waiting.as_mut().poll(cx))).await.is_pending());
         feed.close();
         feed.reconcile([Change::Resync]);
         assert!(waiting.await.unwrap_err().to_string().contains("shut down"));

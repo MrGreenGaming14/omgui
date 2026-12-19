@@ -5,7 +5,7 @@ mod unix;
 #[cfg(unix)]
 pub(crate) use unix::open;
 #[cfg(windows)]
-pub(crate) use omgui_napi::windows_image_file::{open, open_for_history as open_scoped_file};
+pub(crate) use omgui_napi::platform::windows_image_file::{open, open_for_history as open_scoped_file};
 #[cfg(not(windows))]
 pub(crate) use open as open_scoped_file;
 

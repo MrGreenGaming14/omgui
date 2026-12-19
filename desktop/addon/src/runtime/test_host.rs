@@ -35,7 +35,7 @@ pub async fn offline_peers(dir: &str) -> Arc<dyn Peers> {
     let grants = Arc::new(omgui_trust::GrantStore::open(&app.data_dir().join("grants.db")).unwrap());
     let config = NodeConfig::new(data_dir(app.data_dir()), "local", env!("CARGO_PKG_VERSION"));
     let node = Node::open(config, KeySource::Memory { reason: "test".into() },
-        Arc::clone(app.library()), grants.authority(&identity)).unwrap();
+        app.library().clone(), grants.authority(&identity)).unwrap();
     let lease = Lease::acquire(dir.into()).await.unwrap();
     let app: Arc<dyn Peers> = lease.application().unwrap().clone();
     app.peer_slot().set(Some(node));

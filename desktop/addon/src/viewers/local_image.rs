@@ -64,7 +64,7 @@ pub(crate) async fn read_session_image(data_dir: String, id: String, target: Str
     }).await
 }
 
-use crate::viewers::platform;
+use crate::platform::viewers as platform;
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_SIDE: u32 = 8192;

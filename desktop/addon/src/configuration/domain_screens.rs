@@ -336,7 +336,7 @@ fn routing_stamp(discovery: &agents::Discovery) -> Option<String> {
         let path = path.as_os_str().as_encoded_bytes();
         hash.update(path.len().to_le_bytes());
         hash.update(path);
-        crate::configuration::platform::hash_routing_metadata(&mut hash, meta)?;
+        crate::platform::configuration::hash_routing_metadata(&mut hash, meta)?;
     }
     Some(hex_digest(hash.finalize()))
 }

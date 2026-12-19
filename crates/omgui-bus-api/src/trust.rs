@@ -236,7 +236,6 @@ pub type Pending<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 pub type Renew<'a, K> = Box<dyn Fn(K, GrantId) -> Pending<'static, Vec<u8>> + Send + Sync + 'a>;
 pub type Renewals = Vec<(GrantId, Result<i64>)>;
 
-/// A grant store bound to a single signing identity. Key material never leaves the issuer.
 pub trait Authority<K>: TlsVerifySigner {
     fn self_signed_tls_cert_der(&self) -> Vec<u8>;
     fn challenge(&self) -> Result<Challenge>;
