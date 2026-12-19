@@ -1,0 +1,36 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/buttons/renderer/ButtonsPanel.tsx",
+    "features/buttons/renderer/ProfileButtons.tsx",
+    "features/buttons/renderer/actionSession.ts",
+    "features/buttons/renderer/buttonActions.ts",
+    "features/buttons/renderer/client.ts",
+    "features/buttons/renderer/extension.ts",
+    "features/buttons/renderer/slots.ts",
+    "features/buttons/renderer/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.composer.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.extensions.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.profiles.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.sessions.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.tiling.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

@@ -1,27 +1,24 @@
+import {client} from './client';
+import type {TerminalViewProps} from './api';
 import {Fragment, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
-import {assertTerminalCommand, terminalOutputLimit, type TerminalSnapshot} from '../shared/projectTerminal';
-import {terminalRuns} from './terminalPalette';
+import {assertTerminalCommand, terminalOutputLimit, type TerminalSnapshot} from '../shared/api';
+import {ansiRuns} from '../../../ui/ansi';
 
 const pollMs = 200;
 
-export interface TerminalViewProps {
-  text: string;
-  label: string;
-}
-
 export function TerminalOutput({text, label}: TerminalViewProps) {
-  const runs = useMemo(() => terminalRuns(text), [text]);
+  const runs = useMemo(() => ansiRuns(text), [text]);
   const transcript = useRef<HTMLPreElement>(null);
   const followsOutput = useRef(true);
   useLayoutEffect(() => {
     const element = transcript.current;
     if (element && followsOutput.current) element.scrollTop = element.scrollHeight;
   }, [text]);
-  return <pre ref={transcript} tabIndex={0} className="terminal-output" aria-label={label} role="region"
+  return <pre ref={transcript} tabIndex={0} className="terminal-output reserves-keyboard" aria-label={label} role="region"
     onScroll={event => {
       const {scrollTop, scrollHeight, clientHeight} = event.currentTarget;
       followsOutput.current = scrollHeight - scrollTop - clientHeight <= 1;
@@ -47,7 +44,7 @@ export function TerminalPanel({session, project}: {session: string; project: str
   const [output, setOutput] = useState(emptyOutput);
   const active = useRef<Request | null>(null);
   const commandInput = useRef<HTMLTextAreaElement>(null);
-  const api = window.omgui;
+  const api = client();
 
   useLayoutEffect(() => () => {
     const request = active.current;
@@ -168,7 +165,7 @@ export function TerminalPanel({session, project}: {session: string; project: str
       if (!event.repeat) void submit();
     }}>
       <VStack gap={2} align="start">
-        <TextArea ref={commandInput} label="Command" controlClassName="terminal-command" width="100%" rows={1} value={command}
+        <TextArea ref={commandInput} label="Command" controlClassName="terminal-command reserves-keyboard" width="100%" rows={1} value={command}
           enterKeyHint="go" hasAutoCorrect={false} hasSpellCheck={false} autoCapitalize="none"
           onChange={value => { setCommand(value); setError(''); }} />
         <Button type="submit" label="Run command" size="sm" isLoading={writing} isDisabled={writing || !command.trim()} />

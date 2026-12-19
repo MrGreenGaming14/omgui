@@ -1,6 +1,6 @@
 [package]
 name = "omgui-util-api"
-description = "Shared error codes and result types"
+description = "Shared errors, lock extensions, text and clock helpers"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

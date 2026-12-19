@@ -1,16 +1,57 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use omgui_app::{AppEvent, Application, PromptDelivery, PromptMode, QueuedDelivery};
+use omgui_app::Application;
+use omgui_harness_api::workspace::{AppEvent, PromptMode, QueuedDelivery};
+use omgui_session::workspace::PromptDelivery;
 use omgui_bus_api::NodeKey;
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, DeliveryError, Feature, HarnessSession, ModelSwitch, Prompt, SessionConfig};
-use omgui_core::{DecisionStatus, Dom, ElementKind, PatchSink, SessionMode, TurnStatus, Value, attr};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
+use omgui_harness_api::{Answer, Availability, Capabilities, DeliveryError, Feature, ModelSwitch, Prompt};
+use omgui_core_api::{DecisionStatus, Dom, ElementKind, PatchSink, SessionMode, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
-use omgui_harness::{codex::CodexAdapter, testing::{FakeProcess, ScriptedAdapter}};
+use omgui_harness_codex::CodexAdapter;
+use omgui_harness::testing::{FakeProcess, ScriptedAdapter};
 use omgui_util_api::error::{Errc, Result};
 use tempfile::TempDir;
+
+#[tokio::test]
+async fn omp_and_omp2_share_concurrent_version_probes() {
+    use omgui_harness_omp::{OmpAdapter, OmpAdapterConfig};
+    let dir = tempfile::tempdir().unwrap();
+    let script = r#"< set_dom_subscription sub
+> {"type":"response","id":{{sub}},"success":true}
+< get_state st
+> {"type":"response","id":{{st}},"success":true,"data":{"sessionId":"native-7"}}
+"#;
+    let fake = FakeProcess::install(dir.path(), script).unwrap();
+    std::fs::write(dir.path().join("help"), r#"
+  --no-tools    Allow only the built-in tools named in --tools; load no MCP,
+                LSP, extensions, custom tools or memory
+  --approval-mode=<value>    Override tools.approvalMode for this session (always-ask|always-ask-cached|write|yolo)
+  --no-extensions    Disable extension discovery
+"#).unwrap();
+    std::fs::write(dir.path().join("version"), "19.5.0\n").unwrap();
+    let count = dir.path().join("version-count");
+    std::fs::write(&count, "").unwrap();
+    let harness = fake.executable().display();
+    #[cfg(windows)]
+    let wrapper = dir.path().join("wrap.cmd");
+    #[cfg(not(windows))]
+    let wrapper = dir.path().join("wrap");
+    #[cfg(windows)]
+    std::fs::write(&wrapper, format!("@echo off\r\nif \"%~1\"==\"--version\" echo x>>\"{}\"\r\n\"{}\" %*\r\n", count.display(), harness)).unwrap();
+    #[cfg(not(windows))]
+    omgui_exec::exec::write_executable(&wrapper, format!("#!/bin/sh\ncase \"$1\" in --version) printf x >> \"{}\" ;; esac\nexec \"{}\" \"$@\"\n", count.display(), harness)).unwrap();
+    let omp = OmpAdapter::new(OmpAdapterConfig { executable: wrapper.clone(), ..OmpAdapterConfig::new("owner", dir.path().join("state")) });
+    let omp2 = omgui_engine::EngineAdapter::new(&omgui_harness_omp2::DIALECT, wrapper);
+    let (omp_ready, omp2_ready) = futures::join!(omp.availability(), omp2.availability());
+    assert!(omp_ready.is_ready(), "{omp_ready:?}");
+    assert!(omp2_ready.is_ready(), "{omp2_ready:?}");
+    let probes = std::fs::read(count).unwrap().iter().filter(|&&byte| byte == b'x').count();
+    assert_eq!(probes, 1, "OMP and OMP² share one concurrent version probe");
+}
 
 fn application() -> (TempDir, Application) {
     let data = tempfile::tempdir().unwrap();
@@ -94,7 +135,7 @@ async fn queue_waits_through_approval_and_drains_in_fifo_order() {
     assert_eq!(cancelled.await.unwrap().unwrap(), QueuedDelivery::Withdrawn);
     assert!(!app.withdraw_queued_message(id, sequence));
     let mut pending = Vec::new();
-    app.visit_queued_prompts(id, |_, text, _| pending.push(text.to_owned()));
+    app.visit_queued_prompts(id, |_, prompt| pending.push(prompt.text.clone()));
     assert_eq!(pending, ["ask", "follow up"]);
     assert!(matches!(first.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
     assert!(matches!(second.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
@@ -185,7 +226,7 @@ await-file finish-followup
 }
 
 async fn journal_node(app: &Application, session: &str, feed: &mut tokio::sync::broadcast::Receiver<AppEvent>,
-    select: impl Fn(&omgui_core::Node) -> bool) -> NodeId
+    select: impl Fn(&omgui_core_api::Node) -> bool) -> NodeId
 {
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
@@ -213,7 +254,7 @@ async fn a_direct_binding_publishes_before_registration_and_wakes_its_queue_afte
     assert!(app.binding(id).is_none());
     drop(close);
     let root = writer.with_dom(|dom| dom.root().unwrap().id);
-    let turn = writer.commit(omgui_core::Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap();
+    let turn = writer.commit(omgui_core_api::Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap();
     assert_eq!(feed.recv().await.unwrap(), AppEvent::Bound { session: id.into() });
     for seq in [seed, turn.seq] {
         assert_eq!(tokio::time::timeout(Duration::from_secs(2), feed.recv()).await.unwrap().unwrap(),
@@ -225,7 +266,7 @@ async fn a_direct_binding_publishes_before_registration_and_wakes_its_queue_afte
     let PromptDelivery::Queued { receipt, .. } = app.send_with_mode(id, prompt("after"), Some(PromptMode::Queue)).await.unwrap()
         else { panic!("the open journal turn must hold the prompt") };
     tokio::task::yield_now().await;
-    writer.commit(omgui_core::Draft::set(turn.node, attr::STATUS, TurnStatus::Done)).unwrap();
+    writer.commit(omgui_core_api::Draft::set(turn.node, attr::STATUS, TurnStatus::Done)).unwrap();
     assert_eq!(tokio::time::timeout(Duration::from_secs(2), receipt).await.unwrap().unwrap().unwrap(), QueuedDelivery::Sent);
     assert_eq!(adapter.seen().prompts, ["after"]);
     app.shutdown().await.unwrap();
@@ -233,7 +274,7 @@ async fn a_direct_binding_publishes_before_registration_and_wakes_its_queue_afte
 
 #[tokio::test]
 async fn a_retired_observer_cannot_publish_over_a_replacement_on_the_same_writer() {
-    use omgui_core::Draft;
+    use omgui_core_api::Draft;
     let (data, app) = application();
     let id = "rebound";
     let config = SessionConfig { session_id: id.into(), cwd: data.path().into(), ..Default::default() };
@@ -315,7 +356,7 @@ struct ReserveOnPlan {
 impl HarnessSession for ReserveOnPlan {
     fn harness(&self) -> &'static str { self.inner.harness() }
     fn plan_only(&self) -> bool { self.inner.plan_only() }
-    fn state(&self) -> omgui_contracts_harness::SessionState { self.inner.state() }
+    fn state(&self) -> omgui_harness_api::SessionState { self.inner.state() }
     async fn wait_idle(&self) -> Result<()> { self.inner.wait_idle().await }
     async fn shutdown(&self) -> Result<()> { self.inner.shutdown().await }
     async fn interrupt(&self) -> Result<()> { self.inner.interrupt().await }
@@ -328,7 +369,7 @@ impl HarnessSession for ReserveOnPlan {
         assert_eq!(answer.values, [answer::DENY]);
         if answer.by == "operator" { tokio::task::yield_now().await; }
         (self.reserve)();
-        omgui_core::DomWriter::new(&*self.sink).answer(decision, answer.values, &answer.by, answer.reason.as_deref())?;
+        omgui_core_api::writer::DomWriter::new(&*self.sink).answer(decision, answer.values, &answer.by, answer.reason.as_deref())?;
         Ok(())
     }
 }
@@ -364,7 +405,7 @@ async fn start_with_close(app: &Application, adapter: ScriptedAdapter, config: S
 
 #[tokio::test]
 async fn binding_reviews_the_first_completed_plan_at_the_cut_or_in_order_after_it() {
-    use omgui_core::{Draft, Role};
+    use omgui_core_api::{Draft, Role};
     use TurnStatus::{Done, Running};
     for (initial, preexisting, filler, second) in [
         (Running, true, 0, false),
@@ -426,7 +467,7 @@ async fn binding_reviews_the_first_completed_plan_at_the_cut_or_in_order_after_i
 
 #[tokio::test]
 async fn the_same_live_writer_keeps_completion_order_without_a_binding() {
-    use omgui_core::{Draft, Role};
+    use omgui_core_api::{Draft, Role};
     use TurnStatus::{Cancelled, Done, Running};
     for schedule in ["bound", "late", "rebound", "restored"] {
         for (reverse, second) in [(false, Done), (true, Done), (false, Cancelled)] {
@@ -491,7 +532,7 @@ async fn the_same_live_writer_keeps_completion_order_without_a_binding() {
 
 #[tokio::test]
 async fn a_done_turn_waits_for_plan_text_across_polls_and_lag() {
-    use omgui_core::{Draft, Role};
+    use omgui_core_api::{Draft, Role};
     use omgui_settings::app::SessionHook;
     for (statuses, rebind, compete, remove) in [
         (true, false, false, false),
@@ -553,7 +594,7 @@ async fn a_done_turn_waits_for_plan_text_across_polls_and_lag() {
 
 #[tokio::test]
 async fn first_ready_message_wins_even_when_an_older_done_turn_gets_text_later() {
-    use omgui_core::{Draft, MessageKind, Role};
+    use omgui_core_api::{Draft, MessageKind, Role};
     for (overflow, initial) in [(false, TurnStatus::Done), (true, TurnStatus::Running)] {
         let (data, app) = application();
         let id = "ready";
@@ -599,7 +640,7 @@ async fn first_ready_message_wins_even_when_an_older_done_turn_gets_text_later()
 
 #[tokio::test]
 async fn removing_the_trigger_message_keeps_the_ready_turn_in_order() {
-    use omgui_core::{Draft, Role};
+    use omgui_core_api::{Draft, Role};
     use TurnStatus::{Cancelled, Done, Running};
     for before in [0, 4095, 4096] {
         let (data, app) = application();
@@ -634,7 +675,7 @@ async fn removing_the_trigger_message_keeps_the_ready_turn_in_order() {
 
 #[tokio::test]
 async fn plan_readiness_follows_each_patch_of_an_atomic_batch() {
-    use omgui_core::{Draft, Role};
+    use omgui_core_api::{Draft, Role};
     use TurnStatus::{Done, Running};
     for batch in [false, true] {
         for append in [false, true] {
@@ -671,7 +712,7 @@ async fn plan_readiness_follows_each_patch_of_an_atomic_batch() {
 
 #[tokio::test]
 async fn binding_before_or_after_a_legacy_step_preserves_the_first_eligible_plan() {
-    use omgui_core::{Draft, Role};
+    use omgui_core_api::{Draft, Role};
     for late in [false, true] {
         for fillers in [0, 4096] {
             for change in ["unchanged", "failed", "finished", "removed", "edited", "reopened", "atomic reopen", "survivor"] {
@@ -758,7 +799,7 @@ async fn binding_before_or_after_a_legacy_step_preserves_the_first_eligible_plan
 
 #[tokio::test]
 async fn plan_retries_a_refusal_only_after_the_competing_claim_releases() {
-    use omgui_core::{Draft, Role};
+    use omgui_core_api::{Draft, Role};
     for (close, burst) in [(false, 4097), (true, 4097), (true, 0)] {
         let (data, app) = application();
         let id = "claimed";
@@ -794,7 +835,7 @@ async fn plan_retries_a_refusal_only_after_the_competing_claim_releases() {
             while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq == through) {}
         }).await.unwrap();
         let answers = std::iter::from_fn(|| writes.try_recv()).filter(|event| {
-            matches!(event, omgui_bus::Event::Patch(p) if p.node == approval.node && matches!(&p.op, omgui_core::Op::Set { name, .. } if name == attr::ANSWER))
+            matches!(event, omgui_bus::Event::Patch(p) if p.node == approval.node && matches!(&p.op, omgui_core_api::Op::Set { name, .. } if name == attr::ANSWER))
         });
         assert_eq!(answers.count(), 1);
         writer.with_dom(|dom| {
@@ -808,7 +849,7 @@ async fn plan_retries_a_refusal_only_after_the_competing_claim_releases() {
 
 #[tokio::test]
 async fn a_paused_denial_preserves_the_next_ready_position_of_an_unsubmitted_turn() {
-    use omgui_core::{Draft, Role};
+    use omgui_core_api::{Draft, Role};
     use TurnStatus::{Cancelled, Done};
     for before in [0, 4095, 4096] {
         let (data, app) = application();
@@ -843,7 +884,7 @@ async fn a_paused_denial_preserves_the_next_ready_position_of_an_unsubmitted_tur
 
 #[tokio::test]
 async fn a_plan_retry_after_advisor_selection_precedes_the_next_ready_turn() {
-    use omgui_core::{Draft, Role};
+    use omgui_core_api::{Draft, Role};
     use omgui_settings::app::SessionHook;
     use TurnStatus::{Cancelled, Done, Running};
     let schedules = [(false, true), (true, true), (true, false)];
@@ -917,7 +958,7 @@ async fn a_plan_retry_after_advisor_selection_precedes_the_next_ready_turn() {
 
 #[tokio::test]
 async fn edits_to_a_reviewed_turn_cannot_consume_the_revision_step() {
-    use omgui_core::{Draft, Role};
+    use omgui_core_api::{Draft, Role};
     let (data, app) = application();
     let id = "revise";
     app.register_adapter(Arc::new(ScriptedAdapter::new("scripted").with_question()), &["always-ask"]);
@@ -966,7 +1007,7 @@ async fn edits_to_a_reviewed_turn_cannot_consume_the_revision_step() {
 
 #[tokio::test]
 async fn rebinding_with_a_waiting_plan_does_not_review_an_older_turn_again() {
-    use omgui_core::{Draft, Role};
+    use omgui_core_api::{Draft, Role};
     for fillers in [0, 4096] {
         let (data, app, _) = plan_application();
         let id = "rebind-review";
@@ -1010,7 +1051,7 @@ async fn rebinding_with_a_waiting_plan_does_not_review_an_older_turn_again() {
 
 #[tokio::test]
 async fn cancelled_close_during_last_prefix_denial_preserves_the_only_done_in_replay() {
-    use omgui_core::{Draft, Role};
+    use omgui_core_api::{Draft, Role};
     use omgui_settings::app::SessionHook;
     let (data, app) = application();
     app.config().edit(|config| config.set_session_hook("scripted", SessionHook::Advisor, true)).unwrap();
@@ -1047,7 +1088,7 @@ async fn cancelled_close_during_last_prefix_denial_preserves_the_only_done_in_re
 
 #[tokio::test]
 async fn stalled_observation_keeps_the_first_plan_and_advisor_reviews_across_the_control_limit() {
-    use omgui_core::{Draft, Role};
+    use omgui_core_api::{Draft, Role};
     use omgui_settings::app::SessionHook;
     let (data, app) = application();
     app.config().edit(|config| config.set_session_hook("scripted", SessionHook::Advisor, true)).unwrap();
@@ -1209,7 +1250,7 @@ async fn plan_notice_cannot_be_suppressed_by_send_or_steer() {
     rewind::stage_draft(&live, "echo test").unwrap();
     let Some(Recovery::Completed { operation, .. }) = rewind::recover(&live).unwrap() else { panic!("missing draft") };
     let delivery = rewind::submit_draft(&live, operation, "echo test").unwrap();
-    let shell = omgui_contracts_harness::RecoveredInput::Shell { command: "echo test".into(), exclude: false };
+    let shell = omgui_harness_api::RecoveredInput::Shell { command: "echo test".into(), exclude: false };
     let blocked = app.deliver_recovered("notice", operation, delivery, shell).await.unwrap_err();
     assert_eq!(blocked.code, Errc::PermissionDenied);
     assert_eq!(rewind::recover(&live).unwrap(), Some(Recovery::Completed { operation, draft: "echo test".into() }));
@@ -1238,7 +1279,7 @@ impl Adapter for FailingPlanResume {
         self.0.start(config, sink).await
     }
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
-        if config.app_plan { return Err(omgui_util::error::err(Errc::Unsupported, "no verified read-only roster")); }
+        if config.app_plan { return Err(omgui_util_api::error::err(Errc::Unsupported, "no verified read-only roster")); }
         self.0.resume(config, dom, sink).await
     }
 }
@@ -1295,11 +1336,11 @@ async fn resume_rearms_cancelled_plan_review_once() {
 
 #[tokio::test]
 async fn plan_relaunch_preserves_effective_launch_inputs() {
-    use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
+    use omgui_tools_api::{CallCtx, ToolOutput};
     let (data, app, adapter) = plan_application();
     let mut feed = app.subscribe();
     let executable = data.path().join("managed-omp");
-    let contributed = ToolSpec::typed("project_read", "A contributed tool", |_: CallCtx, _: serde_json::Value| async move {
+    let contributed = omgui_tools::typed("project_read", "A contributed tool", |_: CallCtx, _: serde_json::Value| async move {
         Ok(ToolOutput::text(""))
     });
     let config = SessionConfig {
@@ -1341,7 +1382,7 @@ async fn writable_binding_on_plan_journal_is_rejected_including_queue_drain() {
         else { panic!("the waiting approval must make the queue hold the next prompt") };
     let live = app.library().live("guard").unwrap();
     let root = live.writer.with_dom(Dom::clone).root().unwrap().id;
-    live.writer.commit(omgui_core::Draft::set(root, attr::MODE, SessionMode::Plan)).unwrap();
+    live.writer.commit(omgui_core_api::Draft::set(root, attr::MODE, SessionMode::Plan)).unwrap();
     assert!(app.send("guard", prompt("write anyway")).await.is_err(), "a direct send is rejected");
     omgui_session::rewind::stage_draft(&live, "recovered").unwrap();
     let blocked = app.send_recovered("guard", prompt("recovered")).await.unwrap_err();
@@ -1369,7 +1410,7 @@ async fn plan_approval_is_refused_while_running_or_reviewing() {
         else { panic!("a running turn must hold the queued prompt") };
     let live = app.library().live("busy").unwrap();
     let root = live.writer.with_dom(Dom::clone).root().unwrap().id;
-    let review = live.writer.commit(omgui_core::Draft::insert(root, ElementKind::Decision, [
+    let review = live.writer.commit(omgui_core_api::Draft::insert(root, ElementKind::Decision, [
         (attr::KIND, Value::from("plan")), (attr::STATUS, Value::from("waiting")),
     ], "1. Do it")).unwrap().node;
     tokio::time::timeout(Duration::from_secs(2), feed.recv()).await.expect("the review is published").expect("the feed is open");
@@ -1382,7 +1423,7 @@ async fn plan_approval_is_refused_while_running_or_reviewing() {
 
 #[tokio::test]
 async fn plan_relaunch_refreshes_live_model_and_effort() {
-    use omgui_app::session_controls::Selection;
+    use omgui_harness_api::workspace::Selection;
     let data = tempfile::tempdir().unwrap();
     let app = Application::open_local(data.path().to_owned(), NodeKey([9; 32]), "local".into()).unwrap();
     let capabilities = Capabilities::builder().host_tools().model_switch(ModelSwitch::PerCall).build();
@@ -1397,7 +1438,7 @@ async fn plan_relaunch_refreshes_live_model_and_effort() {
     app.set_session_control("live", Selection::Model("example/large".into())).await.unwrap();
     let live = app.library().live("live").unwrap();
     let root = live.writer.with_dom(Dom::clone).root().unwrap().id;
-    live.writer.commit(omgui_core::Draft::set(root, attr::EFFORT, "high")).unwrap();
+    live.writer.commit(omgui_core_api::Draft::set(root, attr::EFFORT, "high")).unwrap();
 
     app.set_mode("live", SessionMode::Plan).await.unwrap();
     let plan = adapter.seen().configs.last().cloned().unwrap();

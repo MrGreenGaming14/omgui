@@ -1,3 +1,4 @@
+use omgui_core::DomEdit;
 use super::*;
 
 #[test]

@@ -1,0 +1,32 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/session-controls/host/sessionControls.ts",
+    "features/session-controls/host/wiring.ts",
+    "features/session-controls/renderer/MobileModelSheet.tsx",
+    "features/session-controls/renderer/ModelMarks.tsx",
+    "features/session-controls/renderer/SessionControls.tsx",
+    "features/session-controls/renderer/client.ts",
+    "features/session-controls/renderer/controlChanges.ts",
+    "features/session-controls/renderer/draftModel.ts",
+    "features/session-controls/renderer/modelIdentity.ts",
+    "features/session-controls/renderer/sessionCatalog.ts",
+    "features/session-controls/renderer/slots.ts",
+    "features/session-controls/renderer/wiring.ts",
+    "features/session-controls/shared/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.session-controls.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.sessions.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

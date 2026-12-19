@@ -17,8 +17,9 @@ import {buttonEligibility, buttonShortcuts, mapButtonStep} from './buttonActions
 import {parseShortcut} from '../../../ui/keymap';
 import {ProfileButtonBar} from './ProfileButtons';
 import {
-  BAR_PLACE_LABELS, buttonBarIds, deriveControlId, PINNED_COMPOSER_BAR, unassignedButtons, useProfileEditor,
-} from '../../profiles/renderer/api';
+  BAR_PLACE_LABELS, buttonBarIds, deriveControlId, PINNED_COMPOSER_BAR, unassignedButtons,
+} from '../../profiles/shared/api';
+import {useSlots} from './slots';
 
 const actionOptions = buttonActionKinds.map(value => ({value, label: value}));
 const conditionOptions = [{value: '', label: 'Always'}, ...buttonConditions.map(value => ({value, label: value}))];
@@ -84,6 +85,7 @@ interface ButtonsPanelProps {
 }
 
 export function ButtonsPanel({run}: ButtonsPanelProps) {
+  const {useProfileEditor} = useSlots();
   const {snapshot, error, loading, busy, notice, setError, saveButton, deleteButton: removeButton, editBar, refresh} = useProfileEditor();
   const [drafts, setDrafts] = useState(() => new Map<string, ButtonDraft>());
   const [barId, setBarId] = useState('');

@@ -1,8 +1,9 @@
 use super::*;
 use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
 use omgui_bus_api::NodeKey;
-use omgui_contracts_harness::{Adapter, Capabilities};
-use omgui_core::{Dom, Draft};
+use omgui_harness_runtime::Adapter;
+use omgui_harness_api::Capabilities;
+use omgui_core_api::{Dom, Draft};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_mcp::{Manager, Options, ServerSpec, Status, allow_all, to_output, lsp::{read_frame, write_frame}};
 use std::path::Path;
@@ -103,7 +104,7 @@ async fn only_the_registered_harness_can_attach_even_with_full_access() {
 
 #[tokio::test]
 async fn a_resumed_fork_owns_a_new_route_and_a_project_move_revokes_it() {
-    use omgui_core::{PatchSink, attr};
+    use omgui_core_api::{PatchSink, attr};
     let dir = tempfile::tempdir().unwrap();
     let (app, adapter) = application(dir.path());
     let id = "fork";
@@ -131,8 +132,8 @@ async fn a_resumed_fork_owns_a_new_route_and_a_project_move_revokes_it() {
 
 #[tokio::test]
 async fn plan_transitions_never_restore_a_previous_full_access_route() {
-    use crate::session_controls::Selection;
-    use omgui_core::SessionMode;
+    use omgui_harness_api::workspace::Selection;
+    use omgui_core_api::SessionMode;
     let dir = tempfile::tempdir().unwrap();
     let (app, adapter) = application(dir.path());
     let id = "planning";
@@ -195,7 +196,7 @@ async fn authenticated_full_session_only_and_revocation_closes_live_transport() 
 #[tokio::test]
 async fn failed_mux_never_starts_a_private_analyzer() {
     #[cfg(target_os = "linux")]
-    if workload::pressure_status().enforce {
+    if omgui_workload::pressure_status().enforce {
         let name = std::any::type_name_of_val(&failed_mux_never_starts_a_private_analyzer);
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", name.split_once("::").unwrap().1, "--nocapture"])
@@ -208,8 +209,8 @@ async fn failed_mux_never_starts_a_private_analyzer() {
     let root = dir.path();
     let omp = root.join("omp");
     let server = root.join("rust-analyzer");
-    omgui_util::exec::write_executable(&omp, "#!/bin/sh\nexit 1\n").unwrap();
-    omgui_util::exec::write_executable(&server, "#!/bin/sh\ntouch bypass\n").unwrap();
+    omgui_exec::exec::write_executable(&omp, "#!/bin/sh\nexit 1\n").unwrap();
+    omgui_exec::exec::write_executable(&server, "#!/bin/sh\ntouch bypass\n").unwrap();
     let resources = Resources::new(omp, server, Scope::Environment(None));
     let key = key(&resources.service, root);
     let err = resources.service.acquire(key, || Ok(())).await.err().unwrap();
@@ -229,7 +230,7 @@ fn key(service: &LanguageServers, root: &Path) -> Arc<Key> {
 #[test]
 fn pressure_and_task_headroom_block_cold_starts() {
     assert!(check_budget(false, None).is_ok());
-    let tasks = workload::TaskBudget { current: 1020, limit: 1024 };
+    let tasks = omgui_workload::TaskBudget { current: 1020, limit: 1024 };
     assert_eq!(check_budget(false, Some(tasks)).unwrap_err().code, Errc::Busy);
     assert_eq!(check_budget(true, None).unwrap_err().code, Errc::Busy);
 }
@@ -242,11 +243,11 @@ async fn one_restart_after_crash_and_no_cold_launch_on_hold() {
     let root = dir.path();
     let executable = root.join("count-starts");
     let starts = || std::fs::read_to_string(root.join("starts")).unwrap_or_default();
-    omgui_util::exec::write_executable(&executable, "#!/bin/sh\necho $$ >> starts\nexec rust-analyzer\n").unwrap();
+    omgui_exec::exec::write_executable(&executable, "#!/bin/sh\necho $$ >> starts\nexec rust-analyzer\n").unwrap();
     std::fs::write(root.join("Cargo.toml"), "[package]\nname = 'restart'\nversion = '0.1.0'\nedition = '2021'\n").unwrap();
     std::fs::create_dir(root.join("src")).unwrap();
     std::fs::write(root.join("src/lib.rs"), "pub fn test() {}").unwrap();
-    let resources = Resources::new(omgui_util::exec::which("omp").unwrap(), executable, Scope::Environment(None));
+    let resources = Resources::new(omgui_exec::program::which("omp").unwrap(), executable, Scope::Environment(None));
     let service = &resources.service;
     let key = key(service, root);
     let hold = || check_budget(true, None);

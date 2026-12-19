@@ -1,3 +1,4 @@
+import {client} from './client';
 import {useEffect, useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
@@ -8,11 +9,12 @@ import {List, ListItem} from '@astryxdesign/core/List';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import type {ChosenProjectFolder, ProjectOverview, ProjectSettingsEdit, ProjectSummary} from '../shared/projects';
+import type {ChosenProjectFolder, ProjectOverview, ProjectSettingsEdit, ProjectSummary} from '../shared/api';
 import {HistoryList, ListHeader, ListNotice, PinButton, useHistoryList} from '../../../ui/HistoryList';
 import {errorMessage} from '../../../app/shared/errorMessage';
 import {remoteFeed, type RemoteFeed} from '../../../ui/remoteFeed';
-import {ProjectActionDialog, type ProjectAction} from './ProjectActionDialog';
+import {ProjectActionDialog} from './ProjectActionDialog';
+import type {ProjectAction} from './api';
 import {
   addPinnedFile,
   canCreateProject,
@@ -59,7 +61,7 @@ function useProjectTask(setError: (message?: string) => void) {
   return [busy, run] as const;
 }
 
-const projectList = remoteFeed(() => window.omgui.listProjects(), 'focus');
+const projectList = remoteFeed(() => client().listProjects(), 'focus');
 
 const overviews = new Map<string, RemoteFeed<ProjectOverview>>();
 
@@ -110,7 +112,7 @@ export function ProjectsScreen(props: ProjectsScreenProps) {
   return (
     <VStack as="section" aria-label="Projects" className="standalone-projects" gap={3}>
       <ListHeader title="Projects" count={projects.length} onRefresh={projectList.refresh} loading={loading}>
-        {window.omgui.host === 'desktop' && <Button label="New project" size="sm" variant="primary" onClick={() => setMode({kind: 'create'})} />}
+        {client().host === 'desktop' && <Button label="New project" size="sm" variant="primary" onClick={() => setMode({kind: 'create'})} />}
       </ListHeader>
 
       <HistoryList
@@ -165,7 +167,7 @@ function NewProject({back, onCreated}: {back: () => void; onCreated: (name: stri
   function pickNewProjectFolder() {
     if (creating) return;
     return chooseFolder(async () => {
-      const chosen = await window.omgui.chooseProjectFolder();
+      const chosen = await client().chooseProjectFolder();
       if (chosen) setNewFolder(chosen);
     });
   }
@@ -176,7 +178,7 @@ function NewProject({back, onCreated}: {back: () => void; onCreated: (name: stri
     return createProject(async () => {
       let createdName: string;
       try {
-        createdName = await window.omgui.createProject({
+        createdName = await client().createProject({
           name: newName,
           token: newFolder.token,
           instructions: newInstructions,
@@ -282,7 +284,7 @@ function ProjectDetail({
   const [togglingSessionId, setTogglingSessionId] = useState<string | null>(null);
 
   useEffect(() => {
-    const feed = overviews.get(projectName) ?? remoteFeed(() => window.omgui.projectOverview(projectName), 'focus');
+    const feed = overviews.get(projectName) ?? remoteFeed(() => client().projectOverview(projectName), 'focus');
     overviews.set(projectName, feed);
     const leave = feed.subscribe(next => setEditor(current => projectEditor(next, current)), setError, setLoading);
     return () => {
@@ -302,7 +304,7 @@ function ProjectDetail({
 
   function handleChangeFolder() {
     return changeFolder(async () => {
-      const folder = await window.omgui.setProjectFolder(projectName);
+      const folder = await client().setProjectFolder(projectName);
       if (folder !== null) onProjectChanged(projectName, projectName);
     }, `Can't change the folder of ${projectName}: `);
   }
@@ -312,7 +314,7 @@ function ProjectDetail({
     return saveSettings(async () => {
       const feed = overviews.get(projectName);
       const started = feed?.version;
-      const updated = await window.omgui.saveProjectSettings(projectName, draft);
+      const updated = await client().saveProjectSettings(projectName, draft);
       setEditor(current => current?.draft === draft && current.overview.revision === draft.revision
         ? projectEditor(updated) : current);
       if (feed && started !== undefined && feed === overviews.get(projectName)) void feed.commit(started, updated);
@@ -340,7 +342,7 @@ function ProjectDetail({
     setTogglingSessionId(sessionId);
     setSettingsError(undefined);
     try {
-      await window.omgui.setProjectSessionIncluded(sessionId, included);
+      await client().setProjectSessionIncluded(sessionId, included);
       await refresh();
     } catch (error) {
       setSettingsError(`Can't change the session's context toggle: ${errorMessage(error)}`);
@@ -372,7 +374,7 @@ function ProjectDetail({
               <Text type="supporting" color="secondary" wordBreak="break-all">
                 {overview.cwd ?? 'No folder'} · {sessionCountLabel(overview.sessions.length)}
               </Text>
-              {window.omgui.host === 'desktop' && <Button
+              {client().host === 'desktop' && <Button
                 label={overview.cwd ? 'Change folder…' : 'Set folder…'}
                 size="sm"
                 variant="ghost"

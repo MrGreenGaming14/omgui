@@ -1,3 +1,4 @@
+import {client} from './client';
 import {useLayoutEffect, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
@@ -6,7 +7,7 @@ import {Selector} from '@astryxdesign/core/Selector';
 import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import type {JamLibraryRequest} from '../shared/jamLibrary';
+import type {JamLibraryRequest} from '../shared/api';
 
 type GraphSource = {name: string; source: string};
 type Confirmation = 'run' | 'discard-edit' | 'discard-close';
@@ -50,7 +51,7 @@ export function JamLibrary({sessionId, hasLiveRun, onRun}: {
     setStatus('');
     if (action.kind === 'open') setPreview(undefined);
     try {
-      const result = await window.omgui.jamLibrary(sessionId, action);
+      const result = await client().jamLibrary(sessionId, action);
       if (inFlight.current !== action) return;
       setNames(result.names);
       if (action.kind === 'run') {

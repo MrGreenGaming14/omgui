@@ -8,15 +8,18 @@ mod registry;
 pub mod lsp;
 mod serve;
 mod spec;
+mod surfaces;
 
 pub use manager::{Backoff, Event, Manager, Options, ServerView, Status, ToolView, surface_uri};
 pub use registry::{Registry, session_disabled_tools};
-pub use serve::{HttpHost, ToolServer, detached, host_tools, request_ctx, to_output};
+pub use serve::{image, HttpHost, HttpServer, ToolServer, host_tools, to_output};
 pub use spec::{ServerSpec, http, parse_command, parse_header, validate_name};
 
 pub use rmcp::model;
 
-pub fn run_bridge_command(command: &str, args: impl Iterator<Item = String>) -> std::process::ExitCode {
+pub fn run_bridge_command<I: Iterator<Item = String>, F: Future<Output = std::process::ExitCode>>(
+    command: &str, args: I, run_omp: impl FnOnce(I) -> F,
+) -> std::process::ExitCode {
     use std::process::ExitCode;
 
     if command == "lsp-bridge" {
@@ -40,7 +43,7 @@ pub fn run_bridge_command(command: &str, args: impl Iterator<Item = String>) -> 
         }
     };
     if command == "omp-bridge" {
-        return runtime.block_on(bridge::run_cli(args));
+        return runtime.block_on(run_omp(args));
     }
     match runtime.block_on(run_loa_bridge()) {
         Ok(()) => ExitCode::SUCCESS,

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {type ButtonAction, type PreparedButton, type ProfileButton} from '../../profiles/shared/api';
 import {createActionSession} from './actionSession';
+import {buttonCommand, buttonExtension} from './extension';
 import {
   analyzePreparedButton, buttonEligibility, buttonShortcuts, executeMappedActions, mapButtonStep,
   type RendererActionHost,
@@ -14,6 +15,27 @@ function button(id: string, label = id, keys: string | null = null): ProfileButt
   };
 }
 
+test('profile commands retain guarded JSON actions and cannot run legacy or removed buttons', async () => {
+  const item = button('1-check', 'Check', 'primary+k');
+  item.actions.push({kind: 'shell', value: 'pwd'});
+  const legacy = {...button('old'), legacy: 'old.rhai'};
+  const profile = {slug: 'work', origin: 'imported' as const, buttons: [item, legacy]};
+  const before = structuredClone(profile);
+  const extension = buttonExtension(profile);
+  assert.equal(extension.manifest.trust, 'imported');
+  assert.ok(extension.manifest.permissions.includes('exec.gated'));
+  const name = extension.manifest.contributes.commands![0].name;
+  assert.equal(extension.manifest.contributes.gatedActions![0].action, name);
+  const plan = await extension.dispatch(name, async (slug, id) => {
+    assert.equal(slug, 'work');
+    return profile.buttons.find(button => button.id === id)!.actions;
+  });
+  assert.deepEqual(plan, before.buttons[0].actions);
+  assert.deepEqual(profile, before);
+  const unavailable = () => assert.fail('Unavailable command reached the plan broker');
+  assert.throws(() => extension.dispatch(buttonCommand('old'), unavailable), /Unavailable/);
+  assert.throws(() => buttonExtension({...profile, buttons: []}).dispatch(name, unavailable), /Unavailable/);
+});
 function recorder(overrides: Partial<RendererActionHost> = {}) {
   const calls: string[] = [];
   const host: RendererActionHost = {

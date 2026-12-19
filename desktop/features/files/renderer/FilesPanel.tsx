@@ -1,8 +1,9 @@
+import {client} from './client';
 import {useEffect, useState, type CSSProperties, type ReactNode} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
-import type {ProjectDirectoryResult, ProjectFileResult} from '../shared/projectFiles';
+import type {ProjectDirectoryResult, ProjectFileResult} from '../shared/api';
 
 const rootPath: string[] = [];
 const unavailable = 'Project folder is unavailable.';
@@ -45,7 +46,7 @@ function Directory({session, project, path, onOpen}: Browse & {path: string[]}) 
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let current = true;
-    void window.omgui.listProjectFiles(session, path, project).then(result => {
+    void client().listProjectFiles(session, path, project).then(result => {
       if (current) setListing(result);
     }, () => {
       if (current) setListing({status: path.length ? 'inaccessible' : 'unavailable'});
@@ -86,7 +87,7 @@ export function ProjectFilePreview({session, path, project}: {session: string; p
   const [result, setResult] = useState<ProjectFileResult>();
   useEffect(() => {
     let current = true;
-    void window.omgui.readProjectFile(session, path, project).then(file => {
+    void client().readProjectFile(session, path, project).then(file => {
       if (current) setResult(file);
     }, () => {
       if (current) setResult({status: 'inaccessible'});

@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {
-  allowsDetachedGesture, createDetachedGestureGrants, DETACHED_GESTURE_ACTIONS, DETACHED_GESTURE_MS,
-} from './detachedGesture';
+import {allowsDetachedGesture, isDetachedGestureAction} from '../../../app/composition/detachedGestures';
+import {createDetachedGestureGrants, DETACHED_GESTURE_MS} from './detachedGesture';
 
 function clock() {
   let at = 1_000;
@@ -16,7 +15,7 @@ function clock() {
 
 test('a detached tile gesture needs native input and only authorizes that tile action once', () => {
   const time = clock();
-  const grants = createDetachedGestureGrants(time.now);
+  const grants = createDetachedGestureGrants(allowsDetachedGesture, time.now);
   grants.register(7, 'surfaces');
 
   assert.equal(grants.authorize(7, 'surfacesOpenFile'), false, 'no native input yet');
@@ -31,7 +30,7 @@ test('a detached tile gesture needs native input and only authorizes that tile a
 
 test('detached tile gestures expire quickly and are discarded on blur or close', () => {
   const time = clock();
-  const grants = createDetachedGestureGrants(time.now);
+  const grants = createDetachedGestureGrants(allowsDetachedGesture, time.now);
   grants.register(1, 'peers');
   grants.register(2, 'profiles');
 
@@ -55,7 +54,7 @@ test('detached tile gestures expire quickly and are discarded on blur or close',
 
 test('native input in one popup cannot authorize another popup', () => {
   const time = clock();
-  const grants = createDetachedGestureGrants(time.now);
+  const grants = createDetachedGestureGrants(allowsDetachedGesture, time.now);
   grants.register(1, 'surfaces');
   grants.register(2, 'peers');
 
@@ -72,10 +71,6 @@ test('each detached tile owns only its narrowed gesture actions', () => {
   assert.equal(allowsDetachedGesture('tools', 'sandboxRunApply'), true);
   assert.equal(allowsDetachedGesture('surfaces', 'sandboxRunApply'), false);
   assert.equal(allowsDetachedGesture('terminal', 'toolsAddServer'), false);
-  for (const tile of ['chat', 'decisions', 'jam', 'jam.graph', 'jam.board']) {
-    assert.equal(allowsDetachedGesture(tile, 'jamReview'), true);
-    assert.equal(allowsDetachedGesture(tile, 'jamLibrary'), tile.startsWith('jam'));
-  }
   assert.equal(allowsDetachedGesture('surfaces', 'surfacesOpenLink'), true);
   assert.equal(allowsDetachedGesture('surfaces', 'surfacesFrame'), false);
   assert.equal(allowsDetachedGesture('surfaces', 'surfacesOpenSessionFile'), true);
@@ -100,7 +95,7 @@ test('each detached tile owns only its narrowed gesture actions', () => {
   assert.equal(allowsDetachedGesture('profiles', 'profilesSwitch'), false);
   assert.equal(allowsDetachedGesture('terminal', 'surfacesOpenFile'), false);
   for (const action of ['terminalStart', 'deleteSession', 'authorizeTileWindow', 'surfacesFrame', 'profilesCreate']) {
-    assert.equal(DETACHED_GESTURE_ACTIONS.has(action), false);
+    assert.equal(isDetachedGestureAction(action), false);
   }
 });
 

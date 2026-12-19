@@ -19,7 +19,7 @@ jobs:
       - uses: ./.github/actions/rust
         timeout-minutes: 10
       - name: Run extended property tests
-        run: PROPTEST_CASES=20000 cargo test --locked --profile ci -p omgui-surfaces -p omgui-harness -p omgui-trust
+        run: PROPTEST_CASES=20000 cargo test --locked --profile ci -p omgui-surfaces -p 'omgui-harness*' -p omgui-trust
       - uses: ./.github/actions/runtime
         timeout-minutes: 10
         with:

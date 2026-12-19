@@ -1,50 +1,4 @@
-const peerActions = [
-  'peersChooseFolder', 'peersIssueGrant', 'peersRenewGrant', 'peersRevokeGrant', 'peersRemovePeer',
-  'peersCopyKey', 'peersSubmitTailscaleAuthKey', 'peersTailscaleLogout', 'peersOpenTailscaleLogin',
-  'peersCopyTailscaleLogin', 'peersSaveFolderFile', 'peersSendRemotePrompt', 'peersAnswerRemoteDecision',
-] as const;
-
-const jamActions = ['jamLibrary', 'jamReview'] as const;
-
-const DETACHED_TILE_GESTURE_ACTIONS = {
-  jam: jamActions,
-  'jam.graph': jamActions,
-  'jam.board': jamActions,
-  chat: ['jamReview', 'profilesPrepareButton', 'surfacesOpenSessionFile'],
-  decisions: ['jamReview'],
-  surfaces: [
-    'surfacesOpenUrl', 'surfacesOpenFile', 'surfacesOpenSessionFile', 'surfacesConnect', 'surfacesOpenAvailable',
-    'surfacesClose', 'surfacesSetCapture', 'surfacesOpenLink',
-  ],
-  peers: peerActions,
-  'screen.peers': peerActions,
-  'process-manager': ['processManagerRustTrust', 'processManagerRustRevoke'],
-  'remote-shell': [
-    'remoteShellOpen', 'remoteShellSubmit', 'remoteShellKey', 'remoteShellAnswerHostKey',
-  ],
-  tools: [
-    'toolsAddServer', 'toolsImportSubmit', 'toolsServerAction', 'toolsPluginRun',
-    'toolsOpenAgyMarketplace', 'toolsAnswerHostPrompt', 'toolsSaveLimits', 'sandboxSave', 'sandboxRunApply',
-  ],
-  sandbox: ['sandboxSave', 'sandboxRunApply'],
-  profiles: [
-    'profilesExport', 'profilesImport', 'profilesOpenFolder', 'profilesDelete',
-  ],
-  composer: ['profilesPrepareButton'],
-  buttons: ['profilesPrepareButton'],
-} as const;
-
-const allowlists: ReadonlyMap<string, ReadonlySet<string>> = new Map(
-  Object.entries(DETACHED_TILE_GESTURE_ACTIONS).map(([tile, actions]) => [tile, new Set<string>(actions)]),
-);
-
-export const DETACHED_GESTURE_ACTIONS: ReadonlySet<string> = new Set(
-  Object.values(DETACHED_TILE_GESTURE_ACTIONS).flat(),
-);
-
-export function allowsDetachedGesture(tile: string, action: string): boolean {
-  return allowlists.get(tile)?.has(action) === true;
-}
+export type AllowsDetachedGesture = (tile: string, action: string) => boolean;
 
 export const DETACHED_GESTURE_MS = 1_500;
 
@@ -56,7 +10,8 @@ interface DetachedGestureGrants {
   authorize(focusedWindowId: number | null, action: string): boolean;
 }
 
-export function createDetachedGestureGrants(now: () => number = () => performance.now()): DetachedGestureGrants {
+export function createDetachedGestureGrants(allowsDetachedGesture: AllowsDetachedGesture,
+  now: () => number = () => performance.now()): DetachedGestureGrants {
   const windows = new Map<number, {tile: string; until: number}>();
   return {
     register(windowId, tile) {

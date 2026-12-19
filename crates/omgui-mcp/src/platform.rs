@@ -1,9 +1,9 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
-pub(crate) use omgui_util::exec::job_tree as tree;
+pub(crate) use omgui_workload::process::job_tree as tree;
 #[cfg(not(windows))]
-pub(crate) use omgui_util::exec::tree;
+pub(crate) use omgui_workload::process::tree;
 #[cfg(unix)]
 pub(crate) use tokio::net::UnixStream as Socket;
 #[cfg(windows)]

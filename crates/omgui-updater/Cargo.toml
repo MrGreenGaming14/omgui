@@ -6,12 +6,12 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-omgui-contracts-base.workspace = true
-omgui-contracts-account.workspace = true
-omgui-contracts-harness.workspace = true
-omgui-util = { workspace = true, features = ["tls"] }
+omgui-base-api.workspace = true
+omgui-exec = { workspace = true, features = ["paths", "process"] }
+omgui-fs.workspace = true
+omgui-task.workspace = true
+omgui-tls.workspace = true
 omgui-util-api.workspace = true
-omgui-harness = { workspace = true, features = ["omp"] }
 semver = { version = "1", features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -32,6 +32,9 @@ tracing.workspace = true
 zip = { version = "9.7", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+omgui-harness-runtime.workspace = true
+omgui-account-api.workspace = true
+omgui-harness-api.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 omgui-core.workspace = true
-omgui-harness = { workspace = true, features = ["claude", "acp"] }
+omgui-harness-claude.workspace = true

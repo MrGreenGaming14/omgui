@@ -1,6 +1,6 @@
 [package]
 name = "omgui-core"
-description = "Session DOM: element schema v1, typed tree, patches, single-writer sink contract, xml export"
+description = "Session DOM validation, patch application, memory sinks and XML export"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -8,5 +8,7 @@ publish.workspace = true
 [dependencies]
 omgui-core-api.workspace = true
 omgui-util-api.workspace = true
-serde.workspace = true
 base64 = "0.22"
+
+[dev-dependencies]
+omgui-journal.workspace = true

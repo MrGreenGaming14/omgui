@@ -1,8 +1,7 @@
 use crate::provider::Channel;
 use crate::proto::{self, ExecRequest, ExitStatus, Request, Response};
-use omgui_util::LockExt;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Error, Result};
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Errc, Error, Result, fail};
 use std::collections::HashMap;
 use std::io::{BufReader, Read};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -26,13 +25,13 @@ pub struct ExecOutput {
 }
 
 fn disconnected() -> Error {
-    omgui_util::error::err(Errc::Closed, "the sandbox stub disconnected")
+    omgui_util_api::error::err(Errc::Closed, "the sandbox stub disconnected")
 }
 
 fn refused(response: Response) -> Error {
     match response {
-        Response::Error { message, .. } => omgui_util::error::err(Errc::Rejected, format!("sandbox: {message}")),
-        other => omgui_util::error::err(Errc::Protocol, format!("sandbox: unexpected answer {other:?}")),
+        Response::Error { message, .. } => omgui_util_api::error::err(Errc::Rejected, format!("sandbox: {message}")),
+        other => omgui_util_api::error::err(Errc::Protocol, format!("sandbox: unexpected answer {other:?}")),
     }
 }
 

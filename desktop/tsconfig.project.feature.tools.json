@@ -1,0 +1,27 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/tools/host/tools.ts",
+    "features/tools/host/toolsPlans.ts",
+    "features/tools/host/wiring.ts",
+    "features/tools/renderer/ToolPreview.tsx",
+    "features/tools/renderer/ToolsPanel.tsx",
+    "features/tools/renderer/client.ts",
+    "features/tools/renderer/toolPreviewModel.ts",
+    "features/tools/renderer/toolsModel.ts",
+    "features/tools/renderer/wiring.ts",
+    "features/tools/shared/tools.ts",
+    "features/tools/shared/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.tools.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

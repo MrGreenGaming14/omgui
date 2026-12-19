@@ -1,10 +1,12 @@
 use std::sync::Arc;
 
-use omgui_app::{Application, session_controls::{LaunchChoices, Selection}};
+use omgui_app::Application;
+use omgui_harness_api::workspace::{LaunchChoices, Selection};
 use omgui_bus_api::NodeKey;
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Capabilities, ModelSwitch, Prompt, SessionConfig};
-use omgui_core::{ElementKind, attr};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_harness_api::{Capabilities, ModelSwitch, Prompt};
+use omgui_harness_runtime::SessionConfig;
+use omgui_core_api::{ElementKind, attr};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_settings::app::ApprovalPreference;
 use omgui_util_api::error::Errc;
@@ -183,7 +185,7 @@ async fn chat_mode_uses_the_plan_access_gate_without_changing_permissions() {
 #[tokio::test]
 async fn an_omp_role_uses_native_candidates_and_the_next_prompt_announces_the_new_role() {
     use std::os::unix::fs::PermissionsExt as _;
-    use omgui_contracts_harness::Prompt;
+    use omgui_harness_api::Prompt;
 
     let data = tempfile::tempdir().unwrap();
     let executable = data.path().join("omp");

@@ -3,7 +3,7 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use ed25519_dalek::{Signer, SigningKey};
 use futures::FutureExt;
-use omgui_contracts_base::Summarize;
+use omgui_base_api::Summarize;
 use omgui_updater::model::{GateCheck, HoldChoice, InstalledStatus, ProductKind, SignatureStatus, Verdict};
 use omgui_updater::gates::{Adapters, Ask};
 use omgui_updater::attest::Attester;
@@ -88,7 +88,7 @@ fn product(id: &str, kind: ProductKind, installed: Installed, gates: Gates) -> P
 }
 
 fn no_probe<T: Send + 'static>() -> Ask<T> {
-    Arc::new(|_: PathBuf| futures::future::ready(Err::<T, _>(omgui_util::error::err(Errc::Unsupported, "no omp here"))).boxed())
+    Arc::new(|_: PathBuf| futures::future::ready(Err::<T, _>(omgui_util_api::error::err(Errc::Unsupported, "no omp here"))).boxed())
 }
 
 fn adapters(reply: Arc<Mutex<String>>) -> Adapters {
@@ -165,7 +165,7 @@ async fn electron_update_authenticates_stages_and_hands_off_without_replacing_th
     assert_eq!(updater.stage_electron_app(&version).await.unwrap(), version);
     assert!(updater.electron_handoff().unwrap().is_none(), "download is not activation");
     let exe = updater.install_electron_app(&version).await.unwrap();
-    assert!(exe.starts_with(omgui_util::fs::canonicalize(&config.root).unwrap()));
+    assert!(exe.starts_with(omgui_exec::paths::canonicalize(&config.root).unwrap()));
     assert_eq!(Updater::open(config.clone()).unwrap().electron_handoff().unwrap(), Some(exe));
     config.products[0].installed = Installed::Running(version);
     assert!(Updater::open(config.clone()).unwrap().electron_handoff().unwrap().is_none(), "the active build must not relaunch itself");
@@ -204,7 +204,7 @@ async fn install_electron(updater: &Updater, version: &str) {
 
 #[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
 fn active_of(config: &UpdaterConfig) -> omgui_updater::model::Active {
-    omgui_util::fs::read_json(&config.root.join("versions/app/active.json")).unwrap().expect("an active pointer")
+    omgui_fs::read_json(&config.root.join("versions/app/active.json")).unwrap().expect("an active pointer")
 }
 
 #[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
@@ -252,7 +252,7 @@ async fn restore_returns_the_previous_managed_build_once_and_keeps_the_displaced
     assert_eq!(updater.overview().products[0].pending_swap, Some(v("4.0.0")));
 
     let exe = updater.restore_electron_app(&v("2.0.0"), &turns).await.unwrap();
-    assert!(exe.starts_with(omgui_util::fs::canonicalize(&config.root).unwrap()));
+    assert!(exe.starts_with(omgui_exec::paths::canonicalize(&config.root).unwrap()));
     assert!(exe.ends_with(Path::new(&format!("2.0.0/payload/omgui{}", std::env::consts::EXE_SUFFIX))));
     let restored = active_of(&config);
     assert_eq!((restored.current, restored.previous, restored.restored_from), (v("2.0.0"), None, Some(v("3.0.0"))));
@@ -395,7 +395,7 @@ async fn activation_and_reuse_reject_a_modified_payload_or_proof() {
     let payload = staged.join("payload");
     let artifact = staged.join("artifact").join("app-2.0.0.tar.gz");
     let signature = staged.join("artifact").join("app-2.0.0.tar.gz.sig");
-    let active = || omgui_util::fs::read_json::<omgui_updater::model::Active>(&config.root.join("versions/app/active.json")).unwrap();
+    let active = || omgui_fs::read_json::<omgui_updater::model::Active>(&config.root.join("versions/app/active.json")).unwrap();
     let saved_artifact = std::fs::read(&artifact).unwrap();
     let saved_signature = std::fs::read(&signature).unwrap();
 
@@ -495,7 +495,7 @@ async fn check_stage_gate_swap_rollback() {
     let site = Site::serve().await;
     let (key, stranger) = (SigningKey::from_bytes(&[7; 32]), SigningKey::from_bytes(&[9; 32]));
     let installed = dir.path().join("tool");
-    omgui_util::exec::write_executable(&installed, "#!/bin/sh\necho 'tool 1.0.0'\n").unwrap();
+    omgui_exec::exec::write_executable(&installed, "#!/bin/sh\necho 'tool 1.0.0'\n").unwrap();
     let reply = Arc::new(Mutex::new(r#"{"breaking": [], "removed": ["`--fast` removed"]}"#.to_owned()));
     let products = vec![
         product("tool", ProductKind::Harness("tool".into()), Installed::Executable(installed), Gates::Changelog),
@@ -571,10 +571,10 @@ async fn check_stage_gate_swap_rollback() {
 fn catalog_maps_installations_to_harness_ids() {
     let products = omgui_updater::default_products(v("1.0.0"));
     let id = |product| products.iter().find(|p| p.id == product).unwrap().harness_id();
-    assert_eq!(id("claude"), Some(omgui_harness::claude::HARNESS));
-    assert_eq!(id("omp"), Some(omgui_harness::omp::HARNESS));
+    assert_eq!(id("claude"), Some("claude-code"));
+    assert_eq!(id("omp"), Some("omp"));
     assert_eq!(id("app"), None);
-    assert_eq!(id("agy"), Some(omgui_harness::antigravity::HARNESS));
+    assert_eq!(id("agy"), Some("antigravity"));
     let attesters = |product| &products.iter().find(|p| p.id == product).unwrap().attesters;
     let nightly = omgui_updater::attest::Attester::github_repository(omgui_updater::attest::OMGUI_REPOSITORY_ID, "nightly.yml", "refs/heads/main");
     assert_eq!(attesters("app").as_slice(), [nightly]);
@@ -631,7 +631,7 @@ async fn launches_wait_only_for_their_own_product_and_resolve_the_activated_exec
     let site = Site::serve().await;
     let key = SigningKey::from_bytes(&[7; 32]);
     let installed = dir.path().join("managed");
-    omgui_util::exec::write_executable(&installed, "#!/bin/sh\necho 'claude 1.0.0'\n").unwrap();
+    omgui_exec::exec::write_executable(&installed, "#!/bin/sh\necho 'claude 1.0.0'\n").unwrap();
     let products = vec![
         product("other", ProductKind::Harness("other".into()), Installed::Executable(installed.clone()), Gates::None),
         product("managed", ProductKind::Harness("managed".into()), Installed::Executable(installed), Gates::None),
@@ -663,17 +663,17 @@ async fn launches_wait_only_for_their_own_product_and_resolve_the_activated_exec
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn claude_activation_waits_for_startup_recovery_and_process_cleanup() {
-    use omgui_contracts_harness::{Adapter, SessionConfig, SessionState};
-    use omgui_contracts_account::{McpServerSpec, McpTransport};
+    use omgui_harness_runtime::SessionConfig;
+    use omgui_harness_api::SessionState;
+    use omgui_account_api::{McpServerSpec, McpTransport};
     use omgui_core::MemorySink;
-    use omgui_harness::claude::ClaudeAdapter;
     use tokio::time::{Duration, sleep, timeout};
 
     let dir = tempfile::tempdir().unwrap();
     let site = Site::serve().await;
     let key = SigningKey::from_bytes(&[7; 32]);
     let installed = dir.path().join("claude");
-    omgui_util::exec::write_executable(&installed, "#!/bin/sh\necho 'claude 1.0.0'\n").unwrap();
+    omgui_exec::exec::write_executable(&installed, "#!/bin/sh\necho 'claude 1.0.0'\n").unwrap();
     let products = vec![product("claude", ProductKind::Harness("claude".into()), Installed::Executable(installed.clone()), Gates::None)];
     let mut config = UpdaterConfig::new(dir.path().join("updates"), products);
     config.github_api = site.base.clone();
@@ -721,7 +721,7 @@ done
                 }],
                 ..Default::default()
             };
-            ClaudeAdapter::with_executable(installed).start(config, Arc::new(MemorySink::new())).await
+            (omgui_harness_claude::BACKEND.build)(&Default::default(), Some(installed)).start(config, Arc::new(MemorySink::new())).await
         }
     });
     let worker_file = dir.path().join("worker");

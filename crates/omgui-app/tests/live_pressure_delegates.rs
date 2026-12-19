@@ -2,16 +2,12 @@
 use omgui_app::{Application, delegation::Delegate};
 use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
 use omgui_bus_api::NodeKey;
-use omgui_contracts_harness::SessionConfig;
-use omgui_core::{CallStatus, Dom, Draft, ElementKind, PatchSink, TurnStatus, Value, attr};
-use omgui_harness::{
-    omp::{OmpAdapter, OmpAdapterConfig},
-    registry::OMP_APPROVAL_MODES,
-};
+use omgui_harness_runtime::SessionConfig;
+use omgui_core_api::{CallStatus, Dom, Draft, ElementKind, PatchSink, TurnStatus, Value, attr};
+use omgui_harness_omp::{OmpAdapter, OmpAdapterConfig, OMP_APPROVAL_MODES};
 use omgui_session::library::Library;
-use omgui_util::workload::{self, PressureState, Protection};
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_workload::{PressureState, Protection};
+use omgui_util_api::error::{Errc, Result, fail};
 use serde_json::json;
 use std::{
     fs,
@@ -28,7 +24,7 @@ impl Authorize for LocalOnly {
 struct Scope;
 impl Drop for Scope {
     fn drop(&mut self) {
-        workload::shutdown();
+        omgui_workload::shutdown();
     }
 }
 
@@ -40,11 +36,11 @@ async fn ten_real_omp_delegates_hold_simultaneous_tool_calls() {
     let cwd = dir.path().join("work");
     fs::create_dir(&cwd).unwrap();
     fs::write(cwd.join("hold.py"),"import pathlib,sys,time\np=pathlib.Path(__file__).parent\n(p / ('active-'+str(int(sys.argv[1])))).touch()\nt=time.monotonic()\nwhile not (p/'release').exists() and time.monotonic()-t<180:time.sleep(.2)\n").unwrap();
-    let Protection::Active(limits) = workload::init() else {
+    let Protection::Active(limits) = omgui_workload::init() else {
         panic!("systemd workload delegation required")
     };
     let _guard = Scope;
-    let pressure = workload::pressure_status();
+    let pressure = omgui_workload::pressure_status();
     assert!(pressure.enforce && pressure.state != PressureState::Hold);
     let store = Store::new(dir.path().join("journals"), JournalOptions::default()).unwrap();
     let app = Application::new(
@@ -122,9 +118,9 @@ async fn ten_real_omp_delegates_hold_simultaneous_tool_calls() {
     let mut max_tasks = 0;
     let mut holds = 0;
     loop {
-        let snapshot = workload::snapshot();
+        let snapshot = omgui_workload::snapshot();
         max_tasks = max_tasks.max(snapshot.total.tasks);
-        holds += usize::from(workload::pressure_status().state == PressureState::Hold);
+        holds += usize::from(omgui_workload::pressure_status().state == PressureState::Hold);
         for (i, status) in updates.iter().enumerate() {
             let v = status.borrow();
             assert!(

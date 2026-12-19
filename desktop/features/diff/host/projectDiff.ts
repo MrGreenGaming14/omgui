@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {delimiter, isAbsolute, join, relative, sep} from 'node:path';
 import {gitExecutable, ignoreIndexCase, unsafeIndexComponent} from './platform';
 import {promisify} from 'node:util';
-import type {ProjectDiff, ProjectDiffFile} from '../shared/projectDiff';
+import type {ProjectDiff, ProjectDiffFile} from '../shared/api';
 
 interface DiffProjectRoot {
   open(segments: string[], directory: boolean): number | null;

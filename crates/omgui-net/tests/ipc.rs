@@ -1,5 +1,6 @@
 use data_encoding::{BASE64, HEXLOWER};
-use omgui_net::{NetdClient, TlsVerifySigner, pipe};
+use omgui_bus_api::trust::TlsVerifySigner;
+use omgui_net::{NetdClient, pipe};
 use omgui_trust::NodeIdentity;
 use omgui_util_api::error::Errc;
 use serde_json::{Value, json};
@@ -67,16 +68,17 @@ fn wait_dir_gone(dir: &Path, timeout: Duration) {
 #[cfg(unix)]
 #[tokio::test]
 async fn connects_when_the_socket_exists_before_the_daemon_listens() {
-    use tokio::net::UnixListener;
+    use tokio::net::UnixSocket;
 
     let endpoint = pipe::new_endpoint();
     let dir = Path::new(&endpoint).parent().unwrap();
     std::fs::create_dir(dir).unwrap();
-    drop(UnixListener::bind(&endpoint).unwrap());
+    let socket = UnixSocket::new_stream().unwrap();
+    socket.bind(&endpoint).unwrap();
+    let mut socket = Some(socket);
     let mut listener = None;
     let mut client = pipe::connect_retry(&endpoint, Duration::from_secs(5), || {
-        std::fs::remove_file(&endpoint).unwrap();
-        listener = Some(UnixListener::bind(&endpoint).unwrap());
+        listener = Some(socket.take().unwrap().listen(1).unwrap());
         None
     }).await.unwrap();
     std::fs::remove_file(&endpoint).unwrap();
@@ -116,7 +118,7 @@ async fn protocol_acceptance() {
     let resp: serde_json::Value = client.call("test.sign", &serde_json::json!({"payload_b64": BASE64.encode(&transcript)}))
         .await.unwrap_or_else(|e| panic!("test.sign failed: {e:?}"));
     let sig: [u8; 64] = BASE64.decode(resp["sig_b64"].as_str().expect("sig_b64 string").as_bytes()).expect("decodable signature").try_into().expect("64-byte signature");
-    assert!(signer.public_key().verify(&transcript, &sig), "signature must verify");
+    assert!(omgui_trust::PublicKey::from(signer.public_key()).verify(&transcript, &sig), "signature must verify");
     let mut payload = b"omgui-grant-proof/1\0".to_vec();
     payload.extend_from_slice(&[0x42u8; 32]);
     let err = client.call::<_, serde_json::Value>("test.sign", &serde_json::json!({"payload_b64": BASE64.encode(&payload)}))

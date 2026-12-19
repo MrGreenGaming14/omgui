@@ -1,0 +1,19 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/composer/renderer/api.ts",
+    "features/composer/shared/api.ts",
+    "features/composer/verify/api.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.preferences.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.transcript.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    }
+  ]
+}

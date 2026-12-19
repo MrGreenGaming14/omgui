@@ -1,5 +1,5 @@
 use crate::graph::{AgentNode, Execution, Graph, Loaded, NodeKind, ProgramNode};
-use omgui_settings::app::JamSettings;
+use crate::settings::JamSettings;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};

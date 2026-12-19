@@ -1,1 +1,1 @@
-export {registerVoice} from './voice';
+export {registerVoice, registerBrowserVoice} from './voice';

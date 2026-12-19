@@ -1,0 +1,23 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/diff/host/platform.ts",
+    "features/diff/host/projectDiff.ts",
+    "features/diff/host/wiring.ts",
+    "features/diff/renderer/DiffPanel.tsx",
+    "features/diff/renderer/client.ts",
+    "features/diff/renderer/wiring.ts",
+    "features/diff/shared/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.diff.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

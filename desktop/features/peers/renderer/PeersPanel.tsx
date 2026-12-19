@@ -1,4 +1,5 @@
-import {useSlots} from '../../../app/shared/slots';
+import {client} from './client';
+import {useSlots} from './slots';
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
@@ -9,13 +10,13 @@ import {Selector} from '@astryxdesign/core/Selector';
 import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import type {Transcript} from '../../../app/shared/api';
-import {
-  PEERS_REFRESH_MS, PERMISSIONS, REMOTE_SESSION_REFRESH_MS,
-  type FolderEntry, type GrantRow, type PeerRow, type PeersScreen, type PeersSnapshot, type Permission,
-  type ResourceRow, type RemoteSessionRow, type SharedFolderRow, type StatusLine,
-} from '../shared/peers';
-import {isLatestNotice} from '../../transcript/renderer/api';
+import type {Transcript} from '../../transcript/shared/api';
+import {PEERS_REFRESH_MS, PERMISSIONS, REMOTE_SESSION_REFRESH_MS} from '../shared/peers';
+import type {
+  FolderEntry, GrantRow, PeerRow, PeersScreen, PeersSnapshot, Permission, ResourceRow, RemoteSessionRow,
+  SharedFolderRow, StatusLine,
+} from '../shared/api';
+import {isLatestNotice} from '../../transcript/shared/api';
 import {remoteFeed} from '../../../ui/remoteFeed';
 import {errorMessage} from '../../../app/shared/errorMessage';
 import {
@@ -23,7 +24,7 @@ import {
   keyProblem, PEER_SORTS, scanNotice, selectResource, type GrantForm, type PeerSort,
 } from './peersModel';
 
-const peersFeed = remoteFeed(() => window.omgui.peersSnapshot(), PEERS_REFRESH_MS);
+const peersFeed = remoteFeed(() => client().peersSnapshot(), PEERS_REFRESH_MS);
 type PeerResult = PeersSnapshot | {found: number; snapshot: PeersSnapshot} | void;
 type PeerAction = (work: () => Promise<PeerResult>, success?: string) => Promise<boolean>;
 
@@ -157,7 +158,7 @@ export function PeersTile({screen, onSessionForked}: {screen: boolean; onSession
       ? <FolderScreen key={current.id} screen={current} busy={busy} error={error} onRun={run} />
       : <RemoteScreen key={current.id} screen={current} busy={busy} error={error} onRun={run}
         fork={() => void run(async () => {
-          const result = await window.omgui.peersForkRemoteSession(current.peer, current.session);
+          const result = await client().peersForkRemoteSession(current.peer, current.session);
           onSessionForked?.(result.sessionId);
         }, 'Forked into a session on this node')} />;
   }
@@ -167,10 +168,10 @@ export function PeersTile({screen, onSessionForked}: {screen: boolean; onSession
       <Text as="h2">Peers</Text>
       <HStack gap={2} wrap="wrap">
         <Button label="Check peers now" size="sm" variant="secondary" isDisabled={busy} onClick={() => {
-          void run(() => window.omgui.peersCheckPresence());
+          void run(() => client().peersCheckPresence());
         }} />
         <Button label="Restart endpoint" size="sm" variant="ghost" isDisabled={busy} onClick={() => {
-          void run(() => window.omgui.peersRestartNode(), 'Endpoint restarted');
+          void run(() => client().peersRestartNode(), 'Endpoint restarted');
         }} />
       </HStack>
     </HStack>
@@ -183,7 +184,7 @@ export function PeersTile({screen, onSessionForked}: {screen: boolean; onSession
             <Text weight="semibold">This node</Text>
             <HStack gap={2}>
               {node?.running && <Button label="Copy key" size="sm" variant="ghost" onClick={() => {
-                void run(() => window.omgui.peersCopyKey(node.key), 'Key copied');
+                void run(() => client().peersCopyKey(node.key), 'Key copied');
               }} />}
             </HStack>
           </HStack>
@@ -214,20 +215,20 @@ export function PeersTile({screen, onSessionForked}: {screen: boolean; onSession
           ? <Text color="secondary">{filter.trim() ? 'No peers match this filter.' : 'No peers yet. Add one by its public key.'}</Text>
           : peers.map(peer => <PeerCard key={peer.key} peer={peer} own={node?.running ? node.key : undefined} busy={busy}
             renaming={renaming} confirm={confirm}
-            onCopy={() => void run(() => window.omgui.peersCopyKey(peer.key), 'Key copied')}
+            onCopy={() => void run(() => client().peersCopyKey(peer.key), 'Key copied')}
             onSelect={() => { setSelectedPeer(peer.key); setForm(emptyGrantForm); setResourceFilter(''); closeScreens(); }}
             onRename={() => setRenaming({key: peer.key, name: peer.name})}
             onRenameText={name => setRenaming(current => current ? {...current, name} : current)}
             onSaveRename={() => {
               if (!renaming) return;
-              void run(() => window.omgui.peersRenamePeer(renaming.key, renaming.name), 'Peer renamed').then(ok => {
+              void run(() => client().peersRenamePeer(renaming.key, renaming.name), 'Peer renamed').then(ok => {
                 if (ok) setRenaming(current => current === renaming ? undefined : current);
               });
             }}
             onCancelRename={() => setRenaming(undefined)}
             onRemove={() => setConfirm({kind: 'remove', peer})}
             onConfirmRemove={() => {
-              void run(() => window.omgui.peersRemovePeer(peer.key), 'Peer removed').then(ok => {
+              void run(() => client().peersRemovePeer(peer.key), 'Peer removed').then(ok => {
                 if (ok) setConfirm(current => current === confirm ? undefined : current);
               });
             }}
@@ -244,8 +245,8 @@ export function PeersTile({screen, onSessionForked}: {screen: boolean; onSession
                 <Text type="supporting" color="secondary">{row.source} · {row.lastSeen} · {row.appVersion || 'version unknown'} ({row.relation})</Text>
               </VStack>
               <HStack gap={2}>
-                <Button label="Copy key" size="sm" variant="ghost" onClick={() => void run(() => window.omgui.peersCopyKey(row.key), 'Key copied')} />
-                <Button label="Add" size="sm" variant="secondary" isDisabled={busy} onClick={() => void run(() => window.omgui.peersAddNearby(row.key), 'Peer added')} />
+                <Button label="Copy key" size="sm" variant="ghost" onClick={() => void run(() => client().peersCopyKey(row.key), 'Key copied')} />
+                <Button label="Add" size="sm" variant="secondary" isDisabled={busy} onClick={() => void run(() => client().peersAddNearby(row.key), 'Peer added')} />
               </HStack>
             </HStack>
           </Card>)}
@@ -258,7 +259,7 @@ export function PeersTile({screen, onSessionForked}: {screen: boolean; onSession
           {ownKeyProblem && <Text type="supporting" role="alert" style={{color: 'var(--color-error)'}}>{ownKeyProblem}</Text>}
           <HStack gap={2} hAlign="end">
             <Button label="Add peer" size="sm" variant="primary" isDisabled={busy || !addValid} onClick={() => {
-              void run(() => window.omgui.peersAddPeer(addKey, addAddress), 'Peer added').then(ok => {
+              void run(() => client().peersAddPeer(addKey, addAddress), 'Peer added').then(ok => {
                 if (ok) {
                   setAddKey(current => current === addKey ? '' : current);
                   setAddAddress(current => current === addAddress ? '' : current);
@@ -273,9 +274,9 @@ export function PeersTile({screen, onSessionForked}: {screen: boolean; onSession
         {(snapshot.remoteSessions.length === 0)
           ? <Text color="secondary">No peer has shared a session with this node.</Text>
           : snapshot.remoteSessions.map(row => <SharedSessionRow key={`${row.peer}:${row.id}`} row={row} busy={busy}
-            onOpen={() => void run(() => window.omgui.peersOpenRemoteSession(row.peer, row.id))}
+            onOpen={() => void run(() => client().peersOpenRemoteSession(row.peer, row.id))}
             onFork={() => void run(async () => {
-              const result = await window.omgui.peersForkRemoteSession(row.peer, row.id);
+              const result = await client().peersForkRemoteSession(row.peer, row.id);
               onSessionForked?.(result.sessionId);
             }, 'Forked into a session on this node')} />)}
       </Section>
@@ -284,7 +285,7 @@ export function PeersTile({screen, onSessionForked}: {screen: boolean; onSession
         {snapshot.sharedFolders.length === 0
           ? <Text color="secondary">No peer has shared a folder with this node.</Text>
           : snapshot.sharedFolders.map(folder => <SharedFolderRowView key={`${folder.peer}:${folder.path}`} row={folder}
-            onBrowse={() => void run(() => window.omgui.peersOpenFolder(folder.peer, folder.path))} />)}
+            onBrowse={() => void run(() => client().peersOpenFolder(folder.peer, folder.path))} />)}
       </Section>
 
       <Section title={selected ? `Grants with ${selected.name}` : 'Grants'}>
@@ -301,14 +302,14 @@ export function PeersTile({screen, onSessionForked}: {screen: boolean; onSession
                   </VStack>
                   <HStack gap={2}>
                     {grant.direction === 'given' && <Button label="Renew" size="sm" variant="ghost" isDisabled={busy}
-                      onClick={() => void run(() => window.omgui.peersRenewGrant(grant.id), 'Grant renewed')} />}
+                      onClick={() => void run(() => client().peersRenewGrant(grant.id), 'Grant renewed')} />}
                     {grant.direction === 'given' && !grant.ended && <Button label="Revoke" size="sm" variant="destructive" isDisabled={busy}
                       onClick={() => setConfirm({kind: 'revoke', grant})} />}
                   </HStack>
                 </HStack>
                 {confirm?.kind === 'revoke' && confirm.grant.id === grant.id && <Confirm text="Revoke this grant?"
                   confirmLabel="Confirm revoke"
-                  onConfirm={() => void run(() => window.omgui.peersRevokeGrant(grant.id), 'Grant revoked').then(ok => {
+                  onConfirm={() => void run(() => client().peersRevokeGrant(grant.id), 'Grant revoked').then(ok => {
                     if (ok) setConfirm(current => current === confirm ? undefined : current);
                   })}
                   onCancel={() => setConfirm(undefined)} />}
@@ -326,7 +327,7 @@ export function PeersTile({screen, onSessionForked}: {screen: boolean; onSession
                     }} hasSearch={resources.length > 8} />
                   <Button label="Choose folder…" size="sm" variant="ghost" isDisabled={busy} onClick={() => {
                     void run(async () => {
-                      const picked = await window.omgui.peersChooseFolder();
+                      const picked = await client().peersChooseFolder();
                       if (picked) {
                         setFolderPicked(picked);
                         setForm(current => selectResource(current, chosenFolderResource(picked.token, picked.folder)));
@@ -350,7 +351,7 @@ export function PeersTile({screen, onSessionForked}: {screen: boolean; onSession
                 <HStack hAlign="end">
                   <Button label="Create grant" size="sm" variant="primary" isDisabled={busy || !request} onClick={() => {
                     if (!request) return;
-                    void run(() => window.omgui.peersIssueGrant(request), 'Grant created').then(ok => {
+                    void run(() => client().peersIssueGrant(request), 'Grant created').then(ok => {
                       if (ok) {
                         setForm(current => current === form ? emptyGrantForm : current);
                         setConfirm(current => current === confirm ? undefined : current);
@@ -453,8 +454,8 @@ function FolderScreen({screen, busy, error, onRun}: {
         <Text type="supporting" color="secondary">Shared by {screen.peerName} · {access}</Text>
       </VStack>
       <HStack gap={2}>
-        <Button label="Refresh" size="sm" variant="secondary" isDisabled={busy} onClick={() => void onRun(() => window.omgui.peersListFolder(screen.id, screen.path))} />
-        <Button label="Close" size="sm" variant="ghost" isDisabled={busy} onClick={() => void onRun(() => window.omgui.peersCloseScreen(screen.id))} />
+        <Button label="Refresh" size="sm" variant="secondary" isDisabled={busy} onClick={() => void onRun(() => client().peersListFolder(screen.id, screen.path))} />
+        <Button label="Close" size="sm" variant="ghost" isDisabled={busy} onClick={() => void onRun(() => client().peersCloseScreen(screen.id))} />
       </HStack>
     </HStack>
     {error && <Text role="alert" type="supporting" wordBreak="break-word" style={{color: 'var(--color-error)'}}>{error}</Text>}
@@ -462,7 +463,7 @@ function FolderScreen({screen, busy, error, onRun}: {
       {crumbs.map(([label, path], index) => <HStack key={`${path || 'root'}:${index}`} gap={1} vAlign="center">
         {index > 0 && <Text type="supporting" color="secondary">/</Text>}
         <Button label={label} size="sm" variant={index === crumbs.length - 1 ? 'secondary' : 'ghost'}
-          isDisabled={busy} onClick={() => void onRun(() => window.omgui.peersListFolder(screen.id, path))} />
+          isDisabled={busy} onClick={() => void onRun(() => client().peersListFolder(screen.id, path))} />
       </HStack>)}
     </HStack>
     {screen.entries.length === 0
@@ -471,8 +472,8 @@ function FolderScreen({screen, busy, error, onRun}: {
         {screen.entries.map(entry => <HStack key={entry.name} gap={2} wrap="wrap" vAlign="center" hAlign="between">
           <Button label={entry.dir ? `${entry.name}/` : entry.name} size="sm" variant="ghost" isDisabled={busy}
             onClick={() => {
-              if (entry.dir) void onRun(() => window.omgui.peersListFolder(screen.id, joinFolderPath(screen.path, entry.name)));
-              else void onRun(() => window.omgui.peersOpenFolderFile(screen.id, joinFolderPath(screen.path, entry.name)));
+              if (entry.dir) void onRun(() => client().peersListFolder(screen.id, joinFolderPath(screen.path, entry.name)));
+              else void onRun(() => client().peersOpenFolderFile(screen.id, joinFolderPath(screen.path, entry.name)));
             }} />
           <Text type="supporting" color="secondary">{entry.dir ? 'folder' : formatBytes(entry.size)}</Text>
         </HStack>)}
@@ -493,7 +494,7 @@ function FolderFile({id, file, canWrite, busy, onRun}: {
     if (file.binary || (text != null && draft !== text)) return;
     setText(undefined);
     let cancelled = false;
-    void window.omgui.peersFolderFileText(id, file.path).then(value => {
+    void client().peersFolderFileText(id, file.path).then(value => {
       if (cancelled) return;
       setText(value);
       setDraft(value ?? '');
@@ -508,11 +509,11 @@ function FolderFile({id, file, canWrite, busy, onRun}: {
         <HStack gap={2}>
           {canWrite && !file.binary && text != null && <Button label="Save" size="sm" variant="primary"
             isDisabled={busy || draft === text} onClick={() => {
-              void onRun(() => window.omgui.peersSaveFolderFile(id, file.path, draft), 'File saved')
+              void onRun(() => client().peersSaveFolderFile(id, file.path, draft), 'File saved')
                 .then(ok => { if (ok) setText(draft); });
             }} />}
           {canWrite && text == null && !file.binary && <Text type="supporting" color="secondary">View only</Text>}
-          <Button label="Close file" size="sm" variant="ghost" isDisabled={busy} onClick={() => void onRun(() => window.omgui.peersCloseFolderFile(id))} />
+          <Button label="Close file" size="sm" variant="ghost" isDisabled={busy} onClick={() => void onRun(() => client().peersCloseFolderFile(id))} />
         </HStack>
       </HStack>
       {file.binary
@@ -536,12 +537,12 @@ function RemoteScreen({screen, busy, error, onRun, fork}: {
   const [transcript, setTranscript] = useState<Transcript>();
   const [readError, setReadError] = useState<string>();
   const [draft, setDraft] = useState('');
-  useEffect(() => remoteFeed(() => window.omgui.peersRemoteTranscript(screen.id), REMOTE_SESSION_REFRESH_MS)
+  useEffect(() => remoteFeed(() => client().peersRemoteTranscript(screen.id), REMOTE_SESSION_REFRESH_MS)
     .subscribe(setTranscript, setReadError), [screen.id]);
 
   const send = async () => {
     if (!draft.trim()) return;
-    const ok = await onRun(() => window.omgui.peersSendRemotePrompt(screen.id, draft));
+    const ok = await onRun(() => client().peersSendRemotePrompt(screen.id, draft));
     if (ok) setDraft(current => current === draft ? '' : current);
   };
 
@@ -555,7 +556,7 @@ function RemoteScreen({screen, busy, error, onRun, fork}: {
       <HStack gap={2}>
         {screen.canFork && <Button label="Fork to this node" size="sm" variant="secondary" isDisabled={busy} onClick={fork} />}
         <Button label="Close" size="sm" variant="ghost" isDisabled={busy}
-          onClick={() => void onRun(() => window.omgui.peersCloseScreen(screen.id))} />
+          onClick={() => void onRun(() => client().peersCloseScreen(screen.id))} />
       </HStack>
     </HStack>
     {screen.notice && <Text role="status" type="supporting" color="secondary">{screen.notice}</Text>}
@@ -573,7 +574,7 @@ function RemoteScreen({screen, busy, error, onRun, fork}: {
                 activity={message.activity} autoExpandPreview={isLatestNotice(messages, index)} working={transcript.working} />
             </VStack>)}
             <DecisionCards decisions={transcript.decisions}
-              onAnswer={(decision, values, reason) => window.omgui.peersAnswerRemoteDecision(screen.id, decision, values, reason)} />
+              onAnswer={(decision, values, reason) => client().peersAnswerRemoteDecision(screen.id, decision, values, reason)} />
           </VStack>}
         <Card>
           <VStack gap={2}>
@@ -596,12 +597,12 @@ function TailscaleForm({snapshot, busy, hostname, sshRouting, authKey, showAuthK
 }) {
   const tailscale = snapshot.tailscale;
   const ready = tailscale.ready && !tailscale.applying;
-  const onScan = () => void run(() => window.omgui.peersScanTailnet());
+  const onScan = () => void run(() => client().peersScanTailnet());
   return <VStack gap={2}>
     <Text weight="semibold">Tailscale</Text>
     <Selector label="Tailscale mode" size="sm" isDisabled={tailscale.applying} value={tailscale.mode}
       options={[{label: 'Off', value: 'off'}, {label: 'System Tailscale', value: 'system'}, {label: 'Built-in Tailscale', value: 'builtin'}]}
-      onChange={value => { if (value) void run(() => window.omgui.peersSetTailscaleMode(value as 'off' | 'system' | 'builtin')); }} />
+      onChange={value => { if (value) void run(() => client().peersSetTailscaleMode(value as 'off' | 'system' | 'builtin')); }} />
     {tailscale.mode === 'off' && <Text type="supporting" color="secondary">off · account-free local networking</Text>}
     {tailscale.mode === 'system' && <VStack gap={1}>
       <Line line={tailscale.system} />
@@ -615,21 +616,21 @@ function TailscaleForm({snapshot, busy, hostname, sshRouting, authKey, showAuthK
       {tailscale.systemDetected && <Text type="supporting" color="secondary">System Tailscale avoids registering a duplicate device on this tailnet.</Text>}
       {tailscale.builtin.hasAuthUrl && <HStack gap={2} wrap="wrap">
         <Button label="Sign in in browser" size="sm" variant="primary" isDisabled={busy}
-          onClick={() => void run(() => window.omgui.peersOpenTailscaleLogin())} />
+          onClick={() => void run(() => client().peersOpenTailscaleLogin())} />
         <Button label="Copy login URL" size="sm" variant="ghost" isDisabled={busy}
-          onClick={() => void run(() => window.omgui.peersCopyTailscaleLogin(), 'Login link copied')} />
+          onClick={() => void run(() => client().peersCopyTailscaleLogin(), 'Login link copied')} />
       </HStack>}
       <HStack gap={2} wrap="wrap">
         <Button label={showAuthKey ? 'Hide auth key' : 'Use auth key'} size="sm" variant="ghost" onClick={() => onShowAuthKey(!showAuthKey)} />
         <Button label="Sign out" size="sm" variant="destructive" isDisabled={busy || !ready || tailscale.builtin.state === 'stopped'}
-          onClick={() => void run(() => window.omgui.peersTailscaleLogout(), 'Signed out of Tailscale')} />
+          onClick={() => void run(() => client().peersTailscaleLogout(), 'Signed out of Tailscale')} />
         <Button label="Scan tailnet" size="sm" variant="ghost" isDisabled={busy || !ready || tailscale.builtin.state !== 'running'}
           onClick={onScan} />
       </HStack>
       {showAuthKey && <HStack gap={2} wrap="wrap" vAlign="end">
         <TextInput label="Tailscale auth key" type="password" value={authKey} onChange={onAuthKey} width="100%" />
         <Button label="Submit auth key" size="sm" variant="secondary" isDisabled={busy || !ready || !authKey.trim()}
-          onClick={() => void run(() => window.omgui.peersSubmitTailscaleAuthKey(authKey), 'Auth key submitted')
+          onClick={() => void run(() => client().peersSubmitTailscaleAuthKey(authKey), 'Auth key submitted')
             .then(ok => { if (ok) onAuthKey(current => current === authKey ? '' : current); })} />
       </HStack>}
       <Text type="supporting" color="secondary">Hostname</Text>
@@ -637,7 +638,7 @@ function TailscaleForm({snapshot, busy, hostname, sshRouting, authKey, showAuthK
       <CheckboxInput label="Route tailnet SSH hosts via built-in Tailscale" size="sm" value={sshRouting} onChange={onSshRouting} />
       <HStack hAlign="end">
         <Button label="Save Tailscale settings" size="sm" variant="secondary" isDisabled={busy || tailscale.applying}
-          onClick={() => void run(() => window.omgui.peersSaveTailscaleSettings(hostname, sshRouting), 'Tailscale settings saved')} />
+          onClick={() => void run(() => client().peersSaveTailscaleSettings(hostname, sshRouting), 'Tailscale settings saved')} />
       </HStack>
       {tailscale.notice && <Text type="supporting" role="alert" style={{color: 'var(--color-error)'}}>{tailscale.notice}</Text>}
     </VStack>}

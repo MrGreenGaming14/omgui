@@ -1,35 +1,35 @@
 mod button_validation;
 mod controls;
+mod preferences;
 mod profile;
 mod schema;
 mod validate;
 
-pub use button_validation::{valid_control_id, validate_button, validate_tile};
+pub use button_validation::{validate_button, validate_tile};
 pub use controls::{ActionKind, Button, ButtonAction, ButtonCondition, Instances, ParamSpec, ParamType, TileDef};
-pub use validate::validate_jam_overrides;
+pub use preferences::ThemePreferences;
 
 pub use profile::{
     ActivityBarPlacement, Axis, Bar, HiddenStack, Layout, Origin, PINNED_COMPOSER_BAR, PROFILE_VERSION, Place, Profile, ProfileStamp,
-    ProfileStamps, ProfileStore, Tile, TileInstance, TilePresentation, WindowTab, next_tile_tab, parse_tile_tab, tile_tab, valid_slug,
+    ProfileStamps, ProfileStore, Tile, TileInstance, TilePresentation, WindowTab, next_tile_tab, parse_tile_tab, tile_tab,
 };
 pub use schema::{
-    ActiveProject, Appearance, ApprovalPreference, BrowserCapture, BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, CHAT_TEXT_SIZE_STEP, CURRENT_VERSION, ColorScheme, Config, DecisionDefault, Discovery, HarnessSettings, InteropHarness, InteropSettings,
+    ActiveProject, Appearance, ApprovalPreference, BrowserCapture, BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, CHAT_TEXT_SIZE_STEP, CURRENT_VERSION, Config, DecisionDefault, Discovery, HarnessSettings, InteropHarness, InteropSettings,
     ComposerGlowPalette, ComposerGlowSettings, ComposerGlowSource,
-    JAM_MAX_DEPTH, JamSettings, default_sandbox, jam_overrides_empty,
-    McpServer, NetworkSettings, ProjectTools, Relay, SessionHook, SurfaceSettings, ThemeRef, UnattendedSettings, UpdateChannel, UpdaterSettings, valid_chat_text_size,
+    default_sandbox,
+    NetworkSettings, Relay, SessionHook, SurfaceSettings, UnattendedSettings, UpdateChannel, UpdaterSettings, valid_chat_text_size,
 };
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use omgui_util::LockExt;
-use omgui_util::error::{Context, fail};
-use omgui_util_api::error::{Errc, Error, Result};
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Context, Errc, Error, Result, fail};
 use toml::{Table, Value};
 
 pub(crate) fn invalid(key: impl Into<String>, reason: impl Into<String>) -> Error {
-    omgui_util::error::err(Errc::InvalidArgument, format!("`{}` {}", key.into(), reason.into()))
+    omgui_util_api::error::err(Errc::InvalidArgument, format!("`{}` {}", key.into(), reason.into()))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,7 +65,7 @@ impl ConfigStore {
         {
             return Ok(config.clone());
         }
-        let Some(text) = omgui_util::fs::read_optional(&self.path).with_context(|| format!("can't read {}", self.path.display()))? else {
+        let Some(text) = omgui_fs::read_optional(&self.path).with_context(|| format!("can't read {}", self.path.display()))? else {
             *self.cache.locked() = None;
             return Ok(Config::default());
         };
@@ -75,15 +75,15 @@ impl ConfigStore {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Config> {
-        let text = std::str::from_utf8(bytes).map_err(|e| omgui_util::error::err(Errc::Parse, format!("the config isn't UTF-8: {e}")))?;
-        let doc: Table = text.parse().map_err(|e| omgui_util::error::err(Errc::Parse, format!("the config isn't valid TOML: {e}")))?;
+        let text = std::str::from_utf8(bytes).map_err(|e| omgui_util_api::error::err(Errc::Parse, format!("the config isn't UTF-8: {e}")))?;
+        let doc: Table = text.parse().map_err(|e| omgui_util_api::error::err(Errc::Parse, format!("the config isn't valid TOML: {e}")))?;
         decode(doc)
     }
 
     pub fn save(&self, config: &Config) -> Result<()> {
         config.validate()?;
         *self.cache.locked() = None;
-        omgui_util::fs::write_atomic(&self.path, encode(config)?.as_bytes(), None).with_context(|| format!("can't write {}", self.path.display()))?;
+        omgui_fs::write_atomic(&self.path, encode(config)?.as_bytes(), None).with_context(|| format!("can't write {}", self.path.display()))?;
         let mut cached = config.clone();
         cached.legacy_theme = None;
         *self.cache.locked() = stamp(&self.path).map(|at| (at, cached));
@@ -104,7 +104,7 @@ impl ConfigStore {
 }
 
 fn decode(mut doc: Table) -> Result<Config> {
-    let value = doc.remove("version").ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, "the config has no top level `version` key"))?;
+    let value = doc.remove("version").ok_or_else(|| omgui_util_api::error::err(Errc::InvalidArgument, "the config has no top level `version` key"))?;
     match value.as_integer().and_then(|v| u32::try_from(v).ok()) {
         None => return Err(invalid("version", format!("must be a non-negative integer, found {value}"))),
         Some(found) if found > CURRENT_VERSION => {
@@ -112,6 +112,15 @@ fn decode(mut doc: Table) -> Result<Config> {
         }
         Some(found) if found < CURRENT_VERSION => return fail(Errc::Unsupported, format!("there is no migration from config version {found} to {}", found + 1)),
         Some(_) => {}
+    }
+    if let Some(legacy) = doc.remove("jam") {
+        let Value::Table(legacy) = legacy else { return Err(invalid("jam", "expected a table")); };
+        let mut target = &mut doc;
+        for key in ["extensions", "jam", "settings"] {
+            target = target.entry(key).or_insert_with(|| Value::Table(Table::new())).as_table_mut()
+                .ok_or_else(|| invalid(key, "expected a table"))?;
+        }
+        for (key, value) in legacy { target.entry(key).or_insert(value); }
     }
     let source = doc.clone();
     let mut ignored = Vec::new();
@@ -136,7 +145,7 @@ fn decode(mut doc: Table) -> Result<Config> {
 }
 
 fn encode(config: &Config) -> Result<String> {
-    let serialize = |e: toml::ser::Error| omgui_util::error::err(Errc::Internal, format!("can't serialize the config: {e}"));
+    let serialize = |e: toml::ser::Error| omgui_util_api::error::err(Errc::Internal, format!("can't serialize the config: {e}"));
     let mut doc = Table::try_from(config).map_err(serialize)?;
     doc.insert("version".to_owned(), Value::Integer(CURRENT_VERSION.into()));
     for key in &config.unknown {

@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result, fail};
 use serde_json::{Value, json};
 
 use super::{Id, State, closed, error, success, valid_id};

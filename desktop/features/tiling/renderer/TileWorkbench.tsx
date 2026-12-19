@@ -1,4 +1,7 @@
-import {Activity, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {client} from './client';
+import {newUserTile, type UserTileDef, type UnavailableUserTile, parseUserTileInstance, type UserTileInstance} from '../../user-tiles/shared/api';
+import {Activity, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
+import {extensionRegistry} from '../../extensions/shared/api';
 import type {CSSProperties, DragEvent as ReactDragEvent, KeyboardEvent, PointerEvent, ReactNode, RefObject} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
@@ -6,20 +9,18 @@ import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {Icon, type IconName} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
-import type {OmguiApi} from '../../../app/shared/api';
+import {useSlots} from './slots';
 import {DetachedTile, useDetachedTiles} from './detach';
 import {appendMount} from '../../../ui/resizeOwners';
-import {isMobileWeb} from '../../../ui/responsive';
+import {isMobileBrowser} from '../../../ui/responsive';
 import {formatShortcut, KEYMAP, matchShortcut, zoomDirection, type LayoutShortcutId, type WorkspaceShortcutId} from '../../../ui/keymap';
 import {CommandPicker, type PickerAction} from './CommandPicker';
-import {
-  BUILTIN_TILES, isBuiltinTile, MAX_LAYOUT_TILES, MAX_RATIO, MIN_RATIO, parseUserTileInstance,
-  type BuiltinTile, type LayoutState, type Pane, type Split, type Tile, type Tree, type UserTileInstance,
-} from '../shared/layout';
-import {TILE_CATALOG, type TileIcon} from './catalog';
+import {builtinTiles, isBuiltinTile, isCoreTile, type BuiltinTile, type CoreTile, type LayoutState, type Pane, type Split, type Tile, type Tree} from '../shared/api';
+import {MAX_LAYOUT_TILES, MAX_RATIO, MIN_RATIO} from '../shared/layout';
+import {tileMetadata, type TileIcon} from './catalog';
 import {adjacentPaneInDirection, reducer, revealTileAction, visibleTiles, type LayoutAction, type LayoutSnapshot, type PaneDirection} from './model';
 import {useLayout} from './useLayout';
-import {bindZoomKeys, zoomTile} from './tileZoom';
+import {bindZoomKeys, zoomTile} from '../../../ui/tileZoom';
 import './tiling.css';
 
 type GlyphName = TileIcon | 'plus' | 'maximize' | 'restore' | 'lock';
@@ -40,12 +41,10 @@ type AuthorControls = {
   open: (initial?: TileAuthorStart) => void;
   retry: () => void;
 };
-type TileCatalog = NonNullable<Awaited<ReturnType<OmguiApi['userTiles']>>>;
-type UserTileDef = TileCatalog['definitions'][number];
 type TileChoice = {key: string; label: string; icon: GlyphName; value: Tile | UserTileDef};
 
 function makeTile(choice: TileChoice): Tile {
-  return typeof choice.value === 'string' ? choice.value : `user:${choice.value.id}:${crypto.randomUUID()}`;
+  return typeof choice.value === 'string' ? choice.value : newUserTile(choice.value.id);
 }
 
 function panesIn(tree: Tree, result: Pane[] = []): Pane[] {
@@ -461,7 +460,7 @@ function getDropTarget(pane: Pane, bounds: DOMRect, event: DragEvent, drag: Drag
 export interface TileWorkbenchCommands {
   openCommandPalette(owner: Document): void;
   openTile(tile: Tile): void;
-  openSurfaces(): boolean;
+  revealTile(tile: Tile, beside: Tile): boolean;
   closeTile(tile: Tile): void;
   focusTile(tile: Tile): boolean;
   closeActiveTile(): void;
@@ -474,13 +473,15 @@ export interface TileWorkbenchCommands {
 }
 
 export type TileView = {shown: boolean; visible: ReadonlySet<Tile>; detached: boolean};
-export type TileRenderers = {readonly [T in Exclude<BuiltinTile, 'blank'>]: (view: TileView) => ReactNode};
+export type TileRenderers = {readonly [T in Exclude<CoreTile, 'blank'>]: (view: TileView) => ReactNode} & {
+  extensionTile(tile: string): ReactNode;
+};
 
 type WorkbenchProps = {
   tiles: TileRenderers;
   renderUserTile: (instance: UserTileInstance, definition: UserTileDef) => ReactNode;
   definitions: readonly UserTileDef[];
-  unavailable: Readonly<TileCatalog['unavailable']>;
+  unavailable: readonly UnavailableUserTile[];
   author: AuthorControls;
   compact: boolean;
   initialSessionReady: boolean;
@@ -499,8 +500,10 @@ const BuiltinTileContent = memo(function BuiltinTileContent({tile, shown, visibl
   tile: Exclude<BuiltinTile, 'blank'>; shown: boolean; visible: ReadonlySet<Tile>; detached: boolean; tiles: TileRenderers;
 }) {
   const lastVisible = useRef<ReactNode>(null);
-  const {lifecycle} = TILE_CATALOG[tile];
-  const content = shown || lifecycle === 'own' || lifecycle === 'slots' ? tiles[tile]({shown, visible, detached}) : lastVisible.current;
+  const {lifecycle} = tileMetadata(tile);
+  const content = shown || lifecycle === 'own' || lifecycle === 'slots'
+    ? isCoreTile(tile) ? tiles[tile]({shown, visible, detached}) : tiles.extensionTile(tile)
+    : lastVisible.current;
   useLayoutEffect(() => {
     if (shown) lastVisible.current = content;
   }, [shown, content]);
@@ -512,6 +515,9 @@ const BuiltinTileContent = memo(function BuiltinTileContent({tile, shown, visibl
 export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, author, compact, initialSessionReady,
   revealSidebarRequest, dialogOpen, workspaceDialogOpen, workspacePage, sessionsPicker, runWorkspaceCommand, composerActions,
   openTemplates, commandsRef}: WorkbenchProps) {
+  const {UnavailableTile} = useSlots();
+  const revision = useSyncExternalStore(extensionRegistry.subscribe, extensionRegistry.snapshot);
+  const registeredTiles = useMemo(builtinTiles, [revision]);
   const {snapshot, dispatch, replaceLayout} = useLayout();
   const layout = snapshot?.layout;
   const workbench = useRef<HTMLElement>(null);
@@ -568,12 +574,12 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
   const definitionsById = useMemo(() => new Map(definitions.map(definition => [definition.id, definition])), [definitions]);
   const unavailableById = useMemo(() => new Map(unavailable.map(tile => [tile.id, tile])), [unavailable]);
   const titleFor = useCallback((tile: Tile) => {
-    if (isBuiltinTile(tile)) return TILE_CATALOG[tile].title;
+    if (isBuiltinTile(tile)) return tileMetadata(tile).title;
     const id = instanceIds.get(tile)!;
     return definitionsById.get(id)?.title ?? unavailableById.get(id)?.title ?? id;
   }, [definitionsById, instanceIds, unavailableById]);
   const choiceFor = useCallback((tile: Tile): TileChoice => {
-    return {key: tile, label: titleFor(tile), icon: isBuiltinTile(tile) ? TILE_CATALOG[tile].icon : 'script', value: tile};
+    return {key: tile, label: titleFor(tile), icon: isBuiltinTile(tile) ? tileMetadata(tile).icon : 'script', value: tile};
   }, [titleFor]);
   const maximized = allPanes.find(pane => pane.id === layout?.maximized);
   const visible = useMemo(() => visibleTiles(allPanes, maximized, compact, windows.keys()),
@@ -610,7 +616,7 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
     if (editor && !initialSessionReady) return;
 
     startupFocus.current = 'settled';
-    if (isMobileWeb(compact, window.omgui.host)) return;
+    if (isMobileBrowser(compact, client().host)) return;
     if (editor) editor.focus({preventScroll: true});
     else if (!compact) document.getElementById(tabId(tile))?.focus();
   }, [allPanes, compact, dialogOpen, initialSessionReady, layout, maximized]);
@@ -664,9 +670,9 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
 
   useLayoutEffect(() => {
     let next: Set<BuiltinTile> | undefined;
-    for (const tile of BUILTIN_TILES) if (visible.has(tile) && !visited.has(tile)) (next ??= new Set(visited)).add(tile);
+    for (const tile of registeredTiles) if (visible.has(tile) && !visited.has(tile)) (next ??= new Set(visited)).add(tile);
     if (next) setVisited(next);
-  }, [visible, visited]);
+  }, [registeredTiles, visible, visited]);
 
   useLayoutEffect(() => {
     for (const [tile, record] of windows) record.root.ownerDocument.title = `${titleFor(tile)} — Oh My GUI`;
@@ -675,7 +681,10 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
   const canClose = layout ? allPanes.length > 1 || allPanes[0].tabs.length > 1 : false;
   const canAdd = placed.size < MAX_LAYOUT_TILES;
   const available = useMemo(() => {
-    const list = BUILTIN_TILES.filter(tile => tile !== 'blank' && !placed.has(tile)).map(choiceFor);
+    const list = registeredTiles.filter(tile => {
+      if (tile === 'blank' || placed.has(tile)) return false;
+      return isCoreTile(tile) || extensionRegistry.isEnabled(extensionRegistry.tile(tile)!.owner);
+    }).map(choiceFor);
     if (author.status === 'ready') {
       for (const definition of definitions) {
         if (definition.multiple || !usedDefinitionIds.has(definition.id)) {
@@ -684,7 +693,7 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
       }
     }
     return list;
-  }, [author.status, choiceFor, definitions, placed, usedDefinitionIds]);
+  }, [author.status, choiceFor, definitions, placed, registeredTiles, usedDefinitionIds]);
   const canSplitPane = useCallback((pane: Pane) =>
     (canAdd && available.length > 0) || hidden.length > 0 || allPanes.length > 1 || pane.tabs.length > 1,
   [allPanes.length, available.length, canAdd, hidden.length]);
@@ -782,7 +791,7 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
         }
         const match = matchShortcut(event, {
           platform: owner.navigator.platform, dialogOpen: !location.source && workspaceDialogOpen, workspacePage: workspacePage.current,
-          commandPalette: picker?.kind === 'commands' ? pickerDialog.current : undefined, sessionsPicker: sessionsPicker?.current,
+          commandPalette: picker?.kind === 'commands' ? pickerDialog.current : undefined, sessionPicker: sessionsPicker?.current,
         });
         if (!match || match.scope === 'conversation') return;
         if (match.scope === 'workspace') {
@@ -836,14 +845,14 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
         if (windows.has(tile)) showWindow(tile);
         else dispatch({type: 'open', tile});
       },
-      openSurfaces() {
-        if (windows.has('surfaces')) {
-          showWindow('surfaces');
+      revealTile(tile, beside) {
+        if (windows.has(tile)) {
+          showWindow(tile);
           return true;
         }
         if (!layout || compact) return false;
-        const action = revealTileAction(layout, 'surfaces', 'chat');
-        if (!allPanes.some(pane => pane.tabs.includes('surfaces')) && reducer(layout, action) === layout) return false;
+        const action = revealTileAction(layout, tile, beside);
+        if (!allPanes.some(pane => pane.tabs.includes(tile)) && reducer(layout, action) === layout) return false;
         dispatch(action);
         return true;
       },
@@ -963,30 +972,18 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
     const id = instanceIds.get(tile)!;
     const definition = definitionsById.get(id);
     if (author.status === 'ready' && definition) return renderUserTile(tile, definition);
-    const missing = unavailableById.get(id);
-    const loading = author.status === 'loading';
     const last = !canClose && allPanes[0].active === tile;
-    return <VStack className="tile-placeholder" align="center" justify="center" gap={3} padding={3} style={{overflowWrap: 'anywhere'}}>
-      <Text role="status">{loading ? 'Loading user tiles…'
-        : author.status === 'error' ? 'Could not load user tiles for this profile.'
-        : missing ? `Script missing for “${missing.title}”.`
-        : `The tile definition “${id}” is not available in this profile.`}</Text>
-      {missing && <Text>Restore <code style={{whiteSpace: 'pre-wrap'}}>{missing.scriptPath}</code> in this profile, then choose Reload tile catalog.</Text>}
-      {!loading && <HStack wrap="wrap" justify="center" gap={2}>
-        <Button label={author.status === 'error' ? 'Retry loading user tiles' : 'Reload tile catalog'} size="sm" onClick={author.retry} />
-        <Button label="Manage tiles" size="sm" onClick={() => {
-          if (windows.has(tile)) window.focus();
-          author.open();
-        }} />
-        {!locked && <Button label={last ? 'Replace with Chat' : 'Remove tile'} size="sm" onClick={() => {
-          if (last) {
-            closeDetached(tile);
-            dispatch({type: 'replace', pane: allPanes[0].id, tile: 'chat'});
-            refocusTab();
-          } else closeTile(tile);
-        }} />}
-      </HStack>}
-    </VStack>;
+    return <UnavailableTile id={id} missing={unavailableById.get(id)} status={author.status} last={last} retry={author.retry}
+      manage={() => {
+        if (windows.has(tile)) window.focus();
+        author.open();
+      }} remove={locked ? undefined : () => {
+        if (last) {
+          closeDetached(tile);
+          dispatch({type: 'replace', pane: allPanes[0].id, tile: 'chat'});
+          refocusTab();
+        } else closeTile(tile);
+      }} />;
   }
   function renderGrid(tree: Tree): ReactNode {
     if (tree.type === 'split') return <SplitView key={tree.id} split={tree} dispatch={dispatch} locked={locked}>
@@ -1028,7 +1025,7 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
                 data-tile={tile} aria-controls={panelId(tile)} tabIndex={pane.active === tile ? 0 : -1}
                 draggable={!locked} onDragStart={event => startDrag(event, pane.id, tile)} onDragEnd={finishDrag}
                 onClick={() => dispatch({type: 'select', pane: pane.id, tile})} onKeyDown={event => selectWithKey(event, pane, index)}>
-                <Glyph name={isBuiltinTile(tile) ? TILE_CATALOG[tile].icon : 'script'} />
+                <Glyph name={isBuiltinTile(tile) ? tileMetadata(tile).icon : 'script'} />
                 <span className="tile-tab-title" title={titleFor(tile)}>{titleFor(tile)}</span>
               </button>
               {!locked && <IconButton label={`Close ${titleFor(tile)}`} icon="close" disabled={!canClose} onClick={() => closeTile(tile)} />}
@@ -1174,7 +1171,7 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
         onReturn={() => redock(tile)} locked={locked} />;
     })}
     {activePicker?.root ? createPortal(pickerBody, activePicker.root) : pickerBody}
-    {BUILTIN_TILES.map(tile => visible.has(tile) || visited.has(tile) ? createPortal(
+    {registeredTiles.map(tile => visible.has(tile) || visited.has(tile) ? createPortal(
       tile === 'blank' ? <VStack className="tile-placeholder" align="center" justify="center" gap={2}>
         {locked ? <Text>Unlock the layout to add a tile.</Text>
           : <Button label="Choose a tile" onClick={() => setPicker({kind: 'catalog'})} />}

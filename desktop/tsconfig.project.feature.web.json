@@ -1,0 +1,24 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/web/host/webServer.ts",
+    "features/web/host/webServing.ts",
+    "features/web/host/wiring.ts",
+    "features/web/renderer/WebAppPanel.tsx",
+    "features/web/renderer/client.ts",
+    "features/web/renderer/webQr.ts",
+    "features/web/renderer/wiring.ts",
+    "features/web/shared/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.web.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

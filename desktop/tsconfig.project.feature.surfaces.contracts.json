@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/surfaces/renderer/api.ts",
+    "features/surfaces/shared/api.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.images.contracts.json"
+    }
+  ]
+}

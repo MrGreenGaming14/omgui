@@ -1,12 +1,12 @@
+use omgui_core::DomEdit;
 use crate::bus::Persist;
 use crate::proto;
-use omgui_core::{Dom, Draft, Patch, Value, attr};
+use omgui_core_api::{Dom, Draft, Patch, Value, attr};
 use omgui_core_api::NodeId;
-use omgui_util::time::now_ms;
-use omgui_util::LockExt;
-use omgui_util::error::{Context, fail};
-use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::fs::sync_dir;
+use omgui_util_api::time::now_ms;
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Context, Errc, Error, Result, fail};
+use omgui_fs::sync_dir;
 use prost::Message as _;
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
@@ -108,7 +108,7 @@ pub fn lineage(root: NodeId, id: &str, parent: &str, at_seq: u64) -> [Draft; 3] 
 }
 
 fn corrupt(path: &Path, offset: u64, reason: impl std::fmt::Display) -> Error {
-    omgui_util::error::err(Errc::Corrupt, format!("{}: corrupt record at byte {offset}: {reason}", path.display()))
+    omgui_util_api::error::err(Errc::Corrupt, format!("{}: corrupt record at byte {offset}: {reason}", path.display()))
 }
 
 fn put(buf: &mut Vec<u8>, msg: &impl prost::Message) -> Result<()> { put_frame(buf, msg, 0) }
@@ -166,7 +166,7 @@ fn read_header(path: &Path) -> Result<(Header, u32, u64, u64)> {
         Ok(Frame::Whole { len, batch: false }) => Header::decode(buf.as_slice()).ok().map(|h| (h, len)),
         _ => None,
     };
-    let (header, len) = header.ok_or_else(|| omgui_util::error::err(Errc::Corrupt, format!("{}: header is corrupt", path.display())))?;
+    let (header, len) = header.ok_or_else(|| omgui_util_api::error::err(Errc::Corrupt, format!("{}: header is corrupt", path.display())))?;
     Ok((header, version, PREAMBLE as u64 + RECORD_HEADER + u64::from(len), file_len))
 }
 
@@ -322,7 +322,7 @@ impl Snapshot {
     }
 
     fn body<'a>(&self, file: &'a [u8]) -> Result<&'a [u8]> {
-        let bad = |reason| omgui_util::error::err(Errc::Corrupt, format!("{}: {reason}", self.path.display()));
+        let bad = |reason| omgui_util_api::error::err(Errc::Corrupt, format!("{}: {reason}", self.path.display()));
         let body = file.get(SNAP_HEADER..).filter(|b| b.len() as u64 == self.body_len);
         let body = body.ok_or_else(|| bad("body length doesn't match the file"))?;
         if crc32fast::hash(body) != self.body_crc { return Err(bad("body checksum mismatch")); }
@@ -387,7 +387,7 @@ impl Snapshot {
         buf.extend(crc32fast::hash(&buf).to_le_bytes());
         buf.extend(body);
         let path = dir.join(format!("snap-{seq:020}.loas"));
-        omgui_util::fs::write_atomic(&path, &buf, None).with_context(|| path.display())?;
+        omgui_fs::write_atomic(&path, &buf, None).with_context(|| path.display())?;
         Ok(Snapshot { path, seq, offset, prev_offset, body_len, body_crc })
     }
 }
@@ -821,16 +821,16 @@ impl Inner {
         for patch in Patches::new(&self.path, offset, self.end, seq + 1)? {
             let patch = patch?;
             match patch.op {
-                omgui_core::Op::Insert { parent: omgui_core_api::DOCUMENT, attrs, .. } => {
+                omgui_core_api::Op::Insert { parent: omgui_core_api::DOCUMENT, attrs, .. } => {
                     root = Some(patch.node);
                     lineage = SessionLineage::default();
                     set_lineage(&mut lineage, attr::PARENT_SESSION, attrs.get(attr::PARENT_SESSION));
                     set_lineage(&mut lineage, attr::FORKED_AT, attrs.get(attr::FORKED_AT));
                 }
-                omgui_core::Op::Set { name, value } if root == Some(patch.node) => {
+                omgui_core_api::Op::Set { name, value } if root == Some(patch.node) => {
                     set_lineage(&mut lineage, &name, value.as_ref());
                 }
-                omgui_core::Op::Remove if root == Some(patch.node) => {
+                omgui_core_api::Op::Remove if root == Some(patch.node) => {
                     root = None;
                     lineage = SessionLineage::default();
                 }
@@ -998,8 +998,10 @@ impl Store {
     pub fn new(root: impl Into<PathBuf>, options: JournalOptions) -> Result<Self> {
         let root = root.into();
         fs::create_dir_all(&root).with_context(|| root.display())?;
-        Ok(Self { root, options })
+        Ok(Self::lazy(root, options))
     }
+
+    pub fn lazy(root: PathBuf, options: JournalOptions) -> Self { Self { root, options } }
 
     pub fn with_root(&self, root: &Path) -> Result<Self> { Self::new(root, self.options.clone()) }
     pub fn root(&self) -> &Path { &self.root }
@@ -1041,7 +1043,11 @@ impl Store {
 
     pub fn list(&self) -> Result<Vec<Listing>> {
         let mut out = Vec::new();
-        for entry in fs::read_dir(&self.root).with_context(|| self.root.display())? {
+        let entries = match fs::read_dir(&self.root) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(out),
+            result => result.with_context(|| self.root.display())?,
+        };
+        for entry in entries {
             let dir = entry.with_context(|| self.root.display())?.path();
             if dir.join(JOURNAL_FILE).is_file() {
                 let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -1085,6 +1091,7 @@ impl Store {
 
     pub fn inspect(&self, id: &str) -> Result<SessionInfo> { self.info(&self.dir(id)?) }
     pub fn create(&self, id: &str) -> Result<Journal> {
+        fs::create_dir_all(&self.root).with_context(|| self.root.display())?;
         let header = Header { session_id: id.to_owned(), parent_session: None, forked_at: None };
         Journal::create(&self.root.join(id), header, self.options.clone())
     }
@@ -1095,6 +1102,7 @@ impl Store {
         if dir.try_exists().with_context(|| dir.display())? {
             return fail(Errc::AlreadyExists, format!("session {id} already exists"));
         }
+        fs::create_dir_all(&self.root).with_context(|| self.root.display())?;
         let staging = tempfile::Builder::new().prefix(".start-").tempdir_in(&self.root)
             .with_context(|| self.root.display())?;
         let header = Header { session_id: id.to_owned(), parent_session: None, forked_at: None };

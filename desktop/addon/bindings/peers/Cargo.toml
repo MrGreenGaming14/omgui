@@ -5,31 +5,23 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-exec = { workspace = true, features = ["paths"] }
+omgui-harness-api.workspace = true
+omgui-bus-api = { path = "../../../../crates/omgui-bus-api" }
 async-trait.workspace = true
-bytes.workspace = true
+futures.workspace = true
 napi.workspace = true
 napi-derive.workspace = true
-omgui-app = { path = "../../../../crates/omgui-app" }
-omgui-contracts-harness.workspace = true
-omgui-core.workspace = true
 omgui-core-api.workspace = true
-omgui-node-runtime = { path = "../runtime" }
-omgui-node-tools = { path = "../tools" }
-omgui-node-transcript = { path = "../transcript" }
-omgui-node-workspace = { path = "../workspace" }
+omgui-napi = { path = "../../napi" }
 omgui-p2p = { path = "../../../../crates/omgui-p2p" }
-omgui-remote = { path = "../../../../crates/omgui-remote" }
-omgui-settings = { path = "../../../../crates/omgui-settings" }
 omgui-settings-api = { path = "../../../../crates/omgui-settings-api" }
-omgui-trust = { path = "../../../../crates/omgui-trust" }
-omgui-updater = { path = "../../../../crates/omgui-updater" }
-omgui-util.workspace = true
 omgui-util-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.11"
 tokio.workspace = true
 
 [dev-dependencies]
-omgui-node-runtime = { path = "../runtime", features = ["testing"] }
+omgui-app-node = { path = "../..", features = ["testing"] }
+omgui-napi = { path = "../../napi", features = ["testing"] }
 tempfile.workspace = true

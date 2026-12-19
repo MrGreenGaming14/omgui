@@ -1,5 +1,5 @@
 use super::{AlphaRole, ColorRole, Interaction, Paint, RadiusRole, StyleKey, StyleSpec, StyleState, ThemeCatalog, TokenSet, UserTheme, Variant, builtin_tokens, hex_string};
-use omgui_settings::app::Appearance;
+use crate::Appearance;
 use std::fmt;
 
 pub struct Field {

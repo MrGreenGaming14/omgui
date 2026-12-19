@@ -1,0 +1,16 @@
+[package]
+name = "omgui-id"
+description = "Random tokens and process-local unique IDs"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+public-key = ["dep:data-encoding", "dep:ed25519-dalek", "dep:omgui-bus-api"]
+
+[dependencies]
+data-encoding = { version = "2", optional = true }
+ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"], optional = true }
+omgui-bus-api = { path = "../omgui-bus-api", optional = true }
+omgui-util-api.workspace = true
+getrandom = "0.3"

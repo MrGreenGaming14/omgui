@@ -156,11 +156,11 @@ test('process timeouts kill the launched tree and leave no late output', async t
   assert.ok(existsSync(grandchildReady), 'grandchild did not start before timeout');
   pids.push(Number(readFileSync(childReady, 'utf8')), Number(readFileSync(grandchildReady, 'utf8')));
   await running;
+  writeFileSync(gate, 'open');
+  await delay(250);
   for (const pid of pids) {
     assert.throws(() => process.kill(pid, 0), error => error.code === 'ESRCH');
   }
-  writeFileSync(gate, 'open');
-  await delay(250);
   assert.equal(existsSync(childMarker), false);
   assert.equal(existsSync(grandchildMarker), false);
 });

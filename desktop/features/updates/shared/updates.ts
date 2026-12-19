@@ -1,90 +1,15 @@
-import {requestsFor} from '../../../app/shared/request';
-
-export const updateProductNames = {
-  app: 'Oh My GUI', omp: 'omp', claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity', opencode: 'OpenCode',
-} as const;
-export type UpdateProductId = keyof typeof updateProductNames;
-export type ManagedUpdateProduct = Exclude<UpdateProductId, 'opencode'>;
-export type UpdateChannel = 'stable' | 'nightly';
-
-interface UpdateGateReport {
-  from: string;
-  to: string;
-  checks: {label: string; verdict: 'pass' | 'harmful' | 'unrun'; details: string[]}[];
-}
-
-export interface UpdateProduct {
-  id: UpdateProductId;
-  label: string;
-  source: string;
-  current: string | null;
-  installed: string;
-  offered: string | null;
-  newest: string | null;
-  changelog: string;
-  lastCheckUnix: number | null;
-  staged: string[];
-  held: string | null;
-  action: 'download' | 'install' | null;
-  blocked: string | null;
-  gateReport: UpdateGateReport | null;
-  error: string | null;
-}
-
-export interface UpdatesOverview {
-  products: UpdateProduct[];
-  previousAppVersion: string | null;
-  restoredAppVersion: string | null;
-  channel: UpdateChannel;
-  checkIntervalSecs: number;
-  githubRequestsLeft: number | null;
-  warnings: string[];
-}
-
-export interface UpdatesApi {
-  updatesOverview(): Promise<UpdatesOverview>;
-  updatesCheck(): Promise<UpdatesOverview>;
-  updatesSetChannel(channel: UpdateChannel): Promise<UpdatesOverview>;
-  updatesDownload(id: ManagedUpdateProduct, version: string): Promise<UpdatesOverview>;
-  updatesInstall(id: ManagedUpdateProduct, version: string): Promise<UpdatesOverview | null>;
-  updatesRestoreApp(version: string): Promise<null>;
-}
-
-const request = requestsFor<UpdatesApi>();
+import {
+  type ManagedUpdateProduct, type UpdateChannel, type UpdateGateReport, type UpdateProduct, updateProductNames,
+  type UpdatesOverview,
+} from './api';
 
 export function isManagedUpdateProduct(value: unknown): value is ManagedUpdateProduct {
   return value === 'app' || value === 'omp' || value === 'claude' || value === 'codex' || value === 'agy';
 }
 
-function isUpdateChannel(value: unknown): value is UpdateChannel {
+export function isUpdateChannel(value: unknown): value is UpdateChannel {
   return value === 'stable' || value === 'nightly';
 }
-
-function parseVersion(version: unknown): string {
-  if (typeof version !== 'string' || version.length > 256 ||
-      !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(version) ||
-      /[^0-9A-Za-z+.-]/.test(version)) {
-    throw new TypeError('Invalid update version');
-  }
-  return version;
-}
-
-function parseTarget([id, version]: readonly unknown[]): [ManagedUpdateProduct, string] {
-  if (!isManagedUpdateProduct(id)) throw new TypeError('Invalid update target');
-  return [id, parseVersion(version)];
-}
-
-export const updatesRequests = {
-  updatesOverview: request('updatesOverview', 0, (): [] => []),
-  updatesCheck: request('updatesCheck', 0, (): [] => []),
-  updatesSetChannel: request('updatesSetChannel', 1, ([channel]): [UpdateChannel] => {
-    if (!isUpdateChannel(channel)) throw new TypeError('Invalid app update channel');
-    return [channel];
-  }),
-  updatesDownload: request('updatesDownload', 2, parseTarget),
-  updatesInstall: request('updatesInstall', 2, parseTarget),
-  updatesRestoreApp: request('updatesRestoreApp', 1, ([version]): [string] => [parseVersion(version)]),
-};
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);

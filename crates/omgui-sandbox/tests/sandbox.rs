@@ -1,9 +1,11 @@
 use async_trait::async_trait;
-use omgui_contracts_harness::{Adapter, Answer, Capabilities, HarnessSession, Prompt, SessionConfig, SessionState};
-use omgui_contracts_base::tools::{CallCtx, ToolSpec, call};
+use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
+use omgui_harness_api::{Answer, Capabilities, Prompt, SessionState};
+use omgui_tools_api::{CallCtx, ToolSpec};
+use omgui_tools::call;
 use omgui_bus::{Authorize, Persist, SessionId, SessionWriter, WriterConfig};
 use omgui_bus_api::NodeKey;
-use omgui_core::{Dom, Draft, ElementKind, Patch, PatchSink, SessionMode, Value, attr};
+use omgui_core_api::{Dom, Draft, ElementKind, Patch, PatchSink, SessionMode, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_sandbox::isolation::{apply_patch, patch_files};
 use omgui_sandbox::proto::ExecRequest;
@@ -173,7 +175,7 @@ impl Adapter for Scripted {
         Ok(Box::new(Session { tools: config.host_tools, id: config.session_id, sink, calls, asks, hang, answered: Notify::new(), called, closed, log, edit }))
     }
     async fn resume(&self, _: SessionConfig, _: &Dom, _: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
-        Err(omgui_util::error::err(Errc::Unsupported, "unexpected resume"))
+        Err(omgui_util_api::error::err(Errc::Unsupported, "unexpected resume"))
     }
 }
 
@@ -329,8 +331,8 @@ async fn an_admitted_run_is_rechecked_before_any_provider_starts() {
         kinds: Some(vec![SandboxKind::Local]),
         lock_options: true,
         approvals: Approvals::Deny,
-        check: Some(Arc::new(|ctx: &omgui_sandbox::CallCtx| {
-            if ctx.session_id == "parent" { Ok(()) } else { Err(omgui_util::error::err(Errc::PermissionDenied, "the caller is not admitted")) }
+        check: Some(Arc::new(|ctx: &omgui_tools_api::CallCtx| {
+            if ctx.session_id == "parent" { Ok(()) } else { Err(omgui_util_api::error::err(Errc::PermissionDenied, "the caller is not admitted")) }
         })),
         cancel: None,
     };

@@ -1,11 +1,13 @@
-import {useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
+import {client} from './client';
+import {useCallback, useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {Icon, type IconName} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {useToast} from '@astryxdesign/core/Toast';
-import type {ButtonAction, PreparedButton, ProfileButton, ProfileButtonContext} from '../../profiles/shared/api';
+import type {ActiveProfile, ButtonAction, PreparedButton, ProfileButton, ProfileButtonContext} from '../../profiles/shared/api';
+import {buttonCommand, buttonExtension} from './extension';
 import {analyzePreparedButton, executeMappedActions, type RendererActionHost} from './buttonActions';
 import {errorMessage} from '../../../app/shared/errorMessage';
 
@@ -43,10 +45,11 @@ function describeAction(action: ButtonAction): string {
 
 export function useButtonRunner(
   host: () => Omit<RendererActionHost, 'notify' | 'runShell'>,
-  slug: string | null,
+  profile: ActiveProfile | null,
   context: () => ProfileButtonContext,
 ) {
   const toast = useToast();
+  const extension = useMemo(() => profile && buttonExtension(profile), [profile]);
   const running = useRef<ButtonRun | undefined>(undefined);
   const [pending, setPending] = useState<Pending>();
 
@@ -56,7 +59,7 @@ export function useButtonRunner(
   }, []);
 
   const run = useCallback(async (button: ProfileButton) => {
-    if (!slug) {
+    if (!extension) {
       toast({body: 'No active profile to run this button from.', type: 'error'});
       return;
     }
@@ -72,7 +75,8 @@ export function useButtonRunner(
     let plan: PreparedButton | undefined;
     try {
       const controls = host();
-      const prepared = await window.omgui.profilesPrepareButton(slug, button.id, context());
+      const prepared = await extension.dispatch(buttonCommand(button.id), (slug, id) =>
+        client().profilesPrepareButton(slug, id, context()));
       plan = prepared;
       if (running.current !== runState) return;
       const analysis = analyzePreparedButton(prepared);
@@ -91,7 +95,7 @@ export function useButtonRunner(
       }
       let actions = analysis.actions;
       if (prepared.origin === 'imported') {
-        plan = await window.omgui.profilesConfirmButton(prepared.id);
+        plan = await client().profilesConfirmButton(prepared.id);
         if (running.current !== runState) return;
         const confirmed = analyzePreparedButton(plan);
         if (!confirmed.runnable) throw new Error(confirmed.reason);
@@ -101,15 +105,15 @@ export function useButtonRunner(
       await executeMappedActions(actions, {
         ...controls,
         notify: text => toast({body: text}),
-        runShell: index => window.omgui.profilesRunButtonShell(planId, index),
+        runShell: index => client().profilesRunButtonShell(planId, index),
       });
     } catch (error) {
       toast({body: `Button “${button.label}”: ${errorMessage(error)}`, type: 'error'});
     } finally {
-      if (plan) void window.omgui.profilesFinishButton(plan.id).catch(() => {});
+      if (plan) void client().profilesFinishButton(plan.id).catch(() => {});
       if (running.current === runState) running.current = undefined;
     }
-  }, [context, host, slug, toast]);
+  }, [context, extension, host, toast]);
 
   const shellActions = pending?.prepared.actions.filter(
     (action): action is ShellAction => action.kind === 'shell',

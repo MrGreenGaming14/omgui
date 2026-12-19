@@ -2,7 +2,7 @@ mod platform;
 
 use platform::{Killer, Proc, command, exit_signal, spawn, wait};
 use omgui_sandbox::proto::{self, ExecRequest, ExitStatus, Request, Response};
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;

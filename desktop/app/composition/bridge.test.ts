@@ -148,58 +148,6 @@ test('project tools reject paths, extra arguments and implicit shell actions bef
   assert.equal(invoke.mock.callCount(), 0);
 });
 
-test('Jam rejects renderer-supplied paths before privileged IPC', async () => {
-  const api = createOmguiBridge({
-    invoke: async () => assert.fail('Invalid Jam request reached the host'),
-    sendSync: () => assert.fail('Unexpected synchronous IPC'),
-  }, () => false);
-  await assert.rejects(api.jamSnapshot('local-session', '/tmp/other-profile', null, 0), /Invalid Jam revision/);
-  await assert.rejects(api.jamSnapshot('local-session', 'root:12', null, 0), /Invalid Jam revision/);
-  await assert.rejects(api.jamSnapshot('../other-session', null, null, 0), /Invalid session ID/);
-  await assert.rejects(api.jamSnapshot('local-session', null, '../other-run', 0), /Invalid session ID/);
-  for (const wait of [NaN, Infinity, -1, 0.5, 30_001, '25000']) {
-    await assert.rejects(Reflect.apply(api.jamSnapshot, undefined, ['local-session', null, null, wait]), /Invalid Jam wait/);
-  }
-  await assert.rejects(api.jamAction('../other-session', {kind: 'resume', run: 'r1'}), /Invalid session ID/);
-  await assert.rejects(Reflect.apply(api.jamAction, undefined, ['s', {kind: 'run', command: 'echo test'}]), /Unknown Jam action/);
-  await assert.rejects(Reflect.apply(api.jamAction, undefined, ['s', {kind: 'read', ids: ['p4', null]}]), /Invalid Jam text/);
-  const resolve = {kind: 'resolve', run: 'r1', incident: 1, action: 'skip'};
-  await assert.rejects(Reflect.apply(api.jamAction, undefined, ['s', {...resolve, run: '../other-run'}]), /Invalid session ID/);
-  for (const incident of [0, 1.5, 1_000_001, '1']) {
-    await assert.rejects(Reflect.apply(api.jamAction, undefined, ['s', {...resolve, incident}]), /Invalid Jam incident ID/);
-  }
-  await assert.rejects(Reflect.apply(api.jamAction, undefined, ['s', {...resolve, action: 'cancel'}]), /Invalid Jam incident resolution/);
-  for (const outcome of ['a'.repeat(257), 'a\0', null]) {
-    await assert.rejects(Reflect.apply(api.jamAction, undefined, ['s', {...resolve, outcome}]), /Invalid Jam text/);
-  }
-});
-
-test('Jam saves, runs and reviews require user input and reject invalid targets', async () => {
-  const api = createOmguiBridge({
-    invoke: async () => assert.fail('Unsafe request reached the host'),
-    sendSync: () => assert.fail('Unexpected synchronous IPC'),
-  }, () => false);
-  const review = {kind: 'review', run: 'r1', path: 'gate', token: '0123456789abcdef', allow: true} as const;
-  await assert.rejects(api.jamAction('s', review), /user gesture/);
-  await assert.rejects(api.jamAction('s', {...review, allow: false}), /user gesture/);
-  await assert.rejects(api.jamAction('s', {...review, token: ''}), /Invalid Jam program review/);
-  await assert.rejects(Reflect.apply(api.jamAction, null, ['s', {...review, allow: 'no'}]), /Invalid Jam program review/);
-  await assert.rejects(api.jamLibrary('s', {kind: 'run', name: 'check', source: ''}), /user gesture/);
-  await assert.rejects(api.jamLibrary('s', {kind: 'save', name: 'copy', from: 'check', source: ''}), /user gesture/);
-  for (const name of ['../escape', 'C:\\\\test', '/other', '..']) {
-    await assert.rejects(api.jamLibrary('s', {kind: 'open', name}), /Invalid saved Jam name/);
-  }
-});
-
-test('Jam accepts empty and board/run revisions for live snapshots', async () => {
-  const api = createOmguiBridge({
-    invoke: async () => null,
-    sendSync: () => assert.fail('Unexpected synchronous IPC'),
-  }, () => false);
-  assert.equal(await api.jamSnapshot('local-session', '', null, 0), null);
-  assert.equal(await api.jamSnapshot('local-session', 'root:12:18446744073709551615', 'run-1', 30_000), null);
-});
-
 test('sending a prompt forwards PNG bytes and general files while preserving two-argument text IPC', async () => {
   const invoke = mock.fn(async (..._args: unknown[]) => {});
   const api = createOmguiBridge({ invoke, sendSync: () => assert.fail('Unexpected synchronous IPC') }, () => true);

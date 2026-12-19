@@ -1,4 +1,5 @@
-import {useSlots} from '../../../app/shared/slots';
+import {client} from './client';
+import {useSlots} from './slots';
 import {useEffect, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
@@ -7,8 +8,8 @@ import {Selector} from '@astryxdesign/core/Selector';
 import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {assertTerminalCommand} from '../../terminal/shared/api';
-import {parseNativeId, REMOTE_SHELL_POLL_MS, REMOTE_SHELL_STATE_MS, type RemoteHostKey, type RemoteShellOverview, type RemoteShellRead,
-} from '../shared/remoteShell';
+import {parseNativeId, REMOTE_SHELL_POLL_MS, REMOTE_SHELL_STATE_MS} from '../shared/remoteShell';
+import type {RemoteHostKey, RemoteShellOverview, RemoteShellRead} from '../shared/api';
 import {remoteFeed} from '../../../ui/remoteFeed';
 import {errorMessage} from '../../../app/shared/errorMessage';
 
@@ -33,7 +34,7 @@ export function RemoteShellPanel() {
   const [actionError, setError] = useState<string>();
   const error = actionError ?? overviewError ?? outputError;
   const [notice, setNotice] = useState<string>();
-  const [shells] = useState(() => remoteFeed(() => window.omgui.remoteShellState(), REMOTE_SHELL_STATE_MS));
+  const [shells] = useState(() => remoteFeed(() => client().remoteShellState(), REMOTE_SHELL_STATE_MS));
 
   useEffect(() => shells.subscribe(next => {
     setOverview(next);
@@ -46,7 +47,7 @@ export function RemoteShellPanel() {
   useEffect(() => {
     setOutputError(undefined);
     if (!shellId) return;
-    return remoteFeed(() => window.omgui.remoteShellRead(shellId,
+    return remoteFeed(() => client().remoteShellRead(shellId,
       cursor.current.id === shellId ? cursor.current.offset : 0), REMOTE_SHELL_POLL_MS)
       .subscribe(next => {
         cursor.current = {id: shellId, offset: next.cursor};
@@ -79,7 +80,7 @@ export function RemoteShellPanel() {
   };
 
   const open = () => run(async () => {
-    const opened = parseNativeId(await window.omgui.remoteShellOpen(host));
+    const opened = parseNativeId(await client().remoteShellOpen(host));
     setShellId(current => current === shellId ? opened : current);
     void shells.refresh();
   });
@@ -89,7 +90,7 @@ export function RemoteShellPanel() {
     setError(undefined);
     try {
       assertTerminalCommand(command.text);
-      await window.omgui.remoteShellSubmit(shellId, command.text);
+      await client().remoteShellSubmit(shellId, command.text);
       setCommands(current => {
         if (current[shellId] !== command) return current;
         const next = {...current};
@@ -102,7 +103,7 @@ export function RemoteShellPanel() {
   };
 
   const answer = (prompt: RemoteHostKey, trust: boolean) => void run(async () => {
-    await window.omgui.remoteShellAnswerHostKey(prompt.id, trust);
+    await client().remoteShellAnswerHostKey(prompt.id, trust);
     void shells.refresh();
   }, trust ? 'Host key trusted' : 'Host key rejected');
 
@@ -155,7 +156,7 @@ export function RemoteShellPanel() {
           {shellId && <Button label="Close shell" size="sm" variant="ghost" isDisabled={busy} onClick={() => {
             const id = shellId;
             void run(async () => {
-              await window.omgui.remoteShellClose(id);
+              await client().remoteShellClose(id);
               setShellId(current => current === id ? undefined : current);
               setCommands(current => {
                 const next = {...current};
@@ -172,16 +173,16 @@ export function RemoteShellPanel() {
             <Text weight="semibold">Remote shell</Text>
             <Text type="supporting" color="secondary">{selected?.host ?? host} · {status ?? 'connecting'}</Text>
             <Button label="Interrupt (Ctrl+C)" size="sm" variant="ghost" isDisabled={!running || busy}
-              onClick={() => void run(() => window.omgui.remoteShellKey(shellId, 'interrupt'))} />
+              onClick={() => void run(() => client().remoteShellKey(shellId, 'interrupt'))} />
             <Button label="End input (Ctrl+D)" size="sm" variant="ghost" isDisabled={!running || busy}
-              onClick={() => void run(() => window.omgui.remoteShellKey(shellId, 'eof'))} />
+              onClick={() => void run(() => client().remoteShellKey(shellId, 'eof'))} />
           </HStack>
           {statusMessage && <Text type="supporting" color="secondary">{statusMessage}</Text>}
           {state?.truncated && <Text type="supporting" color="secondary">Older remote output was omitted.</Text>}
           <TerminalView text={state?.output ?? ''} label="Remote shell output" />
           <form onSubmit={event => { event.preventDefault(); void submit(); }}>
             <VStack gap={2} align="start">
-              <TextArea label="Command" controlClassName="terminal-command" width="100%" rows={1} value={command?.text ?? ''}
+              <TextArea label="Command" controlClassName="terminal-command reserves-keyboard" width="100%" rows={1} value={command?.text ?? ''}
                 enterKeyHint="go" hasAutoCorrect={false} hasSpellCheck={false} autoCapitalize="none"
                 isDisabled={!running || busy} onChange={text => {
                   setCommands(current => ({...current, [shellId]: {text}}));

@@ -5,10 +5,9 @@ mod tests;
 pub use store::{BoardSnapshot, Boards};
 
 pub use crate::{MAIN, USER};
-use omgui_core::{Dom, ElementKind as K, Node, attr};
-use omgui_settings_api::JamOverrides;
-use omgui_util::error::Context;
-use omgui_util_api::error::Result;
+use omgui_core_api::{Dom, ElementKind as K, Node, attr};
+use crate::settings::JamOverrides;
+use omgui_util_api::error::{Context, Result};
 use std::collections::{HashMap, HashSet};
 
 pub const TITLE_MAX: usize = 100;
@@ -135,7 +134,7 @@ impl Board {
         let settings = match root.str_attr(attr::JAM_SETTINGS) {
             Some(json) => {
                 let settings: JamOverrides = serde_json::from_str(json).with_context(|| "Read jam session settings")?;
-                omgui_settings::app::validate_jam_overrides(&settings)?;
+                crate::settings::validate_jam_overrides(&settings)?;
                 settings
             }
             None => JamOverrides::default(),
@@ -266,7 +265,7 @@ fn label_byte(byte: u8) -> bool {
 fn names(list: &[String], name: &str) -> bool { list.iter().any(|item| item == name) }
 fn field<'a>(node: &'a Node, name: &str) -> &'a str { node.str_attr(name).expect("required board field") }
 fn strings<'a>(node: &'a Node, name: &str) -> impl Iterator<Item = &'a str> + Clone {
-    node.attr(name).and_then(omgui_core::Value::as_list).unwrap_or_default().iter().filter_map(omgui_core::Value::as_str)
+    node.attr(name).and_then(omgui_core_api::Value::as_list).unwrap_or_default().iter().filter_map(omgui_core_api::Value::as_str)
 }
 fn created(node: &Node) -> i64 { node.int_attr(attr::CREATED).unwrap_or(node.created) }
 fn number(id: &str) -> Option<u64> { id.get(1..)?.parse().ok() }

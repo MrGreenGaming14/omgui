@@ -1,4 +1,4 @@
-use omgui_util::error::OrCode;
+use omgui_util_api::error::OrCode;
 use crate::browser::cdp;
 use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::accessibility::{AxNode, GetFullAxTreeParams};

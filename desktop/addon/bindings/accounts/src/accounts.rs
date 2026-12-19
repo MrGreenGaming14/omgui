@@ -1,28 +1,22 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_harness::omp::{
-    HARNESS as OMP_HARNESS, OmpProgram,
-    account::{OmpAccount, OmpLaunch, OmpService, OmpSettingsValidator},
-};
-use omgui_harness::registry::HARNESSES;
-use omgui_models::service::{Backend, FilesSource, Parts};
-use omgui_settings::app::{Config, ConfigStore};
-use omgui_settings::models::login::{
-    Auth, Credential, LoginUpdate, ProviderEntry, ProviderKey, Removal, UrlOpener,
-};
-use omgui_util::LockExt;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result as UtilResult};
-use omgui_util::text::{is_http_url, random_hex};
+use omgui_models::service::Backend;
+use crate::Executables;
+use omgui_account_api::{LoginUpdate, UrlOpener};
+use omgui_models::login::{Auth, Credential, ProviderEntry, ProviderKey, Removal};
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Errc, Result as UtilResult, fail};
+use omgui_id::random_hex;
+use omgui_util_api::text::is_http_url;
 use serde::Serialize;
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
-use omgui_node_workspace::{Lease, blocking, operation_error};
+use omgui_napi::{Lease, blocking, operation_error};
 
 const MAX_WAIT_MS: u32 = 30_000;
 const MAX_FINISHED_SESSIONS: usize = 16;
@@ -33,7 +27,7 @@ static WORKSPACES: LazyLock<Mutex<HashMap<PathBuf, Arc<WorkspaceAccounts>>>> =
     LazyLock::new(Mutex::default);
 
 struct CachedBackend {
-    executables: BTreeMap<String, PathBuf>,
+    executables: Executables,
     backend: Backend,
 }
 
@@ -380,56 +374,23 @@ fn workspace_accounts(data_dir: &Path) -> Arc<WorkspaceAccounts> {
         .clone()
 }
 
-fn load_config(data: &Path) -> Result<Config> {
-    ConfigStore::in_dir(data)
-        .load()
-        .map_err(|e| operation_error("Load account settings", e))
-}
-
-fn build_backend(config: &Config) -> Backend {
-    let omp_path = config
-        .harness
-        .executables
-        .get(OMP_HARNESS)
-        .cloned()
-        .unwrap_or_else(|| PathBuf::from(OMP_HARNESS));
-    let launch = OmpLaunch {
-        executable: OmpProgram::from(omp_path),
-        ..OmpLaunch::default()
-    };
-    let rpc = Arc::new(OmpService::new(launch.clone()));
-    let omp_account = Arc::new(OmpAccount {
-        rpc: rpc.clone(),
-        opener: Arc::new(HostUrlOpener),
-        launch: launch.clone(),
-    });
-    let validator = Arc::new(OmpSettingsValidator::new(launch.executable.clone()));
-    let harnesses: Vec<_> = HARNESSES
-        .iter()
-        .filter_map(|row| (row.account)(config.harness.executables.get(row.id).cloned()))
-        .collect();
-    Backend::new(Parts {
-        rpc,
-        omp_account,
-        files: FilesSource::Resolve(Arc::new(launch)),
-        validator,
-        harnesses,
-    })
+pub(super) fn build_backend(config: &Executables) -> Backend {
+    Backend::new((crate::factory().parts)(config, Arc::new(HostUrlOpener)))
 }
 
 async fn workspace_backend(workspace: &WorkspaceAccounts, data_dir: &Path) -> Result<Backend> {
     let dir = data_dir.to_owned();
-    let config = blocking(move || load_config(&dir)).await?;
+    let config = blocking(move || (crate::factory().executables)(&dir)).await?;
     let mut cached = workspace.backend.lock().await;
     if let Some(current) = cached.as_ref()
-        && current.executables == config.harness.executables
+        && current.executables == config
     {
         return Ok(current.backend.clone());
     }
     let backend = build_backend(&config);
     *workspace.providers.locked() = Vec::new();
     *cached = Some(CachedBackend {
-        executables: config.harness.executables,
+        executables: config,
         backend: backend.clone(),
     });
     Ok(backend)
@@ -506,7 +467,7 @@ pub(crate) async fn accounts_login(
     }
 
     let session_id = random_hex(16);
-    let initial = LoginState::new(session_id.clone(), harness == OMP_HARNESS);
+    let initial = LoginState::new(session_id.clone(), harness == "omp");
     let (tx, _) = watch::channel(initial.clone());
     let session = Arc::new(LoginSession {
         key: key.clone(),
@@ -743,24 +704,18 @@ pub(crate) async fn accounts_sign_out(
 
 #[cfg(any(test, feature = "testing"))]
 pub async fn with_model_files(run: impl AsyncFnOnce(&str)) {
-    use omgui_settings::models::files::OmpFiles;
+    use omgui_settings_api::OmpFiles;
 
-    omgui_node_workspace::test_host::with_workspace(async |dir| {
+    omgui_napi::test_host::with_workspace(async |dir| {
         let root = Path::new(dir);
-        let launch = OmpLaunch {
-            executable: root.join("uninstalled-omp").into(),
-            ..OmpLaunch::default()
-        };
-        let rpc = Arc::new(OmpService::new(launch.clone()));
-        let backend = Backend::new(Parts {
-            files: FilesSource::Fixed(OmpFiles::new(root)),
-            harnesses: Vec::new(),
-            validator: Arc::new(OmpSettingsValidator::new(launch.executable.clone())),
-            omp_account: Arc::new(OmpAccount { rpc: rpc.clone(), opener: Arc::new(HostUrlOpener), launch }),
-            rpc,
-        });
+        let mut config = Executables::new();
+        config.insert("omp".into(), root.join("uninstalled-omp"));
+        let mut parts = (crate::factory().parts)(&config, Arc::new(HostUrlOpener));
+        parts.files = omgui_models::service::FilesSource::Fixed(OmpFiles::new(root));
+        parts.harnesses.clear();
+        let backend = Backend::new(parts);
         *workspace_accounts(root).backend.lock().await = Some(CachedBackend {
-            executables: Config::default().harness.executables,
+            executables: (crate::factory().executables)(root).unwrap(),
             backend,
         });
         run(dir).await;
@@ -771,7 +726,7 @@ pub async fn with_model_files(run: impl AsyncFnOnce(&str)) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omgui_node_workspace::test_host::response;
+    use omgui_napi::test_host::response;
 
     #[tokio::test]
     async fn stale_provider_fails_login_and_cannot_be_used_for_sign_out() {

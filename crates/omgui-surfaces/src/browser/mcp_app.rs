@@ -1,9 +1,8 @@
 use super::{BrowserConfig, BrowserServer, Tab, cdp};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use omgui_contracts_harness::McpApp;
-use omgui_contracts_base::surface::Surface;
-use omgui_util::error::{OrCode, fail};
-use omgui_util_api::error::{Errc, Result};
+use omgui_harness_runtime::McpApp;
+use crate::stream::Surface;
+use omgui_util_api::error::{Errc, OrCode, Result, fail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -52,12 +51,12 @@ impl BrowserApp {
         let theme = if dark { "dark" } else { "light" };
         let payload = json!({"html": format!("{POLICY}{}", app.html), "input": app.input, "output": app.output, "tool": app.tool, "serverTools": app.server_tools, "theme": theme});
         self.send("mount", &payload).await?;
-        *self.tab.label.lock().map_err(|_| omgui_util::error::err(Errc::Closed, "MCP app view closed"))? = format!("{} · {}", app.server, app.tool);
+        *self.tab.label.lock().map_err(|_| omgui_util_api::error::err(Errc::Closed, "MCP app view closed"))? = format!("{} · {}", app.server, app.tool);
         Ok(())
     }
 
     async fn eval(&self, code: &str) -> Result<chromiumoxide::js::EvaluationResult> {
-        self.tab.page.evaluate_expression(code).await.map_err(|_| omgui_util::error::err(Errc::Protocol, "The MCP app browser bridge failed"))
+        self.tab.page.evaluate_expression(code).await.map_err(|_| omgui_util_api::error::err(Errc::Protocol, "The MCP app browser bridge failed"))
     }
 
     pub fn surface(&self) -> Arc<dyn Surface> { self.tab.clone() }

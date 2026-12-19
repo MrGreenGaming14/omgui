@@ -1,2 +1,8 @@
-export {useVoiceHistory} from './LiveVoice';
-export {voiceAnchors, type VoiceBlock} from './liveVoiceTranscript';
+import type {VoiceTurn} from '../shared/api';
+
+export interface VoiceBlock {
+  token: string;
+  after: string | undefined;
+  turns: readonly VoiceTurn[];
+  ended: boolean;
+}

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {setImmediate as nextTurn} from 'node:timers/promises';
-import type {DetailedJamRun, JamApi, JamRun, JamSnapshot} from '../shared/jam';
+import type {DetailedJamRun, JamApi, JamRun, JamSnapshot} from '../shared/api';
 import {JamSession} from './jamSession';
 
 type Deferred<T> = {promise: Promise<T>; resolve: (value: T) => void; reject: (cause: Error) => void};

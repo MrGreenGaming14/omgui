@@ -1,0 +1,23 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/files/host/projectFiles.ts",
+    "features/files/host/wiring.ts",
+    "features/files/renderer/FilesPanel.tsx",
+    "features/files/renderer/ProjectFileLink.tsx",
+    "features/files/renderer/client.ts",
+    "features/files/renderer/wiring.ts",
+    "features/files/shared/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.files.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

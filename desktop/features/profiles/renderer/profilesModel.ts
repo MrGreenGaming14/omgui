@@ -1,36 +1,9 @@
-import type {ProfileBar, ProfileButton, ProfilePlace, ProfileSummary} from '../shared/profiles';
-
-export const PINNED_COMPOSER_BAR = 'pinned';
-
-export const BAR_PLACE_LABELS: Record<ProfilePlace, string> = {
-  topbar: 'Topbar',
-  composer: 'Composer',
-  tile: 'Tile',
-};
-
-export function deriveControlId(label: string): string {
-  return label
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean)
-    .join('-');
-}
+import {PINNED_COMPOSER_BAR} from '../shared/api';
+import type {ProfileBar, ProfileButton, ProfilePlace, ProfileSummary} from '../shared/api';
 
 export function copyProfileName(profiles: readonly ProfileSummary[], slug: string): string {
   const match = profiles.find(row => row.slug === slug);
   return `${match?.name ?? slug} copy`;
-}
-
-export function buttonBarIds(bars: readonly ProfileBar[], buttonId: string): string[] {
-  return bars.filter(bar => bar.buttons.includes(buttonId)).map(bar => bar.id);
-}
-
-export function unassignedButtons(bars: readonly ProfileBar[], buttons: readonly ProfileButton[]): ProfileButton[] {
-  const assigned = new Set<string>();
-  for (const bar of bars) {
-    for (const id of bar.buttons) assigned.add(id);
-  }
-  return buttons.filter(button => !assigned.has(button.id));
 }
 
 export function placedButtons(bars: readonly ProfileBar[], buttons: readonly ProfileButton[], place: ProfilePlace): ProfileButton[] {

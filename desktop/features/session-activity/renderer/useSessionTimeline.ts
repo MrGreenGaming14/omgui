@@ -1,7 +1,9 @@
+import {client} from './client';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {compareActivityIds, type ActivityRow, type TimelineUpdate} from '../shared/sessionTimeline';
+import {compareActivityIds} from '../shared/sessionTimeline';
+import type {ActivityRow, TimelineUpdate} from '../shared/api';
 import {errorMessage} from '../../../app/shared/errorMessage';
-import {useSessionChanges} from '../../sessions/renderer/api';
+import {useSessionChanges} from '../../../ui/sessionFeed';
 
 export function applyTimelineUpdate(previous: readonly ActivityRow[] | undefined, update: TimelineUpdate): readonly ActivityRow[] {
   const {removed, reset} = update;
@@ -85,7 +87,7 @@ export function useSessionTimeline(id: string | null, shown: boolean) {
     const {schedule, readNow, cancel} = createTimelineReader(async () => {
       const readingGeneration = generation;
       try {
-        const next = await window.omgui.sessionTimeline(sessionId, revision);
+        const next = await client().sessionTimeline(sessionId, revision);
         if (!active || readingGeneration !== generation) return;
         const updated = applyTimelineUpdate(view.rows, next);
         if (view.rows !== updated || view.live !== next.live || view.harness !== next.harness) {

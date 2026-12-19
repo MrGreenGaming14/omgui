@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {mock, test} from 'node:test';
 import type {BrowserWindow, MessageBoxOptions, MessageBoxReturnValue} from 'electron';
 import type {Request} from '../../../app/shared/request';
-import type {ProfileButton} from '../shared/profiles';
+import type {ProfileButton} from '../shared/api';
 import {registerProfiles, shownShellCommand, type ButtonPlanOptions, type ProfileDialogs, type ProfilesNative} from './profiles';
 
 type Handler = (window: BrowserWindow, ...args: unknown[]) => Promise<unknown>;

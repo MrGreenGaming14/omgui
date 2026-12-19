@@ -2,14 +2,13 @@ use crate::Summarizers;
 use crate::digest::{RebuildOutcome, digest_of, spawn_rebuilds};
 use crate::sessions::{LiveSessions, blocking, exclude_draft, is_excluded, not_found};
 use crate::settings::FileSettingsStore;
-use omgui_contracts_base::tools::ToolSpec;
-use omgui_core::{Dom, Draft, ElementKind, attr};
+use omgui_tools_api::ToolSpec;
+use omgui_core_api::{Dom, Draft, ElementKind, attr};
 use crate::model::{DigestState, Notes, ProjectOverview, ProjectSettings, SessionRow};
-use omgui_session::library::ProjectMember;
-use omgui_util::LockExt;
-use omgui_util::error::{Context, fail};
-use omgui_util_api::error::{Errc, Result};
-use omgui_util::fs::Snapshot;
+use omgui_core_api::projects::ProjectMember;
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Context, Errc, Result, fail};
+use omgui_fs::Snapshot;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
@@ -30,7 +29,7 @@ pub struct ProjectSummary {
 
 fn session_row(info: &ProjectMember, dom: &Dom) -> SessionRow {
     let (id, created, last_active) = (info.id.clone(), info.created, info.last_active);
-    let title = omgui_contracts_harness::session::title(dom);
+    let title = omgui_core_api::session::title(dom);
     let harness = dom.root().and_then(|r| r.str_attr(attr::HARNESS)).map(str::to_owned);
     let turns = dom.children_of_kind(info.root, ElementKind::Turn).count();
     let (digest_state, digest_model, digest) = match digest_of(dom) {
@@ -280,7 +279,7 @@ impl ProjectService {
         let mut sessions = Vec::new();
         let mut latest: Option<Arc<ProjectMember>> = None;
         let priority = |m: &ProjectMember| (m.last_active, std::cmp::Reverse(m.created));
-        self.sessions.library.visit_project(project, |member, dom| {
+        self.sessions.library.visit_project(project, &mut |member, dom| {
             if member.cwd.is_some() && latest.as_ref().is_none_or(|old|
                 priority(member).cmp(&priority(old)).then_with(|| member.id.cmp(&old.id)).is_gt())
             {

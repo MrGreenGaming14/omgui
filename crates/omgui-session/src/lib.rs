@@ -1,20 +1,22 @@
+pub mod workspace;
 pub mod hooks;
 pub mod decision;
 pub mod library;
+pub mod services;
 pub mod plan;
 pub mod rewind;
 
 use library::Library;
-use omgui_contracts_base::Summarize;
-use omgui_contracts_harness::{Adapter, Capabilities, Feature, HarnessSession, ModelSelection, ModelSwitch, SessionConfig, SessionState};
-use omgui_core::{Dom, Draft, ElementKind, Node, PatchSink, Value, attr};
+use omgui_base_api::Summarize;
+use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
+use omgui_harness_api::{Capabilities, Feature, ModelSelection, ModelSwitch, SessionState};
+use omgui_core_api::{Dom, Draft, ElementKind, Node, PatchSink, Value, attr};
 use omgui_core_api::NodeId;
-use omgui_settings::models::selector::Selector;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Error, Result};
+use omgui_settings_api::selector::Selector;
+use omgui_util_api::error::{Errc, Error, Result, fail};
 
 fn no_session() -> Error {
-    omgui_util::error::err(Errc::NotFound, "session DOM has no root")
+    omgui_util_api::error::err(Errc::NotFound, "session DOM has no root")
 }
 
 fn session_id(dom: &Dom) -> Result<&str> {
@@ -143,7 +145,7 @@ pub async fn compact(adapter: &dyn Adapter, library: &Library, summarize: &Summa
     }
     let session = source.root().ok_or_else(no_session)?;
     let covers = source.children_of_kind(session.id, ElementKind::Turn).map(|turn| Value::from(turn.id)).collect();
-    let attrs = [(attr::COVERS, Value::List(covers)), (attr::MODEL, Value::from(smol_model)), (attr::CREATED, Value::Int(omgui_util::time::now_ms()))];
+    let attrs = [(attr::COVERS, Value::List(covers)), (attr::MODEL, Value::from(smol_model)), (attr::CREATED, Value::Int(omgui_util_api::time::now_ms()))];
     source_sink.commit(Draft::insert(session.id, ElementKind::Compaction, attrs, summary))?;
     let harness = start_linked(adapter, library, next, summary, session_id(source)?, source.seq()).await?;
     running.shutdown().await?;
@@ -157,7 +159,7 @@ pub struct RoleSelected {
 }
 
 pub fn model_of(candidate: &Selector) -> Result<&str> {
-    candidate.model_name().ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, format!("role alias {candidate} cannot be selected as a model")))
+    candidate.model_name().ok_or_else(|| omgui_util_api::error::err(Errc::InvalidArgument, format!("role alias {candidate} cannot be selected as a model")))
 }
 
 pub async fn select_role(session: &dyn HarnessSession, capabilities: &Capabilities, sink: &dyn PatchSink, root: NodeId, role: &str, candidates: &[Selector]) -> Result<RoleSelected> {
@@ -166,7 +168,7 @@ pub async fn select_role(session: &dyn HarnessSession, capabilities: &Capabiliti
         ModelSwitch::PerTurn if session.state() != SessionState::Idle => return fail(Errc::Busy, "session is not idle"),
         _ => {}
     }
-    let mut last = omgui_util::error::err(Errc::NotFound, format!("no model is assigned to the {role} role"));
+    let mut last = omgui_util_api::error::err(Errc::NotFound, format!("no model is assigned to the {role} role"));
     for selector in candidates {
         let model = match model_of(selector) {
             Ok(model) => model,

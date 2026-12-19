@@ -4,7 +4,7 @@ import {Spinner} from '@astryxdesign/core/Spinner';
 import {Text} from '@astryxdesign/core/Text';
 import {Tooltip} from '@astryxdesign/core/Tooltip';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
-import type {Transcript} from '../../../app/shared/api';
+import type {Transcript} from '../../transcript/shared/api';
 import {useReducedMotion} from '../../../ui/motion';
 
 const labels = {

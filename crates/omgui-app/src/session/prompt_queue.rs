@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use omgui_core::{Role, Value};
+use omgui_core_api::{Role, Value};
 use tokio::sync::{Notify, oneshot};
 
 use super::*;
@@ -11,18 +11,6 @@ use crate::delegation::sessions::dom_busy;
 const MAX_QUEUED_PROMPTS: usize = 32;
 static NEXT_PROMPT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 type Delivery = Result<QueuedDelivery, DeliveryError>;
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum QueuedDelivery { Sent, Withdrawn }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PromptMode { Steer { turn: Option<NodeId> }, Queue }
-
-#[derive(Debug)]
-pub enum PromptDelivery {
-    Sent,
-    Queued { sequence: u64, receipt: oneshot::Receiver<Delivery> },
-}
 
 struct QueuedPrompt {
     sequence: u64,
@@ -47,7 +35,7 @@ impl PromptQueue {
     }
 
     pub(super) fn reject_undelivered(&mut self, writer: &SessionWriter) {
-        let count = self.reject(omgui_util::error::err(Errc::Closed, "The session closed before sending the queued message"));
+        let count = self.reject(omgui_util_api::error::err(Errc::Closed, "The session closed before sending the queued message"));
         report_undelivered(writer, count);
     }
 
@@ -57,7 +45,7 @@ impl PromptQueue {
 impl Drop for PromptQueue {
     fn drop(&mut self) {
         if let Some(task) = self.task.take() { task.abort(); }
-        self.reject(omgui_util::error::err(Errc::Closed, "The session closed before sending the queued message"));
+        self.reject(omgui_util_api::error::err(Errc::Closed, "The session closed before sending the queued message"));
     }
 }
 
@@ -67,17 +55,13 @@ fn wait_reason(running: &dyn HarnessSession, writer: &SessionWriter) -> Option<D
 }
 
 impl Application {
-    pub fn visit_queued_prompts(&self, id: &str, mut visit: impl FnMut(u64, &str, usize)) {
-        self.visit_queued_prompts_summary(id, |sequence, text, images, _| visit(sequence, text, images));
-    }
-
-    pub fn visit_queued_prompts_summary(&self, id: &str, mut visit: impl FnMut(u64, &str, usize, Option<&str>)) {
+    pub fn visit_queued_prompts(&self, id: &str, mut visit: impl FnMut(u64, &Prompt)) {
         let Some(slot) = self.existing_slot(id) else { return };
         let state = slot.state.locked();
         let Some(bound) = &state.bound else { return };
         if state.closing || bound.running.state() == SessionState::Closed { return }
         for queued in &bound.prompts.prompts {
-            visit(queued.sequence, &queued.prompt.text, queued.prompt.sent_images.len(), queued.prompt.context.as_deref());
+            visit(queued.sequence, &queued.prompt);
         }
     }
 
@@ -103,7 +87,7 @@ impl Application {
         let queue = current_queue(&mut state, running).ok_or_else(|| DeliveryError::Rejected(missing_binding(id)))?;
         if !busy && queue.prompts.is_empty() { return Ok(ControlFlow::Continue(prompt)); }
         if queue.prompts.len() == MAX_QUEUED_PROMPTS {
-            return Err(DeliveryError::Rejected(omgui_util::error::err(Errc::Busy, "This session's message queue is full")));
+            return Err(DeliveryError::Rejected(omgui_util_api::error::err(Errc::Busy, "This session's message queue is full")));
         }
         let (receipt, received) = oneshot::channel();
         let sequence = NEXT_PROMPT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -134,7 +118,7 @@ async fn drain(inner: Weak<crate::Inner>, id: String, running: Arc<dyn HarnessSe
                 if let Err(error) = running.wait_idle().await { break error; }
             }
             Ok(Drain::WaitJournal) => tokio::select! {
-                () = running.wait_closed() => break omgui_util::error::err(Errc::Closed, "The session closed before sending the queued message"),
+                () = running.wait_closed() => break omgui_util_api::error::err(Errc::Closed, "The session closed before sending the queued message"),
                 () = changed.notified() => {}
             },
             Err(error) => break error,

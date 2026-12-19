@@ -1,20 +1,20 @@
-import './api';
-import {requestsFor, type Request} from '../shared/request';
+import type {AsyncApi} from './api';
+import {requestsFor} from '../shared/request';
 import type {Channels} from '../shared/features';
 import {features, type FeatureApi} from './features';
-import {isHarnessId, isNodeId, type AsyncApi} from '../shared/ipc';
+import {isHarnessId, isNodeId, type SessionChangesMessage} from '../shared/ipc';
 import {fitsUtf8} from '../shared/validation';
 import {parseFullOutputId, parseSentImageKey} from '../../features/transcript/shared/api';
 import {parseSessionId} from '../shared/sessionId';
 import {parseSend} from '../../features/composer/shared/wiring';
-import type {Tile} from '../../features/tiling/shared/api';
-import type {LayoutState} from '../../features/tiling/shared/wiring';
-import {isTile, parseLayout, DETACHED_GESTURE_ACTIONS} from '../../features/tiling/shared/wiring';
-import type {SessionLaunchChoices} from '../../features/session-controls/shared/api';
+import {type Tile, type LayoutState, isTile} from '../../features/tiling/shared/api';
+import {isDetachedGestureAction} from './detachedGestures';
+import {parseLayout} from '../../features/tiling/shared/wiring';
+import type {SessionLaunchChoices} from '../../features/sessions/shared/api';
 import {parseSessionLaunchChoices} from '../../features/session-controls/shared/wiring';
 import {parseProjectName} from '../shared/projectName';
-import {isNoteRevision} from '../../features/notes/shared/wiring';
-import {localImagePath} from '../../features/images/shared/wiring';
+import {isNoteRevision, isNotesCloseId} from '../../features/notes/shared/wiring';
+import {nativeImagePath} from '../../features/images/shared/wiring';
 import {isMermaidPreviewSource} from '../../features/mermaid/shared/wiring';
 
 const MAX_ANSWER_VALUES = 256;
@@ -25,11 +25,6 @@ export const SOURCE_RENDERER_ARG = '--omgui-source-renderer';
 export const SOURCE_RENDERER_CHANNEL = 'omgui:sourceRenderer';
 export const SESSION_CHANGES_CHANNEL = 'omgui:sessionChanges';
 export const HARNESSES_CHANGED_CHANNEL = 'omgui:harnessesChanged';
-export const NOTES_CLOSE_CHANNEL = 'omgui:notesCloseRequested';
-
-export function isNotesCloseId(id: unknown): id is number {
-  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
-}
 
 function parseHarnessId(value: unknown): string {
   if (!isHarnessId(value)) throw new TypeError('Invalid harness ID');
@@ -81,7 +76,7 @@ function parseSaveProjectNote([project, revision, text, shared]: readonly unknow
 
 function parseSessionImage([id, destination]: readonly unknown[]): [string, string] {
   if (typeof destination !== 'string') throw new TypeError('Invalid local image reference');
-  const path = localImagePath(destination);
+  const path = nativeImagePath(destination);
   if (path === 'unsupported' || path === 'disallowed') throw new TypeError('Invalid local image reference');
   return [parseSessionId(id), destination];
 }
@@ -93,9 +88,24 @@ function parseDeliveryReceipt([id, receipt]: readonly unknown[]): [string, strin
   return [parseSessionId(id), receipt];
 }
 
-type BridgeChannels = 'toggleFastRefresh' | 'sessionChangesSnapshot' | 'detachedGesture' | 'notesCloseReady' | 'authorizeTileWindow';
+interface BridgeApi {
+  toggleFastRefresh(): Promise<void>;
+  sessionChangesSnapshot(): Promise<SessionChangesMessage>;
+  detachedGesture(action: string): boolean;
+  notesCloseReady(ready: boolean): boolean;
+  authorizeTileWindow(tile: Tile): string | null;
+}
 type CoreApi = Omit<AsyncApi, keyof FeatureApi>;
-const request = requestsFor<CoreApi & Record<BridgeChannels, unknown>>();
+const request = requestsFor<CoreApi & BridgeApi>({
+  activation: {
+    deleteSession: 'Deleting a session requires a user gesture.',
+    copyFullOutput: 'Copying the full output requires a user gesture.',
+    setBackgroundMode: 'Changing background mode requires a user gesture.',
+    quitApp: 'Quitting requires a user gesture.',
+    readSessionImage: 'Opening a local image requires a user gesture.',
+    chooseNoteProject: 'Choosing a project folder requires a user gesture.',
+  },
+});
 
 export const requests = {
   ...features,
@@ -133,20 +143,20 @@ export const requests = {
     return [scope, callId];
   }),
   sentImage: request('sentImage', 2, ([id, key]) => [parseSessionId(id), parseSentImageKey(key)]),
-  harnesses: {channel: 'omgui:harnesses', parse(args: readonly unknown[]): [target?: 'omp2'] {
+  harnesses: request('harnesses', null, (args): [target?: 'omp2'] => {
     if (args.length === 0) return [];
     if (args.length === 1 && args[0] === 'omp2') return ['omp2'];
     throw new TypeError("harnesses expects no arguments or 'omp2'");
-  }},
-  startSession: {channel: 'omgui:startSession', parse(args: readonly unknown[]): [string, SessionLaunchChoices?, string?] {
+  }),
+  startSession: request('startSession', null, (args): [string, SessionLaunchChoices?, string?] => {
     if (args.length < 1 || args.length > 3) throw new TypeError('startSession expects a harness, optional launch choices and optional project');
     const harness = parseHarnessId(args[0]);
     const choices = args[1] === undefined ? undefined : parseSessionLaunchChoices(args[1]);
     if (args[2] !== undefined) return [harness, choices, parseProjectName(args[2])];
     return choices === undefined ? [harness] : [harness, choices];
-  }},
+  }),
   reconnectSession: request('reconnectSession', 1, ([id]) => [parseSessionId(id)]),
-  send: { channel: 'omgui:send', parse: parseSend },
+  send: request('send', null, parseSend),
   awaitDelivery: request('awaitDelivery', 2, parseDeliveryReceipt),
   withdrawQueuedMessage: request('withdrawQueuedMessage', 2, parseDeliveryReceipt),
   interrupt: request('interrupt', 1, ([id]) => [parseSessionId(id)]),
@@ -165,7 +175,7 @@ export const requests = {
   chooseNoteProject: request('chooseNoteProject', 0, () => []),
   loadProjectNote: request('loadProjectNote', 1, ([project]) => [parseProjectName(project)]),
   saveProjectNote: request('saveProjectNote', 4, parseSaveProjectNote),
-  answerNotesClose: request('answerNotesClose', 2, ([id, answer]) => {
+  answerNotesClose: request('answerNotesClose', 2, ([id, answer]): Parameters<CoreApi['answerNotesClose']> => {
     if (!isNotesCloseId(id) || (answer !== 'prompt' && answer !== 'allow' && answer !== 'cancel')) {
       throw new TypeError('Invalid notes close answer');
     }
@@ -178,7 +188,7 @@ export const bridgeRequests = {
   sessionChangesSnapshot: request('sessionChangesSnapshot', 0, () => []),
   authorizeTileWindow: request('authorizeTileWindow', 1, ([tile]) => [parseTile(tile)]),
   detachedGesture: request('detachedGesture', 1, ([action]) => {
-    if (typeof action !== 'string' || !DETACHED_GESTURE_ACTIONS.has(action)) {
+    if (typeof action !== 'string' || !isDetachedGestureAction(action)) {
       throw new TypeError('Invalid detached gesture action');
     }
     return [action];
@@ -187,7 +197,7 @@ export const bridgeRequests = {
     if (typeof ready !== 'boolean') throw new TypeError('Invalid notes close readiness');
     return [ready];
   }),
-} satisfies {[K in BridgeChannels]: Request<unknown[], K>};
+} satisfies Channels<BridgeApi>;
 
 export function assertRendererSender(
   senderIsMainFrame: boolean,
@@ -227,9 +237,7 @@ export function tileWindowPolicy() {
   };
 }
 
-declare module '../shared/features' {
-  interface IpcRegistry {
-    requests: typeof requests;
-    bridgeRequests: typeof bridgeRequests;
-  }
+export interface IpcRegistry {
+  requests: typeof requests;
+  bridgeRequests: typeof bridgeRequests;
 }

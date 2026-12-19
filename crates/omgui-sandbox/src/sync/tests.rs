@@ -152,7 +152,7 @@ fn broad_workspaces_are_refused() {
     assert!(refuse_broad(tempfile::tempdir().unwrap().path()).is_ok());
     let root = Path::new(if cfg!(windows) { r"C:\" } else { "/" });
     assert!(refuse_broad(root).is_err());
-    if let Some(home) = omgui_util::fs::home() {
+    if let Some(home) = omgui_exec::paths::home() {
         let error = refuse_broad(&home).unwrap_err();
         assert!(error.message.contains("your home folder"), "{error}", error = error.message);
     }

@@ -8,7 +8,7 @@ import {test} from 'node:test';
 import {tsImport} from 'tsx/esm/api';
 
 export const platforms = ['linux', 'win32'];
-export const verificationInputs = ['desktop/tsconfig.json', 'tooling/tsconfig.json'];
+export const verificationInputs = ['desktop/tsconfig.json', 'desktop/tsconfig.base.json', 'tooling/tsconfig.json'];
 
 const {readProjectDiff: loadDiff} = await tsImport('../host/projectDiff.ts', import.meta.url);
 

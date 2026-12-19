@@ -1,10 +1,11 @@
+import {client} from './client';
 import {useEffect, useState, useSyncExternalStore, type ReactNode} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import type {AccountLoginPrompt, AccountLoginState, AccountProviderEntry, AccountsApi} from '../shared/accounts';
+import type {AccountLoginPrompt, AccountLoginState, AccountProviderEntry, AccountsApi} from '../shared/api';
 import {errorMessage} from '../../../app/shared/errorMessage';
 import {
   AccountsStore, groupProviders, providerKeyId, providerPresentation,
@@ -213,7 +214,7 @@ function ProviderRow({entry, flow, store}: {
             {statusLabel}
           </Text>
         </HStack>
-        {window.omgui.host === 'desktop' && (signInLabel !== null || removalLabel !== null) && (
+        {client().host === 'desktop' && (signInLabel !== null || removalLabel !== null) && (
           <HStack gap={2} align="center" wrap="wrap">
             {signInLabel !== null && (
               <Button label={signInLabel} size="sm" variant="secondary" isDisabled={blocked}
@@ -233,7 +234,7 @@ function ProviderRow({entry, flow, store}: {
 }
 
 export function AccountsPanel() {
-  const store = sharedStore ??= new AccountsStore(window.omgui);
+  const store = sharedStore ??= new AccountsStore(client());
   const state = useSyncExternalStore(store.subscribe, store.getState);
   const {error: loadError, flows} = state;
   const loading = state.loading === 'initial';
@@ -252,7 +253,7 @@ export function AccountsPanel() {
           onClick={() => void store.refresh()}
         />
       </HStack>
-      {window.omgui.host !== 'desktop' && <Text as="p" type="supporting">Manage sign-in on the desktop computer.</Text>}
+      {client().host !== 'desktop' && <Text as="p" type="supporting">Manage sign-in on the desktop computer.</Text>}
 
       {loading && state.providers.length === 0 ? (
         <Text as="p" role="status" color="secondary">Reading sign in status…</Text>

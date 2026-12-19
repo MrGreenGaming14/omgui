@@ -1,8 +1,7 @@
 use super::{Client, LanguageServers, admit, denied};
 use std::{sync::Arc, time::Duration};
 use omgui_mcp::lsp::{read_frame, write_frame};
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result, fail};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -44,7 +43,7 @@ async fn connect(mut stream: TcpStream, token: &str, client: &Client, service: &
         if proof != token.as_bytes()[..32] { return Err(denied()); }
         writer.write_all(&token.as_bytes()[32..]).await?;
         read_frame(&mut reader).await
-    }).await.map_err(|_| omgui_util::error::err(Errc::Timeout, "LSP handshake timed out"))??;
+    }).await.map_err(|_| omgui_util_api::error::err(Errc::Timeout, "LSP handshake timed out"))??;
     if init["jsonrpc"] != "2.0" || init["method"] != "initialize" || !(init["id"].is_string() || init["id"].is_i64()) {
         return fail(Errc::Protocol, "Expected LSP initialize");
     }
@@ -79,7 +78,7 @@ async fn connect(mut stream: TcpStream, token: &str, client: &Client, service: &
         while let Some(message) = receive.recv().await {
             client.authorize()?;
             timeout(Duration::from_secs(10), write_frame(&mut writer, &message)).await
-                .map_err(|_| omgui_util::error::err(Errc::Timeout, "Unresponsive LSP client"))??;
+                .map_err(|_| omgui_util_api::error::err(Errc::Timeout, "Unresponsive LSP client"))??;
         }
         Ok(())
     };

@@ -1,12 +1,13 @@
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts_harness::{Answer, LaunchReviewFile, Prompt, same_launch_review};
-use omgui_core::{DecisionStatus, DomWriter, Draft, ElementKind, JobStatus, PatchSink, Value, attr};
+use omgui_harness_api::{Answer, LaunchReviewFile, Prompt, same_launch_review};
+use omgui_core_api::writer::DomWriter;
+use omgui_core_api::{DecisionStatus, Draft, ElementKind, JobStatus, PatchSink, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
-use omgui_util::time::now_ms;
+use omgui_util_api::time::now_ms;
 use tokio::sync::mpsc;
 
-use super::{Effects, HOST_CAPACITY, Operation, ParentJournal, Request, Runtime, Spawn, caller_access, check_capacity, finish, launch_wait_reason, run_board_cap, run_native_mode, run_source_access, sessions, show_queued, working};
+use super::{Effects, HOST_CAPACITY, Operation, ParentJournal, Request, Runtime, Spawn, caller_access, check_capacity, finish, launch_wait_reason, run_native_mode, run_source_access, sessions, show_queued, working};
 use super::admission::{self, Attempt, Entry, SESSION_TASKS};
 
 pub(super) const REQUEST: &str = "loa-launch-review";
@@ -104,7 +105,7 @@ pub(crate) fn settle(app: &mut Runtime, id: &str) -> Effects {
 
 pub(super) fn resume(app: &mut Runtime, id: &str) -> Attempt {
     let Some(pending) = app.state.interop.launches.get(id) else { return Attempt::Done(Effects::none()) };
-    if app.state.interop.starting.is_some() || pending.graph && super::jam::runner::launch_paused(app, id) {
+    if app.state.interop.starting.is_some() || pending.graph && app.state.interop.extensions.paused(id) {
         return Attempt::Retry(Effects::none());
     }
     if !app.state.admission.has_task_room(SESSION_TASKS) {
@@ -127,11 +128,16 @@ fn validate(app: &Runtime, pending: &Spawn, graph: bool) -> Result<(), &'static 
     let config = app.services.config.load().map_err(|_| "interop_disabled")?;
     let policy = &config.interop;
     if !policy.target(&pending.harness) || graph && !policy.inject("omp") { return Err("target_disabled"); }
+    if let Some((owner, _)) = &child.extension
+        && (!app.state.interop.extensions.enabled(owner) || !policy.inject(&pending.harness)) {
+        return Err("extension_disabled");
+    }
     if !app.target_adapter(&pending.harness).is_ok_and(|adapter| std::sync::Arc::ptr_eq(&adapter, &pending.adapter)) {
         return Err("target_unavailable");
     }
     let access = if graph {
-        let cap = run_board_cap(app, &pending.parent)?;
+        let (owner, _) = child.extension.as_ref().ok_or("extension_disabled")?;
+        let cap = app.state.interop.extensions.access(owner, &pending.parent)?;
         let mode = run_native_mode(app, &pending.parent, policy);
         let source = child.writer.read(|dom| dom.root().map(|root| run_source_access(app, &pending.parent, dom, root, mode.as_deref())))
             .map_err(|_| "parent_not_active")?.ok_or("parent_not_active")?;
@@ -152,8 +158,8 @@ fn validate(app: &Runtime, pending: &Spawn, graph: bool) -> Result<(), &'static 
 
 fn fail_launch(app: &mut Runtime, id: &str, code: &str) -> Effects {
     let child = finish(app, id, JobStatus::Error, code.into());
-    let node = super::jam::runner::send_failed(app, id);
-    Effects::batch([child, node])
+    crate::extensions::hooks(app, id, "sendFailed", serde_json::Value::Null);
+    child
 }
 
 pub(crate) fn cancel(app: &mut Runtime, parent: &str, id: &str) -> bool {

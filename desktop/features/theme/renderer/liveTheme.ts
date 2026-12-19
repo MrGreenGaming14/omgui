@@ -1,8 +1,9 @@
+import {client} from './client';
 import {useSyncExternalStore} from 'react';
 import {applyTheme} from './applyTheme';
 import {createThemeStore} from './themeStore';
 import {thoughtStreamMode, thoughtStreams} from './thoughtStream';
-import type {ThemeSnapshot} from '../shared/theme';
+import type {ThemeSnapshot} from '../shared/api';
 
 let schemeQuery: MediaQueryList | undefined;
 function systemScheme() {
@@ -13,9 +14,9 @@ const store = createThemeStore({
   themeRead: (dark, revision) => {
     const full = fullRead;
     fullRead = false;
-    return window.omgui.themeRead(dark, full ? undefined : revision);
+    return client().themeRead(dark, full ? undefined : revision);
   },
-  themeEdit: edit => window.omgui.themeEdit(edit),
+  themeEdit: edit => client().themeEdit(edit),
 }, () => systemScheme().matches);
 const roots = new Set<HTMLElement>();
 let stopUpdates: () => void;
@@ -49,7 +50,7 @@ export function attachTheme(root: HTMLElement) {
   if (painted) applyTheme(painted, root);
   if (roots.size === 1) {
     wake();
-    stopUpdates = watchThemeUpdates(window, window.omgui.host === 'desktop', workspaceChanged, () => {
+    stopUpdates = watchThemeUpdates(window, client().host === 'desktop', workspaceChanged, () => {
       for (const root of roots) {
         if (!root.ownerDocument.hidden) { void store.refresh(); break; }
       }

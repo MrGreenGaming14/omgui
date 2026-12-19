@@ -1,9 +1,10 @@
 use super::*;
 use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
 use omgui_bus_api::NodeKey;
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Prompt, SessionConfig};
-use omgui_core::{Draft, PatchSink, Value};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_harness_api::Prompt;
+use omgui_harness_runtime::SessionConfig;
+use omgui_core_api::{Draft, PatchSink, Value};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_session::library::Library;
 use tempfile::TempDir;
@@ -14,7 +15,7 @@ struct LocalOnly;
 
 impl Authorize for LocalOnly {
     fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> Result<()> {
-        Err(omgui_util::error::err(Errc::PermissionDenied, "local only"))
+        Err(omgui_util_api::error::err(Errc::PermissionDenied, "local only"))
     }
 }
 
@@ -85,7 +86,7 @@ async fn removing_a_decision_after_a_text_burst_disarms_its_timeout() {
     test.app.set_unattended(delayed);
     assert!(armed_token(&test.app, id).is_some());
     let turn = writer.with_dom(|dom| dom.get(id).unwrap().parent);
-    let msg = writer.commit(Draft::insert(turn, omgui_core::ElementKind::Message, [(attr::ROLE, "assistant")], "")).unwrap().node;
+    let msg = writer.commit(Draft::insert(turn, omgui_core_api::ElementKind::Message, [(attr::ROLE, "assistant")], "")).unwrap().node;
     for _ in 0..4097 { writer.commit(Draft::append(msg, "x")).unwrap(); }
     let removed = writer.commit(Draft::remove(id)).unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -93,7 +94,7 @@ async fn removing_a_decision_after_a_text_burst_disarms_its_timeout() {
     }).await.unwrap();
     assert!(armed_token(&test.app, id).is_none());
 
-    let next = writer.commit(Draft::insert(turn, omgui_core::ElementKind::Decision, [
+    let next = writer.commit(Draft::insert(turn, omgui_core_api::ElementKind::Decision, [
         (attr::KIND, Value::from(DecisionKind::Approval)), (attr::STATUS, Value::from(DecisionStatus::Waiting)),
     ], "next")).unwrap().node;
     let removed = writer.commit(Draft::remove(msg)).unwrap();
@@ -133,7 +134,7 @@ async fn a_queued_timeout_obeys_the_live_default_and_deadline() {
     for extend_deadline in [false, true] {
         let test = TestSession::new();
         let (running, writer, id) = test.start().await;
-        let now = omgui_util::time::now_ms();
+        let now = omgui_util_api::time::now_ms();
         writer.commit(Draft::set(id, attr::CREATED, now - 1_000)).unwrap();
         writer.commit(Draft::set(id, attr::TIMEOUT_MS, 100_i64)).unwrap();
         writer.commit(Draft::set(id, attr::DEFAULT, Value::List(vec![answer::ALLOW_ONCE.into()]))).unwrap();
@@ -221,7 +222,7 @@ async fn a_direct_ask_launch_keeps_its_deny_only_ceiling_and_persists_it() {
 
 #[tokio::test]
 async fn plan_refuses_the_live_approval_after_waiting_for_admission() {
-    use omgui_core::SessionMode;
+    use omgui_core_api::SessionMode;
     for change in ["title", "body", "cancel", "retire", "settle", "normal"] {
         let test = TestSession::new();
         let app = &test.app;
@@ -274,7 +275,7 @@ async fn plan_refuses_the_live_approval_after_waiting_for_admission() {
             }).await.unwrap();
         }
         let answers = std::iter::from_fn(|| writes.try_recv()).filter(|event| {
-            matches!(event, omgui_bus::Event::Patch(p) if p.node == id && matches!(&p.op, omgui_core::Op::Set { name, .. } if name == attr::ANSWER))
+            matches!(event, omgui_bus::Event::Patch(p) if p.node == id && matches!(&p.op, omgui_core_api::Op::Set { name, .. } if name == attr::ANSWER))
         });
         let deny = matches!(change, "title" | "body" | "cancel");
         assert_eq!(answers.count(), usize::from(deny), "{change}");

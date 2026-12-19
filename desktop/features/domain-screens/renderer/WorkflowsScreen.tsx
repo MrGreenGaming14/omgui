@@ -1,12 +1,14 @@
+import {client} from './client';
 import {POLL_MS, useDomainResource} from '../../../ui/useDomainResource';
 import {useMemo, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import type {ManagedRules, Workflow, WorkflowChange} from '../shared/domainScreens';
-import {Feedback, ModelSelectors, ResourceStatus, Screen, splitSelectors, useApplyModel, type SessionTarget} from './domainScreenControls';
+import type {ManagedRules, Workflow, WorkflowChange} from '../shared/api';
+import {splitSelectors} from '../../preferences/shared/api';
+import {Feedback, ModelSelectors, ResourceStatus, Screen, useApplyModel, type SessionTarget} from './domainScreenControls';
 
-const loadWorkflows = (_isCurrent: () => boolean, revision: string | null) => window.omgui.workflowDefinitions(revision);
+const loadWorkflows = (_isCurrent: () => boolean, revision: string | null) => client().workflowDefinitions(revision);
 const emptyRules: ManagedRules = {kind: 'managed', name: '', description: '', allowed: [], disallowed: [], notes: '', routing: [], steps: [], blocks: []};
 const emptyWorkflow: Workflow = {role: '', models: [], rules: emptyRules};
 
@@ -17,7 +19,7 @@ function routingReader(session: string | null, pending: Set<string | null>): Rou
   async function read(isCurrent: () => boolean) {
     const now = performance.now();
     const previous = recent && now < recent.until ? recent : undefined;
-    const listing = await window.omgui.workflowAgents(session, previous?.stamp ?? null);
+    const listing = await client().workflowAgents(session, previous?.stamp ?? null);
     if (!isCurrent()) return;
     if (!listing) return previous?.enabled;
     const enabled = new Map<string, boolean>();
@@ -154,7 +156,7 @@ export function WorkflowsScreen(target: SessionTarget) {
     setBusy(true);
     setFeedback({});
     try {
-      const saved = await window.omgui.workflowEdit(revision, change);
+      const saved = await client().workflowEdit(revision, change);
       if (!saved) return;
       definitions.setValue(saved);
       let selected;

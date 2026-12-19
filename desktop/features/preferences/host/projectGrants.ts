@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import type {PreferencesProject} from '../shared/preferences';
+import type {PreferencesProject} from '../shared/api';
 
 export function projectGrants<Owner extends object>() {
   const grants = new WeakMap<Owner, {paths: Map<string, string>; last: string}>();

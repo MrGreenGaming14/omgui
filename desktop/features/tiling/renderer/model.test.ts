@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type {ProfileLayout} from '../../profiles/shared/api';
-import {
-  BUILTIN_TILES, decodeLayout, defaultLayout, findNode, isBuiltinTile, LEGACY_TILE_IDS, MAX_LAYOUT_TILES, parseLayout,
-  type LayoutState, type Pane, type Split, type Tile, type Tree,
-} from '../shared/layout';
-import {TILE_CATALOG} from './catalog';
+import {builtinTiles, isBuiltinTile, LEGACY_TILE_IDS, type LayoutState, type Pane, type Split, type Tile, type Tree} from '../shared/api';
+import {decodeLayout, defaultLayout, findNode, MAX_LAYOUT_TILES} from '../shared/layout';
+import {parseLayout} from '../shared/wiring';
+import {tileMetadata} from './catalog';
 import {adjacentPaneInDirection, reducer, revealTileAction, updateLayout, visibleTiles, type LayoutAction} from './model';
 import {electronLayoutToProfileLayout, profileLayoutForSave, profileLayoutToElectronLayout, profileTabToTile} from './profileLayout';
 
@@ -301,13 +300,14 @@ test('persistence rejects structurally invalid layouts and decode falls back for
 
 test('catalog entries have unique IDs, titles and icons, and aliases target catalog entries', () => {
   assert.equal(MAX_LAYOUT_TILES, 64);
-  assert.equal(new Set(BUILTIN_TILES).size, BUILTIN_TILES.length);
+  const tiles = builtinTiles();
+  assert.equal(new Set(tiles).size, tiles.length);
   for (const requiredId of ['agents', 'jobs', 'session', 'session-activity', 'btw', 'harnesses', 'tools', 'sandbox', 'process-manager', 'surfaces', 'screen.sessions', 'screen.projects', 'screen.models', 'screen.agents', 'screen.workflows', 'usage', 'screen.updates', 'appearance', 'profiles', 'buttons', 'peers', 'screen.peers', 'remote-shell']) {
     assert.ok(isBuiltinTile(requiredId), `missing catalog entry ${requiredId}`);
   }
-  for (const id of BUILTIN_TILES) {
-    assert.ok(TILE_CATALOG[id].title.trim(), `missing title for ${id}`);
-    assert.ok(TILE_CATALOG[id].icon.trim(), `missing icon for ${id}`);
+  for (const id of builtinTiles()) {
+    assert.ok(tileMetadata(id).title.trim(), `missing title for ${id}`);
+    assert.ok(tileMetadata(id).icon.trim(), `missing icon for ${id}`);
   }
   assert.equal(LEGACY_TILE_IDS['screen.decisions'], 'decisions');
   for (const [alias, target] of Object.entries(LEGACY_TILE_IDS)) {
@@ -530,7 +530,7 @@ test('decodeLayout drops unknown tabs, collapses empty panes and splits, and kee
 
 test('all-catalog tiles round-trip through persistence and decode', () => {
   let state = defaultLayout();
-  for (const tile of BUILTIN_TILES) {
+  for (const tile of builtinTiles()) {
     if (tile === 'sidebar' || tile === 'chat') continue;
     state = reducer(state, {type: 'open', pane: 'chat', tile});
   }
@@ -538,7 +538,7 @@ test('all-catalog tiles round-trip through persistence and decode', () => {
   assert.deepEqual(parseLayout(serialized), state);
   assert.deepEqual(decodeLayout(serialized), state);
   const allPlaced = [...pane(split(state.root).first).tabs, ...pane(split(state.root).second).tabs];
-  assert.deepEqual(new Set(allPlaced), new Set(BUILTIN_TILES));
+  assert.deepEqual(new Set(allPlaced), new Set(builtinTiles()));
 });
 
 const counter = (n: number): Tile => `user:counter:d76a91e2-4dd9-4852-8a1e-${String(n).padStart(12, '0')}`;

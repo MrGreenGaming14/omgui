@@ -1,4 +1,4 @@
-import type {UpdatesApi, UpdatesOverview} from '../shared/updates';
+import type {UpdatesApi, UpdatesOverview} from '../shared/api';
 
 interface State {
   overview: UpdatesOverview | null;

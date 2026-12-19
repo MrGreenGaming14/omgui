@@ -10,9 +10,10 @@
   "scripts": {
     "postinstall": "node build/install-electron.mjs",
     "build:native": "node addon/build.mjs",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc -b",
+    "typecheck:projects": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/projects.ts --write",
     "test": "npm run test:unit && npm run test:native",
-    "test:unit": "node --import tsx --test \"{app,features,ui}/**/*.test.{ts,tsx}\" \"build/**/*.test.mjs\"",
+    "test:unit": "tsx --tsconfig tsconfig.base.json --test \"{app,features,ui}/**/*.test.{ts,tsx}\" \"build/**/*.test.mjs\"",
     "test:native": "node --import ./addon/native-env.mjs --test addon/test.mjs \"features/*/native/*.test.mjs\"",
     "build": "node build/build.mjs && npx --no -- astryx doctor --built dist/renderer",
     "dev": "node build/build.mjs && electron . --omgui-fast-refresh",
@@ -20,7 +21,7 @@
     "theme:generate": "node ../crates/omgui-theme/tools/astryx-tokens.mjs",
     "theme:check": "node ../crates/omgui-theme/tools/astryx-tokens.mjs --check",
     "test:tooling": "tsc -p ../tooling && node --experimental-strip-types ../tooling/verification/result-tests.ts tooling quiet",
-    "lint": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts && cargo run --quiet --locked --profile ci -p omgui-api-lint && knip",
+    "lint": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts && tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/projects.ts && cargo run --quiet --locked --profile ci -p omgui-api-lint && knip",
     "lint:comments": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts --comments",
     "lint:imports": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/lint/index.ts --imports"
   },

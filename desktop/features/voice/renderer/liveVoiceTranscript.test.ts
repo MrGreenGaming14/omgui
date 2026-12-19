@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {VoiceTurn} from '../shared/voice';
-import {updateVoiceTranscript, voiceAnchors, type VoiceBlock} from './liveVoiceTranscript';
+import type {VoiceTurn} from '../shared/api';
+import {updateVoiceTranscript, voiceAnchors} from './liveVoiceTranscript';
+import type {VoiceBlock} from './api';
 
 function turn(role: VoiceTurn['role'], turn: string, text: string, isFinal = true): VoiceTurn {
   return {role, turn, text, isFinal};

@@ -1,12 +1,14 @@
 use omgui_bus::{Listing, SessionWriter};
-use omgui_contracts_harness::session::{title, turn_prompt};
-use omgui_core::{Dom, ElementKind, attr};
+use omgui_bus_api::sharing::SharedSessions;
+use omgui_core_api::session::{title, turn_prompt};
+use omgui_core_api::{Dom, ElementKind, attr};
 use omgui_core_api::NodeId;
-use omgui_session::library::Library;
-use omgui_trust::SessionFacts;
-use omgui_util::LockExt;
+use omgui_bus_api::trust::SessionFacts;
+use omgui_util_api::LockExt;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+
+pub type Library = dyn SharedSessions<omgui_bus::Store, SessionWriter>;
 
 pub(crate) fn session_facts(dom: &Dom) -> Option<SessionFacts> {
     let root = dom.root()?;
@@ -67,8 +69,8 @@ impl Sessions {
                 Listing::Session(info) => Some(info),
                 Listing::Unreadable { .. } => None,
             })
-            .filter_map(|info| match self.library.live(&info.id) {
-                Some(live) => live.writer.is_writer().then(|| live.writer.with_dom(LocalSession::from_dom)).flatten(),
+            .filter_map(|info| match self.library.live_writer(&info.id) {
+                Some(writer) => writer.is_writer().then(|| writer.with_dom(LocalSession::from_dom)).flatten(),
                 None => self.closed(&info.id, info.last_seq),
             })
             .collect();
@@ -81,13 +83,12 @@ impl Sessions {
         if let Some(session) = cache.get(id).filter(|s| s.last_seq == seq) {
             return Some(session.clone());
         }
-        let session = LocalSession::from_dom(&*self.library.load(id).ok()?)?;
+        let session = LocalSession::from_dom(&*self.library.load(id)?)?;
         cache.insert(id.to_owned(), session.clone());
         Some(session)
     }
 
     pub fn writer(&self, id: &str) -> Option<Arc<SessionWriter>> {
-        let live = self.library.open(id).ok()?;
-        live.writer.is_writer().then_some(live.writer)
+        self.library.open_writer(id).filter(|writer| writer.is_writer())
     }
 }

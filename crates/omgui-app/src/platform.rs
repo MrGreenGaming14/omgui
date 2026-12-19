@@ -1,6 +1,18 @@
-use omgui_jam::run::ResolvedInvocation;
-use omgui_util::exec::NoWindow as _;
-use std::{fs::{self, File}, io, path::Path};
+use std::{fs::File, io, path::Path};
+
+pub(crate) fn shell(command: &str) -> (&'static str, Vec<std::ffi::OsString>) {
+    #[cfg(unix)]
+    { ("/bin/sh", vec!["-c".into(), command.into()]) }
+    #[cfg(windows)]
+    { ("cmd.exe", vec!["/d".into(), "/s".into(), "/c".into(), command.into()]) }
+}
+
+pub(crate) fn raw_arg(command: &mut tokio::process::Command, arg: Option<&str>) {
+    #[cfg(windows)]
+    if let Some(arg) = arg { command.raw_arg(arg); }
+    #[cfg(not(windows))]
+    let _ = (command, arg);
+}
 
 pub(crate) const RUST_ANALYZER: &str = if cfg!(windows) { "rust-analyzer.exe" } else { "rust-analyzer" };
 pub(crate) const RUSTUP: &str = if cfg!(windows) { "rustup.exe" } else { "rustup" };
@@ -17,15 +29,6 @@ pub(crate) fn local_absolute(path: &Path) -> bool {
     path.is_absolute()
 }
 
-pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        if meta.file_attributes() & 0x400 != 0 { return true; }
-    }
-    meta.is_symlink()
-}
-
 pub(crate) fn open_reviewed_executable(path: &Path) -> io::Result<File> {
     let mut options = File::options();
     options.read(true);
@@ -34,16 +37,10 @@ pub(crate) fn open_reviewed_executable(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-pub(crate) fn configure_invocation(command: &mut tokio::process::Command, invocation: &ResolvedInvocation) {
-    command.no_window().args(invocation.args());
-    #[cfg(windows)]
-    if let Some(raw_arg) = invocation.raw_arg() { command.raw_arg(raw_arg); }
-}
-
 #[cfg(windows)]
-pub(crate) use omgui_util::exec::job_tree;
+pub(crate) use omgui_workload::process::job_tree;
 #[cfg(unix)]
-pub(crate) use omgui_util::exec::tree as job_tree;
+pub(crate) use omgui_workload::process::tree as job_tree;
 
 pub(crate) struct Job(pub(crate) Box<dyn process_wrap::tokio::ChildWrapper>);
 

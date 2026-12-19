@@ -69,7 +69,7 @@
 }
 
 @container composer-footer (width >= 22rem) {
-  .workspace[data-mobile-nav] .session-controls .mobile-model-trigger .composer-icon {
+  .workspace[data-mobile-nav] .session-controls .mobile-model-trigger .input-icon {
     display: block;
   }
 }

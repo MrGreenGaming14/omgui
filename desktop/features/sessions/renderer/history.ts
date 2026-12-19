@@ -1,14 +1,7 @@
+import type {HistoryState, SessionSections, SessionGroups} from './api';
 import type { SessionRow } from '../../../app/shared/api';
 
-export function sessionTitle(row: SessionRow) {
-  return row.title.trim() || 'Untitled session';
-}
-
-interface SessionGroups {
-  pinned: SessionRow[];
-  projects: Map<string, SessionRow[]>;
-  recent: SessionRow[];
-}
+import {sessionTitle} from '../shared/api';
 
 export function showSession(row: SessionRow, pins: ReadonlySet<string> | null, showDelegated: boolean) {
   return showDelegated || !row.delegated || pins?.has(row.id) === true;
@@ -34,10 +27,6 @@ export function groupSessions(rows: SessionRow[], terms: string[], pins: Readonl
   return {pinned, projects, recent};
 }
 
-export interface SessionSections extends Omit<SessionGroups, 'projects'> {
-  projects: {project: string; rows: SessionRow[]; active: boolean; open: boolean}[];
-}
-
 export function sessionSections(
   {pinned, projects, recent}: SessionGroups,
   searching: boolean,
@@ -53,11 +42,6 @@ export function sessionSections(
     recent,
   };
 }
-
-export type HistoryState =
-  | { status: 'loading' }
-  | { status: 'ready'; rows: SessionRow[] }
-  | { status: 'error'; detail: string; rows?: SessionRow[] };
 
 const historyCoalesceMs = 250;
 

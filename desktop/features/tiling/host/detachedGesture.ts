@@ -1,8 +1,8 @@
 import { BrowserWindow } from 'electron';
-import { createDetachedGestureGrants } from '../shared/detachedGesture';
+import { createDetachedGestureGrants, type AllowsDetachedGesture } from '../shared/detachedGesture';
 
-export function createDetachedGestureGate() {
-  const grants = createDetachedGestureGrants();
+export function createDetachedGestureGate(allows: AllowsDetachedGesture) {
+  const grants = createDetachedGestureGrants(allows);
   return {
     attach(window: BrowserWindow, tile: string): void {
       const id = window.webContents.id;

@@ -1,0 +1,30 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/theme/host/platform.ts",
+    "features/theme/host/theme.ts",
+    "features/theme/host/themeChrome.ts",
+    "features/theme/host/wiring.ts",
+    "features/theme/renderer/ThemeAppearance.tsx",
+    "features/theme/renderer/applyTheme.ts",
+    "features/theme/renderer/client.ts",
+    "features/theme/renderer/liveTheme.ts",
+    "features/theme/renderer/themeAppearanceModel.ts",
+    "features/theme/renderer/themeRecipes.ts",
+    "features/theme/renderer/themeStore.ts",
+    "features/theme/renderer/thoughtStream.ts",
+    "features/theme/renderer/wiring.ts",
+    "features/theme/shared/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.theme.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+import {client} from './client';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
@@ -9,15 +10,8 @@ import {ProgressBar} from '@astryxdesign/core/ProgressBar';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {Selector} from '@astryxdesign/core/Selector';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import {
-  PROCESS_MANAGER_REFRESH_MS,
-  type ProcessManagerApi,
-  type RustSharingStatus,
-  type WorkloadMemorySample,
-  type WorkloadGroup,
-  type WorkloadSnapshot,
-  type WorkloadStopTicket,
-} from '../shared/processManager';
+import {PROCESS_MANAGER_REFRESH_MS} from '../shared/processManager';
+import type {ProcessManagerApi, RustSharingStatus, WorkloadMemorySample, WorkloadGroup, WorkloadSnapshot, WorkloadStopTicket} from '../shared/api';
 import {
   defaultSortDirection,
   filterWorkloadRows,
@@ -203,7 +197,7 @@ export function ProcessManagerTile({
   isDetached: boolean;
   api?: ProcessManagerApi;
 }) {
-  const backend = api ?? window.omgui;
+  const backend = api ?? client();
   const [sample, setSample] = useState<WorkloadSnapshot | null>(null);
   const [rust, setRust] = useState<PromiseSettledResult<RustSharingStatus> | null>(null);
   const [previous, setPrevious] = useState<WorkloadSnapshot | null>(null);

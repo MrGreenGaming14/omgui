@@ -16,4 +16,4 @@ pub(crate) fn store_private(path: &Path, secret: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn store_private(path: &Path, secret: &[u8]) -> io::Result<()> { omgui_util::fs::write_atomic(path, secret, Some(0o600)) }
+pub(crate) fn store_private(path: &Path, secret: &[u8]) -> io::Result<()> { omgui_fs::write_atomic(path, secret, Some(0o600)) }

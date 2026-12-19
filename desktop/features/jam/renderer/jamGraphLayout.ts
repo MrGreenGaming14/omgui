@@ -1,4 +1,4 @@
-import type {DetailedJamRun, JamNode} from '../shared/jam';
+import type {DetailedJamRun, JamNode} from '../shared/api';
 
 export const NODE_WIDTH = 208;
 export const NODE_HEIGHT = 92;

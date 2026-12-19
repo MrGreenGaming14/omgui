@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use omgui_contracts_account::McpTransport;
+use omgui_account_api::McpTransport;
 
 use crate::spec::ServerSpec;
 

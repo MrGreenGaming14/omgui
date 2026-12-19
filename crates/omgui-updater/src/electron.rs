@@ -1,8 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use omgui_util::error::Context;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Context, Errc, Result};
 use semver::Version;
 use serde::Deserialize;
 
@@ -13,10 +12,10 @@ struct Package {
 }
 
 pub(crate) fn executable(payload: &Path, version: &Version) -> Result<PathBuf> {
-    let invalid = |reason: &str| omgui_util::error::err(Errc::Corrupt, format!("Electron release {version}: {reason}"));
+    let invalid = |reason: &str| omgui_util_api::error::err(Errc::Corrupt, format!("Electron release {version}: {reason}"));
     let suffix = std::env::consts::EXE_SUFFIX;
     let file = |name: &str, executable: bool| -> Result<PathBuf> {
-        let path = omgui_util::fs::confine(payload, Path::new(name)).context(name)?;
+        let path = omgui_exec::paths::confine(payload, Path::new(name)).context(name)?;
         let meta = fs::symlink_metadata(payload.join(name)).context(name)?;
         if !meta.is_file() || meta.len() == 0 {
             return Err(invalid(&format!("{name} is not a nonempty regular file")));
@@ -28,7 +27,7 @@ pub(crate) fn executable(payload: &Path, version: &Version) -> Result<PathBuf> {
     };
     let manifest = file("resources/app/package.json", false)
         .map_err(|err| invalid(&format!("no Electron package manifest ({err})")))?;
-    let package: Package = omgui_util::fs::read_json(&manifest)?.ok_or_else(|| invalid("missing Electron package manifest"))?;
+    let package: Package = omgui_fs::read_json(&manifest)?.ok_or_else(|| invalid("missing Electron package manifest"))?;
     if package.version != *version || package.main != "dist/main.cjs" {
         return Err(invalid("package version or entry point does not match the release"));
     }

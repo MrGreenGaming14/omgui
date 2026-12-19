@@ -1,11 +1,12 @@
 use super::{Resources, LanguageServers, CAPACITY, IDLE};
 use crate::{Application, platform};
-use omgui_util::{exec::{is_executable, which}, fs::{canonicalize, read_json, write_atomic}};
-use omgui_util::LockExt;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_exec::program::{is_executable, which};
+use omgui_exec::paths::canonicalize;
+use omgui_fs::{read_json, write_atomic};
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Errc, Result, fail};
 use omgui_mcp::lsp::OmpLspMux;
-use omgui_util::workload::broker::Pool;
+use omgui_workload::broker::Pool;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -113,7 +114,7 @@ impl Application {
     pub fn revoke_rust_analyzer(&self, workspace: &Path) -> Result<()> {
         self.with_rust_resources(|slot| {
             let Some(resources) = slot else { return fail(Errc::NotFound, "No saved Rust workspace"); };
-            let mut grant = resources.scope.saved().cloned().ok_or_else(|| omgui_util::error::err(Errc::NotFound, "No saved Rust workspace"))?;
+            let mut grant = resources.scope.saved().cloned().ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, "No saved Rust workspace"))?;
             if !grant.workspaces.remove(workspace) { return fail(Errc::NotFound, "No saved Rust workspace"); }
             save(self.data_dir(), &grant)?;
             let remaining = (!grant.workspaces.is_empty()).then_some(grant);

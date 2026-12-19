@@ -1,4 +1,6 @@
-import type {SessionChanges, Transcript, TranscriptDelta} from '../../../app/shared/api';
+import type {TranscriptRead} from '../shared/api';
+import type {SessionChanges, MessageDelta} from '../../../app/shared/api';
+import type {Transcript} from '../shared/api';
 import {utf8Length} from '../../../app/shared/validation';
 
 type SessionInvalidation = Pick<SessionChanges, 'resync' | 'changed' | 'removed' | 'deltas'>;
@@ -56,62 +58,6 @@ export function sameTranscript(previous: Transcript, next: Transcript) {
 
 type Messages = Transcript['messages'];
 
-function isActivity({role}: Messages[number]) {
-  return role === 'tool' || role === 'reasoning';
-}
-
-export function activityPageStart(messages: Messages, first: number) {
-  if (first && isActivity(messages[first])) {
-    while (first && isActivity(messages[first - 1])) first--;
-  }
-  return first;
-}
-
-export function isNotice(role: string) {
-  return role === 'irc' || role === 'jam';
-}
-
-export function isLatestNotice(messages: Messages, index: number) {
-  return index === messages.length - 1 && isNotice(messages[index].role);
-}
-
-export function jamNoticeLabel(text: string) {
-  if (text.startsWith('Jam board pings:')) {
-    let count = 0;
-    for (const line of text.split('\n')) if (line.startsWith('- ')) count++;
-    return `Jam board · ${count} ${count === 1 ? 'ping' : 'pings'}`;
-  }
-  return text.startsWith('Jam incident ') ? 'Jam incident' : 'Jam notice';
-}
-
-export function latestToolIndex(messages: Messages) {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const {role} = messages[i];
-    if (role === 'tool') return i;
-    if (role !== 'reasoning' && role !== 'queued' && role !== 'sending') break;
-  }
-  return -1;
-}
-
-export function activityHistory(messages: Messages, start: number, latest: number) {
-  let end = start;
-  let tools = 0;
-  let failed = 0;
-  while (end < messages.length && end !== latest && isActivity(messages[end])) {
-    if (messages[end].role === 'tool') tools++;
-    if (messages[end].activity?.status === 'error') failed++;
-    end++;
-  }
-  if (end - start < 2) return;
-  const thoughts = end - start - tools;
-  const label = [
-    tools && `${tools} tool call${tools === 1 ? '' : 's'}`,
-    thoughts && `${thoughts} thought${thoughts === 1 ? '' : 's'}`,
-    failed && `${failed} failed`,
-  ].filter(Boolean).join(' · ');
-  return {end, label};
-}
-
 export interface TranscriptStore {
   subscribe(listener: () => void): () => void;
   getSnapshot(): TranscriptRead;
@@ -123,23 +69,14 @@ export interface TranscriptStore {
   invalidate(changes: SessionInvalidation): void;
 }
 
-export interface TranscriptRead {
-  id: string | null;
-  data?: Transcript;
-  error?: string;
-  startedAt?: number;
-  revalidating?: true;
-  streamingId?: string;
-}
-
 type Turn = {key: string | undefined; at: number};
 type CachedTranscript = {read?: TranscriptRead; checkedAt: number; turn?: Turn; cost: number};
-type SnapshotLoad = {early?: TranscriptDelta[]};
+type SnapshotLoad = {early?: MessageDelta[]};
 type ActiveStream = {
   token: string;
   next: number;
   insert: number;
-  rows: Record<TranscriptDelta['role'], Map<string, number>>;
+  rows: Record<MessageDelta['role'], Map<string, number>>;
   assistant?: string;
   output?: {since: number; last: number; bytes: number; rate?: number};
   appends?: Map<number, string>;
@@ -219,7 +156,7 @@ function flushAppends(data: Transcript, stream: ActiveStream, messages?: Message
   return withMessages(data, messages, thinking);
 }
 
-function appendDeltas(id: string, data: Transcript, stream: ActiveStream, deltas: readonly TranscriptDelta[], defer: boolean, at: number) {
+function appendDeltas(id: string, data: Transcript, stream: ActiveStream, deltas: readonly MessageDelta[], defer: boolean, at: number) {
   let next = stream.next;
   for (const delta of deltas) {
     if (delta.session !== id || delta.stream !== stream.token) continue;
@@ -344,10 +281,10 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
     entry.stream = undefined;
   }
 
-  function receiveDeltas(entry: ActiveTranscript, deltas: readonly TranscriptDelta[] | undefined) {
+  function receiveDeltas(entry: ActiveTranscript, deltas: readonly MessageDelta[] | undefined) {
     if (!deltas) return false;
     const {loading, stream} = entry;
-    let latest: TranscriptDelta | undefined;
+    let latest: MessageDelta | undefined;
     for (const delta of deltas) {
       if (delta.session !== entry.id) continue;
       latest = delta;

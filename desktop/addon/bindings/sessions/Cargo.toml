@@ -5,35 +5,31 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-futures.workspace = true
+async-trait.workspace = true
 napi.workspace = true
 napi-derive.workspace = true
-omgui-app = { path = "../../../../crates/omgui-app" }
-omgui-contracts-harness.workspace = true
-omgui-core.workspace = true
+omgui-bus = { path = "../../../../crates/omgui-bus" }
 omgui-core-api.workspace = true
-omgui-harness = { workspace = true, features = ["omp", "acp", "claude", "codex", "opencode", "omp2"] }
-omgui-node-accounts = { path = "../accounts" }
-omgui-node-runtime = { path = "../runtime" }
-omgui-node-settings = { path = "../settings" }
-omgui-node-surfaces = { path = "../surfaces" }
-omgui-node-tools = { path = "../tools" }
-omgui-node-transcript = { path = "../transcript" }
-omgui-node-updates = { path = "../updates" }
-omgui-node-workspace = { path = "../workspace" }
-omgui-projects = { path = "../../../../crates/omgui-projects" }
+omgui-fs.workspace = true
+omgui-harness-api.workspace = true
+omgui-id.workspace = true
+omgui-journal.workspace = true
+omgui-napi = { path = "../../napi" }
 omgui-session = { path = "../../../../crates/omgui-session" }
-omgui-settings = { path = "../../../../crates/omgui-settings" }
-omgui-util.workspace = true
+omgui-session-view.workspace = true
 omgui-util-api.workspace = true
+omgui-workload.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [dev-dependencies]
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+omgui-app-node = { path = "../..", features = ["testing"] }
+omgui-core.workspace = true
+omgui-harness-runtime.workspace = true
 omgui-harness = { workspace = true, features = ["testing"] }
-omgui-node-runtime = { path = "../runtime", features = ["testing"] }
-omgui-trust = { path = "../../../../crates/omgui-trust" }
-roxmltree = "0.20"
+omgui-napi = { path = "../../napi", features = ["testing"] }

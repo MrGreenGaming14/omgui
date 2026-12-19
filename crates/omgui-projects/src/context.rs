@@ -118,14 +118,14 @@ pub fn project_context(sessions: &LiveSessions, store: &FileSettingsStore, proje
     });
     let notes = if notes.is_some() && !store.load(project)?.notes_in_context { None } else { notes };
     let mut candidates = Vec::new();
-    sessions.library.visit_project(project, |info, dom| {
+    sessions.library.visit_project(project, &mut |info, dom| {
         if session != Some(&info.id) && !is_excluded(dom) && let Some(digest) = digest_of(dom) {
-            candidates.push(Candidate { session: info.id.clone(), title: omgui_contracts_harness::session::title(dom), digest, last_active: info.last_active });
+            candidates.push(Candidate { session: info.id.clone(), title: omgui_core_api::session::title(dom), digest, last_active: info.last_active });
         }
     })?;
     let mut out = render_header(project, &settings, notes.as_deref());
     let budget = CONTEXT_BUDGET.saturating_sub((out.len() + DIGEST_HEADER.len()).div_ceil(4));
-    let digests = rank_and_pack(candidates, query, omgui_util::time::now_ms(), budget);
+    let digests = rank_and_pack(candidates, query, omgui_util_api::time::now_ms(), budget);
     if digests.is_empty() && settings.instructions.trim().is_empty() && settings.pinned.is_empty() && notes.is_none() {
         return Ok(None);
     }

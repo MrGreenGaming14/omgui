@@ -1,15 +1,18 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::session::role_note;
-use omgui_contracts_harness::{Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, SessionConfig, SessionState};
-use omgui_core::{Dom, Draft, Node, PatchSink, SessionMode, Value, attr};
-use omgui_harness::{omp::{HARNESS as OMP, account::{OmpLaunch, OmpService}}, registry};
-use omgui_settings::{app::ApprovalPreference, models::{config::{OmpConfig, RoleAssignment}, files::{OmpFiles, OmpFilesResolver as _}, rpc::OmpRpc as _}};
-use omgui_util::LockExt as _;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
-use serde::{Deserialize, Serialize};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_core_api::session::role_note;
+use omgui_harness_api::{Feature, HarnessModel, ModelSelection, ModelSwitch, SessionState};
+use omgui_harness_runtime::{HarnessSession, SessionConfig};
+use omgui_core_api::{Dom, Draft, Node, PatchSink, SessionMode, Value, attr};
+use omgui_harness_omp::{HARNESS as OMP, account::{OmpLaunch, OmpService}};
+use omgui_settings::app::ApprovalPreference;
+use omgui_model_config::config::{OmpConfig, RoleAssignment};
+use omgui_settings_api::validation::OmpFilesResolver as _;
+use omgui_account_api::rpc::OmpRpc as _;
+use omgui_settings_api::OmpFiles;
+use omgui_util_api::LockExt as _;
+use omgui_util_api::error::{Errc, Result, fail};
 
 use crate::{Application, RegisteredAdapter, policy::project_access};
 
@@ -17,56 +20,7 @@ const APPROVAL: &str = "x-omgui-host-session-approval";
 const NEXT_MODEL: &str = "x-omgui-host-next-model";
 const ROLE_NOTE: &str = "x-omgui-host-next-role-note";
 
-#[derive(Debug, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "camelCase", deny_unknown_fields)]
-pub enum Selection {
-    Model(String),
-    Role(String),
-    Effort(String),
-    Mode(String),
-    Permission(String),
-    ResetModel,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LaunchChoices {
-    pub model: Option<String>,
-    pub role: Option<String>,
-    pub effort: Option<String>,
-    pub mode: Option<String>,
-    pub permission: Option<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Controls {
-    harness: String,
-    model: Option<String>,
-    role: Option<String>,
-    permission: Option<String>,
-    effort: Option<String>,
-    effort_supported: bool,
-    mode: &'static str,
-    plan_requires_ask: bool,
-    plan_unavailable: Option<&'static str>,
-    delegated_access: Option<&'static str>,
-    models: Vec<ModelChoice>,
-    role_models: BTreeMap<String, RoleModel>,
-    roles: Vec<String>,
-    permissions: &'static [&'static str],
-    bound: bool,
-    model_pending: bool,
-    permission_on_resume: bool,
-    model_unavailable: Option<String>,
-    roles_unavailable: Option<String>,
-}
-
-#[derive(Clone, Serialize)]
-pub(super) struct ModelChoice { id: String, name: String, efforts: Vec<String> }
-
-#[derive(Serialize)]
-struct RoleModel { model: String, effort: Option<String> }
+use omgui_harness_api::workspace::{Controls, LaunchChoices, ModelChoice, RoleModel, Selection};
 
 struct ModelPick { model: String, role: Option<String>, effort: Option<String> }
 
@@ -100,7 +54,7 @@ fn check_model(reg: &RegisteredAdapter, model: &str) -> Result<()> {
     if reg.adapter.capabilities().model_switch == ModelSwitch::Never {
         return fail(Errc::Unsupported, "This harness does not offer model switching");
     }
-    if reg.adapter.harness() == OMP && omgui_settings::models::selector::ModelRef::split(model).is_none() {
+    if reg.adapter.harness() == OMP && omgui_settings_api::selector::ModelRef::split(model).is_none() {
         return fail(Errc::InvalidArgument, "Choose a provider/model from the OMP catalog");
     }
     Ok(())
@@ -115,7 +69,7 @@ fn check_effort(reg: &RegisteredAdapter, effort: &str) -> Result<()> {
 }
 
 fn check_model_effort(models: &[ModelChoice], model: Option<&str>, effort: &str) -> Result<()> {
-    let model = model.ok_or_else(|| omgui_util::error::err(Errc::NotFound, "Choose a model before selecting effort"))?;
+    let model = model.ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, "Choose a model before selecting effort"))?;
     if !models.iter().any(|row| row.id == model && row.efforts.iter().any(|level| level == effort)) {
         return fail(Errc::Unsupported, format!("{model} does not report support for {effort} effort"));
     }
@@ -123,12 +77,12 @@ fn check_model_effort(models: &[ModelChoice], model: Option<&str>, effort: &str)
 }
 
 fn parse_mode(mode: &str) -> Result<SessionMode> {
-    SessionMode::parse(mode).ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, "Unknown chat mode"))
+    SessionMode::parse(mode).ok_or_else(|| omgui_util_api::error::err(Errc::InvalidArgument, "Unknown chat mode"))
 }
 
 fn check_role(reg: &RegisteredAdapter, role: &str) -> Result<()> {
     check_choice("role", role, 128)?;
-    if !registry::find(reg.adapter.harness()).is_some_and(|entry| entry.traits.has_roles) {
+    if !crate::HARNESSES.find(reg.adapter.harness()).is_some_and(|entry| entry.traits.has_roles) {
         return fail(Errc::Unsupported, "This harness does not offer model roles");
     }
     Ok(())
@@ -142,7 +96,7 @@ fn check_permission(reg: &RegisteredAdapter, mode: &str) -> Result<()> {
 }
 
 fn new_preference(mode: String) -> ApprovalPreference {
-    ApprovalPreference { mode, selection: omgui_util::text::unique("session-access") }
+    ApprovalPreference { mode, selection: omgui_id::unique("session-access") }
 }
 
 pub(super) fn journal_approval(dom: &Dom) -> Option<ApprovalPreference> {
@@ -155,7 +109,7 @@ fn approval_record(pref: &ApprovalPreference) -> Value {
 }
 
 fn root(dom: &Dom) -> Result<&Node> {
-    dom.root().ok_or_else(|| omgui_util::error::err(Errc::NotFound, "This session has no journal root"))
+    dom.root().ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, "This session has no journal root"))
 }
 
 fn permission_is_locked(root: &Node) -> bool { root.attr(attr::DELEGATED_ACCESS).is_some() }
@@ -175,8 +129,8 @@ async fn omp_roles(launch: &OmpLaunch, locate: bool, resolved: Option<OmpFiles>)
         OmpLaunch { cwd: None, ..launch.clone() }.resolve().await?
     } else {
         let path = std::env::var_os("PI_CODING_AGENT_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from)
-            .or_else(|| omgui_util::fs::home().map(|home| home.join(".omp/agent")))
-            .ok_or_else(|| omgui_util::error::err(Errc::NotFound, "Can't locate OMP's agent folder"))?;
+            .or_else(|| omgui_exec::paths::home().map(|home| home.join(".omp/agent")))
+            .ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, "Can't locate OMP's agent folder"))?;
         OmpFiles::new(path)
     };
     let project = launch.cwd.as_ref().map(|cwd| cwd.join(".omp/config.yml"));
@@ -191,7 +145,7 @@ async fn omp_roles(launch: &OmpLaunch, locate: bool, resolved: Option<OmpFiles>)
             }
         }
         Ok((roles, project_default))
-    }).await.map_err(omgui_util::error::join_error)?
+    }).await.map_err(omgui_task::join_error)?
 }
 
 async fn draft_catalog(omp: &OmpService) -> Result<Vec<ModelChoice>> {
@@ -305,7 +259,7 @@ impl Application {
         let project = |dom: Option<&Dom>| -> Result<_> {
             let root = dom.map(root).transpose()?;
             let harness = match root { Some(root) => root.str_attr(attr::HARNESS), None => harness }
-                .ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, "Choose a harness"))?;
+                .ok_or_else(|| omgui_util_api::error::err(Errc::InvalidArgument, "Choose a harness"))?;
             let reg = self.require_adapter(harness)?;
             let delegated_access = root.and_then(permission_ceiling);
             let override_pref = dom.and_then(journal_approval);
@@ -358,7 +312,7 @@ impl Application {
                     draft_catalog(omp).await
                 } else {
                     let models = self.0.sessions.locked().model_catalogs.get(&harness).cloned();
-                    models.ok_or_else(|| omgui_util::error::err(Errc::NotFound, "Start or resume a session to load its model choices."))
+                    models.ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, "Start or resume a session to load its model choices."))
                 };
                 let (models, error) = catalog_result(result);
                 if bound && !models.is_empty() { self.0.sessions.locked().model_catalogs.insert(harness.clone(), models.clone()); }
@@ -444,7 +398,7 @@ impl Application {
             }
         };
         let root = root(&dom)?;
-        let harness = root.str_attr(attr::HARNESS).ok_or_else(|| omgui_util::error::err(Errc::NotFound, "Session has no recorded harness"))?;
+        let harness = root.str_attr(attr::HARNESS).ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, "Session has no recorded harness"))?;
         let reg = self.require_adapter(harness)?;
         match selection {
             Selection::Permission(mode) => {
@@ -492,7 +446,7 @@ impl Application {
             Selection::ResetModel => clear_if_set(writer.as_ref(), root, NEXT_MODEL)?,
             Selection::Effort(effort) => {
                 check_effort(&reg, &effort)?;
-                let running = running.ok_or_else(|| omgui_util::error::err(Errc::Closed, "Resume the session to change effort"))?;
+                let running = running.ok_or_else(|| omgui_util_api::error::err(Errc::Closed, "Resume the session to change effort"))?;
                 idle(running.as_ref())?;
                 let models = live_catalog(running.as_ref()).await?;
                 check_model_effort(&models, root.str_attr(attr::MODEL), &effort)?;
@@ -505,11 +459,11 @@ impl Application {
 }
 
 fn assignment<'a>(roles: &'a [RoleAssignment], role: &str) -> Result<&'a RoleAssignment> {
-    roles.iter().find(|assignment| assignment.role == role).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("OMP has no configured model role {role}")))
+    roles.iter().find(|assignment| assignment.role == role).ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, format!("OMP has no configured model role {role}")))
 }
 
 fn role_pick(roles: &[RoleAssignment], role: String) -> Result<ModelPick> {
-    let candidate = assignment(roles, &role)?.candidates.first().ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("No model is assigned to role {role}")))?;
+    let candidate = assignment(roles, &role)?.candidates.first().ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, format!("No model is assigned to role {role}")))?;
     Ok(ModelPick { model: omgui_session::model_of(candidate)?.to_owned(), role: Some(role), effort: candidate.thinking().map(str::to_owned) })
 }
 
@@ -558,7 +512,7 @@ pub(super) fn finish_pending_model(sink: &omgui_bus::SessionWriter, selected_rol
     sink.commit(Draft::clear(id, NEXT_MODEL)).map(drop)
 }
 
-pub(super) fn prepare_role_note(sink: &omgui_bus::SessionWriter, prompt: &mut omgui_contracts_harness::Prompt) -> Option<omgui_core_api::NodeId> {
+pub(super) fn prepare_role_note(sink: &omgui_bus::SessionWriter, prompt: &mut omgui_harness_api::Prompt) -> Option<omgui_core_api::NodeId> {
     let (id, note) = sink.with_dom(|dom| {
         let root = dom.root()?;
         Some((root.id, role_note(root.str_attr(ROLE_NOTE)?)))

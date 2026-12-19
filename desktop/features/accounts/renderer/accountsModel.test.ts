@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {setImmediate as settle} from 'node:timers/promises';
-import type {AccountCredential, AccountLoginState, AccountProviderEntry, AccountsApi} from '../shared/accounts';
+import type {AccountCredential, AccountLoginState, AccountProviderEntry, AccountsApi} from '../shared/api';
 import {
   AccountsStore, groupProviders, providerKeyId, providerPresentation, removalActionLabel, signInActionLabel,
 } from './accountsModel';

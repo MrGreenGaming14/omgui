@@ -1,5 +1,5 @@
 use super::*;
-use omgui_node_runtime::test_host::{response, with_workspace};
+use omgui_napi::test_host::{response, with_workspace};
 use omgui_surfaces::docs::Fonts;
 use omgui_surfaces::pixels::RgbaImage;
 use serde_json::{Value, json};
@@ -41,7 +41,7 @@ async fn a_deleted_session_takes_its_surfaces_with_it() {
     let image = dir.path().join("picture.png");
     std::fs::write(&image, RgbaImage::filled(2, 2, [1, 2, 3, 255]).to_png().unwrap()).unwrap();
     let lease = Lease::acquire(dir.path().to_str().unwrap().into()).await.unwrap();
-    let surfaces = workspace_with(&lease, None).await.unwrap();
+    let surfaces = workspace_with(&lease).await.unwrap();
     let opened = surfaces.hub.open_document(&image, Some("gone".into())).await.unwrap();
     assert!(surfaces.hub.opened(&opened.info.uri).is_some());
     close_owned(&lease, "gone").await;
@@ -50,7 +50,7 @@ async fn a_deleted_session_takes_its_surfaces_with_it() {
     assert!(surfaces.hub.open_document(&image, Some("gone".into())).await.is_err());
     assert!(surfaces.hub.open_surfaces().is_empty());
     drop(lease);
-    omgui_node_workspace::shutdown(dir.path().to_str().unwrap().into()).await.unwrap();
+    omgui_napi::shutdown(dir.path().to_str().unwrap().into()).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -58,7 +58,7 @@ async fn an_agent_show_opens_the_document_for_its_session() {
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("picture.png");
     std::fs::write(&image, RgbaImage::filled(2, 2, [9, 9, 9, 255]).to_png().unwrap()).unwrap();
-    let surfaces = Surfaces::new(test_hub(dir.path()), dir.path().to_owned(), None);
+    let surfaces = Surfaces::new(test_hub(dir.path()), dir.path().to_owned());
 
     surfaces.show_agent_file(image.clone(), Some("a".into())).await;
     let opened = surfaces.hub.open_surfaces();
@@ -202,7 +202,7 @@ fn test_hub(dir: &Path) -> Arc<SurfaceHub> {
 
 async fn tile_workspace(dir: &str) -> Arc<Surfaces> {
     let path = Path::new(dir);
-    let surfaces = Surfaces::new(test_hub(path), path.to_owned(), None);
+    let surfaces = Surfaces::new(test_hub(path), path.to_owned());
     let lease = Lease::acquire(dir.into()).await.unwrap();
     assert!(lease.state().resource::<Workspace>().0.set(surfaces.clone()).is_ok());
     surfaces

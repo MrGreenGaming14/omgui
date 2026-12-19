@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/transcript/shared/api.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.extensions.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    }
+  ]
+}

@@ -1,8 +1,8 @@
 use futures::FutureExt;
 use omgui_bus::SessionWriter;
-use omgui_core::{Dom, Draft, ElementKind, PatchSink, Value, attr};
+use omgui_core_api::{Dom, Draft, ElementKind, PatchSink, Value, attr};
 use omgui_core_api::NodeId as DomNodeId;
-use omgui_util::time::now_ms;
+use omgui_util_api::time::now_ms;
 use omgui_p2p::{AddedProtocol, DriveOutcome, Endpoint, GrantDirection, Node, NodeConfig, NodeEvent, NearbySource, Stream, TransportKind};
 use omgui_trust::{Action, GrantId, NodeIdentity, Resource, Scope};
 use omgui_util_api::error::Errc;
@@ -285,7 +285,7 @@ async fn local_editor_attributes_belong_to_the_owner_even_with_drive_and_fork_gr
     let root = writer.with_dom(|dom| dom.root().unwrap().id);
     writer.commit(Draft::set(message, attr::EDITOR_FILES, "owner file fixture")).unwrap();
     writer.commit(Draft::set(root, attr::PENDING_REWIND, "owner editor fixture")).unwrap();
-    use omgui_core::schema::native_attr as native;
+    use omgui_core_api::schema::native_attr as native;
     let root_fields = [attr::PENDING_REWIND, attr::NATIVE_ID, "x-omgui-host-offline-native-title", native::CLAUDE_FORK, native::CLAUDE_RESET,
         native::CLAUDE_RESUME_AT, native::OMP_REWIND_ENTRY, native::OMP_SESSION_FILE, native::OPENCODE_REVERT];
     for name in &root_fields[1..] { writer.commit(Draft::set(root, *name, "owner lineage")).unwrap(); }
@@ -315,7 +315,7 @@ async fn local_editor_attributes_belong_to_the_owner_even_with_drive_and_fork_gr
     assert_eq!(view.drive(Draft::set(visible_message, "x-shared", "public")).await.unwrap(), DriveOutcome::Applied { source_seq: before + 1 });
     let forked = guest.node.fork_remote(&owner_key, id).await.unwrap();
     let fork = guest.library.store().open(&forked).unwrap().load().unwrap();
-    assert!(fork.iter().all(|node| node.attrs.keys().all(|name| !omgui_core::schema::is_host_only_attr(name))));
+    assert!(fork.iter().all(|node| node.attrs.keys().all(|name| !omgui_core_api::schema::is_host_only_attr(name))));
     assert_eq!(fork.get(first_message(&fork)).unwrap().str_attr("x-shared"), Some("public"));
 }
 
@@ -473,7 +473,7 @@ async fn added_protocols_serve_only_peers_with_a_covering_grant() {
 async fn folder_grants_list_read_and_write_only_inside_the_folder() {
     let (owner, guest) = pair("owner-box", "guest-box").await;
     let files = tempfile::tempdir().unwrap();
-    let base = omgui_util::fs::canonicalize(files.path()).unwrap();
+    let base = omgui_exec::paths::canonicalize(files.path()).unwrap();
     let share = base.join("share");
     std::fs::create_dir_all(share.join("docs")).unwrap();
     std::fs::write(base.join("secret.txt"), "outside").unwrap();
@@ -530,7 +530,7 @@ async fn folder_grants_list_read_and_write_only_inside_the_folder() {
 async fn folder_operations_fail_closed_on_unsupported_platforms() {
     let (owner, guest) = pair("owner-box", "guest-box").await;
     let files = tempfile::tempdir().unwrap();
-    let share = omgui_util::fs::canonicalize(files.path()).unwrap();
+    let share = omgui_exec::paths::canonicalize(files.path()).unwrap();
     std::fs::write(share.join("notes.txt"), "hello").unwrap();
     let folder = share.to_str().unwrap().to_owned();
     let (owner_key, g) = (owner.node.key().to_string(), &guest.node);
@@ -624,7 +624,7 @@ async fn folder_list_frame_and_entry_caps_work_end_to_end() {
     meet(&owner.node, &guest.node).await;
 
     let dir = tempfile::tempdir().unwrap();
-    let share = omgui_util::fs::canonicalize(dir.path()).unwrap();
+    let share = omgui_exec::paths::canonicalize(dir.path()).unwrap();
     for i in 0..8 {
         std::fs::write(share.join(format!("item_{i:02}_long_filename.txt")), b"data").unwrap();
     }

@@ -1,8 +1,10 @@
+use omgui_core::DomEdit;
 use crate::wire::Seed;
-use omgui_contracts_harness::session::{is_opencode_record, shared_text};
-use omgui_core::{Attrs, Dom, Draft, ElementKind, Op, Patch, Value, attr, schema::{TEXT, is_shared_field}};
+use omgui_journal::shared::{is_opencode_record, shared_text};
+use omgui_core_api::schema::is_shared_field;
+use omgui_core_api::{Attrs, Dom, Draft, ElementKind, Op, Patch, Value, attr, schema::TEXT};
 use omgui_core_api::NodeId;
-use omgui_trust::Action;
+use omgui_bus_api::trust::Action;
 use omgui_util_api::error::Result;
 use std::collections::{HashMap, HashSet};
 
@@ -212,7 +214,7 @@ impl Projection {
     }
 }
 
-fn reference_target(node: &omgui_core::Node) -> Option<NodeId> {
+fn reference_target(node: &omgui_core_api::Node) -> Option<NodeId> {
     if !has_call_reference(node.kind) { return None; }
     node.attr(attr::CALL).and_then(call_id)
 }

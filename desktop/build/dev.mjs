@@ -26,7 +26,7 @@ const server = await createServer({
     host: '127.0.0.1', port: 0, cors: false,
     fs: {allow: ['app', 'features', 'ui', 'node_modules'].map(dir => join(desktop, dir))},
     headers: {
-      'Content-Security-Policy': `default-src 'none'; script-src 'self' 'nonce-${nonce}'; worker-src 'self'; style-src 'self' 'nonce-${nonce}'; font-src 'self' data:; img-src data:; connect-src 'self' ws://127.0.0.1:*; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+      'Content-Security-Policy': `default-src 'none'; script-src 'self' 'nonce-${nonce}'; worker-src 'self'; style-src 'self' 'nonce-${nonce}'; font-src 'self' data:; img-src data:; connect-src 'self' ws://127.0.0.1:*; frame-src omgui-frame:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
     },
   },
 });

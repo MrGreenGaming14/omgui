@@ -1,18 +1,19 @@
-use omgui_util::LockExt;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::exec::shell_quote;
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Errc, Error, Result, fail};
+use omgui_exec::exec::shell_quote;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
-use omgui_mcp::{CancellationToken, detached};
+use omgui_tools_api::{CallCtx, ToolOutput, ToolSpec};
+use omgui_task::detached;
+use tokio_util::sync::CancellationToken;
 use serde::{Deserialize, Serialize};
 use omgui_net::NetdSlot;
-use omgui_trust::{Action as SshAction, NodeIdentity};
+use omgui_bus_api::trust::{Action as SshAction, TlsVerifySigner};
+use crate::netd::Signer;
 
 use crate::audit::{Action, Audit, AuditRecord, Outcome};
 use crate::hosts::{Host, HostRegistry, Limits, normalize, refused, split, within};
@@ -73,7 +74,7 @@ enum FileOp {
 
 impl FileArgs {
     fn op(&mut self) -> Result<FileOp> {
-        let missing = |field: &str, op: &str| omgui_util::error::err(Errc::InvalidArgument, format!("`{field}` is required for op `{op}`"));
+        let missing = |field: &str, op: &str| omgui_util_api::error::err(Errc::InvalidArgument, format!("`{field}` is required for op `{op}`"));
         Ok(match self.op {
             FileOpName::Read => FileOp::Read,
             FileOpName::List => FileOp::List,
@@ -81,7 +82,7 @@ impl FileArgs {
                 let content = self.content.take().ok_or_else(|| missing("content", "write"))?;
                 FileOp::Write(match self.encoding.unwrap_or_default() {
                     Encoding::Utf8 => content.into_bytes(),
-                    Encoding::Base64 => STANDARD.decode(content).map_err(|e| omgui_util::error::err(Errc::InvalidArgument, format!("`content` is not valid base64: {e}")))?,
+                    Encoding::Base64 => STANDARD.decode(content).map_err(|e| omgui_util_api::error::err(Errc::InvalidArgument, format!("`content` is not valid base64: {e}")))?,
                 })
             }
             FileOpName::Edit => FileOp::Edit { old: self.old.take().ok_or_else(|| missing("old", "edit"))?, new: self.new.take().ok_or_else(|| missing("new", "edit"))? },
@@ -124,10 +125,10 @@ fn outcome_of(e: &Error) -> Outcome {
 }
 
 fn cancelled() -> Error {
-    omgui_util::error::err(Errc::Cancelled, "cancelled")
+    omgui_util_api::error::err(Errc::Cancelled, "cancelled")
 }
 
-fn preview(s: &str) -> String { omgui_util::text::ellipsize(s, 200) }
+fn preview(s: &str) -> String { omgui_util_api::text::ellipsize(s, 200) }
 
 pub struct RemoteServiceConfig {
     pub known_hosts: Vec<PathBuf>,
@@ -156,23 +157,27 @@ pub struct RemoteService {
 }
 
 impl RemoteService {
-    pub fn new(audit: Audit, prompts: Arc<PromptQueue>, config: RemoteServiceConfig) -> Self {
-        Self::with_netd(audit, prompts, config, NetdSlot::default(), None)
+    pub fn new(audit: Audit, prompts: Arc<PromptQueue>, config: RemoteServiceConfig, generate: fn() -> Result<Arc<dyn TlsVerifySigner>>) -> Self {
+        Self::connect(audit, prompts, config, NetdSlot::default(), Signer::Standalone(std::sync::LazyLock::new(generate)))
     }
 
-    pub fn with_netd(audit: Audit, prompts: Arc<PromptQueue>, config: RemoteServiceConfig, slot: NetdSlot, identity: Option<NodeIdentity>) -> Self {
-        let connector = Connector::new(config, &prompts, slot, identity);
+    pub fn with_netd(audit: Audit, prompts: Arc<PromptQueue>, config: RemoteServiceConfig, slot: NetdSlot, signer: Arc<dyn TlsVerifySigner>) -> Self {
+        Self::connect(audit, prompts, config, slot, Signer::Shared(signer))
+    }
+
+    fn connect(audit: Audit, prompts: Arc<PromptQueue>, config: RemoteServiceConfig, slot: NetdSlot, signer: Signer) -> Self {
+        let connector = Connector::new(config, &prompts, slot, signer);
         Self { hosts: HostRegistry::default(), connector, audit: Arc::new(audit), prompts, grants: Mutex::default(), peer_authority: Mutex::default() }
     }
 
-    pub fn set_peer_authority(&self, check: impl Fn(&str, &str, omgui_trust::Action) -> bool + Send + Sync + 'static) {
+    pub fn set_peer_authority(&self, check: impl Fn(&str, &str, SshAction) -> bool + Send + Sync + 'static) {
         *self.peer_authority.locked() = Some(Arc::new(check));
     }
 
     fn peer_allows(&self, session_id: &str, host: &str, action: Action) -> Result<()> {
         let check = self.peer_authority.locked().clone();
         if let Some(check) = check && !check(session_id, host, ssh_action(action)) {
-            return omgui_util::error::fail(Errc::PermissionDenied, format!("the peer driving this session has no live SSH grant for `{host}`"));
+            return omgui_util_api::error::fail(Errc::PermissionDenied, format!("the peer driving this session has no live SSH grant for `{host}`"));
         }
         Ok(())
     }
@@ -209,16 +214,16 @@ impl RemoteService {
             Err(e) => (outcome_of(e), e.to_string()),
         };
         let (host, session_id, target) = (host.to_owned(), session.to_owned(), target.to_owned());
-        self.audit.record(&AuditRecord { id: 0, at_ms: omgui_util::time::now_ms(), host, session_id, action, target, outcome, detail })?;
+        self.audit.record(&AuditRecord { id: 0, at_ms: omgui_util_api::time::now_ms(), host, session_id, action, target, outcome, detail })?;
         result
     }
 
     fn host(&self, name: &str) -> Result<Host> {
-        self.hosts.get(name).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("host `{name}` is not configured")))
+        self.hosts.get(name).ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, format!("host `{name}` is not configured")))
     }
 
     fn snapshot(&self, name: &str) -> Result<(Host, u64)> {
-        self.hosts.snapshot(name).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("host `{name}` is not configured")))
+        self.hosts.snapshot(name).ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, format!("host `{name}` is not configured")))
     }
 
     async fn approve(&self, session_id: &str, host: &Host, generation: u64, action: Action, target: &str, detail: String) -> Result<()> {
@@ -393,7 +398,7 @@ impl RemoteService {
                 Ok(FileOutput::Write { bytes: content.len() as u64, path, mode })
             }
             FileOp::Edit { old, new } => {
-                let edit_err = |message: String| omgui_util::error::err(Errc::InvalidArgument, format!("edit of {path}: {message}"));
+                let edit_err = |message: String| omgui_util_api::error::err(Errc::InvalidArgument, format!("edit of {path}: {message}"));
                 let text = String::from_utf8(sftp.read(&path).await?).map_err(|_| edit_err("file is not UTF-8 text".to_owned()))?;
                 let edited = match text.match_indices(old.as_str()).count() {
                     0 => return Err(edit_err("`old` string not found".to_owned())),
@@ -425,7 +430,7 @@ async fn real_target(host: &Host, sftp: &Session, path: &str, creating: bool, pr
     } else {
         sftp.realpath(path).await?
     };
-    let unusable = |e: Error| omgui_util::error::err(Errc::Protocol, format!("sftp on {}: server returned an unusable real path: {e}", host.name));
+    let unusable = |e: Error| omgui_util_api::error::err(Errc::Protocol, format!("sftp on {}: server returned an unusable real path: {e}", host.name));
     let real = normalize(&real).map_err(unusable)?;
     if real != path {
         *target = format!("{path} -> {real}");
@@ -477,7 +482,7 @@ pub fn tools(service: Arc<RemoteService>) -> Vec<ToolSpec> {
     };
     let bash_text = "Run a shell command on a configured SSH host. Returns stdout, stderr and the exit status. Subject to the host's limits and the user's approval.";
     let file_text = "Read, list, write or edit a file on a configured SSH host. `edit` replaces one exact, unique occurrence of `old` with `new`. Writes are atomic where the server allows.";
-    vec![ToolSpec::typed(REMOTE_BASH, bash_text, bash).destructive(), ToolSpec::typed(REMOTE_FILE, file_text, file).destructive()]
+    vec![omgui_tools::typed(REMOTE_BASH, bash_text, bash).destructive(), omgui_tools::typed(REMOTE_FILE, file_text, file).destructive()]
 }
 
 #[cfg(test)]
@@ -511,6 +516,7 @@ mod tests {
             Audit::memory(),
             prompts,
             RemoteServiceConfig { known_hosts: Vec::new(), known_hosts_write: std::path::PathBuf::from("known_hosts"), agent: None },
+            || omgui_trust::NodeIdentity::generate().map(|id| Arc::new(id) as _),
         ))
     }
 
@@ -570,7 +576,7 @@ mod tests {
         let task = tokio::spawn({
             let service = Arc::clone(&service);
             let args = bash("build");
-            let cancel = omgui_mcp::CancellationToken::new();
+            let cancel = CancellationToken::new();
             async move { service.bash("s", &args, &cancel).await }
         });
         let id = approval_id(&prompts).await;
@@ -622,7 +628,7 @@ mod tests {
         let task = tokio::spawn({
             let service = Arc::clone(&service);
             let args = bash("build");
-            let cancel = omgui_mcp::CancellationToken::new();
+            let cancel = CancellationToken::new();
             async move { service.bash("s", &args, &cancel).await }
         });
         let id = approval_id(&prompts).await;
@@ -642,7 +648,7 @@ mod tests {
         let task = tokio::spawn({
             let service = Arc::clone(&service);
             let args = bash("build");
-            let cancel = omgui_mcp::CancellationToken::new();
+            let cancel = CancellationToken::new();
             async move { service.bash("s", &args, &cancel).await }
         });
         let id = approval_id(&prompts).await;
@@ -673,7 +679,7 @@ mod tests {
         service.set_peer_authority(move |_, _, _| permit.load(Ordering::SeqCst));
         service.hosts().replace_all([host(entry())]);
         let args = bash("build");
-        let error = service.bash("s", &args, &omgui_mcp::CancellationToken::new()).await.expect_err("no live grant");
+        let error = service.bash("s", &args, &CancellationToken::new()).await.expect_err("no live grant");
         assert_eq!(error.code, Errc::PermissionDenied);
         assert!(prompts.pending().is_empty(), "no approval is asked without a grant");
 
@@ -681,7 +687,7 @@ mod tests {
         let task = tokio::spawn({
             let service = Arc::clone(&service);
             let args = bash("build");
-            async move { service.bash("s", &args, &omgui_mcp::CancellationToken::new()).await }
+            async move { service.bash("s", &args, &CancellationToken::new()).await }
         });
         let id = approval_id(&prompts).await;
         allowed.store(false, Ordering::SeqCst);

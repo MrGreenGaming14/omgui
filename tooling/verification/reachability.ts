@@ -30,7 +30,7 @@ export function reachability(raw: Inventory, paths: string[], catalog: Catalog) 
   for (const pkg of rust.directories.values()) {
     edge('job:rust', `cargo:${pkg}`);
     edge(`cargo:${pkg}`, 'job:clippy');
-    if (addon && (pkg === addon || pkg === 'omgui-mcp' || pkg === 'omgui-project-files')) edge(`build:${pkg}`, 'job:addon');
+    if (addon && (pkg === addon || pkg === 'omgui-app' || pkg === 'omgui-project-files')) edge(`build:${pkg}`, 'job:addon');
   }
   for (const [file, refs] of rust.references) {
     const pkg = rust.owner(file)!;

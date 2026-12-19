@@ -1,13 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {
-  parseRustSharingStatus,
-  parseStopTicket,
-  parseWorkloadGroupId,
-  parseWorkloadSnapshot,
-  parseWorkloadStopTicket,
-  processManagerRequests,
-} from './processManager';
+import {parseRustSharingStatus, parseWorkloadSnapshot, parseWorkloadStopTicket} from './processManager';
+import {parseStopTicket, parseWorkloadGroupId} from './api';
+import {processManagerRequests} from './wiring';
 
 const validTicket = '0123456789abcdef0123456789abcdef';
 

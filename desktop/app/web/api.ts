@@ -1,5 +1,3 @@
-import type {OmguiApi} from '../shared/api';
-import type {IpcRegistry} from '../shared/features';
 import {createStore, type WebClient} from './connection';
 
 export interface ProjectChoice {
@@ -11,14 +9,17 @@ export interface ProjectChoice {
 export const projectChoice = createStore<ProjectChoice | null>(null);
 
 const LAYOUT_KEY = 'omgui:web:layout';
-type NotesCloseAnswer = Parameters<OmguiApi['answerNotesClose']>[1];
+interface WebChannels {
+  requests: Record<'listNoteProjects' | 'copyFullOutput' | 'loadLayout' | 'saveLayout' | 'answerNotesClose' | 'startSession', {channel: string}>;
+  bridgeRequests: {authorizeTileWindow: {channel: string}};
+}
 
-interface WebActions extends IpcRegistry {
+interface WebActions<NotesCloseAnswer> extends WebChannels {
   allowsDetachedGesture(tile: string, action: string): boolean;
   answerNotesClose(id: number, answer: NotesCloseAnswer): void;
 }
 
-export function webActions({rpc}: WebClient, {requests, bridgeRequests, allowsDetachedGesture, answerNotesClose}: WebActions) {
+export function webActions<NotesCloseAnswer>({rpc}: WebClient, {requests, bridgeRequests, allowsDetachedGesture, answerNotesClose}: WebActions<NotesCloseAnswer>) {
   const popups = new Set<{tile: string; popup: Window}>();
   let popupCount = 0;
   let choiceCount = 0;

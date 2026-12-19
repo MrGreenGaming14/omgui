@@ -21,5 +21,5 @@ const FRAME_BACKLOG: usize = 8;
 pub const SERVER_NAME: &str = "browser";
 
 fn cdp(e: chromiumoxide::error::CdpError) -> Error {
-    omgui_util::error::err(Errc::Io, format!("chrome devtools protocol: {e}"))
+    omgui_util_api::error::err(Errc::Io, format!("chrome devtools protocol: {e}"))
 }

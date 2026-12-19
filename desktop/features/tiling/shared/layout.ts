@@ -1,40 +1,7 @@
-export const BUILTIN_TILES = [
-  'sidebar', 'chat', 'composer', 'decisions', 'notes', 'files', 'terminal', 'process-manager', 'surfaces', 'diff',
-  'jam', 'jam.board', 'jam.graph', 'agents', 'jobs', 'session', 'session-activity', 'btw', 'harnesses', 'tools', 'usage', 'screen.updates',
-  'appearance', 'sandbox', 'screen.sessions', 'screen.projects', 'screen.models', 'screen.agents', 'screen.workflows',
-  'profiles', 'buttons', 'peers', 'screen.peers', 'remote-shell', 'blank',
-] as const;
-export type BuiltinTile = (typeof BUILTIN_TILES)[number];
-
-export type UserTileInstance = `user:${string}:${string}`;
-
-export function isUserTileDefinitionId(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= 64 &&
-    !/[^a-z0-9-]/.test(value) && !/^(?:aux|con|nul|prn|com[1-9]|lpt[1-9])$/.test(value);
-}
-
-export function parseUserTileInstance(value: unknown): { definitionId: string } | null {
-  if (typeof value !== 'string' || value.length > 106 || !value.startsWith('user:')) return null;
-  const separator = value.indexOf(':', 5);
-  if (separator < 0 || value.length - separator !== 37) return null;
-  const definitionId = value.slice(5, separator);
-  if (!isUserTileDefinitionId(definitionId) ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value.slice(separator + 1))) {
-    return null;
-  }
-  return { definitionId };
-}
-
-export const LEGACY_TILE_IDS: Readonly<Record<string, BuiltinTile>> = {
-  'screen.decisions': 'decisions',
-};
-export type Tile = BuiltinTile | UserTileInstance;
-export type Pane = {type: 'pane'; id: string; tabs: Tile[]; active: Tile};
-export type Split = {type: 'split'; id: string; axis: 'row' | 'column'; ratio: number; first: Tree; second: Tree};
-export type Tree = Pane | Split;
-type Placement = {split: string; beside: string; axis: Split['axis']; ratio: number; after: boolean};
-export type HiddenPane = Pane & {placement?: Placement};
-export type LayoutState = {root: Tree; focus: string; locked: boolean; maximized: string | null; hidden?: HiddenPane[]};
+import {
+  type LayoutState, type Tree, type Pane, type Tile, type Split, type HiddenPane, resolveTileId, isTile,
+  type Placement,
+} from './api';
 
 export const MIN_RATIO = 0.05;
 export const MAX_RATIO = 0.95;
@@ -80,7 +47,6 @@ type TreeResult =
   | {malformed: false; tree: Tree | null; hasFocus: boolean};
 
 const MAX_RAW_TILE_ID_LENGTH = 256;
-const builtinTileSet = new Set<string>(BUILTIN_TILES);
 
 function hasKeys(value: unknown, required: string[], optional?: string): value is RecordValue {
   if (value === null || typeof value !== 'object') return false;
@@ -100,19 +66,6 @@ function claimId(id: unknown, ids: Set<string>): id is string {
   return true;
 }
 
-export function isBuiltinTile(tile: unknown): tile is BuiltinTile {
-  return typeof tile === 'string' && builtinTileSet.has(tile);
-}
-
-export function isTile(tile: unknown): tile is Tile {
-  return isBuiltinTile(tile) || parseUserTileInstance(tile) !== null;
-}
-
-export function resolveTileId(raw: string): Tile | null {
-  const mapped = Object.hasOwn(LEGACY_TILE_IDS, raw) ? LEGACY_TILE_IDS[raw] : raw;
-  return isTile(mapped) ? mapped : null;
-}
-
 function isAxis(axis: unknown): axis is Split['axis'] {
   return axis === 'row' || axis === 'column';
 }
@@ -120,9 +73,6 @@ function isAxis(axis: unknown): axis is Split['axis'] {
 function isRatio(ratio: unknown): ratio is number {
   return typeof ratio === 'number' && ratio >= MIN_RATIO && ratio <= MAX_RATIO;
 }
-
-function readPane(value: unknown, ctx: ReadContext, hidden: false): PaneResult<Pane>;
-function readPane(value: unknown, ctx: ReadContext, hidden: true): PaneResult<HiddenPane>;
 function readPane(value: unknown, ctx: ReadContext, hidden: boolean): PaneResult<HiddenPane> {
   if (!hasKeys(value, ['type', 'id', 'tabs', 'active'], hidden ? 'placement' : undefined)) return {malformed: true};
   const {type, id, tabs, active, placement} = value;
@@ -210,7 +160,7 @@ function readTree(value: unknown, ctx: ReadContext, depth: number): TreeResult {
   return {malformed: false, tree: {type: 'split', id, axis, ratio, first: first.tree, second: second.tree}, hasFocus};
 }
 
-function readLayout(raw: unknown, repair: boolean): LayoutState | null {
+export function readLayout(raw: unknown, repair: boolean): LayoutState | null {
   if (!hasKeys(raw, ['root', 'focus', 'locked', 'maximized'], 'hidden')) return null;
   const {focus, locked, maximized} = raw;
   if (!isId(focus) || typeof locked !== 'boolean' || (maximized !== null && !isId(maximized))) return null;
@@ -238,10 +188,6 @@ function readLayout(raw: unknown, repair: boolean): LayoutState | null {
     if (paneResult.tree) hidden.push(paneResult.tree);
   }
   return {...state, hidden};
-}
-
-export function parseLayout(raw: unknown): LayoutState | null {
-  return readLayout(raw, false);
 }
 
 export function decodeLayout(raw: unknown): LayoutState {

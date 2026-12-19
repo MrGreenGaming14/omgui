@@ -90,7 +90,7 @@ def package_lock():
 def cargo_metadata(version):
     packages = [
         {"id": "omgui-app-node", "name": "omgui-app-node", "version": version, "source": None},
-        {"id": "omgui-mcp", "name": "omgui-mcp", "version": version, "source": None},
+        {"id": "omgui-app", "name": "omgui-app", "version": version, "source": None},
         {"id": "omgui-sandbox-stub", "name": "omgui-sandbox-stub", "version": version, "source": None},
         {"id": "serde", "name": "serde", "version": "1.0.0", "source": "registry+https://github.com/rust-lang/crates.io-index"},
         {"id": "shared", "name": "shared", "version": "1.0.0", "source": "registry+https://github.com/rust-lang/crates.io-index"},
@@ -112,7 +112,7 @@ def cargo_metadata(version):
                 {"pkg": "unix-crate", "dep_kinds": [{"kind": None, "target": 'cfg(unix)'}]},
             ],
         },
-        {"id": "omgui-mcp", "deps": [{"pkg": "shared", "dep_kinds": [{"kind": None, "target": None}]}]},
+        {"id": "omgui-app", "deps": [{"pkg": "shared", "dep_kinds": [{"kind": None, "target": None}]}]},
         {"id": "omgui-sandbox-stub", "deps": []},
         {"id": "serde", "deps": []},
         {"id": "shared", "deps": []},
@@ -206,7 +206,7 @@ class SbomTests(unittest.TestCase):
                 self.assertIn("serde", components)
                 self.assertIn("shared", components)
                 self.assertEqual(components["omgui-app-node"]["hashes"][0]["content"], files["resources/app/native/omgui_app.node"]["sha256"])
-                self.assertEqual(components["omgui-mcp"]["hashes"][0]["content"], files[f"omgui-bridge{suffix}"]["sha256"])
+                self.assertEqual(components["omgui-app"]["hashes"][0]["content"], files[f"omgui-bridge{suffix}"]["sha256"])
                 self.assertEqual(components["omgui-sandbox-stub"]["hashes"][0]["content"], files[f"omgui-sandbox-stub{suffix}"]["sha256"])
                 for excluded in ("build-helper", "nested-build", "dev-helper", "nested-dev"):
                     self.assertNotIn(excluded, components)

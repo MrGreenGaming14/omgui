@@ -8,27 +8,24 @@ use bytes::Bytes;
 use napi::bindgen_prelude::Buffer;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_app::Application;
-use omgui_contracts_account::McpServerSpec;
-use omgui_contracts_base::surface::{
-    Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, Rect, Surface, SurfaceUri,
-};
+use omgui_account_api::McpServerSpec;
+use omgui_base_api::surface::{Encoding, Input, InputEvent, Modifiers, MouseButton, Rect, SurfaceUri};
+use omgui_surfaces::stream::{Frame, Surface};
 use omgui_core_api::SurfaceMode;
-use omgui_contracts_harness::SessionConfig;
-use omgui_mcp::Manager;
-use omgui_settings::app::BrowserCapture;
+use omgui_harness_api::Capabilities;
+use omgui_harness_runtime::SessionConfig;
+use crate::host;
 use omgui_surfaces::docs::{Format, LinkTarget, Paged, open_pages};
 use omgui_surfaces::pixels::{self, MAX_EDGE};
 use omgui_surfaces::{CaptureMode, HubConfig, HubEvent, Listed, McpEndpoint, Opened, SurfaceHub, normalize_url, visible_to};
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{OnceCell, watch};
 use tokio::task::AbortHandle;
 
-use omgui_node_tools::Tools;
-use omgui_node_runtime::Lease;
-use omgui_node_workspace::{blocking, operation_error, validate_session_id};
+use omgui_napi::Lease;
+use omgui_napi::{blocking, operation_error, validate_session_id};
 
 #[cfg(not(test))]
 mod preview;
@@ -70,7 +67,6 @@ struct Paper {
 struct Surfaces {
     hub: Arc<SurfaceHub>,
     data_dir: PathBuf,
-    manager: Option<Manager>,
     endpoint: OnceCell<Option<Arc<McpEndpoint>>>,
     revision: watch::Sender<u64>,
     viewers: Mutex<HashMap<SurfaceUri, Arc<Viewer>>>,
@@ -239,8 +235,7 @@ fn surface_error(operation: &str) -> impl Fn(omgui_util_api::error::Error) -> Er
 
 async fn surfaces(data_dir: String) -> Result<Arc<Surfaces>> {
     let lease = Lease::acquire(data_dir).await?;
-    let manager = lease.tools().mcp_manager(lease.data_dir()).await.ok();
-    let surfaces = workspace_with(&lease, manager).await?;
+    let surfaces = workspace_with(&lease).await?;
     drop(lease);
     if surfaces.closed.load(Ordering::Acquire) {
         return Err(Error::from_reason("The desktop workspace has shut down"));
@@ -248,13 +243,13 @@ async fn surfaces(data_dir: String) -> Result<Arc<Surfaces>> {
     Ok(surfaces)
 }
 
-async fn workspace_with(lease: &Lease, manager: Option<Manager>) -> Result<Arc<Surfaces>> {
+async fn workspace_with(lease: &Lease) -> Result<Arc<Surfaces>> {
     let workspace = lease.state().resource::<Workspace>();
-    Ok(workspace.0.get_or_try_init(move || Surfaces::start(lease.data_dir().to_owned(), manager)).await?.clone())
+    Ok(workspace.0.get_or_try_init(move || Surfaces::start(lease)).await?.clone())
 }
 
-async fn endpoint_specs(lease: &Lease, session: &str, manager: Option<Manager>) -> Vec<McpServerSpec> {
-    let Ok(surfaces) = workspace_with(lease, manager).await else { return Vec::new() };
+async fn endpoint_specs(lease: &Lease, session: &str) -> Vec<McpServerSpec> {
+    let Ok(surfaces) = workspace_with(lease).await else { return Vec::new() };
     if surfaces.closed.load(Ordering::Acquire) {
         return Vec::new();
     }
@@ -265,24 +260,21 @@ async fn endpoint_specs(lease: &Lease, session: &str, manager: Option<Manager>) 
 }
 
 pub async fn contribute_config(
-    app: &Application,
+    capabilities: &Capabilities,
     lease: &Lease,
     harness: &str,
     session: &str,
     config: &mut SessionConfig,
-    manager: Option<Manager>,
 ) {
-    let Some(adapter) = app.adapter(harness) else { return };
     if config.delegated_access.is_some() {
         return;
     }
-    let capabilities = adapter.capabilities();
     if capabilities.host_tools {
-        if let Ok(surfaces) = workspace_with(lease, manager).await {
+        if let Ok(surfaces) = workspace_with(lease).await {
             config.host_tools.extend(surfaces.hub.tools());
         }
     } else if capabilities.mcp_servers && harness != "opencode" {
-        config.mcp_servers.extend(endpoint_specs(lease, session, manager).await);
+        config.mcp_servers.extend(endpoint_specs(lease, session).await);
     }
 }
 
@@ -301,8 +293,8 @@ pub async fn close_owned(lease: &Lease, session: &str) {
 }
 
 #[async_trait::async_trait]
-impl omgui_node_workspace::Resource for Workspace {
-    fn order() -> omgui_node_workspace::Shutdown { omgui_node_workspace::Shutdown::Surfaces }
+impl omgui_napi::Resource for Workspace {
+    fn order() -> omgui_napi::Shutdown { omgui_napi::Shutdown::Surfaces }
 
     async fn shutdown(&self) -> Result<()> {
         let Some(surfaces) = self.0.get() else { return Ok(()) };
@@ -320,32 +312,29 @@ impl omgui_node_workspace::Resource for Workspace {
 }
 
 impl Surfaces {
-    async fn start(data_dir: PathBuf, manager: Option<Manager>) -> Result<Arc<Self>> {
+    async fn start(lease: &Lease) -> Result<Arc<Self>> {
+        let data_dir = lease.data_dir().to_owned();
         let dir = data_dir.clone();
         let config = blocking(move || {
             let mut config = HubConfig::discover(&dir.join("surfaces"));
-            let stored = omgui_node_settings::preferences::browser_capture(&dir).ok();
-            if stored == Some(BrowserCapture::VirtualDisplay) && config.virtual_display.is_ok() {
+            if (host().capture)(&dir) == CaptureMode::VirtualDisplay && config.virtual_display.is_ok() {
                 config.capture = CaptureMode::VirtualDisplay;
             }
             Ok(config)
         }).await?;
-        let surfaces = Self::new(SurfaceHub::new(config), data_dir, manager);
-        if let Some(manager) = &surfaces.manager {
-            let _ = surfaces.hub.refresh_declared(manager).await;
-            let events = tokio::spawn(mcp_refresh(Arc::downgrade(&surfaces), manager.clone()));
-            let _ = surfaces.mcp.set(events.abort_handle());
+        let surfaces = Self::new(SurfaceHub::new(config), data_dir);
+        if let Some(watch) = (host().observe)(lease, surfaces.hub.clone(), surfaces.revision.clone()).await {
+            let _ = surfaces.mcp.set(watch);
         }
         let pump = tokio::spawn(pump(Arc::downgrade(&surfaces), surfaces.hub.events()));
         let _ = surfaces.pump.set(pump.abort_handle());
         Ok(surfaces)
     }
 
-    fn new(hub: Arc<SurfaceHub>, data_dir: PathBuf, manager: Option<Manager>) -> Arc<Self> {
+    fn new(hub: Arc<SurfaceHub>, data_dir: PathBuf) -> Arc<Self> {
         Arc::new(Self {
             hub,
             data_dir,
-            manager,
             endpoint: OnceCell::new(),
             revision: watch::channel(0).0,
             viewers: Mutex::default(),
@@ -364,7 +353,7 @@ impl Surfaces {
     async fn endpoint(&self) -> Option<Arc<McpEndpoint>> {
         let hub = Arc::clone(&self.hub);
         self.endpoint.get_or_init(|| async move {
-            match McpEndpoint::start(hub).await {
+            match (host().endpoint)(hub).await {
                 Ok(endpoint) => Some(Arc::new(endpoint)),
                 Err(error) => {
                     eprintln!("Could not start the surface MCP servers: {error}");
@@ -559,19 +548,6 @@ impl Surfaces {
     }
 }
 
-async fn mcp_refresh(surfaces: Weak<Surfaces>, manager: Manager) {
-    let mut events = manager.events();
-    loop {
-        match events.recv().await {
-            Ok(_) | Err(RecvError::Lagged(_)) => {}
-            Err(RecvError::Closed) => return,
-        }
-        let Some(surfaces) = surfaces.upgrade() else { return };
-        let _ = surfaces.hub.refresh_declared(&manager).await;
-        surfaces.bump();
-    }
-}
-
 async fn pump(surfaces: Weak<Surfaces>, mut events: broadcast::Receiver<HubEvent>) {
     let mut files = tokio::time::interval(FILE_CHECK);
     files.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -622,8 +598,7 @@ fn full_jpeg(frame: &Frame) -> bool {
 
 impl Picture {
     fn apply(&mut self, frame: &Frame) -> omgui_util_api::error::Result<()> {
-        use omgui_util::error::fail;
-        use omgui_util_api::error::Errc;
+        use omgui_util_api::error::{Errc, fail};
         if !(1..=MAX_EDGE).contains(&frame.width) || !(1..=MAX_EDGE).contains(&frame.height) {
             return fail(Errc::InvalidArgument, format!("a {}x{} frame is too large to show", frame.width, frame.height));
         }
@@ -738,7 +713,7 @@ fn png(width: u32, height: u32, rgba: &[u8]) -> omgui_util_api::error::Result<Ve
     let mut out = Vec::new();
     PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Sub)
         .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
-        .map_err(|error| omgui_util::error::err(omgui_util_api::error::Errc::Parse, format!("PNG: {error}")))?;
+        .map_err(|error| omgui_util_api::error::err(omgui_util_api::error::Errc::Parse, format!("PNG: {error}")))?;
     Ok(out)
 }
 
@@ -978,9 +953,9 @@ pub(crate) async fn surfaces_close(data_dir: String, session: Option<String>, ur
 
 #[napi]
 pub(crate) async fn surfaces_set_capture(data_dir: String, capture: String) -> Result<()> {
-    let (mode, stored) = match capture.as_str() {
-        "screencast" => (CaptureMode::Screencast, BrowserCapture::Screencast),
-        "virtualDisplay" => (CaptureMode::VirtualDisplay, BrowserCapture::VirtualDisplay),
+    let mode = match capture.as_str() {
+        "screencast" => CaptureMode::Screencast,
+        "virtualDisplay" => CaptureMode::VirtualDisplay,
         _ => return Err(invalid("Invalid browser capture")),
     };
     let surfaces = surfaces(data_dir).await?;
@@ -990,7 +965,7 @@ pub(crate) async fn surfaces_set_capture(data_dir: String, capture: String) -> R
     surfaces.hub.set_capture(mode).map_err(surface_error("Change the browser capture"))?;
     surfaces.bump();
     let dir = surfaces.data_dir.clone();
-    blocking(move || omgui_node_settings::preferences::set_browser_capture(&dir, stored)).await
+    blocking(move || (host().save_capture)(&dir, mode)).await
 }
 
 #[napi(object)]

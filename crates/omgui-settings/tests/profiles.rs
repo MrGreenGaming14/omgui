@@ -1,4 +1,5 @@
-use omgui_settings::app::{ActivityBarPlacement, Appearance, Axis, Bar, Button, Instances, Layout, Origin, ParamSpec, ParamType, Place, Profile, ProfileStore, ThemeRef, Tile, TileDef, TilePresentation, valid_slug};
+use omgui_settings::app::{ActivityBarPlacement, Appearance, Axis, Bar, Button, Instances, Layout, Origin, ParamSpec, ParamType, Place, Profile, ProfileStore, Tile, TileDef, TilePresentation};
+use omgui_settings_api::theme::{ThemeRef, valid_slug};
 use omgui_util_api::error::Errc;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {parseUpdatesOverview, updateCount, updatesRequests, type UpdateProduct} from './updates';
+import {parseUpdatesOverview, updateCount} from './updates';
+import {updatesRequests} from './wiring';
+import type {UpdateProduct} from './api';
 
 const omp: UpdateProduct = {
   id: 'omp', label: 'omp', source: 'GitHub can1357/oh-my-pi', current: '1.0.0', installed: '/usr/bin/omp',

@@ -1,9 +1,10 @@
+import {client} from './client';
 import {Button} from '@astryxdesign/core/Button';
 import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
-import {attachTheme} from '../../theme/renderer/api';
+import {useSlots} from './slots';
 import {detachedDocumentCSP} from '../shared/detachedView';
-import type {Tile} from '../shared/layout';
+import type {Tile} from '../shared/api';
 import {appendMount} from '../../../ui/resizeOwners';
 
 interface DetachedWindow {
@@ -18,7 +19,7 @@ interface OpenWindow extends DetachedWindow {
 
 const themeAttributes = ['class', 'lang', 'dir', 'data-astryx-theme', 'data-astryx-scheme', 'data-theme', 'data-omgui-reduce-motion'];
 
-function prepareDocument(child: Document, title: string) {
+function prepareDocument(child: Document, title: string, attachTheme: ReturnType<typeof useSlots>['attachTheme']) {
   child.title = `${title} — Oh My GUI`;
   const policy = child.createElement('meta');
   policy.httpEquiv = 'Content-Security-Policy';
@@ -79,6 +80,7 @@ function prepareDocument(child: Document, title: string) {
 }
 
 export function useDetachedTiles(onRestore: (tile: Tile) => void) {
+  const {attachTheme} = useSlots();
   const registry = useRef<Map<Tile, OpenWindow>>(null);
   const entries = registry.current ??= new Map<Tile, OpenWindow>();
   const [windows, setWindows] = useState<ReadonlyMap<Tile, DetachedWindow>>(() => new Map());
@@ -107,7 +109,7 @@ export function useDetachedTiles(onRestore: (tile: Tile) => void) {
     }
     if (existing) redock(tile);
 
-    const name = window.omgui.authorizeTileWindow(tile);
+    const name = client().authorizeTileWindow(tile);
     if (!name) return false;
     const popup = window.open('about:blank', name);
     if (!popup) return false;
@@ -122,7 +124,7 @@ export function useDetachedTiles(onRestore: (tile: Tile) => void) {
     }
     popup.opener = null;
 
-    const {root, loaded, dispose} = prepareDocument(child, title);
+    const {root, loaded, dispose} = prepareDocument(child, title, attachTheme);
     let closing = false;
     const closed = () => {
       closing = true;
@@ -149,7 +151,7 @@ export function useDetachedTiles(onRestore: (tile: Tile) => void) {
       }
     });
     return true;
-  }, [entries, redock]);
+  }, [attachTheme, entries, redock]);
 
   const disposeAll = useCallback(() => {
     for (const record of entries.values()) record.dispose();

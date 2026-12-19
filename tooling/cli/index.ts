@@ -12,6 +12,7 @@ import {task, taskHelp} from '../tasks/index.ts';
 import {discover, select} from '../verification/catalog.ts';
 import {certify} from '../verification/certificate.ts';
 import {drift} from '../verification/drift.ts';
+import {graphHealth} from '../verification/graph-health.ts';
 import {history} from '../verification/history.ts';
 import {applyObservations, auditObservations, tracingAvailable} from '../verification/observe.ts';
 import {optimize, tiers} from '../verification/optimize.ts';
@@ -45,6 +46,12 @@ const help = {
   certify: 'certify [--base <ref>] [--ci] — emit a Lean coverage certificate for HEAD; --ci publishes the scheduled jobs with receipt reuse',
   features: 'features — list feature directories and registered checks',
   dependencies: 'dependencies <feature> — production imports and their reverse edges',
+  'graph-health': `graph-health [--json] — rank crates and features by reverse transitive dependents (excluding self).
+    Desktop ranks each feature by its largest single-project rebuild cone, including test projects.
+    Unchanged declarations stop propagation. For changed declarations, direct counts immediate consumers
+    and revTrans bounds the cascade if all re-emit changes. Cycles use production feature imports only.
+    Rust counts normal workspace dependencies and reports implementation and API crates separately.
+    Estimated private-edit rebuilds include the edited crate.`,
   coverage: `coverage [feature|feature.behavior] [--tier <name> | --max-tier <name>] [--check]
     coverage --diff <ref> [--check] — compare obligation and dependency changes across platforms;
     --check fails for unjustified losses. This compares registrations, not historical execution.
@@ -150,10 +157,11 @@ export async function main(root: string, args: string[]) {
     return diagnose(root, values.fix);
   }
   if (live) return control(root, positionals, {instance: values.instance, dryRun: values['dry-run']});
-  if ((extra.length && !values.files) || (['features', 'audit', 'plan', 'certify', 'formal'].includes(cmd) && target)) {
+  if ((extra.length && !values.files) || (['features', 'graph-health', 'audit', 'plan', 'certify', 'formal'].includes(cmd) && target)) {
     throw new Error(`Usage: ${help[cmd as keyof typeof help]}`);
   }
   const base = values.base ?? 'origin/main';
+  if (cmd === 'graph-health') return graphHealth(root);
   if (cmd === 'formal') {
     const report = formal(root);
     if (!report.ok) process.exitCode = 1;

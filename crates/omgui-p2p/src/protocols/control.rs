@@ -2,9 +2,10 @@ use crate::node::Node;
 use crate::transport::{Connection, Stream};
 use crate::wire::{self, Control, ControlFrame, Envelope, GrantRenewal, GrantRenewalResult, Presence};
 use crate::{protocol, refused};
-use omgui_trust::{GrantId, PublicKey};
+use omgui_bus_api::trust::GrantId;
+use omgui_id::PublicKey;
 use omgui_util_api::error::{Errc, Result};
-use omgui_util::time::now_ms;
+use omgui_util_api::time::now_ms;
 
 async fn hello(node: &Node, conn: &Connection, stream: &mut Stream) -> Result<()> {
     let limit = node.0.config.limits.handshake_idle_timeout;
@@ -32,7 +33,7 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream) -> R
     let mut closed = conn.closed_watch();
     tokio::select! {
         biased;
-        _ = closed.wait_for(Option::is_some) => Err(omgui_util::error::err(Errc::Cancelled, "control stream closed")),
+        _ = closed.wait_for(Option::is_some) => Err(omgui_util_api::error::err(Errc::Cancelled, "control stream closed")),
         result = serve_inner(&node, &conn, &mut stream) => result,
     }
 }
@@ -50,7 +51,7 @@ async fn serve_inner(node: &Node, conn: &Connection, stream: &mut Stream) -> Res
         Control::GrantDelivery(delivery) => grants.receive(peer, &delivery.token, &delivery.root),
         Control::GrantRevocation(revocation) => grants.revoked_by(peer, &id(revocation.grant_id)),
         Control::GrantRenewal(renewal) => {
-            let (token, refusal) = match grants.store.renew(&grants.identity, &id(renewal.grant_id), &peer, grants.access.now_ms()) {
+            let (token, refusal) = match grants.store.renew(&id(renewal.grant_id), &peer, grants.access.now_ms()) {
                 Ok(issued) => (Some(issued.token), String::new()),
                 Err(error) if matches!(error.code, Errc::NotFound | Errc::PermissionDenied) => (None, error.message),
                 Err(error) => return Err(error),
@@ -73,6 +74,6 @@ pub(crate) async fn renew(node: Node, issuer: PublicKey, grant: GrantId) -> Resu
         Ok(Control::GrantRenewalResult(GrantRenewalResult { token: Some(token), .. })) => Ok(token),
         Ok(Control::GrantRenewalResult(result)) => Err(refused(result.refusal)),
         Ok(other) => Err(protocol(format!("unexpected answer {other:?}"))),
-        Err(error) => Err(omgui_util::error::err(Errc::Io, error.message)),
+        Err(error) => Err(omgui_util_api::error::err(Errc::Io, error.message)),
     }
 }

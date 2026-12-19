@@ -1,0 +1,34 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/jam/host/jam.ts",
+    "features/jam/host/wiring.ts",
+    "features/jam/renderer/JamBoard.tsx",
+    "features/jam/renderer/JamGraph.tsx",
+    "features/jam/renderer/JamLibrary.tsx",
+    "features/jam/renderer/JamNodeInfo.tsx",
+    "features/jam/renderer/JamPanel.tsx",
+    "features/jam/renderer/JamProgramReviews.tsx",
+    "features/jam/renderer/client.ts",
+    "features/jam/renderer/jamGraphLayout.ts",
+    "features/jam/renderer/jamSession.ts",
+    "features/jam/renderer/wiring.ts",
+    "features/jam/shared/jamLibrary.ts",
+    "features/jam/shared/wiring.ts",
+    "features/jam/shared/extension.json"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.extensions.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.jam.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

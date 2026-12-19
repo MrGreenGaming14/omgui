@@ -2,12 +2,14 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use omgui_bus::SessionWriter;
-use omgui_contracts_harness::{Answer, HarnessSession};
-use omgui_core::{DecisionStatus, DomWriter, Draft, ElementKind, Node, PatchSink, Value, attr};
+use omgui_harness_api::Answer;
+use omgui_harness_runtime::HarnessSession;
+use omgui_core_api::writer::DomWriter;
+use omgui_core_api::{DecisionStatus, Draft, ElementKind, Node, PatchSink, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
-use omgui_remote::{Action, Approval, Audit, HostKeyChange, Prompt, PromptQueue, PromptView, RemoteService, RemoteServiceConfig, host_name};
-use omgui_util::LockExt;
+use omgui_remote::{Approval, Audit, Prompt, PromptQueue, PromptView, RemoteService, RemoteServiceConfig};
+use omgui_util_api::LockExt;
 use omgui_util_api::error::{Errc, Error, Result};
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
@@ -16,9 +18,7 @@ use crate::{Application, TIMEOUT_BY};
 
 const REQUEST_PREFIX: &str = "remote:";
 const UNAVAILABLE: &str = "This remote host question is no longer waiting";
-pub const TRUST: &str = "Trust";
-pub const REJECT: &str = "Reject";
-const APPROVAL_OPTIONS: &[&str] = &[answer::ALLOW_ONCE, answer::ALLOW_SESSION, answer::DENY];
+use omgui_remote::host_prompts::{APPROVAL_OPTIONS, REJECT, TRUST, body, title};
 
 #[derive(Default)]
 pub(crate) struct HostPrompts {
@@ -66,12 +66,14 @@ impl Card {
 }
 
 impl Application {
-    pub fn configure_ssh(&self, audit: Audit, config: RemoteServiceConfig, netd: Option<(omgui_p2p::NetdSlot, omgui_trust::NodeIdentity)>) -> Arc<RemoteService> {
+    pub fn configure_ssh(&self, audit: Audit, config: RemoteServiceConfig, netd: Option<(omgui_p2p::NetdSlot, Arc<dyn omgui_bus_api::trust::TlsVerifySigner>)>) -> Arc<RemoteService> {
         let prompts = &self.0.host_prompts;
         prompts.service.get_or_init(|| {
             let service = Arc::new(match netd {
-                Some((slot, identity)) => RemoteService::with_netd(audit, prompts.queue.clone(), config, slot, Some(identity)),
-                None => RemoteService::new(audit, prompts.queue.clone(), config),
+                Some((slot, identity)) => RemoteService::with_netd(audit, prompts.queue.clone(), config, slot, identity),
+                None => RemoteService::new(audit, prompts.queue.clone(), config, || {
+                    omgui_trust::NodeIdentity::generate().map(|id| Arc::new(id) as _)
+                }),
             });
             service.set_peer_authority(self.peer_remote_guard());
             service
@@ -195,7 +197,7 @@ pub(crate) fn is_host_card(node: &Node) -> bool {
     node.kind == ElementKind::Decision && node.str_attr(attr::REQUEST_ID).is_some_and(|id| id.starts_with(REQUEST_PREFIX))
 }
 
-fn unavailable() -> Error { omgui_util::error::err(Errc::Rejected, UNAVAILABLE) }
+fn unavailable() -> Error { omgui_util_api::error::err(Errc::Rejected, UNAVAILABLE) }
 
 fn raise(writer: &SessionWriter, prompt: &PromptView) -> Result<NodeId> {
     let parent = writer.with_dom(|dom| dom.root().map(|root| dom.children_of_kind(root.id, ElementKind::Turn).last().map_or(root.id, |turn| turn.id)))
@@ -206,7 +208,7 @@ fn raise(writer: &SessionWriter, prompt: &PromptView) -> Result<NodeId> {
         (attr::TITLE, title(&prompt.prompt).into()),
         (attr::OPTIONS, Value::List(APPROVAL_OPTIONS.iter().map(|option| (*option).into()).collect())),
         (attr::REQUEST_ID, format!("{REQUEST_PREFIX}{}", prompt.id).into()),
-        (attr::CREATED, Value::Int(omgui_util::time::now_ms())),
+        (attr::CREATED, Value::Int(omgui_util_api::time::now_ms())),
     ];
     writer.commit(Draft::insert(parent, ElementKind::Decision, attrs, body(&prompt.prompt))).map(|patch| patch.node)
 }
@@ -216,42 +218,4 @@ fn cancel(writer: &SessionWriter, decision: NodeId) -> Result<()> {
         DomWriter::new(writer).close(decision, DecisionStatus::Cancelled)?;
     }
     Ok(())
-}
-
-pub fn options(prompt: &Prompt) -> &'static [&'static str] {
-    match prompt {
-        Prompt::HostKey(_) => &[TRUST, REJECT],
-        Prompt::Approval(_) => APPROVAL_OPTIONS,
-    }
-}
-
-pub fn title(prompt: &Prompt) -> String {
-    match prompt {
-        Prompt::HostKey(p) if matches!(p.change, HostKeyChange::New) => format!("Trust the host key of {}?", p.host),
-        Prompt::HostKey(p) => format!("The host key of {} CHANGED", p.host),
-        Prompt::Approval(r) => match r.action {
-            Action::Command => format!("Run a command on {}?", r.host),
-            Action::Write => format!("Write a file on {}?", r.host),
-            Action::Edit => format!("Edit a file on {}?", r.host),
-            other => format!("Allow {other} on {}?", r.host),
-        },
-    }
-}
-
-pub fn body(prompt: &Prompt) -> String {
-    match prompt {
-        Prompt::HostKey(p) => {
-            let mut body = format!("{} presented {} key\n{}", host_name(&p.hostname, p.port), p.key_type, p.fingerprint);
-            match &p.change {
-                HostKeyChange::New => body.push_str("\nNo key is on file for it yet."),
-                HostKeyChange::Changed { previous } => {
-                    body.push_str("\nThis may be a man in the middle. Keys on file:");
-                    for key in previous { body.push_str(&format!("\n{} {} ({}:{})", key.key_type, key.fingerprint, key.file.display(), key.line)); }
-                }
-            }
-            body
-        }
-        Prompt::Approval(r) if r.detail.is_empty() => r.target.clone(),
-        Prompt::Approval(r) => format!("{}\n{}", r.target, r.detail),
-    }
 }

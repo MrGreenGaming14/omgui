@@ -1,6 +1,7 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
-import {useSlots} from '../../../app/shared/slots';
+import {client} from './client';
+import {useSlots} from './slots';
 
 import {createContext, isValidElement, memo, type ReactNode, type SVGProps, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
@@ -9,17 +10,16 @@ import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Link} from '@astryxdesign/core/Link';
 import {createIncrementalState, Markdown, parseMarkdownIncremental, type MarkdownComponents} from '@astryxdesign/core/Markdown';
-import {createMarkdownFenceTransform, createMarkdownPlugin, type MarkdownExtensionNode} from '@astryxdesign/core/Markdown/plugins';
+import {createMarkdownPlugin, type MarkdownExtensionNode} from '@astryxdesign/core/Markdown/plugins';
 import {Text} from '@astryxdesign/core/Text';
 import Temml from 'temml';
-import type {TranscriptActivity} from '../../../app/shared/api';
+import type {TranscriptActivity} from '../shared/api';
 import {isRasterLink, imagePreviewPath, type LocalImageStatus, referenceName} from '../../images/shared/api';
 import {parseTranscriptFileLink} from '../../files/shared/api';
-import {groupPreviews, isSettledPreview, mayGroupPreviews, type PreviewItem} from '../../images/renderer/api';
-import {surfaceTarget} from '../../surfaces/shared/api';
-import {filePreviewLineCounts} from '../../tools/renderer/api';
+import {groupPreviews, isSettledPreview, mayGroupPreviews, type PreviewItem} from './previewGalleryModel';
+import {imageSurfaceTarget, surfaceTarget} from '../../surfaces/shared/api';
 import {createTranscriptFootnotes} from './transcriptFootnoteModel';
-import {jamNoticeLabel} from './transcriptModel';
+import {noticeLabel} from '../shared/api';
 
 const SessionContext = createContext<string | undefined>(undefined);
 const FootnoteScopeContext = createContext('');
@@ -34,7 +34,7 @@ function probeImage(session: string, target: string, path: string): Promise<Loca
   const key = `${session}\0${path}`;
   const pending = pendingProbes.get(key);
   if (pending) return pending;
-  const request = window.omgui.probeSessionImage(session, target).finally(() => { pendingProbes.delete(key); });
+  const request = client().probeSessionImage(session, target).finally(() => { pendingProbes.delete(key); });
   pendingProbes.set(key, request);
   return request;
 }
@@ -75,7 +75,7 @@ function ImageReference({session, target, description}: {session: string; target
     return <Text as="span" type="inherit" ref={control}>
       <SurfaceReference session={session} target={{kind: 'file', value: path}} description={description}
         fallback={<ImageInspector label={`Open ${label}`} alt={description || name}
-          load={() => window.omgui.readSessionImage(session, target)} />} />
+          load={() => client().readSessionImage(session, target)} />} />
     </Text>;
   }
   return <>
@@ -171,8 +171,8 @@ const markdownComponents: MarkdownComponents = {
   image: function Image({src, alt}) {
     const {SurfaceReference} = useSlots();
     const session = useContext(SessionContext);
-    const target = surfaceTarget(src);
-    if (session && target && target.kind !== 'url') {
+    const target = imageSurfaceTarget(src);
+    if (session && target) {
       return <SurfaceReference key={`${session}\0${src}`} session={session} target={target} description={alt}
         fallback={<ImageReference session={session} target={src} description={alt} />} />;
     }
@@ -182,13 +182,13 @@ const markdownComponents: MarkdownComponents = {
   },
 };
 
-type Gallery = MarkdownExtensionNode<'surfaces', 'gallery', PreviewItem[], 'block'>;
+type Gallery = MarkdownExtensionNode<'previews', 'gallery', PreviewItem[], 'block'>;
 
-const galleries = [createMarkdownPlugin<'surfaces', Gallery>({
-  name: 'surfaces', apiVersion: 1,
+const galleries = [createMarkdownPlugin<'previews', Gallery>({
+  name: 'previews', apiVersion: 1,
   transform(document) {
     const children = groupPreviews(document.children,
-      (data): Gallery => ({type: 'extension', plugin: 'surfaces', name: 'gallery', display: 'block', data}));
+      (data): Gallery => ({type: 'extension', plugin: 'previews', name: 'gallery', display: 'block', data}));
     return children ? {...document, children} : document;
   },
   renderers: {gallery: {
@@ -204,32 +204,6 @@ const galleries = [createMarkdownPlugin<'surfaces', Gallery>({
     toText: node => node.data.map(item => item.label).join('\n'),
   }},
 })];
-
-type MermaidFence = MarkdownExtensionNode<'mermaid', 'diagram', string, 'block'>;
-
-const mermaidFenceTransform = createMarkdownFenceTransform<readonly ['mermaid'], MermaidFence>({
-  languages: ['mermaid'],
-  createNode: ({code}) => ({type: 'extension', plugin: 'mermaid', name: 'diagram', display: 'block', data: code}),
-});
-
-function Diagram({source}: {source: string}) {
-  const {MermaidPreview} = useSlots();
-  return <MermaidPreview source={source} />;
-}
-
-const mermaidPlugins = [createMarkdownPlugin<'mermaid', MermaidFence>({
-  name: 'mermaid',
-  apiVersion: 1,
-  transform: (document, context) => mermaidFenceTransform(document, context),
-  renderers: {
-    diagram: {
-      render: ({node}) => <Diagram key={node.data} source={node.data} />,
-      toText: node => node.data,
-    },
-  },
-})];
-
-const mermaidFence = /(?:```|~~~)\s*mermaid(?=\s|$)/;
 
 const plainStyle = {whiteSpace: 'pre-wrap', overflowWrap: 'anywhere'} as const;
 const footnoteReferenceStyle = {verticalAlign: 'super'} as const;
@@ -252,11 +226,12 @@ function FootnoteReference({number}: {number: number}) {
 
 function FootnoteNote({number, content}: {number: number; content: string}) {
   const id = useFootnoteTargetId(number);
+  const {codeFences} = useSlots();
   return <HStack as="aside" role="doc-footnote" id={id} aria-label={`Footnote ${number}`} tabIndex={-1}
     gap={2} align="start" paddingInlineStart={2} style={footnoteStyle}>
     <Text color="secondary" weight="semibold" aria-hidden="true">{number}.</Text>
     <Markdown density="compact" headingLevelStart={4} components={markdownComponents}
-      plugins={mermaidFence.test(content) ? mermaidPlugins : undefined}>{content}</Markdown>
+      plugins={codeFences?.pattern.test(content) ? codeFences.plugins : undefined}>{content}</Markdown>
   </HStack>;
 }
 
@@ -273,22 +248,20 @@ const footnotePlugins = [createTranscriptFootnotes({
     toText: ({source, data: {content}}) => source ?? content,
   },
 })] as const;
-const footnoteAndMermaidPlugins = [...footnotePlugins, ...mermaidPlugins];
-const galleryMermaid = [...galleries, ...mermaidPlugins];
 const galleryNotes = [...galleries, ...footnotePlugins];
-const galleryBoth = [...galleries, ...footnoteAndMermaidPlugins];
-function messagePlugins(text: string, session: boolean, notes = false) {
-  const mermaid = mermaidFence.test(text);
-  if (session && mayGroupPreviews(text)) {
-    return notes ? (mermaid ? galleryBoth : galleryNotes) : (mermaid ? galleryMermaid : galleries);
-  }
-  return notes ? (mermaid ? footnoteAndMermaidPlugins : footnotePlugins) : (mermaid ? mermaidPlugins : undefined);
+function useMessagePlugins(text: string, session: boolean, notes = false) {
+  const {codeFences} = useSlots();
+  const extensions = codeFences?.pattern.test(text) ? codeFences.plugins : undefined;
+  const builtins = session && mayGroupPreviews(text)
+    ? (notes ? galleryNotes : galleries)
+    : (notes ? footnotePlugins : undefined);
+  return useMemo(() => extensions && builtins ? [...builtins, ...extensions] : extensions ?? builtins, [extensions, builtins]);
 }
 
 const MarkdownSection = memo(function MarkdownSection({text}: {text: string}) {
   const session = Boolean(useContext(SessionContext));
   return <Markdown headingLevelStart={4} components={markdownComponents}
-    plugins={messagePlugins(text, session)}>{text}</Markdown>;
+    plugins={useMessagePlugins(text, session)}>{text}</Markdown>;
 });
 
 function StreamingMarkdown({text, sessionId}: {text: string; sessionId?: string}) {
@@ -319,7 +292,7 @@ function StreamingMarkdown({text, sessionId}: {text: string; sessionId?: string}
 function AssistantMarkdown({text, sessionId}: {text: string; sessionId?: string}) {
   const scope = useId();
   const footnotes = text.includes('[^');
-  const plugins = messagePlugins(text, Boolean(sessionId), footnotes);
+  const plugins = useMessagePlugins(text, Boolean(sessionId), footnotes);
   return <SessionContext.Provider value={sessionId}>
     <FootnoteScopeContext.Provider value={scope}>
       <Markdown headingLevelStart={4} components={markdownComponents} data-transcript-message="" plugins={plugins}>
@@ -425,7 +398,7 @@ function useActivityDuration({status, durationMs, preview}: TranscriptActivity, 
 function ActivityRow({activity, text, sessionId, autoExpandPreview, fullActivity, working}: {
   activity: TranscriptActivity; text: string; sessionId?: string; autoExpandPreview: boolean; fullActivity: boolean; working: boolean;
 }) {
-  const {ToolPreview, FullOutputAction} = useSlots();
+  const {ToolPreview, FullOutputAction, filePreviewLineCounts} = useSlots();
   const {kind, label, status, preview} = activity;
   const id = useId();
   const [manualExpansion, setManualExpansion] = useState<boolean>();
@@ -482,6 +455,11 @@ function ActivityRow({activity, text, sessionId, autoExpandPreview, fullActivity
   </VStack>;
 }
 
+function NoticeAccessory({role, text, sessionId}: {role: string; text: string; sessionId: string}) {
+  const {ExtensionSlot} = useSlots();
+  return <ExtensionSlot slot="transcript.notice" sessionId={sessionId} notice={{role, text}} />;
+}
+
 export const MessageContent = memo(function MessageContent({role, text, sessionId, activity, autoExpandPreview = false, fullActivity = false, working = false, streaming}: {
   role: string; text: string; sessionId?: string; activity?: TranscriptActivity; autoExpandPreview?: boolean; fullActivity?: boolean; working?: boolean; streaming?: boolean;
 }) {
@@ -490,13 +468,14 @@ export const MessageContent = memo(function MessageContent({role, text, sessionI
       ? <StreamingMarkdown text={text} sessionId={sessionId} />
       : <AssistantMarkdown text={text} sessionId={sessionId} />;
   }
-  if (role === 'irc' || role === 'jam') {
-    const label = role === 'irc' ? 'IRC message' : jamNoticeLabel(text);
+  const label = noticeLabel(role, text);
+  if (label) {
     return (
       <VStack as="section" aria-label={label} className="transcript-irc" data-notice={role} gap={1} padding={3}>
         <Collapsible key={autoExpandPreview ? 'latest' : 'history'} defaultIsOpen={autoExpandPreview} chevronPosition="start"
           trigger={<Text type="code" weight="semibold" color="secondary">{label}</Text>}>
           <Text as="p" type="code" style={plainStyle} data-transcript-message="">{text}</Text>
+          {sessionId && <NoticeAccessory role={role} text={text} sessionId={sessionId} />}
         </Collapsible>
       </VStack>
     );

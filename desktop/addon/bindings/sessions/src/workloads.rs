@@ -1,4 +1,4 @@
-use crate::platform::ExportUsage;
+use crate::platform::workload::ExportUsage;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
@@ -6,20 +6,21 @@ use std::time::Instant;
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_app::Application;
-use omgui_contracts_harness::SessionState;
-use omgui_core::{CallStatus, Dom, ElementKind, MessageStatus, Node, TurnStatus, attr};
+use crate::SessionHandle;
+use omgui_harness_api::SessionState;
+use omgui_core_api::{CallStatus, Dom, ElementKind, MessageStatus, Node, TurnStatus, attr};
 use omgui_session::rewind::recovery_block;
-use omgui_util::LockExt;
-use omgui_util::text::{ellipsize, random_hex};
-use omgui_util::workload::{
-    self, Control, Group, Limits, Owner, PressureReason, PressureScope, PressureState, PressureStatus,
+use omgui_util_api::LockExt;
+use omgui_id::random_hex;
+use omgui_util_api::text::ellipsize;
+use omgui_workload::{
+    Control, Group, Limits, Owner, PressureReason, PressureScope, PressureState, PressureStatus,
     Protection, Snapshot,
 };
 use serde::Serialize;
 
-use omgui_node_runtime::Lease;
-use omgui_node_workspace::{blocking, operation_error};
+use crate::Lease;
+use omgui_napi::{blocking, operation_error};
 
 const MAX_STOP_TICKETS: usize = 32;
 const MAX_TITLE_CHARS: usize = 60;
@@ -155,7 +156,7 @@ struct WorkloadSnapshotReport {
     largest_group_id: Option<String>,
     total: ExportUsage,
     groups: Vec<ExportGroup>,
-    recent_memory: Vec<workload::MemorySample>,
+    recent_memory: Vec<omgui_workload::MemorySample>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -281,7 +282,7 @@ fn dom_activity(dom: &Dom) -> (GroupStatus, String) {
     )
 }
 
-fn collect_session_meta(app: Option<&Application>, groups: &[Group]) -> HashMap<String, SessionMeta> {
+fn collect_session_meta(app: Option<&SessionHandle>, groups: &[Group]) -> HashMap<String, SessionMeta> {
     let mut meta = HashMap::new();
     let Some(app) = app else {
         return meta;
@@ -327,7 +328,7 @@ fn group_status(group: &Group, session: Option<&SessionMeta>, unique_session: bo
         return (GroupStatus::Paused, "Paused".into());
     }
     if group.usage.tasks == 0 {
-        return (GroupStatus::Exited, crate::platform::EMPTY_GROUP.into());
+        return (GroupStatus::Exited, crate::platform::workload::EMPTY_GROUP.into());
     }
     if unique_session
         && let Some(session) = session
@@ -357,7 +358,7 @@ fn finite(value: Option<f64>) -> Option<f64> {
 
 fn export_pressure(pressure: PressureStatus) -> ExportPressure {
     let available = pressure.available || pressure.state != PressureState::Normal;
-    let psi = |readings: workload::PressureReadings| {
+    let psi = |readings: omgui_workload::PressureReadings| {
         (finite(readings.memory_some_avg10_pct), finite(readings.memory_full_avg10_pct))
     };
     let (some, full) = psi(pressure.signals.cgroup);
@@ -430,7 +431,7 @@ fn build_report(
             let label = group_label(&group.owner, session_meta.and_then(|meta| meta.title.as_deref()));
             let (state, state_detail) = group_status(&group, session_meta, unique_session);
             let active = active_protection && group.usage.tasks > 0;
-            let is_terminal = crate::platform::TERMINAL_SIGNALS && matches!(group.owner, Owner::Terminal { .. });
+            let is_terminal = crate::platform::workload::TERMINAL_SIGNALS && matches!(group.owner, Owner::Terminal { .. });
             let can_interrupt = active
                 && !group.paused
                 && unique_session
@@ -474,7 +475,7 @@ fn build_report(
         largest_group_id,
         total: snapshot.total.into(),
         groups,
-        recent_memory: workload::recent_memory(),
+        recent_memory: omgui_workload::recent_memory(),
     }
 }
 
@@ -496,17 +497,17 @@ pub(crate) async fn process_manager_snapshot(data_dir: String) -> Result<String>
     drop(lease);
     blocking(move || {
         let sampled_ms = monotonic_ms();
-        let sampled_at_unix_ms = u64::try_from(omgui_util::time::now_ms().max(0)).unwrap_or(0);
-        let snapshot = workload::snapshot();
-        let pressure = workload::pressure_status();
+        let sampled_at_unix_ms = u64::try_from(omgui_util_api::time::now_ms().max(0)).unwrap_or(0);
+        let snapshot = omgui_workload::snapshot();
+        let pressure = omgui_workload::pressure_status();
         let sessions = collect_session_meta(app.as_ref(), &snapshot.groups);
         let admission = app.as_ref().map(|app| {
             let status = app.launch_admission_status();
             ExportAdmission {
                 delegates: status.queued.delegates,
                 launch_reviews: status.queued.launch_reviews,
-                jam_agents: status.queued.jam_agents,
-                jam_programs: status.queued.jam_programs,
+                jam_agents: status.queued.extension_agents,
+                jam_programs: status.queued.extension_programs,
                 recovering: status.recovering,
                 shadow_would_defer: status.shadow_would_defer,
             }
@@ -534,7 +535,7 @@ pub(crate) async fn process_manager_interrupt(data_dir: String, group_id: String
         .cloned()
         .ok_or_else(|| Error::from_reason("No active workspace sessions are running"))?;
     let (session_id, binding) = blocking(move || {
-        let snapshot = workload::snapshot();
+        let snapshot = omgui_workload::snapshot();
         let group = active_group_from_snapshot(&snapshot, id)?;
         if group.paused {
             return Err(Error::from_reason("Cannot interrupt a paused workload"));
@@ -592,7 +593,7 @@ async fn control_terminal_group(data_dir: String, group_id: String, action: Cont
     let lease = Lease::acquire(data_dir).await?;
     blocking(move || {
         let _lease = lease;
-        let snapshot = workload::snapshot();
+        let snapshot = omgui_workload::snapshot();
         let group = active_group_from_snapshot(&snapshot, id)?;
         if !matches!(group.owner, Owner::Terminal { .. }) {
             return Err(Error::from_reason(
@@ -614,7 +615,7 @@ async fn control_terminal_group(data_dir: String, group_id: String, action: Cont
         } else {
             "Resume"
         };
-        workload::control(id, action)
+        omgui_workload::control(id, action)
             .map_err(|error| operation_error(&format!("{verb} workload (group #{id})"), error))
     })
     .await
@@ -631,7 +632,7 @@ pub(crate) async fn process_manager_request_stop(
     let app = lease.app().cloned();
     drop(lease);
     blocking(move || {
-        let snapshot = workload::snapshot();
+        let snapshot = omgui_workload::snapshot();
         let group = active_group_from_snapshot(&snapshot, id)?;
         let title = match (&group.owner, app.as_ref()) {
             (Owner::Session(session_id), Some(app)) => {
@@ -709,14 +710,14 @@ pub(crate) async fn process_manager_confirm_stop(
             Error::from_reason("The force stop confirmation expired. Choose Force Stop again.")
         })?;
 
-        let snapshot = workload::snapshot();
+        let snapshot = omgui_workload::snapshot();
         let group = active_group_from_snapshot(&snapshot, id)?;
         if group.owner != expected.owner {
             return Err(Error::from_reason(
                 "This workload was replaced. Refresh before stopping it.",
             ));
         }
-        workload::control(id, Control::Kill)
+        omgui_workload::control(id, Control::Kill)
             .map_err(|error| operation_error(&format!("Force stop workload (group #{id})"), error))
     })
     .await
@@ -724,11 +725,13 @@ pub(crate) async fn process_manager_confirm_stop(
 
 #[cfg(test)]
 mod tests {
-    use omgui_util::workload::Usage;
+    use omgui_workload::Usage;
     use super::*;
-    use omgui_node_runtime::test_host::with_workspace;
-    use omgui_core::{DomWriter, MemorySink, Value as Attr};
-    use omgui_util::workload::{
+    use omgui_napi::test_host::with_workspace;
+    use omgui_core_api::writer::DomWriter;
+    use omgui_core::MemorySink;
+    use omgui_core_api::Value as Attr;
+    use omgui_workload::{
         PressureReadings, PressureSignals, PressureThresholds, PressureTransition,
     };
 
@@ -851,7 +854,7 @@ mod tests {
                 assert!(error.reason.contains("group ID"));
             }
 
-            omgui_node_workspace::shutdown(dir.into()).await.unwrap();
+            omgui_napi::shutdown(dir.into()).await.unwrap();
             let error = process_manager_snapshot(dir.into()).await.unwrap_err();
             assert!(error.reason.contains("workspace has shut down"));
         }).await;
@@ -1090,7 +1093,7 @@ mod tests {
         w.insert(
             turn,
             ElementKind::Message,
-            [(attr::ROLE, omgui_core::Role::User)],
+            [(attr::ROLE, omgui_core_api::Role::User)],
             "Investigate memory pressure",
         )
         .unwrap();
@@ -1099,7 +1102,7 @@ mod tests {
                 turn,
                 ElementKind::Call,
                 [
-                    (attr::TOOL, omgui_core::Value::from("bash")),
+                    (attr::TOOL, omgui_core_api::Value::from("bash")),
                     (attr::TITLE, "cargo check".into()),
                     (attr::STATUS, CallStatus::Running.into()),
                 ],

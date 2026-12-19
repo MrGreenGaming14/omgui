@@ -1,0 +1,34 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/sessions/host/sessionChanges.ts",
+    "features/sessions/host/sessionStart.ts",
+    "features/sessions/host/sessions.ts",
+    "features/sessions/host/wiring.ts",
+    "features/sessions/renderer/SessionActionDialog.tsx",
+    "features/sessions/renderer/SessionsScreen.tsx",
+    "features/sessions/renderer/client.ts",
+    "features/sessions/renderer/history.ts",
+    "features/sessions/renderer/sessionChanges.ts",
+    "features/sessions/renderer/sessionNavigation.ts",
+    "features/sessions/renderer/sessionsScreenModel.ts",
+    "features/sessions/renderer/wiring.ts",
+    "features/sessions/shared/sessionProtocol.ts",
+    "features/sessions/shared/sessions.ts",
+    "features/sessions/shared/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.notes.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.sessions.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {Transcript, TranscriptActivityPreview, TranscriptDelta} from '../../../app/shared/api';
-import {activityHistory, activityPageStart, createTranscriptStore, isLatestNotice, jamNoticeLabel, latestToolIndex, sameTranscript, type TranscriptStore} from './transcriptModel';
+import type {ActivityPreview, MessageDelta} from '../../../app/shared/api';
+import type {Transcript} from '../shared/api';
+import {createTranscriptStore, sameTranscript, type TranscriptStore} from './transcriptModel';
+import {activityHistory, activityPageStart, latestToolIndex} from '../shared/api';
 
-function call(id: string, preview: TranscriptActivityPreview, status: 'pending' | 'running' | 'done'): Transcript['messages'][number] {
+function call(id: string, preview: ActivityPreview, status: 'pending' | 'running' | 'done'): Transcript['messages'][number] {
   return {id, role: 'tool', text: '', activity: {kind: 'tool', label: id, status, durationMs: null, preview}};
 }
 
 test('transcript refresh preserves input, output, path and start changes on an existing call', () => {
   const command = {kind: 'command', input: 'printf first', output: 'first\n'} as const;
-  const snapshot = (preview: TranscriptActivityPreview): Transcript => ({
+  const snapshot = (preview: ActivityPreview): Transcript => ({
     messages: [call('command', preview, 'running')], status: '', working: true, decisions: [],
   });
   const previous = snapshot(command);
@@ -103,18 +105,6 @@ test('the newest tool wins even when pending, and queued input does not close it
   assert.deepEqual(activityHistory(messages, 0, -1), {end: 2, label: '2 tool calls'});
 });
 
-test('Jam notices fold like IRC and summarize their pings', () => {
-  const pings = 'Jam board pings:\n- #main p1 @a mentioned you: One\n- #main p2/r3 @b replied: Two';
-  const messages = [{id: 'ping', role: 'jam', text: pings}];
-  assert.equal(isLatestNotice(messages, 0), true);
-  messages.push({id: 'reply', role: 'assistant', text: 'On it'});
-  assert.equal(isLatestNotice(messages, 0), false);
-  assert.equal(jamNoticeLabel(pings), 'Jam board · 2 pings');
-  assert.equal(jamNoticeLabel('Jam board pings:\n- #main p1 @a mentioned you: One'), 'Jam board · 1 ping');
-  assert.equal(jamNoticeLabel('Jam incident run#4: chat worker exited'), 'Jam incident');
-  assert.equal(jamNoticeLabel('Node review finished'), 'Jam notice');
-});
-
 function transcript(text: string): Transcript {
   return {messages: [{id: 'reply', role: 'assistant', text}], status: '', working: false, decisions: []};
 }
@@ -136,11 +126,11 @@ function transcripts(now?: () => number) {
   return {store, reads, shown, pendingFrames, flushFrame};
 }
 
-function append(stream: string, from: number, text: string, id = 'reply', role: TranscriptDelta['role'] = 'assistant'): TranscriptDelta {
+function append(stream: string, from: number, text: string, id = 'reply', role: MessageDelta['role'] = 'assistant'): MessageDelta {
   return {session: 'a', stream, from, to: from + 1, id, role, text};
 }
 
-function push(store: TranscriptStore, ...deltas: TranscriptDelta[]) {
+function push(store: TranscriptStore, ...deltas: MessageDelta[]) {
   store.invalidate({resync: false, changed: [...new Set(deltas.map(delta => delta.session))], removed: [], deltas});
 }
 

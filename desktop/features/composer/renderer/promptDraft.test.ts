@@ -4,7 +4,7 @@ import {
   activeImages, addFiles, changeDraftText, emptyDraft, hasDraftContent, isPngFile, pasteImages,
   removeFile, removeImage, restoreDraft, sendDraft, unavailableOmpSessionCommand, type Draft,
 } from './promptDraft';
-import {MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES} from '../../../app/shared/attachments';
+import {MAX_PROMPT_IMAGE_COUNT, MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_FILE_COUNT, MAX_PROMPT_FILE_BYTES} from '../../../app/shared/attachments';
 import {describePromptFileType} from '../shared/promptFiles';
 
 const file = (name: string) => new File([name], `${name}.png`, {type: 'image/png'});
@@ -73,7 +73,7 @@ test('a newer literal does not start referring to an older file when a send is r
 
 test('rejected pastes do not consume numbers, and replacing selected tokens frees space', () => {
   const one = file('x');
-  const full = pasteImages(emptyDraft, Array<File>(MAX_PROMPT_IMAGES).fill(one), 0, 0).draft!;
+  const full = pasteImages(emptyDraft, Array<File>(MAX_PROMPT_IMAGE_COUNT).fill(one), 0, 0).draft!;
   const limit = pasteImages(full, [one], full.text.length, full.text.length);
   assert.match(limit.warning!, /at most 8/);
   const next = pasteImages(full, [one], 0, '[Image #1] '.length).draft!;
@@ -152,7 +152,7 @@ test('addFiles and removeFile support text, extensionless code, Office, .xslx no
   const unsafe = addFiles(removed, [new File(['x'], 'CON.txt')]);
   assert.match(unsafe.warning!, /reserved system device name/);
 
-  const tooMany = addFiles(emptyDraft, Array.from({length: MAX_PROMPT_FILES + 1}, (_, i) => new File(['a'], `f${i}.txt`)));
+  const tooMany = addFiles(emptyDraft, Array.from({length: MAX_PROMPT_FILE_COUNT + 1}, (_, i) => new File(['a'], `f${i}.txt`)));
   assert.match(tooMany.warning!, /at most 16 files/);
 
   const tooBig = addFiles(emptyDraft, [new File([new Uint8Array(MAX_PROMPT_FILE_BYTES + 1)], 'huge.pdf')]);

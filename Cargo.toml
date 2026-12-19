@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "desktop/addon", "desktop/addon/bindings/*"]
+members = ["crates/*", "desktop/addon", "desktop/addon/napi", "desktop/addon/bindings/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,14 +8,41 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+omgui-workload = { path = "crates/omgui-workload" }
+omgui-backend = { path = "crates/omgui-backend" }
+omgui-codec = { path = "crates/omgui-codec" }
+omgui-engine = { path = "crates/omgui-engine" }
+omgui-journal = { path = "crates/omgui-journal" }
+omgui-model-config = { path = "crates/omgui-model-config" }
+omgui-models = { path = "crates/omgui-models" }
+omgui-rpc = { path = "crates/omgui-rpc" }
+omgui-tools-api = { path = "crates/omgui-tools-api" }
+omgui-ext-api = { path = "crates/omgui-ext-api" }
 omgui-util-api = { path = "crates/omgui-util-api" }
-omgui-util = { path = "crates/omgui-util" }
+omgui-exec = { path = "crates/omgui-exec", default-features = false }
+omgui-fs = { path = "crates/omgui-fs" }
+omgui-id = { path = "crates/omgui-id" }
+omgui-ssh = { path = "crates/omgui-ssh" }
+omgui-task = { path = "crates/omgui-task" }
+omgui-time = { path = "crates/omgui-time" }
+omgui-tls = { path = "crates/omgui-tls" }
 omgui-core-api = { path = "crates/omgui-core-api" }
 omgui-core = { path = "crates/omgui-core" }
-omgui-contracts-base = { path = "crates/omgui-contracts-base" }
-omgui-contracts-account = { path = "crates/omgui-contracts-account" }
-omgui-contracts-harness = { path = "crates/omgui-contracts-harness" }
-omgui-harness = { path = "crates/omgui-harness", default-features = false }
+omgui-base-api = { path = "crates/omgui-base-api" }
+omgui-account-api = { path = "crates/omgui-account-api" }
+omgui-harness-api = { path = "crates/omgui-harness-api" }
+omgui-harness-runtime = { path = "crates/omgui-harness-runtime" }
+omgui-session-view = { path = "crates/omgui-session-view" }
+omgui-tools = { path = "crates/omgui-tools" }
+omgui-harness = { path = "crates/omgui-harness" }
+omgui-harness-omp = { path = "crates/omgui-harness-omp" }
+omgui-acp = { path = "crates/omgui-acp" }
+omgui-harness-claude = { path = "crates/omgui-harness-claude" }
+omgui-harness-codex = { path = "crates/omgui-harness-codex" }
+omgui-harness-opencode = { path = "crates/omgui-harness-opencode" }
+omgui-harness-omp2 = { path = "crates/omgui-harness-omp2" }
+omgui-harness-antigravity = { path = "crates/omgui-harness-antigravity" }
+omgui-plugins = { path = "crates/omgui-plugins" }
 omgui-net = { path = "crates/omgui-net" }
 async-trait = "0.1"
 bytes = "1"
@@ -26,6 +53,7 @@ proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 prost = "0.14"
 schemars = "1"
+jsonschema = { version = "0.37", default-features = false }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }

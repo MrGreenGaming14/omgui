@@ -2,9 +2,7 @@ use std::path::{Component, Path};
 
 use super::{ActionKind, Button, ParamType, Profile, TileDef};
 
-pub fn valid_control_id(id: &str) -> bool {
-    !id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
+use omgui_settings_api::theme::{valid_control_id, valid_slug};
 
 pub(super) fn portable_script_path(file: &Path) -> bool {
     if file.as_os_str().is_empty() {
@@ -52,7 +50,7 @@ pub fn validate_button(button: &Button) -> std::result::Result<(), String> {
             ActionKind::Shell => (64 * 1024, true),
             ActionKind::Open | ActionKind::Close | ActionKind::Focus | ActionKind::Theme => (256, false),
             ActionKind::Profile => {
-                if !super::valid_slug(text) { return Err("invalid profile slug".into()); }
+                if !valid_slug(text) { return Err("invalid profile slug".into()); }
                 (128, false)
             }
             _ => (16 * 1024, true),

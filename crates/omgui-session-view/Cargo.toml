@@ -1,0 +1,12 @@
+[package]
+name = "omgui-session-view"
+description = "Session summaries, activity, timeline and tree projections"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+omgui-journal.workspace = true
+omgui-core-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true

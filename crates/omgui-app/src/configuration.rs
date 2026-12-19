@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{SessionConfig, UsageParent};
-use omgui_core::{Dom, SessionMode, attr, schema::native_attr::OMP_SESSION_FILE};
-use omgui_harness::omp::HARNESS as OMP;
+use omgui_base_api::delegation::AccessLevel;
+use omgui_harness_runtime::SessionConfig;
+use omgui_harness_api::UsageParent;
+use omgui_core_api::{Dom, SessionMode, attr, schema::native_attr::OMP_SESSION_FILE};
+use omgui_harness_omp::HARNESS as OMP;
 use omgui_projects::{FileSettingsStore, LiveSessions, project_context};
 
 use crate::{AppEvent, Application};
@@ -71,7 +72,7 @@ impl Application {
         let settings = FileSettingsStore::in_data_dir(self.data_dir());
         let (name, id) = (project.clone(), config.session_id.clone());
         let result = tokio::task::spawn_blocking(move || project_context(&sessions, &settings, &name, Some(&id), ""))
-            .await.map_err(omgui_util::error::join_error).and_then(|context| context);
+            .await.map_err(omgui_task::join_error).and_then(|context| context);
         match result {
             Ok(Some(context)) => match &mut config.context {
                 Some(caller) => {
@@ -110,8 +111,8 @@ mod tests {
     use super::*;
     use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
     use omgui_bus_api::NodeKey;
-    use omgui_core::{Draft, ElementKind, Value};
-    use omgui_harness::{omp::{OmpAdapter, OmpAdapterConfig}, registry::OMP_APPROVAL_MODES};
+    use omgui_core_api::{Draft, ElementKind, Value};
+    use omgui_harness_omp::{OmpAdapter, OmpAdapterConfig, OMP_APPROVAL_MODES};
     use omgui_session::library::Library;
     use omgui_settings::app::ApprovalPreference;
     use omgui_util_api::error::Result;

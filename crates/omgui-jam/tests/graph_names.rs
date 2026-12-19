@@ -8,7 +8,7 @@ fn graph_references_require_plain_names_before_lookup() {
     let roots = Roots { global: dir.path().to_owned(), ..Roots::default() };
     let folder = dir.path().join("parent");
     fs::create_dir(&folder).unwrap();
-    let folder = omgui_util::fs::canonicalize(folder).unwrap();
+    let folder = omgui_exec::paths::canonicalize(folder).unwrap();
     let parent = folder.join("parent.jam");
     let child = folder.join("child.jam");
     fs::write(&child, "[interface]\noutcomes = ['done']\n").unwrap();

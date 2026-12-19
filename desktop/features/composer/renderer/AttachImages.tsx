@@ -5,8 +5,8 @@ import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {FileInput} from '@astryxdesign/core/FileInput';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
-import {MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES} from '../../../app/shared/attachments';
-import {ComposerIcon} from '../../../ui/ComposerIcons';
+import {MAX_PROMPT_FILE_COUNT, MAX_PROMPT_FILE_BYTES} from '../../../app/shared/attachments';
+import {InputIcon} from '../../../ui/InputIcons';
 
 export function AttachFiles({isNonlocal = false, insert, mention}: {
   isNonlocal?: boolean;
@@ -32,7 +32,7 @@ export function AttachFiles({isNonlocal = false, insert, mention}: {
 
   return <>
     <Button label="Attach files" tooltip="Attach files" size="sm" variant="ghost" isIconOnly
-      icon={<ComposerIcon name="plus" />} onClick={() => { setFiles([]); setError(undefined); setOpen(true); }} />
+      icon={<InputIcon name="plus" />} onClick={() => { setFiles([]); setError(undefined); setOpen(true); }} />
     {open && <Dialog isOpen aria-label="Attach files" onOpenChange={setOpen}>
       <DialogHeader title="Attach files" onOpenChange={setOpen} />
       <VStack gap={3} padding={3}>
@@ -49,7 +49,7 @@ export function AttachFiles({isNonlocal = false, insert, mention}: {
           value={files}
           isMultiple
           maxSize={MAX_PROMPT_FILE_BYTES}
-          maxFiles={MAX_PROMPT_FILES}
+          maxFiles={MAX_PROMPT_FILE_COUNT}
           isDisabled={isNonlocal || busy}
           disabledMessage={isNonlocal ? 'File attachments are only supported in local sessions.' : undefined}
           description="Supports images, .txt and UTF-8 code (including extensionless), Office documents, PDF, and other local files."

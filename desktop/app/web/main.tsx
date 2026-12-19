@@ -1,8 +1,8 @@
 import {createOmguiBridge, createSessionChangesBridge} from '../composition/bridge';
 import {bridgeRequests, requests} from '../composition/ipc';
 import {webProtocol} from '../composition/web';
-import type {OmguiApi} from '../shared/api';
-import {allowsDetachedGesture} from '../../features/tiling/shared/wiring';
+import type {OmguiApi} from '../composition/api';
+import {allowsDetachedGesture} from '../composition/detachedGestures';
 import {createNotesUnloadGuard} from '../../features/notes/renderer/wiring';
 import {webActions} from './api';
 import {createRoot} from 'react-dom/client';
@@ -11,7 +11,7 @@ import {browserEnvironment, createWebConnection, startWebConnection} from './con
 import {Workspace} from '../renderer/index';
 import {WebApp} from './WebApp';
 import {WebConnected} from '../../features/navigation/renderer/wiring';
-import {attachTheme} from '../../features/theme/renderer/api';
+import {attachTheme} from '../../features/theme/renderer/wiring';
 import './web.css';
 
 type ChangesIpc = Parameters<typeof createSessionChangesBridge>[0];
@@ -33,7 +33,7 @@ const changesIpc: ChangesIpc = {
 
 const api: OmguiApi = {
   ...createOmguiBridge({invoke, sendSync}, () => navigator.userActivation.isActive, detachedGesture),
-  host: 'web',
+  host: 'browser',
   onHarnessesChanged: web.onHarnessesChanged,
   watchSessionChanges: createSessionChangesBridge(changesIpc),
   onNotesCloseRequested: notes.subscribe,

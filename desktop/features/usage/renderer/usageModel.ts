@@ -1,4 +1,6 @@
-import {USAGE_REFRESH_MS, type UsageAccount, type UsageLimit, type UsageProvider, type UsageReport} from '../shared/usage';
+import type {UsageSelection} from './api';
+import {USAGE_REFRESH_MS} from '../shared/usage';
+import type {UsageAccount, UsageLimit, UsageReport} from '../shared/api';
 
 export const usageWindows = ['5h', '7d'] as const;
 type Peak = {fraction: number; stale: boolean; fallbackAt?: number};
@@ -33,11 +35,6 @@ export function* usageAccounts(report: UsageReport | undefined): Iterable<UsageA
 export function percent(fraction: number) {
   const rounded = Math.round(fraction * 100);
   return fraction > 0 && rounded === 0 ? '<1%' : `${rounded}%`;
-}
-
-export interface UsageSelection {
-  provider: UsageProvider;
-  account: UsageAccount;
 }
 
 export function selectedAccount(selection: UsageSelection, report?: UsageReport): UsageAccount | undefined {

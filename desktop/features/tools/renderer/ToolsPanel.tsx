@@ -1,3 +1,5 @@
+import {client} from './client';
+import type {ToolsPanelProps} from './api';
 import {Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
@@ -7,12 +9,14 @@ import {Switch} from '@astryxdesign/core/Switch';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {
-  PLUGIN_HARNESSES, TOOLS_REFRESH_MS,
-  type AuditRow, type Capability, type FormResult, type HostForm, type HostLimits, type HostPrompt, type ImportResult, type ImportRow, type ImportScan,
-  type PluginAction, type PluginActionKind, type PluginDetails, type PluginHarness, type PluginListing, type PluginOutcome,
-  type PluginPreview, type PluginRow, type ProviderStatus, type RemoteHostRow, type SandboxRunDetail, type SandboxSettings,
-  type SandboxSnapshot, type ServerAction, type ServerForm, type ServerRow, type ToolId, type ToolRow, type ToolsSnapshot,
-} from '../shared/tools';
+  PLUGIN_HARNESSES, type AuditRow, type Capability, type FormResult, type HostForm, type HostLimits,
+  type HostPrompt, type ImportResult, type ImportRow, type ImportScan, type PluginAction, type PluginActionKind,
+  type PluginDetails, type PluginHarness, type PluginListing, type PluginOutcome, type PluginPreview,
+  type PluginRow, type ProviderStatus, type RemoteHostRow, type SandboxRunDetail, type SandboxSettings,
+  type SandboxSnapshot, type ServerAction, type ServerForm, type ServerRow, type ToolId, type ToolRow,
+  type ToolsSnapshot,
+} from '../shared/api';
+import {TOOLS_REFRESH_MS} from '../shared/tools';
 import {
   CATALOG_PAGE, COLLAPSE_AT, COMPONENT_KINDS, NO_FILTERS, NO_OMP_MARKETPLACES, PREVIEW, addAllowedPath, actionFor,
   availabilityLabel, availabilityTone, choosesScope, detailKey, hit, hostSummary, hostTarget,
@@ -174,7 +178,7 @@ function fetchSandbox(mode: 'poll' | 'reload' | 'recheck'): Promise<void> {
     if (mode === 'poll') return sandboxPending;
     return sandboxPending.catch(() => undefined).then(() => fetchSandbox(mode));
   }
-  sandboxPending = window.omgui.sandboxSnapshot(mode === 'recheck').then(value => publishSandbox({value}), cause => {
+  sandboxPending = client().sandboxSnapshot(mode === 'recheck').then(value => publishSandbox({value}), cause => {
     publishSandbox({...sandboxState, error: String(cause)});
     throw cause;
   }).finally(() => { sandboxPending = undefined; });
@@ -247,7 +251,7 @@ export function SandboxPanel({detached = false}: {detached?: boolean}) {
       return;
     }
     let disposed = false;
-    window.omgui.sandboxRunDetail(selected).then(value => {
+    client().sandboxRunDetail(selected).then(value => {
       if (!disposed) setDetail({value});
     }, cause => {
       if (!disposed) setDetail({error: String(cause)});
@@ -261,7 +265,7 @@ export function SandboxPanel({detached = false}: {detached?: boolean}) {
     setNotice(undefined);
     setError(undefined);
     try {
-      const next = await window.omgui.sandboxRunApply(selected);
+      const next = await client().sandboxRunApply(selected);
       if (next) {
         setDetail({value: next});
         setNotice('Sandbox patch applied to the workspace.');
@@ -287,7 +291,7 @@ export function SandboxPanel({detached = false}: {detached?: boolean}) {
     if (!proposal) return;
     const {settings, revision} = proposal;
     void run(async () => {
-      if (!await window.omgui.sandboxSave({...settings, dockerImage: settings.dockerImage.trim()}, revision)) {
+      if (!await client().sandboxSave({...settings, dockerImage: settings.dockerImage.trim()}, revision)) {
         setNotice('Sandbox settings were not saved.');
         return;
       }
@@ -435,7 +439,7 @@ function useAddForm<T extends HostForm | ServerForm>(
 
 function AddServer({onClose}: {onClose: () => void}) {
   const {form, field, errors, busy, error, notice, submit} = useAddForm<ServerForm>(
-    {name: '', http: false, command: '', url: ''}, window.omgui.toolsAddServer, () => 'Server added.', onClose,
+    {name: '', http: false, command: '', url: ''}, client().toolsAddServer, () => 'Server added.', onClose,
   );
   return <Card title="Add MCP server" actions={<Button size="sm" variant="ghost" label="Close" isDisabled={busy} onClick={onClose} />}>
     <form className="tools-form" onSubmit={submit}>
@@ -477,7 +481,7 @@ function ImportPanel({project, onClose}: {project: string; onClose: () => void})
 
   useEffect(() => {
     let active = true;
-    void window.omgui.toolsImportScan(project).then(next => {
+    void client().toolsImportScan(project).then(next => {
       if (!active) return;
       setScan({value: next});
       setPicked(new Set(next.entries.filter(entry => !entry.exists).map(entry => entry.index)));
@@ -491,7 +495,7 @@ function ImportPanel({project, onClose}: {project: string; onClose: () => void})
     const source = scan.value;
     if (!source || picked.size === 0) return;
     void change(async () => {
-      const rows = await window.omgui.toolsImportSubmit(source.scan, [...picked]);
+      const rows = await client().toolsImportSubmit(source.scan, [...picked]);
       const next: Record<number, ImportResult> = {};
       for (const row of rows) next[row.index] = row;
       setResults(next);
@@ -595,7 +599,7 @@ function HostCard({host, query, busy}: {host: RemoteHostRow; query: string; busy
   function save() {
     if (!limits) return;
     void change(async () => {
-      const next = await window.omgui.toolsSaveLimits(host.alias, {
+      const next = await client().toolsSaveLimits(host.alias, {
         readOnly: limits.readOnly, commands: limits.commands, autoApprove: limits.autoApprove, allowedPaths: limits.allowedPaths,
       });
       if (next.status === 'canceled') {
@@ -610,7 +614,7 @@ function HostCard({host, query, busy}: {host: RemoteHostRow; query: string; busy
   async function loadAudit() {
     setAudit({});
     try {
-      setAudit({value: await window.omgui.toolsAudit(host.alias)});
+      setAudit({value: await client().toolsAudit(host.alias)});
     } catch (cause) {
       setAudit({error: String(cause)});
     }
@@ -624,7 +628,7 @@ function HostCard({host, query, busy}: {host: RemoteHostRow; query: string; busy
     <Button size="sm" variant="secondary" label="Limits" isDisabled={busy || working}
       onClick={() => setLimits(limits ? undefined : {readOnly: host.readOnly, commands: host.commands, autoApprove: host.autoApprove, allowedPaths: host.allowedPaths, input: ''})} />
     <Button size="sm" variant="ghost" label="Audit log" isDisabled={busy || working} onClick={() => void loadAudit()} />
-    <Button size="sm" variant="ghost" label="Remove" isDisabled={busy || working} onClick={() => void change(() => window.omgui.toolsRemoveHost(host.alias))} />
+    <Button size="sm" variant="ghost" label="Remove" isDisabled={busy || working} onClick={() => void change(() => client().toolsRemoveHost(host.alias))} />
   </>}>
     <Text type="supporting" color="secondary" className="tools-mono">{hostTarget(host)}</Text>
     <Text type="supporting" color="secondary">{hostSummary(host)}</Text>
@@ -678,7 +682,7 @@ function HostCard({host, query, busy}: {host: RemoteHostRow; query: string; busy
 
 function AddHost({onClose}: {onClose: () => void}) {
   const {form, field, errors, busy, error, notice, submit} = useAddForm<HostForm>(
-    {alias: '', hostname: '', user: '', port: ''}, window.omgui.toolsAddHost, form => `Added ${form.alias.trim()}.`,
+    {alias: '', hostname: '', user: '', port: ''}, client().toolsAddHost, form => `Added ${form.alias.trim()}.`,
   );
   return <Card title="Add remote host" actions={<Button size="sm" variant="ghost" label="Close" isDisabled={busy} onClick={onClose} />}>
     <form className="tools-form" onSubmit={submit}>
@@ -719,7 +723,7 @@ function HostsSection({hosts, query, busy}: {hosts: RemoteHostRow[]; query: stri
 
   function importHosts() {
     void change(async () => {
-      const next = await window.omgui.toolsImportSshHosts();
+      const next = await client().toolsImportSshHosts();
       setNotice(next ?? 'No new hosts in ~/.ssh/config.');
     });
   }
@@ -743,7 +747,7 @@ function HostPrompts({prompts, busy}: {prompts: HostPrompt[]; busy: boolean}) {
   const {busy: working, error, change} = useToolChange();
 
   function answer(prompt: HostPrompt, value: 'Trust' | 'Reject') {
-    void change(() => window.omgui.toolsAnswerHostPrompt(prompt.id, value));
+    void change(() => client().toolsAnswerHostPrompt(prompt.id, value));
   }
 
   return <>
@@ -941,14 +945,14 @@ function PluginsSection({project, query}: {project: string; query: string}) {
 
   function loadCatalogs(id: PluginHarness) {
     requested.current.add(id);
-    void catalogs.read(id, window.omgui.toolsPlugins(id, project, true));
+    void catalogs.read(id, client().toolsPlugins(id, project, true));
   }
 
   function refreshPlugins(harnesses: readonly PluginHarness[]) {
     details.clear();
     setOpenDetail(null);
     for (const id of harnesses) {
-      void installed.read(id, window.omgui.toolsPlugins(id, project, false));
+      void installed.read(id, client().toolsPlugins(id, project, false));
       if (requested.current.has(id)) loadCatalogs(id);
     }
   }
@@ -961,7 +965,7 @@ function PluginsSection({project, query}: {project: string; query: string}) {
     return () => {
       generation.current++;
       if (activePreview.current !== undefined) {
-        void window.omgui.toolsPluginCancel(activePreview.current).catch(() => {});
+        void client().toolsPluginCancel(activePreview.current).catch(() => {});
         activePreview.current = undefined;
       }
     };
@@ -978,7 +982,7 @@ function PluginsSection({project, query}: {project: string; query: string}) {
     function toggle() {
       setOpenDetail(expanded ? null : key);
       if (!expanded && !row.details && !found) {
-        void details.read(key, window.omgui.toolsPluginDetails(harness, project, row.id, row.scope));
+        void details.read(key, client().toolsPluginDetails(harness, project, row.id, row.scope));
       }
     }
     return <li key={key} className="tools-plugin">
@@ -996,9 +1000,9 @@ function PluginsSection({project, query}: {project: string; query: string}) {
     const current = generation.current;
     setAction({planning: true});
     try {
-      const next = await window.omgui.toolsPluginPreview(project, planned);
+      const next = await client().toolsPluginPreview(project, planned);
       if (generation.current !== current) {
-        void window.omgui.toolsPluginCancel(next.id).catch(() => {});
+        void client().toolsPluginCancel(next.id).catch(() => {});
         return;
       }
       activePreview.current = next.id;
@@ -1026,7 +1030,7 @@ function PluginsSection({project, query}: {project: string; query: string}) {
     const current = generation.current;
     setAction(current => ({...current, running: true, error: undefined, notice: undefined}));
     try {
-      const outcome = await window.omgui.toolsPluginRun(id);
+      const outcome = await client().toolsPluginRun(id);
       if (generation.current !== current) return;
       activePreview.current = undefined;
       if (!outcome) {
@@ -1038,7 +1042,7 @@ function PluginsSection({project, query}: {project: string; query: string}) {
     } catch (cause) {
       if (generation.current !== current) return;
       activePreview.current = undefined;
-      void window.omgui.toolsPluginCancel(id).catch(() => {});
+      void client().toolsPluginCancel(id).catch(() => {});
       setAction({error: String(cause)});
     }
   }
@@ -1048,7 +1052,7 @@ function PluginsSection({project, query}: {project: string; query: string}) {
     activePreview.current = undefined;
     setAction({});
     if (id === undefined) return;
-    await window.omgui.toolsPluginCancel(id).catch(() => {});
+    await client().toolsPluginCancel(id).catch(() => {});
   }
 
   const catalogNames = useMemo(() => {
@@ -1113,7 +1117,7 @@ function PluginsSection({project, query}: {project: string; query: string}) {
         <Heading level={4}>Available</Heading>
         <Note>Browse Google&apos;s and partners&apos; catalogs on the official Marketplace.</Note>
         <Stack direction="horizontal" className="tools-actions">
-          <Button size="sm" variant="secondary" label="Open official Marketplace" onClick={() => void window.omgui.toolsOpenAgyMarketplace()} />
+          <Button size="sm" variant="secondary" label="Open official Marketplace" onClick={() => void client().toolsOpenAgyMarketplace()} />
           <Button size="sm" variant="secondary" label="Install by catalog ID" isDisabled={actionBusy}
             onClick={() => setMarketplace({harness: id, source: ''})} />
         </Stack>
@@ -1224,8 +1228,6 @@ function PluginsSection({project, query}: {project: string; query: string}) {
   </>;
 }
 
-export type ToolsPanelProps = {detached?: boolean};
-
 export function ToolsPanel({detached = false}: ToolsPanelProps) {
   const [project, setProject] = useState('');
   const [harness, setHarness] = useState<PluginHarness>('omp');
@@ -1242,7 +1244,7 @@ export function ToolsPanel({detached = false}: ToolsPanelProps) {
       const key = `${harness}:${project}`;
       let read = batch?.get(key);
       if (!read) {
-        read = Promise.all([window.omgui.toolsSnapshot(project, harness), window.omgui.toolsHostPrompts()]);
+        read = Promise.all([client().toolsSnapshot(project, harness), client().toolsHostPrompts()]);
         batch?.set(key, read);
       }
       const [next, waiting] = await read;
@@ -1273,7 +1275,7 @@ export function ToolsPanel({detached = false}: ToolsPanelProps) {
   }, [detached, load]);
 
   function toggle(tools: ToolId[], enabled: boolean) {
-    void change(() => window.omgui.toolsSetEnabled(project, tools, enabled));
+    void change(() => client().toolsSetEnabled(project, tools, enabled));
   }
 
   if (!snapshot.value) return <>
@@ -1314,7 +1316,7 @@ export function ToolsPanel({detached = false}: ToolsPanelProps) {
     {section === 'builtin' && <BuiltinSection groups={value.groups} query={query} detached={detached}
       onToggle={toggle} busy={busy} />}
     {section === 'servers' && <ServersSection servers={value.servers} serversError={value.serversError} project={project} query={query}
-      busy={busy} onToggle={toggle} onAction={(name, action) => void change(() => window.omgui.toolsServerAction(name, action))} />}
+      busy={busy} onToggle={toggle} onAction={(name, action) => void change(() => client().toolsServerAction(name, action))} />}
     {section === 'plugins' && <PluginsSection key={project} project={project} query={query} />}
     {section === 'hosts' && <HostsSection hosts={value.hosts} query={query} busy={busy} />}
     {section === 'peers' && <PeersSection snapshot={value} query={query} />}

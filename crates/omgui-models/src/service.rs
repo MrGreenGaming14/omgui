@@ -4,20 +4,21 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use futures::future::join_all;
-use omgui_contracts_account::{CommandSpec, HarnessAccount, LoginControl, LoginKind, LoginStrategy, LoginUpdate, SignInMethod, SignInState};
-use omgui_settings::models::config::OmpConfig;
-use omgui_settings::models::files::{OmpFiles, OmpFilesResolver, SettingsValidator};
-use omgui_settings::models::keys::{self, KeySource};
-use omgui_settings::models::login::{Auth, Credential, OmpProviderAccount, ProviderEntry, ProviderKey, Removal};
-use omgui_settings::models::models_yml::ModelsYml;
-use omgui_settings::models::rpc::{self, LoginProvider, OmpRpc};
-use omgui_settings::models::selector::{Catalog, ModelInfo, ModelRef, RoleAssignment, Selector};
-use omgui_settings::models::settings::{self, HarnessModel, ModelSettings, Section, ValidationError};
-use omgui_settings::models::workflows::{Workflow, WorkflowFiles, WorkflowSnapshot};
-use omgui_util::LockExt;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::workload::{Owner, track_tokio};
+use omgui_account_api::{CommandSpec, LoginControl, LoginKind, LoginUpdate, SignInMethod, SignInState};
+use omgui_account_api::ports::{HarnessAccount, LoginStrategy, OmpProviderAccount};
+use omgui_model_config::config::OmpConfig;
+use omgui_settings_api::OmpFiles;
+use omgui_settings_api::validation::{OmpFilesResolver, SettingsValidator};
+use omgui_model_config::keys::{self, KeySource};
+use crate::login::{Auth, Credential, ProviderEntry, ProviderKey, Removal};
+use omgui_model_config::models_yml::ModelsYml;
+use omgui_account_api::rpc::{self, LoginProvider, OmpRpc};
+use omgui_settings_api::selector::{Catalog, ModelInfo, ModelRef, RoleAssignment, Selector};
+use omgui_model_config::settings::{self, HarnessModel, ModelSettings, Section, ValidationError};
+use omgui_model_config::workflows::{Workflow, WorkflowFiles, WorkflowSnapshot};
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Errc, Error, Result, fail};
+use omgui_workload::{Owner, track_tokio};
 use tokio::sync::OnceCell;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, timeout, timeout_at};
@@ -25,17 +26,22 @@ use tokio::time::{Instant, timeout, timeout_at};
 pub const OMP: &str = "omp";
 const ACCOUNT_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
+type Login = dyn LoginStrategy<mpsc::Receiver<LoginControl>, mpsc::Sender<LoginUpdate>>;
+type Account = dyn HarnessAccount<Login>;
+type Extra = serde_json::Map<String, serde_json::Value>;
+type RpcModel = rpc::ModelInfo<Extra>;
+
 pub enum FilesSource {
     Fixed(OmpFiles),
     Resolve(Arc<dyn OmpFilesResolver>),
 }
 
 pub struct Parts {
-    pub rpc: Arc<dyn OmpRpc>,
-    pub omp_account: Arc<dyn OmpProviderAccount>,
+    pub rpc: Arc<dyn OmpRpc<Extra>>,
+    pub omp_account: Arc<dyn OmpProviderAccount<Login>>,
     pub files: FilesSource,
-    pub validator: Arc<dyn SettingsValidator>,
-    pub harnesses: Vec<Arc<dyn HarnessAccount>>,
+    pub validator: Arc<dyn SettingsValidator<serde_json::Value>>,
+    pub harnesses: Vec<Arc<Account>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -50,7 +56,7 @@ impl std::fmt::Debug for SubscriptionAccount {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("SubscriptionAccount(..)") }
 }
 
-pub async fn subscription_accounts(rpc: &dyn OmpRpc, harnesses: &[Arc<dyn HarnessAccount>]) -> Vec<SubscriptionAccount> {
+pub async fn subscription_accounts(rpc: &dyn OmpRpc<Extra>, harnesses: &[Arc<Account>]) -> Vec<SubscriptionAccount> {
     let native = join_all(harnesses.iter().map(|harness| async move {
         let Ok(SignInState::SignedIn { method: SignInMethod::Subscription, account }) =
             timeout(ACCOUNT_LOOKUP_TIMEOUT, harness.sign_in_state()).await else { return None };
@@ -66,7 +72,7 @@ pub async fn subscription_accounts(rpc: &dyn OmpRpc, harnesses: &[Arc<dyn Harnes
     subscriptions
 }
 
-async fn omp_subscription_accounts(rpc: &dyn OmpRpc) -> Vec<SubscriptionAccount> {
+async fn omp_subscription_accounts(rpc: &dyn OmpRpc<Extra>) -> Vec<SubscriptionAccount> {
     let deadline = Instant::now() + ACCOUNT_LOOKUP_TIMEOUT;
     let Ok(Ok(providers)) = timeout_at(deadline, rpc.get_login_providers()).await else { return Vec::new() };
     let accounts = join_all(providers.into_iter().filter(|provider| provider.authenticated).map(|provider| async move {
@@ -110,7 +116,7 @@ impl SettingsDocuments {
         Ok(Self { stamp, config, models })
     }
 
-    pub fn files(&self) -> [&omgui_util::fs::Snapshot; 2] {
+    pub fn files(&self) -> [&omgui_fs::Snapshot; 2] {
         [self.config.snapshot(), self.models.snapshot()]
     }
 }
@@ -145,7 +151,7 @@ impl std::fmt::Debug for Backend {
     }
 }
 
-type LoginTarget = (Box<dyn LoginStrategy>, Option<Arc<dyn HarnessAccount>>);
+type LoginTarget = (Box<Login>, Option<Arc<Account>>);
 
 impl Backend {
     pub fn new(parts: Parts) -> Self {
@@ -177,12 +183,12 @@ impl Backend {
         WorkflowFiles::new(&self.files().await?).delete(role, snapshot, self.validator()).await
     }
 
-    fn validator(&self) -> &dyn SettingsValidator {
+    fn validator(&self) -> &dyn SettingsValidator<serde_json::Value> {
         self.0.parts.validator.as_ref()
     }
 
-    fn harness(&self, id: &str) -> Result<&Arc<dyn HarnessAccount>> {
-        self.0.parts.harnesses.iter().find(|h| h.id() == id).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("unknown harness {id}")))
+    fn harness(&self, id: &str) -> Result<&Arc<Account>> {
+        self.0.parts.harnesses.iter().find(|h| h.id() == id).ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, format!("unknown harness {id}")))
     }
 
     async fn refresh_login_providers(&self) -> Result<Vec<LoginProvider>> {
@@ -275,7 +281,7 @@ impl Backend {
     }
 
     fn login_strategy(&self, key: &ProviderKey) -> Result<LoginTarget> {
-        let unsupported = |e: &dyn std::fmt::Display| omgui_util::error::err(Errc::Unsupported, e.to_string());
+        let unsupported = |e: &dyn std::fmt::Display| omgui_util_api::error::err(Errc::Unsupported, e.to_string());
         if key.harness == OMP {
             let known = self.0.login_providers.locked().iter().find(|p| p.id == key.provider).cloned();
             let provider = known.unwrap_or_else(|| LoginProvider { id: key.provider.clone(), name: key.provider.clone(), available: true, authenticated: false });
@@ -360,9 +366,9 @@ impl Backend {
                 if harness.sign_in_state().await != expected {
                     return fail(Errc::InvalidArgument, "The active sign in changed. Check the account again");
                 }
-                let process = omgui_util::exec::command(&command.program, &command.args, &command.env, command.current_dir.as_deref());
+                let process = omgui_exec::exec::command(&command.program, &command.args, &command.env, command.current_dir.as_deref());
                 let process = track_tokio(process, Owner::Job(format!("{} sign-out", key.harness)))?;
-                if let Err(error) = omgui_util::exec::run_checked(process).await {
+                if let Err(error) = omgui_exec::exec::run_checked(process).await {
                     return fail(Errc::Io, format!("`{}` failed: {error}", command_line(&command)));
                 }
                 Ok(match harness.sign_in_state().await {
@@ -374,7 +380,7 @@ impl Backend {
         }
     }
 
-    fn logout_command(&self, key: &ProviderKey) -> Result<(&Arc<dyn HarnessAccount>, CommandSpec)> {
+    fn logout_command(&self, key: &ProviderKey) -> Result<(&Arc<Account>, CommandSpec)> {
         let harness = self.harness(&key.harness)?;
         match harness.logout_command() {
             Some(command) => Ok((harness, command)),
@@ -485,7 +491,7 @@ impl Backend {
     }
 
     fn harness_models(&self) -> Vec<HarnessModel> {
-        let model = |h: &Arc<dyn HarnessAccount>| {
+        let model = |h: &Arc<Account>| {
             let settings = h.read_model().ok()?;
             Some(HarnessModel {
                 harness: h.id().to_owned(),
@@ -500,7 +506,7 @@ impl Backend {
     }
 }
 
-fn check_harness_model(harness: &dyn HarnessAccount, after: &HarnessModel) -> Result<(), String> {
+fn check_harness_model(harness: &Account, after: &HarnessModel) -> Result<(), String> {
     if after.model.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(format!("model `{}` must have no spaces", after.model));
     }
@@ -510,7 +516,7 @@ fn check_harness_model(harness: &dyn HarnessAccount, after: &HarnessModel) -> Re
     Ok(())
 }
 
-fn write_harness_model(harness: &dyn HarnessAccount, before: &HarnessModel, after: &HarnessModel) -> Result<(), String> {
+fn write_harness_model(harness: &Account, before: &HarnessModel, after: &HarnessModel) -> Result<(), String> {
     let mut settings = harness.read_model().map_err(|e| e.to_string())?;
     if before.model != after.model {
         settings.model = (!after.model.is_empty()).then(|| after.model.clone());
@@ -546,7 +552,7 @@ fn method_name(method: SignInMethod) -> String {
     }
 }
 
-fn resolve_role(role: &str, roles: &HashMap<&str, &[Selector]>, available: &[rpc::ModelInfo], depth: usize) -> Option<ModelRef> {
+fn resolve_role(role: &str, roles: &HashMap<&str, &[Selector]>, available: &[RpcModel], depth: usize) -> Option<ModelRef> {
     roles.get(role)?.iter().find_map(|candidate| match candidate {
         Selector::Model { model, .. } => available
             .iter()
@@ -558,7 +564,7 @@ fn resolve_role(role: &str, roles: &HashMap<&str, &[Selector]>, available: &[rpc
     })
 }
 
-fn catalog(available: &[rpc::ModelInfo], config: &OmpConfig, names: &HashMap<String, String>) -> Result<Catalog> {
+fn catalog(available: &[RpcModel], config: &OmpConfig, names: &HashMap<String, String>) -> Result<Catalog> {
     let assignments = config.model_roles()?;
     let roles: HashMap<&str, &[Selector]> = assignments.iter().map(|a| (a.role.as_str(), a.candidates.as_slice())).collect();
     let models = available

@@ -1,4 +1,6 @@
-import {useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject} from 'react';
+import {client} from './client';
+import type {NotesPanelProps} from './api';
+import {useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
 import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
@@ -7,7 +9,7 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Selector} from '@astryxdesign/core/Selector';
 import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
-import {PROJECT_NOTE_STALE, type NotesCloseAnswer, type ProjectNote} from '../shared/notes';
+import {PROJECT_NOTE_STALE, type NotesCloseAnswer, type ProjectNote} from '../shared/api';
 
 const followActive = '\0';
 const replacementWarning = 'Reload saved notes replaces your unsaved text and sharing setting with the saved version.';
@@ -39,11 +41,6 @@ function NotesError({children}: {children: string}) {
     <Text type="supporting" color="inherit">{children}</Text>
   </VStack>;
 }
-
-export type NotesPanelProps = {project: string | null} & (
-  | {onClose: () => void; closeRequest?: never}
-  | {onClose?: never; closeRequest: RefObject<((id: number) => void) | null>}
-);
 
 export function NotesPanel({project, onClose, closeRequest}: NotesPanelProps) {
   const [selected, setSelected] = useState<string | null>(null);
@@ -79,7 +76,7 @@ export function NotesPanel({project, onClose, closeRequest}: NotesPanelProps) {
   useEffect(() => {
     let cancelled = false;
     setListError(undefined);
-    void window.omgui.listNoteProjects().then(found => {
+    void client().listNoteProjects().then(found => {
       if (!cancelled) setProjects(current => [...new Set([...found, ...current])]);
     }, error => {
       if (!cancelled) setListError(`Could not list projects. ${message(error)}`);
@@ -92,7 +89,7 @@ export function NotesPanel({project, onClose, closeRequest}: NotesPanelProps) {
     writeEditor(null);
     setLoadError(undefined);
     if (target === null) return;
-    void window.omgui.loadProjectNote(target).then(base => {
+    void client().loadProjectNote(target).then(base => {
       if (!cancelled) writeEditor(opened(target, base));
     }, error => {
       if (!cancelled) setLoadError({project: target, text: `Could not load notes. ${message(error)}`});
@@ -114,7 +111,7 @@ export function NotesPanel({project, onClose, closeRequest}: NotesPanelProps) {
     setChoosing(true);
     setChooseError(undefined);
     try {
-      const folder = await window.omgui.chooseNoteProject();
+      const folder = await client().chooseNoteProject();
       if (folder !== null) {
         setProjects(current => current.includes(folder) ? current : [...current, folder]);
         setSelected(folder);
@@ -142,8 +139,8 @@ export function NotesPanel({project, onClose, closeRequest}: NotesPanelProps) {
     const run = (async () => {
       try {
         const base = action === 'save'
-          ? await window.omgui.saveProjectNote(current.project, current.base.revision, current.text, current.shared)
-          : await window.omgui.loadProjectNote(current.project);
+          ? await client().saveProjectNote(current.project, current.base.revision, current.text, current.shared)
+          : await client().loadProjectNote(current.project);
         if (currentEditor.current === working) writeEditor(opened(current.project, base));
         return true;
       } catch (error) {
@@ -167,7 +164,7 @@ export function NotesPanel({project, onClose, closeRequest}: NotesPanelProps) {
     setAnswering(true);
     let accepted = false;
     try {
-      await window.omgui.answerNotesClose(id, answer);
+      await client().answerNotesClose(id, answer);
       accepted = true;
       if (answer === 'cancel') {
         closeId.current = null;
@@ -240,7 +237,7 @@ export function NotesPanel({project, onClose, closeRequest}: NotesPanelProps) {
           setSelected(value === followActive ? null : value);
         }} />
       <HStack gap={2} wrap="wrap">
-        {window.omgui.host === 'desktop' && <Button label="Choose project folder…" size="sm" isDisabled={locked} isLoading={choosing} onClick={() => void choose()} />}
+        {client().host === 'desktop' && <Button label="Choose project folder…" size="sm" isDisabled={locked} isLoading={choosing} onClick={() => void choose()} />}
         {listError && <Button label="Retry listing projects" size="sm" variant="ghost" onClick={() => setListAttempt(n => n + 1)} />}
       </HStack>
       {listError && <NotesError>{listError}</NotesError>}

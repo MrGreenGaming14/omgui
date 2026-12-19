@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {setImmediate} from 'node:timers/promises';
-import type {SessionControlState} from '../shared/sessionControls';
-import {modelErrorText} from './modelError';
+import type {SessionControlState} from '../shared/api';
+import {modelErrorText} from '../shared/api';
 import {createControlChanges} from './controlChanges';
 import {buildModelControlPlan} from './modelIdentity';
 import {createCatalogWatches, createSessionCatalogWatch, invalidateModelCatalog, mergeSessionCatalog} from './sessionCatalog';

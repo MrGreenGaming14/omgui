@@ -1,13 +1,13 @@
+import {client} from './client';
+import {useSlots} from './slots';
 import {preview, workerHost} from './workerHost';
-import {useSlots} from '../../../app/shared/slots';
 import {Button} from '@astryxdesign/core/Button';
 import {Stack, VStack} from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode} from 'react';
-import {MAX_USER_TILE_SOURCE_BYTES, type TileEvent, type TileNode, type UserTileDef} from '../shared/api';
-import type {UserTileInstance} from '../../tiling/shared/api';
+import {MAX_USER_TILE_SOURCE_BYTES, type TileEvent, type TileNode, type UserTileDef, type UserTileInstance} from '../shared/api';
 import {fitsTileEventBudget} from '../shared/tileEvent';
 import './userTile.css';
 
@@ -31,11 +31,15 @@ const maxQueuedEvents = 64;
 const ready = Promise.resolve(true);
 const inFlight = new Map<UserTileInstance, Promise<boolean>>();
 
-function startRunner(instance: UserTileInstance, session: string | null, definition: UserTileDef, publish: (view: LiveView) => void,
+function startRunner(instance: UserTileInstance, session: string | null, activeSession: string | null,
+  definition: UserTileDef, publish: (view: LiveView) => void,
   reportBackpressure: (full: boolean) => void): Runner {
   const {source, sessionRead, revision} = definition;
+  const initialize = {protocol: 1 as const, manifest: definition.manifest,
+    grants: definition.extension?.granted ?? [], settings: {}};
   const queue: TileEvent[] = [];
   let accepted = 0;
+  let subscribed = false;
   let timer: number | undefined;
   let busy = false;
   let disposed = false;
@@ -47,10 +51,16 @@ function startRunner(instance: UserTileInstance, session: string | null, definit
     const request = (inFlight.get(instance) ?? ready).then(async () => {
       if (disposed) return false;
       try {
-        const state = await window.omgui.userTileState(instance, revision, session);
+        const state = await client().userTileState(instance, revision, session);
         if (disposed) return false;
-        const {node, persist} = await workerHost.render({instance, source, sessionRead, event, ...state});
-        if (persist !== undefined) await window.omgui.persistUserTile(instance, revision, JSON.stringify(persist));
+        const {node, persist} = await workerHost.render({instance, source, sessionRead, event, revision, initialize, ...state}, undefined, {
+          session: activeSession,
+          active: () => !disposed,
+          subscribed: () => { subscribed = true; },
+          rpc: frame => client().userTileRpc(instance, revision, frame),
+          execute: (target, cmd) => client().userTileAction(instance, revision, target, cmd),
+        });
+        if (persist !== undefined) await client().persistUserTile(instance, revision, JSON.stringify(persist));
         if (!disposed) publish({node, acknowledged});
         return true;
       } catch (error) {
@@ -71,7 +81,7 @@ function startRunner(instance: UserTileInstance, session: string | null, definit
       }
       const next = queue.shift();
       if (next) run(next);
-      else if (session !== null) timer = window.setTimeout(() => run(null), refreshMs);
+      else if (session !== null || subscribed) timer = window.setTimeout(() => run(null), refreshMs);
     });
   }
 
@@ -295,20 +305,22 @@ export function UserTileBody({definition, instance, session, revision}: {
   revision?: number;
 }) {
   if (definition.outdated) return <p role="status">Outdated tile: open in editor</p>;
+  if (definition.extension && !definition.extension.enabled) return <p role="status">This tile is disabled. Review its permissions in Extensions.</p>;
   return <ActiveTile {...{definition, instance, session, revision}} />;
 }
 
 function ActiveTile({definition, instance, session, revision}: Parameters<typeof UserTileBody>[0]) {
   const selected = definition.granted && definition.sessionRead ? session : null;
   const refreshRevision = selected === null ? undefined : revision;
-  const scope = useMemo(() => ({instance, selected, revision: definition.revision}),
-    [instance, selected, definition.revision, definition.granted, refreshRevision]);
+  const target = definition.manifest.permissions.some(cap => cap === 'exec.gated' || cap === 'sessions.send') ? session : null;
+  const scope = useMemo(() => ({instance, selected, target, revision: definition.revision}),
+    [instance, selected, target, definition.revision, definition.granted, definition.extension?.granted.join(','), refreshRevision]);
   const runner = useRef<Runner | null>(null);
   const [result, setResult] = useState<{scope: typeof scope; view: LiveView} | null>(null);
   const [backpressure, setBackpressure] = useState<typeof scope | null>(null);
 
   useLayoutEffect(() => {
-    const active = startRunner(scope.instance, scope.selected, definition, view => setResult({scope, view}),
+    const active = startRunner(scope.instance, scope.selected, scope.target, definition, view => setResult({scope, view}),
       full => setBackpressure(full ? scope : null));
     runner.current = active;
     return () => {

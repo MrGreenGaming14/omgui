@@ -2,22 +2,25 @@
 
 use futures::future::join_all;
 use omgui_app::Application;
+#[path = "common/extension_worker.rs"]
+mod extension_worker;
 use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
 use omgui_bus_api::NodeKey;
-use omgui_contracts_base::{delegation::AccessLevel, tools::ToolRun};
-use omgui_contracts_harness::{Adapter, Capabilities, SessionConfig};
-use omgui_core::{Dom, Draft};
-use omgui_harness::{
-    omp::{configure_lsp_broker, rpc::SpawnOptions},
-    testing::ScriptedAdapter,
-};
-use omgui_mcp::bridge::{OmpBridgeConfig, OmpExecutor};
+use omgui_base_api::delegation::AccessLevel;
+use omgui_tools_api::ToolRun;
+use omgui_harness_runtime::{Adapter, SessionConfig};
+use omgui_harness_api::Capabilities;
+use omgui_core_api::{Dom, Draft};
+use omgui_harness_omp::{configure_lsp_broker, rpc::SpawnOptions};
+use omgui_harness::testing::ScriptedAdapter;
+use omgui_mcp::bridge::OmpBridgeConfig;
+use omgui_app::bridge::OmpExecutor;
 use omgui_session::library::Library;
 use omgui_settings::app::ApprovalPreference;
 use sha2::{Digest, Sha256};
-use omgui_util::exec::{shell_quote, which, write_executable};
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_exec::exec::{shell_quote, write_executable};
+use omgui_exec::program::which;
+use omgui_util_api::error::{Errc, Result, fail};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -130,16 +133,7 @@ impl Agent {
     async fn start(app: &Application, adapter: &ScriptedAdapter, root: &Path, number: usize, other: bool) -> Self {
         let id = if number == 1 {
             let lead = "agent-0";
-            app.orchestration_boards().unwrap().create(lead, "lead", "full").unwrap();
-            let graph = "[[node]]\nid = 'worker'\nprompt = 'Find references.'\noutcomes = ['ok']\naccess = 'full'\nexecution = 'session'\n";
-            let run = app.apply_jam_graph(lead, None, graph, false, None).unwrap();
-            timeout(Duration::from_secs(10), async {
-                loop {
-                    let worker = app.jam_run(lead, &run).unwrap().nodes.into_iter().find_map(|node| node.session);
-                    if let Some(id) = worker && app.binding(&id).is_some() { break id; }
-                    sleep(Duration::from_millis(20)).await;
-                }
-            }).await.expect("trusted Full Jam worker did not bind")
+            extension_worker::start(app, lead).await
         } else {
             let id = format!("agent-{number}");
             app.start("omp", SessionConfig {

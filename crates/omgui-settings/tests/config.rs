@@ -1,6 +1,7 @@
-use omgui_contracts_account::McpTransport;
+use omgui_account_api::McpTransport;
 use omgui_core_api::DecisionKind;
-use omgui_settings::app::{BusySendMode, CHAT_TEXT_SIZE_DEFAULT, Config, ConfigStore, Relay, ThemeRef, UpdateChannel};
+use omgui_settings::app::{BusySendMode, CHAT_TEXT_SIZE_DEFAULT, Config, ConfigStore, Relay, UpdateChannel};
+use omgui_settings_api::theme::ThemeRef;
 use omgui_settings_api::{TailscaleMode, TailscaleSettings};
 use omgui_settings::app::{ComposerGlowPalette, ComposerGlowSettings, ComposerGlowSource};
 use omgui_util_api::error::Errc;

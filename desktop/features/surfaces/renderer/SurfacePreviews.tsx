@@ -1,6 +1,8 @@
-import {createContext, useContext, useEffect, useRef, useState, type ReactNode} from 'react';
+import {client} from './client';
+import type {SurfaceGalleryProps, SurfaceReferenceProps} from './api';
+import {createContext, useContext, useEffect, useRef, useState} from 'react';
 import {Text} from '@astryxdesign/core/Text';
-import type {SurfacePreview, SurfacePreviewTarget} from '../shared/surfaces';
+import type {SurfacePreview, SurfacePreviewTarget} from '../shared/api';
 import {SurfacePreviewCard} from './SurfacePreviewCard';
 
 export const ChatSurfaces = createContext<{
@@ -73,7 +75,7 @@ function thumbnail(key: string, session: string, kind: SurfacePreviewTarget['kin
   if (cached !== undefined) return Promise.resolve(cached);
   const loading = pending.get(key);
   if (loading) return loading;
-  const request = enqueue(() => window.omgui.surfacesPreview(session, {kind, value}))
+  const request = enqueue(() => client().surfacesPreview(session, {kind, value}))
     .then(result => {
       setCachedPreview(key, result);
       return result;
@@ -89,10 +91,6 @@ function cardKind({kind, value}: SurfacePreviewTarget) {
   if (/\.x?html?$/i.test(value)) return 'browser';
   return /\.(?:png|jpe?g|webp|gif|bmp)$/i.test(value) ? 'image' : 'document';
 }
-
-export type SurfaceReferenceProps = {
-  session: string; target: SurfacePreviewTarget; description: string; fallback?: ReactNode; className?: string;
-};
 
 export function SurfaceReference({session, target, description, fallback, className}: SurfaceReferenceProps) {
   const navigation = useContext(ChatSurfaces);
@@ -144,7 +142,7 @@ export function SurfaceReference({session, target, description, fallback, classN
     setError(undefined);
     try {
       const selected = kind === 'file' && type !== 'browser'
-        ? (await window.omgui.surfacesOpenSessionFile(session, value)).uri : uri;
+        ? (await client().surfacesOpenSessionFile(session, value)).uri : uri;
       if (!selected) return;
       cache.delete(key);
       if (!element.current) return;
@@ -161,10 +159,6 @@ export function SurfaceReference({session, target, description, fallback, classN
     {error && <Text as="span" type="supporting" role="alert">{error}</Text>}
   </Text>;
 }
-
-export type SurfaceGalleryProps = {
-  session: string; references: readonly {target: SurfacePreviewTarget; label: string}[];
-};
 
 export function SurfaceGallery({session, references}: SurfaceGalleryProps) {
   if (references.length === 0) return null;

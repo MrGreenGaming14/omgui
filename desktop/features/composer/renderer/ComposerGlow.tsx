@@ -1,10 +1,12 @@
 import {useLayoutEffect, useRef, useState} from 'react';
-import {painter, type GlowState, type GlowUpdate, type VoiceSignal} from './glowPainter';
-import {useGlowSettings} from './composerGlowSettings';
+import {painter, type GlowState, type GlowUpdate} from './glowPainter';
+import type {VoiceSignal} from '../shared/api';
+import {useSlots as useSettings} from './slots';
 
 type Props = {state: Exclude<GlowState, 'voice'> | undefined; voice: VoiceSignal | null};
 
 export function ComposerGlow({state, voice}: Props) {
+  const {useGlowSettings} = useSettings();
   const settings = useGlowSettings();
   const mode = voice ? 'voice' : state;
   const active = settings?.glow.enabled && mode && settings.glow[mode] ? mode : undefined;

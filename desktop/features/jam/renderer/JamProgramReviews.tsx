@@ -2,7 +2,7 @@ import {useState, type ReactNode} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
-import type {JamProgram, JamReviews} from '../shared/jam';
+import type {JamProgram, JamReviews} from '../shared/api';
 import {useJamReviews, type JamReviewFeed as Feed} from './jamSession';
 
 function ProgramCard({program, snapshot, feed, onReview, dismiss}: {

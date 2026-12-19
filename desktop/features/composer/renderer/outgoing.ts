@@ -1,4 +1,4 @@
-import type {Transcript} from '../../../app/shared/api';
+import type {Transcript} from '../../transcript/shared/api';
 import {describePromptFileType} from '../shared/promptFiles';
 import type {Draft} from './promptDraft';
 

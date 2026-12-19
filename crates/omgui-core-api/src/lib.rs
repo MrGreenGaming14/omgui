@@ -1,3 +1,21 @@
+pub mod dom;
+pub mod patch;
+pub mod projects;
+pub mod schema;
+pub mod session;
+pub mod sink;
+pub mod value;
+pub mod writer;
+
+pub use dom::{Dom, Node};
+pub use patch::{Attrs, Draft, Op, Patch};
+pub use schema::{
+    CallStatus, DecisionStatus, ElementKind, JobKind, JobStatus, MessageKind, MessageStatus, Role,
+    SCHEMA_VERSION, SessionMode, SurfaceStatus, TodoState, TurnStatus, attr,
+};
+pub use sink::{PatchSink, TextUpdate};
+pub use value::{IntoAttrs, Value, ValueType};
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]

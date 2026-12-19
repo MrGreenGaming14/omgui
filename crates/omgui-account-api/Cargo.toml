@@ -1,0 +1,10 @@
+[package]
+name = "omgui-account-api"
+description = "Account, login and MCP server data"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+omgui-util-api.workspace = true
+serde.workspace = true

@@ -2,15 +2,15 @@ use async_trait::async_trait;
 use futures::future::BoxFuture;
 use omgui_bus::{Authorize, JournalOptions, SessionId, Store};
 use omgui_bus_api::NodeKey;
-use omgui_contracts_base::Summarize;
-use omgui_contracts_harness::{Adapter, Answer, Capabilities, Feature, HarnessSession, Prompt, SessionConfig, SessionState, unsupported};
-use omgui_core::{Dom, Draft, ElementKind as K, PatchSink, SessionMode, Value, attr};
+use omgui_base_api::Summarize;
+use omgui_harness_runtime::{Adapter, HarnessSession, SessionConfig};
+use omgui_harness_api::{Answer, Capabilities, Feature, Prompt, SessionState, unsupported};
+use omgui_core_api::{Dom, Draft, ElementKind as K, PatchSink, SessionMode, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_session::hooks::{self, Advisor, TurnHooks};
 use omgui_session::library::Library;
 use omgui_session::plan::{self, Outcome, Verdict};
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result, fail};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -94,7 +94,7 @@ impl Adapter for EchoAdapter {
 
 fn config(id: &str) -> SessionConfig { SessionConfig { session_id: id.to_owned(), node: "me".into(), ..Default::default() } }
 fn prompt(text: &str) -> Prompt { Prompt { text: text.into(), by: "me".into(), ..Default::default() } }
-fn root_of(lib: &Library, id: &str) -> omgui_core::Node { lib.load(id).unwrap().root().unwrap().clone() }
+fn root_of(lib: &Library, id: &str) -> omgui_core_api::Node { lib.load(id).unwrap().root().unwrap().clone() }
 
 async fn two_turns(lib: &Library, adapter: &EchoAdapter) -> Vec<NodeId> {
     let session = adapter.start(config("s1"), lib.create("s1").unwrap().writer).await.unwrap();
@@ -308,7 +308,7 @@ fn opening_a_live_session_twice_is_refused() {
 
 #[tokio::test]
 async fn rewind_reopens_at_each_journal_boundary_without_resending_or_losing_the_draft() {
-    use omgui_contracts_harness::{RewindBinding, RewindReceipt};
+    use omgui_harness_api::{RewindBinding, RewindReceipt};
     use omgui_session::rewind::{self, Recovery};
 
     for boundary in 0..=4 {
@@ -380,8 +380,8 @@ async fn rewind_reopens_at_each_journal_boundary_without_resending_or_losing_the
 
 #[tokio::test]
 async fn rewind_recovers_the_omp_todo_snapshot_without_touching_plan_rows() {
-    use omgui_contracts_harness::{OMP_REWIND_TODOS_ATTR, RewindBinding, RewindReceipt};
-    use omgui_core::TodoState;
+    use omgui_harness_api::{OMP_REWIND_TODOS_ATTR, RewindBinding, RewindReceipt};
+    use omgui_core_api::TodoState;
     use omgui_session::rewind::{self, Recovery};
 
     for len in [0, 1, 3] {
@@ -451,7 +451,7 @@ async fn rewind_recovers_the_omp_todo_snapshot_without_touching_plan_rows() {
 
 #[tokio::test]
 async fn rewind_recovers_with_omp_extension_status_changes_during_navigation() {
-    use omgui_contracts_harness::{RewindBinding, RewindReceipt};
+    use omgui_harness_api::{RewindBinding, RewindReceipt};
     use omgui_session::rewind::{self, Recovery};
 
     let dir = tempfile::tempdir().unwrap();
@@ -485,7 +485,7 @@ async fn rewind_recovers_with_omp_extension_status_changes_during_navigation() {
 
 #[tokio::test]
 async fn rewind_preserves_concurrent_history_and_its_confirmed_receipt() {
-    use omgui_contracts_harness::{RewindBinding, RewindReceipt};
+    use omgui_harness_api::{RewindBinding, RewindReceipt};
     use omgui_session::rewind;
     let dir = tempfile::tempdir().unwrap();
     let lib = library(dir.path());
@@ -554,7 +554,7 @@ async fn staged_destination_draft_survives_restart_without_a_native_rewind() {
 
 #[tokio::test]
 async fn rewind_fork_publishes_initialized_identity_and_draft_before_launch() {
-    use omgui_contracts_harness::{PreparedRewindFork, VerifiedRewindCheckpoint};
+    use omgui_harness_runtime::{PreparedRewindFork, VerifiedRewindCheckpoint};
     use omgui_session::rewind::{self, Recovery};
 
     let dir = tempfile::tempdir().unwrap();
@@ -606,7 +606,7 @@ async fn rewind_fork_publishes_initialized_identity_and_draft_before_launch() {
 
 #[tokio::test]
 async fn a_torn_rewind_projection_never_exposes_partial_truncation() {
-    use omgui_contracts_harness::{RewindBinding, RewindReceipt};
+    use omgui_harness_api::{RewindBinding, RewindReceipt};
     use omgui_session::rewind::{self, Recovery};
 
     for after_restart_edit in [false, true] {

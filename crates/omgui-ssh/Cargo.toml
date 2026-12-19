@@ -1,0 +1,13 @@
+[package]
+name = "omgui-ssh"
+description = "SSH configuration alias discovery"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+omgui-exec = { workspace = true, features = ["paths"] }
+omgui-util-api.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,5 +1,6 @@
+use omgui_core::DomEdit;
 use super::writes_private_record;
-use omgui_core::{Dom, Draft, ElementKind as K, Value, attr};
+use omgui_core_api::{Dom, Draft, ElementKind as K, Value, attr};
 
 #[test]
 fn native_record_identity_is_owner_managed() {

@@ -1,0 +1,23 @@
+[package]
+name = "omgui-exec"
+description = "Path and executable resolution, process execution and command output capture"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+default = ["paths", "process"]
+paths = ["dep:dunce"]
+process = ["dep:omgui-util-api", "dep:omgui-workload", "dep:process-wrap", "dep:tokio"]
+
+[dependencies]
+omgui-util-api = { workspace = true, optional = true }
+omgui-workload = { workspace = true, optional = true }
+process-wrap = { version = "10", default-features = false, features = ["tokio1", "kill-on-drop"], optional = true }
+tokio = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+dunce = { version = "1", optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

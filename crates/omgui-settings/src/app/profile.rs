@@ -1,9 +1,8 @@
 use crate::app::schema::Appearance;
-use super::button_validation::valid_control_id;
+use omgui_settings_api::theme::{valid_control_id, valid_slug};
 use super::{Button, Stamp, TileDef, invalid};
-use omgui_util::error::{Context, fail};
-use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::fs::write_atomic;
+use omgui_util_api::error::{Context, Errc, Error, Result, fail};
+use omgui_fs::write_atomic;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
@@ -159,16 +158,6 @@ impl Default for Profile {
 
 fn current_version() -> u32 { PROFILE_VERSION }
 
-const RESERVED: &[&str] = &[
-    "con", "prn", "aux", "nul",
-    "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
-    "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
-];
-
-pub fn valid_slug(slug: &str) -> bool {
-    valid_control_id(slug) && !RESERVED.contains(&slug)
-}
-
 fn slug_from_name(name: &str) -> String {
     let slug: String = name.chars().filter_map(|c| {
         if c.is_ascii_lowercase() || c.is_ascii_digit() {
@@ -241,7 +230,7 @@ impl ProfileStore {
     pub fn load_with_warnings(&self, slug: &str) -> Result<(Profile, Vec<String>)> {
         Self::check_slug(slug)?;
         let path = self.path(slug);
-        let Some(bytes) = omgui_util::fs::read_optional(&path).with_context(|| format!("can't read {}", path.display()))? else {
+        let Some(bytes) = omgui_fs::read_optional(&path).with_context(|| format!("can't read {}", path.display()))? else {
             return fail(Errc::NotFound, format!("no profile `{slug}`"));
         };
         Self::decode_with(&bytes, |file| buttons::local_source(&self.dir(slug), file))
@@ -252,8 +241,8 @@ impl ProfileStore {
     }
 
     fn decode_with(bytes: &[u8], mut source: impl FnMut(&Path) -> Option<String>) -> Result<(Profile, Vec<String>)> {
-        let text = std::str::from_utf8(bytes).map_err(|e| omgui_util::error::err(Errc::Parse, format!("the profile isn't UTF-8: {e}")))?;
-        let mut doc: Table = text.parse().map_err(|e| omgui_util::error::err(Errc::Parse, format!("the profile isn't valid TOML: {e}")))?;
+        let text = std::str::from_utf8(bytes).map_err(|e| omgui_util_api::error::err(Errc::Parse, format!("the profile isn't UTF-8: {e}")))?;
+        let mut doc: Table = text.parse().map_err(|e| omgui_util_api::error::err(Errc::Parse, format!("the profile isn't valid TOML: {e}")))?;
         if let Some(value) = doc.get("version") {
             match value.as_integer().and_then(|v| u32::try_from(v).ok()) {
                 None => return Err(invalid("version", format!("must be a non-negative integer, found {value}"))),
@@ -300,7 +289,7 @@ impl ProfileStore {
             current.version = PROFILE_VERSION;
             &current
         };
-        toml::to_string(profile).map_err(|e| omgui_util::error::err(Errc::Internal, format!("can't serialize the profile: {e}")))
+        toml::to_string(profile).map_err(|e| omgui_util_api::error::err(Errc::Internal, format!("can't serialize the profile: {e}")))
     }
 
     pub fn save(&self, slug: &str, profile: &Profile) -> Result<()> {

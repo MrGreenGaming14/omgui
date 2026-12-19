@@ -1,4 +1,4 @@
-import {statSync} from 'node:fs';
+import {readdirSync, statSync} from 'node:fs';
 import {isBuiltin} from 'node:module';
 import {join, posix} from 'node:path';
 import ts from 'typescript';
@@ -28,11 +28,11 @@ function allTypes(elements: readonly (ts.ImportSpecifier | ts.ExportSpecifier)[]
   return elements.length > 0 && elements.every(element => element.isTypeOnly);
 }
 
-export function references(file: ts.SourceFile, check: (line: number, name: string, typeOnly: boolean, url: boolean) => void) {
+export function references(file: ts.SourceFile, check: (line: number, name: string, typeOnly: boolean, url: boolean, node: ts.Node) => void) {
   function add(node: ts.Node, target?: ts.Expression, typeOnly = false, url = false) {
     if (!target || !ts.isStringLiteralLike(target)) return;
     const {line} = file.getLineAndCharacterOfPosition(node.getStart(file));
-    check(line + 1, target.text, typeOnly, url);
+    check(line + 1, target.text, typeOnly, url, node);
   }
   function visit(node: ts.Node) {
     if (ts.isImportDeclaration(node)) {
@@ -61,15 +61,66 @@ export function references(file: ts.SourceFile, check: (line: number, name: stri
 }
 
 const featureBoundary = /^desktop\/features\/[^/]+\/(?:renderer|host|shared|native|verify)\/(?:api|wiring)\.ts$/;
-const entry = /^desktop\/app\/(?:host\/(?:main|preload)\.ts|renderer\/(?:index|bootstrap)\.tsx|web\/main\.tsx)$/;
+function importsSlots(node: ts.Node) {
+  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+    const bindings = ts.isImportDeclaration(node) ? node.importClause?.namedBindings : node.exportClause;
+    if (!bindings || (!ts.isNamedImports(bindings) && !ts.isNamedExports(bindings))) return true;
+    return bindings.elements.some(element => /[Ss]lot|^provide[A-Z]/.test((element.propertyName ?? element.name).text));
+  }
+  if (ts.isImportTypeNode(node) && node.qualifier && ts.isIdentifier(node.qualifier)) return /[Ss]lot|^provide[A-Z]/.test(node.qualifier.text);
+  return true;
+}
+
+function rendererDeclaration(node: ts.Statement) {
+  if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) return true;
+  if (ts.isImportDeclaration(node)) {
+    const clause = node.importClause;
+    const bindings = clause?.namedBindings;
+    return clause?.isTypeOnly || (bindings && !clause.name && ts.isNamedImports(bindings) && allTypes(bindings.elements));
+  }
+  return ts.isExportDeclaration(node) && (node.isTypeOnly || (node.exportClause &&
+    ts.isNamedExports(node.exportClause) && allTypes(node.exportClause.elements)));
+}
+
+const rendererFeatureApi = /^desktop\/features\/[^/]+\/renderer\/api\.ts$/;
+const sharedFeatureApi = /^desktop\/features\/[^/]+\/shared\/api\.ts$/;
+const entry = /^desktop\/app\/(?:host\/(?:main|preload|webActions)\.ts|renderer\/(?:index|bootstrap)\.tsx|web\/main\.tsx)$/;
 
 const composition = 'desktop/app/composition';
+
+const extensionLists = new Map([
+  [`${composition}/extensions.ts`, 'shared'],
+  ['desktop/app/renderer/index.tsx', 'renderer'],
+  ['desktop/app/host/webActions.ts', 'host'],
+]);
+
+function bundledRegistration(file: ts.SourceFile) {
+  const layer = extensionLists.get(file.fileName);
+  if (!layer) return;
+  const declaration = file.statements.find((node): node is ts.ImportDeclaration =>
+    ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) &&
+    node.moduleSpecifier.text.replace(/\.ts$/, '') === `../../features/jam/${layer}/wiring`);
+  const bindings = declaration?.importClause?.namedBindings;
+  if (!declaration || !bindings || !ts.isNamedImports(bindings) || bindings.elements.length !== 1) return;
+  const binding = bindings.elements[0];
+  if (binding.propertyName || binding.name.text !== 'jamExtension') return;
+  for (const node of file.statements) {
+    if (!ts.isVariableStatement(node) || !(node.declarationList.flags & ts.NodeFlags.Const)) continue;
+    for (const {name, initializer} of node.declarationList.declarations) {
+      if (!ts.isIdentifier(name) || name.text !== 'bundledExtensions' || !initializer || !ts.isArrayLiteralExpression(initializer)) continue;
+      const item = initializer.elements.find(element => ts.isIdentifier(element) && element.text === binding.name.text);
+      if (item) return new Set<ts.Node>([declaration.moduleSpecifier, binding.name, item]);
+    }
+  }
+}
 
 function feature(path: string) {
   return path.startsWith('desktop/features/') ? path.split('/')[2] : undefined;
 }
 
-function apiCycles(graph: Map<string, Set<string>>, report: (path: string, message: string) => void) {
+type FeatureGraph = Map<string, Map<string, {path: string; line: number}>>;
+
+function apiCycles(graph: FeatureGraph, problems: Problem[]) {
   const indices = new Map<string, number>();
   const stack: string[] = [];
   const active = new Set<string>();
@@ -79,33 +130,48 @@ function apiCycles(graph: Map<string, Set<string>>, report: (path: string, messa
     stack.push(path);
     active.add(path);
     let low = index;
-    for (const target of graph.get(path) ?? []) {
+    for (const target of graph.get(path)?.keys() ?? []) {
       const seen = indices.get(target);
       if (seen === undefined) low = Math.min(low, visit(target));
       else if (active.has(target)) low = Math.min(low, seen);
     }
     if (low === index) {
-      const apis: string[] = [];
+      const members = new Set<string>();
       for (;;) {
         const member = stack.pop()!;
         active.delete(member);
-        if (featureBoundary.test(member)) apis.push(member);
+        members.add(member);
         if (member === path) break;
       }
-      if (apis.some(api => feature(api) !== feature(apis[0]))) {
-        const message = `cyclic feature APIs: ${apis.sort().join(', ')}`;
-        for (const api of apis) report(api, message);
+      if (members.size > 1) {
+        const group = [...members].sort().join(', ');
+        for (const source of members) {
+          for (const [target, site] of graph.get(source)!) {
+            if (members.has(target)) problems.push([site.path, site.line, `api-cycle: ${source} -> ${target} within ${group}`]);
+          }
+        }
       }
     }
     return low;
   }
-  for (const path of graph.keys()) if (featureBoundary.test(path) && !indices.has(path)) visit(path);
+  for (const path of graph.keys()) if (!indices.has(path)) visit(path);
 }
 
 export function importRules(root: string, paths: string[], policy: Policy) {
   const patterns = Object.entries(policy.modules).map(([pattern, layer]) => ({parts: pattern.split('/'), layer}));
   const observed = new Map<string, Set<string>>();
-  const graph = paths.some(path => featureBoundary.test(path)) ? new Map<string, Set<string>>() : undefined;
+  const graph: FeatureGraph = new Map();
+  const featureNames = new Set<string>();
+  for (const path of paths) {
+    const owner = feature(path);
+    if (owner) featureNames.add(owner);
+  }
+  const featureRoot = join(root, 'desktop/features');
+  if (statSync(featureRoot, {throwIfNoEntry: false})?.isDirectory()) {
+    for (const item of readdirSync(featureRoot, {withFileTypes: true})) if (item.isDirectory()) featureNames.add(item.name);
+  }
+  const names = [...featureNames].map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const reserved = names.length ? new RegExp(`(?:^|-)(${names.join('|')})(?:-|$)`) : undefined;
 
   function locate(path: string) {
     const parts = path.split('/');
@@ -141,8 +207,43 @@ export function importRules(root: string, paths: string[], policy: Policy) {
     const owner = feature(path);
     const filename = posix.basename(path);
     const test = filename.includes('.test.');
+    const neutral = name === 'desktop/ui' || name === 'desktop/app/shared' || path === 'desktop/app/composition/bridge.ts';
+    const rendererApi = rendererFeatureApi.test(path);
+    const extensionCore = /^desktop\/(?:app|features\/(?:transcript|tiling))\//.test(path);
+    const registration = bundledRegistration(file);
+    if (extensionCore && /jam/i.test(path)) report(1, 'bundled-extension: keep Jam paths in the extension');
+    const slots = new Set<string>();
+    const at = (node: ts.Node) => file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
+    function inspectSyntax(node: ts.Node) {
+      if (ts.isModuleDeclaration(node) && (ts.isStringLiteral(node.name) || node.flags & ts.NodeFlags.GlobalAugmentation)) {
+        report(at(node), 'api-augmentation: declare explicit contracts instead of augmenting modules or globals');
+      }
+      if ((extensionCore || neutral) && (ts.isIdentifier(node) || ts.isStringTextContainingNode(node) || ts.isJsxText(node))) {
+        const words = node.text.replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2').replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+          .toLowerCase().replace(/[^a-z0-9]+/g, '-');
+        const match = neutral && !ts.isJsxText(node) && reserved?.exec(words);
+        if (match) report(at(node), `extension-wall: register feature '${match[1]}' outside ${path}`);
+        else if (extensionCore && !registration?.has(node) && /(?:^|-)jam/.test(words)) {
+          report(at(node), 'bundled-extension: register Jam only in bundledExtensions');
+        }
+      }
+      ts.forEachChild(node, inspectSyntax);
+    }
+    const interfaces = new Set<string>();
+    for (const statement of file.statements) {
+      if (!ts.isInterfaceDeclaration(statement)) continue;
+      const api = statement.name.text === 'OmguiApi' || statement.name.text === 'AsyncApi';
+      if (!ts.isExternalModule(file) || interfaces.has(statement.name.text) || (api && statement.members.length > 0)) {
+        report(at(statement), 'api-augmentation: use explicit feature contracts, not global API members or merged interfaces');
+      }
+      interfaces.add(statement.name.text);
+    }
+    inspectSyntax(file);
     if (featureBoundary.test(path)) {
       for (const statement of file.statements) {
+        if (rendererApi && !rendererDeclaration(statement)) {
+          report(at(statement), 'renderer-contract: renderer/api.ts may only declare or import/export types');
+        }
         const star = ts.isExportDeclaration(statement) && !statement.exportClause;
         const defaults = ts.isExportAssignment(statement) ||
           (ts.canHaveModifiers(statement) && ts.getModifiers(statement)?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword)) ||
@@ -155,7 +256,7 @@ export function importRules(root: string, paths: string[], policy: Policy) {
         }
       }
     }
-    references(file, (line, specifier, typeOnly, url) => {
+    references(file, (line, specifier, typeOnly, url, node) => {
       let relative = specifier;
       if (url) {
         if (/^(?:[a-z][\w+.\-]*:|\/)/i.test(specifier)) return;
@@ -164,6 +265,9 @@ export function importRules(root: string, paths: string[], policy: Policy) {
         } catch {
           return report(line, `import does not resolve: '${specifier}'`);
         }
+      } else if (/^(?:\/|@\/)?(?:desktop\/)?features\//.test(specifier)) {
+        const local = specifier.slice(specifier.indexOf('features/'));
+        relative = posix.relative(posix.dirname(path), 'desktop/' + local);
       } else if (!/^\.{1,2}(?:\/|$)/.test(specifier)) {
         if (browserLayers.includes(layer) && !typeOnly && !test &&
           (specifier.startsWith('node:') || isBuiltin(specifier) || /^electron(?:\/|$)/.test(specifier))) {
@@ -175,22 +279,33 @@ export function importRules(root: string, paths: string[], policy: Policy) {
       if (!resolved) return report(line, `import does not resolve: '${specifier}'`);
       const {target, directory} = resolved;
       if ((!target.startsWith('desktop/') && !target.startsWith('tooling/')) || excluded.test(target)) return;
+      const other = feature(target);
       const dest = sources.get(target) ?? locate(target);
       if (!dest) {
-        if (!directory) report(line, `import does not resolve: '${specifier}'`);
+        if (other && other !== owner) report(line, `feature-api: import a layer api.ts instead of ${target}`);
+        else if (!directory) report(line, `import does not resolve: '${specifier}'`);
         return;
       }
-      if (graph) {
-        const dependency = directory ? extensions.map(ext => `${target}/index${ext}`).find(p => sources.has(p)) : target;
-        if (dependency && sources.has(dependency)) {
-          if (!graph.has(path)) graph.set(path, new Set());
-          graph.get(path)!.add(dependency);
-        }
+      if (rendererApi && other === owner && !sharedFeatureApi.test(target)) {
+        report(line, `renderer-contract: renderer/api.ts cannot import ${target}`);
       }
-      const other = feature(target);
+      if (other && rendererFeatureApi.test(target) && name !== composition && !entry.test(path) && importsSlots(node) && !slots.has(other)) {
+        slots.add(other);
+        if (slots.size > 1) report(line, 'slot-hub: only composition may combine renderer slot contracts');
+      }
+      if (other && other === owner && sharedFeatureApi.test(path)) {
+        report(line, `shared-api-leaf: shared/api.ts must be standalone; cannot import ${target}`);
+      }
       if (other && other !== owner) {
+        if (owner && !test) {
+          let edges = graph.get(owner);
+          if (!edges) graph.set(owner, edges = new Map());
+          if (!edges.has(other)) edges.set(other, {path, line});
+        }
         if (name === 'desktop/app/shared') {
           report(line, `app-shared: app/shared cannot import ${target}`);
+        } else if (name === 'desktop/ui') {
+          report(line, `ui-no-features: desktop/ui cannot import ${target}`);
         } else if (name.startsWith('desktop/app/') && name !== composition && !entry.test(path)) {
           report(line, `app-composition: only app entry files may import ${target}`);
         } else if (!featureBoundary.test(target) || (target.endsWith('/wiring.ts') && name !== composition && !entry.test(path))) {
@@ -228,7 +343,7 @@ export function importRules(root: string, paths: string[], policy: Policy) {
   function check(file: ts.SourceFile, problems: Problem[]) {
     inspect(file, problems);
     if (--remaining) return;
-    if (graph) apiCycles(graph, (path, message) => problems.push([path, 1, `api-cycle: ${message}`]));
+    apiCycles(graph, problems);
   }
   return {sources, check, observed};
 }

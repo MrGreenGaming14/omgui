@@ -1,9 +1,10 @@
+use omgui_core::DomEdit;
 use omgui_bus::{Authorize, Event, JournalOptions, Listing, Parent, Persist, Policy, SessionId, SessionWriter, Store, WriterConfig};
 use omgui_bus_api::NodeKey;
-use omgui_core::{Dom, DomWriter, Draft, ElementKind, Op, Patch, PatchSink, Role, TextUpdate, Value, attr};
+use omgui_core_api::writer::DomWriter;
+use omgui_core_api::{Dom, Draft, ElementKind, Op, Patch, PatchSink, Role, TextUpdate, Value, attr};
 use omgui_core_api::NodeId;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result, fail};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

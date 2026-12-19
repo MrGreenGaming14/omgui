@@ -2,10 +2,11 @@
 mod platform;
 
 use omgui_settings_api::SandboxSettings;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::exec::{NoWindow, run_checked, shell_quote, which};
-use omgui_util::workload::{Owner, track_tokio};
+use omgui_util_api::error::{Errc, Error, Result, fail};
+use omgui_workload::process::NoWindow;
+use omgui_exec::exec::{run_checked, shell_quote};
+use omgui_exec::program::which;
+use omgui_workload::{Owner, track_tokio};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -22,7 +23,7 @@ pub(crate) type Fut<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 #[path = "real_provider_tests.rs"]
 mod real_provider_tests;
 
-omgui_util::str_enum! {
+omgui_util_api::str_enum! {
     pub SandboxKind { Local => "local", Docker => "docker", Firecracker => "firecracker", Vm => "vm", Ssh => "ssh", Peer => "peer" }
 }
 
@@ -122,7 +123,7 @@ impl Sandbox {
     }
 
     pub async fn stop(self) -> Result<()> {
-        tokio::spawn(self.stop_owned()).await.map_err(|error| omgui_util::error::err(Errc::Io, format!("Sandbox cleanup: {error}")))?
+        tokio::spawn(self.stop_owned()).await.map_err(|error| omgui_util_api::error::err(Errc::Io, format!("Sandbox cleanup: {error}")))?
     }
 
     async fn stop_owned(mut self) -> Result<()> {
@@ -181,7 +182,7 @@ static PROVIDERS: &[Provider] = &[
         describe: |_| "this machine; no OS-level containment; changes use an isolated Git checkout unless isolation is false".into(),
         probe: |m| now(match m.stub {
             Some(_) if !platform::shell_available() => (Unavailable, NO_SH.into()),
-            Some(stub) if omgui_util::exec::is_executable(&stub) => (Ready, format!("Runs on this machine without OS isolation; checkout preference: {}", crate::isolation::backend_name())),
+            Some(stub) if omgui_exec::program::is_executable(&stub) => (Ready, format!("Runs on this machine without OS isolation; checkout preference: {}", crate::isolation::backend_name())),
             _ => (Unavailable, NO_STUB.into()),
         }),
         start: |m, spec| Box::pin(local_start(m, spec)),
@@ -263,11 +264,11 @@ pub async fn start(machine: &Machine, kind: SandboxKind, spec: SandboxSpec) -> R
 }
 
 pub(crate) fn program(name: &str) -> Result<PathBuf> {
-    which(name).ok_or_else(|| omgui_util::error::err(Errc::NotFound, format!("{name} is not installed")))
+    which(name).ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, format!("{name} is not installed")))
 }
 
 fn stub(machine: &Machine) -> Result<PathBuf> {
-    machine.stub.clone().ok_or_else(|| omgui_util::error::err(Errc::NotFound, NO_STUB))
+    machine.stub.clone().ok_or_else(|| omgui_util_api::error::err(Errc::NotFound, NO_STUB))
 }
 
 pub(crate) fn find_stub() -> Option<PathBuf> {
@@ -306,9 +307,9 @@ async fn bounded_command(command: Command, label: &str) -> Result<String> {
     command_deadline(command, label).await
 }
 
-async fn command_deadline(command: impl Into<omgui_util::workload::Tracked>, label: &str) -> Result<String> {
+async fn command_deadline(command: impl Into<omgui_workload::Tracked>, label: &str) -> Result<String> {
     tokio::time::timeout(Duration::from_secs(5), run_checked(command)).await
-        .map_err(|_| omgui_util::error::err(Errc::Io, format!("{label} did not respond within 5 s")))?
+        .map_err(|_| omgui_util_api::error::err(Errc::Io, format!("{label} did not respond within 5 s")))?
 }
 
 async fn docker_cli(program: &Path, args: &[&str]) -> Result<String> {
@@ -321,7 +322,7 @@ async fn docker_endpoint(program: &Path) -> Result<String> {
     let endpoint = if std::env::var_os("DOCKER_CONTEXT").is_none_or(|value| value.is_empty())
         && let Some(host) = std::env::var_os("DOCKER_HOST").filter(|value| !value.is_empty())
     {
-        host.into_string().map_err(|_| omgui_util::error::err(Errc::InvalidArgument, "DOCKER_HOST must be UTF-8"))?
+        host.into_string().map_err(|_| omgui_util_api::error::err(Errc::InvalidArgument, "DOCKER_HOST must be UTF-8"))?
     } else {
         docker_cli(program, &["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]).await?.trim().to_owned()
     };
@@ -342,7 +343,7 @@ fn valid_image(image: &str) -> bool {
 async fn docker_probe(m: Machine) -> (Availability, String) {
     if !platform::DOCKER_SUPPORTED { return (Unavailable, "Docker sandboxes currently need a Linux host and a native Linux stub".into()); }
     let Some(program) = which("docker") else { return (Unavailable, "Docker is not installed".into()) };
-    if m.stub.as_ref().is_none_or(|stub| !omgui_util::exec::is_executable(stub)) { return (Unavailable, NO_STUB.into()); }
+    if m.stub.as_ref().is_none_or(|stub| !omgui_exec::program::is_executable(stub)) { return (Unavailable, NO_STUB.into()); }
     if !valid_image(&m.config.docker_image) { return (NotConfigured, "Set a valid Docker image name".into()); }
     let check = async {
         let endpoint = docker_endpoint(&program).await?;
@@ -396,8 +397,8 @@ async fn docker_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     let endpoint = docker_endpoint(&program).await?;
     let mut cmd = docker_cmd(&program, &endpoint);
     let network = if spec.options.network.unwrap_or(m.config.docker_network) { "bridge" } else { "none" };
-    let stub = omgui_util::fs::canonicalize(stub)?;
-    let source = stub.to_str().ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, "Docker stub path must be UTF-8"))?;
+    let stub = omgui_exec::paths::canonicalize(stub)?;
+    let source = stub.to_str().ok_or_else(|| omgui_util_api::error::err(Errc::InvalidArgument, "Docker stub path must be UTF-8"))?;
     let mount = format!("type=bind,\"src={}\",dst={MOUNTED_STUB},readonly", source.replace('"', "\"\""));
     cmd.args(["create", "--pull=never", "--rm", "-i", "--name", &spec.name, "--network", network, "--workdir", "/workspace", "--mount"])
         .arg(mount);
@@ -434,12 +435,12 @@ async fn docker_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
                 Err(error)
             }
         }
-    }).await.map_err(|error| omgui_util::error::err(Errc::Io, format!("Docker startup: {error}")))?
+    }).await.map_err(|error| omgui_util_api::error::err(Errc::Io, format!("Docker startup: {error}")))?
 }
 
 fn ssh_hosts(config: &SandboxSettings) -> Vec<String> {
-    match (&config.ssh_hosts[..], omgui_util::fs::home()) {
-        ([], Some(home)) => omgui_util::ssh::aliases(&home.join(".ssh/config")),
+    match (&config.ssh_hosts[..], omgui_exec::paths::home()) {
+        ([], Some(home)) => omgui_ssh::aliases(&home.join(".ssh/config")),
         (hosts, _) => hosts.to_vec(),
     }
 }

@@ -4,9 +4,9 @@ mod platform;
 use platform::{firecracker, kvm_available};
 use crate::provider::{Availability, Availability::*, Machine, Provider, Sandbox, SandboxSpec, WorkspaceMode, now, program};
 use crate::SandboxKind;
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
-use omgui_util::exec::{NoWindow, which};
+use omgui_util_api::error::{Errc, Result, fail};
+use omgui_workload::process::NoWindow;
+use omgui_exec::program::which;
 use std::path::Path;
 use tokio::process::Command;
 
@@ -71,8 +71,8 @@ pub(crate) const QEMU: Provider = Provider {
 
 async fn qemu(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     let Some(disk) = m.config.vm_disk else { return fail(Errc::InvalidArgument, "vm: set a guest disk image") };
-    guest_file("Guest disk", &disk).map_err(|e| omgui_util::error::err(Errc::InvalidArgument, e))?;
-    let disk = disk.to_str().ok_or_else(|| omgui_util::error::err(Errc::InvalidArgument, "QEMU disk path must be UTF-8"))?.replace(',', ",,");
+    guest_file("Guest disk", &disk).map_err(|e| omgui_util_api::error::err(Errc::InvalidArgument, e))?;
+    let disk = disk.to_str().ok_or_else(|| omgui_util_api::error::err(Errc::InvalidArgument, "QEMU disk path must be UTF-8"))?.replace(',', ",,");
     let mut cmd = platform::qemu_command(&program(QEMU_BIN)?);
     let scratch = tempfile::Builder::new().prefix("omgui-qemu-").tempdir()?;
     cmd.args(["-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot", "-snapshot", "-m"])
@@ -85,7 +85,7 @@ async fn qemu(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
         cmd.args(["-accel", "kvm"]);
     }
     if let Some(kernel) = &m.config.vm_kernel {
-        guest_file("Guest kernel", kernel).map_err(|e| omgui_util::error::err(Errc::InvalidArgument, e))?;
+        guest_file("Guest kernel", kernel).map_err(|e| omgui_util_api::error::err(Errc::InvalidArgument, e))?;
         cmd.arg("-kernel").arg(kernel).args(["-append", "root=/dev/vda rw quiet loglevel=0 console=ttyS0"]);
     }
     Ok(Sandbox::process("vm", cmd, WorkspaceMode::Copied, None)?.with_scratch(scratch))

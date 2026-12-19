@@ -56,6 +56,18 @@ test('conditional ignores need explicit reasons even alongside passing tests', t
   ]);
 });
 
+test('ignored roots still require evidence for automatic tests in modules and unresolved includes', t => {
+  const live = '#[test] #[ignore = "needs a service"] fn live() {}';
+  const rust = inventory(t, {
+    'tests/mixed.rs': `${live} #[path = "common/helper.rs"] mod helper;`,
+    'tests/common/helper.rs': '#[path = "cases.rs"] mod cases;',
+    'tests/common/cases.rs': '#[cfg(windows)] #[test] fn automatic() {}',
+    'tests/generated.rs': `${live} include!(concat!(env!("OUT_DIR"), "/tests.rs"));`,
+  });
+  assert.deepEqual(rust.targets.find(target => target.name === 'mixed')?.platforms, ['windows']);
+  assert.ok(rust.targets.some(target => target.name === 'generated'));
+});
+
 test('raw C strings cannot inject test attributes or mask module imports', t => {
   const rust = inventory(t, {
     'tests/outer.rs': `const DATA: &CStr = cr##"a " #[test] #[ignore] fn fake() {} "##;

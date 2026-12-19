@@ -14,10 +14,9 @@ use crate::feed::{FrameFeed, InputLog};
 use chromiumoxide::Page;
 use chromiumoxide::browser::{Browser, BrowserConfig as CdpConfig};
 use futures::StreamExt;
-use omgui_contracts_base::surface::Frame;
-use omgui_util::LockExt;
-use omgui_util::error::OrCode;
-use omgui_util_api::error::{Errc, Result};
+use crate::stream::Frame;
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Errc, OrCode, Result};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
@@ -27,7 +26,7 @@ use tokio::task::JoinHandle;
 #[cfg(target_os = "linux")]
 use {
     super::FRAME_BACKLOG,
-    omgui_util::workload::{self, Owner},
+    omgui_workload::Owner,
     omgui_util_api::error::Error,
     std::time::Duration,
     x11::{CaptureTarget, X11Capture, spawn_capture},
@@ -40,7 +39,7 @@ pub const VIRTUAL_DISPLAY_UNAVAILABLE: &str = "needs Linux (Xvfb)";
 
 #[cfg(target_os = "linux")]
 fn display_error(e: impl std::fmt::Display) -> Error {
-    omgui_util::error::err(Errc::Io, format!("virtual display: {e}"))
+    omgui_util_api::error::err(Errc::Io, format!("virtual display: {e}"))
 }
 
 
@@ -82,7 +81,7 @@ pub fn bootstrap_chromium() -> std::io::Result<()> {
     };
     let binary = decode(binary)?;
     let group = decode(group)?;
-    workload::join_terminal(Path::new(&group))?;
+    omgui_workload::join_terminal(Path::new(&group))?;
     Err(std::process::Command::new(binary)
         .args(std::env::args_os().skip(1))
         .env_remove(CHROMIUM_CGROUP)
@@ -122,7 +121,7 @@ pub(super) async fn launch(config: &BrowserConfig, profile: &TempDir, display: O
         builder = builder.args(["ozone-platform=x11", "kiosk", "window-position=0,0", "no-default-browser-check"]);
     }
     #[cfg(target_os = "linux")]
-    let enrollment = workload::enroll(Owner::Job(if app { "MCP app browser".into() } else { "Browser surface".into() }))?;
+    let enrollment = omgui_workload::enroll(Owner::Job(if app { "MCP app browser".into() } else { "Browser surface".into() }))?;
     #[cfg(target_os = "linux")]
     if let Some(group) = &enrollment {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -132,7 +131,7 @@ pub(super) async fn launch(config: &BrowserConfig, profile: &TempDir, display: O
         let launcher = profile.path().join("workload-launch");
         let desktop = std::process::id();
         let script = format!("#!/bin/sh\n[ \"$PPID\" = {desktop} ] || exit 1\nexec /proc/{desktop}/exe \"$@\"\n");
-        omgui_util::fs::write_atomic(&launcher, script.as_bytes(), Some(0o700))?;
+        omgui_fs::write_atomic(&launcher, script.as_bytes(), Some(0o700))?;
         builder = builder.chrome_executable(launcher)
             .env(CHROMIUM_BINARY, STANDARD.encode(executable.as_os_str().as_encoded_bytes()))
             .env(CHROMIUM_CGROUP, STANDARD.encode(group.cgroup_procs().as_os_str().as_encoded_bytes()));
@@ -161,7 +160,7 @@ pub(super) async fn open_display_tab(config: &BrowserConfig, xvfb: &Path, log: A
             tracing::warn!(%error, "keeping Xvfb's default refresh rate");
         }
         Ok::<_, Error>(capture)
-    }).await.map_err(omgui_util::error::join_error)??;
+    }).await.map_err(omgui_task::join_error)??;
     let instance = Instance::launch(config, Some(display), false).await?;
     let opened = async {
         let page = instance.new_page().await?;
@@ -184,7 +183,7 @@ pub(super) async fn open_display_tab(config: &BrowserConfig, xvfb: &Path, log: A
 
 #[cfg(not(target_os = "linux"))]
 pub(super) async fn open_display_tab(_: &BrowserConfig, _: &Path, _: Arc<Mutex<InputLog>>, _: Arc<Mutex<(u32, u32)>>) -> Result<(Arc<Instance>, Page, Capture)> {
-    omgui_util::error::fail(Errc::Unsupported, format!("virtual display: {VIRTUAL_DISPLAY_UNAVAILABLE}"))
+    omgui_util_api::error::fail(Errc::Unsupported, format!("virtual display: {VIRTUAL_DISPLAY_UNAVAILABLE}"))
 }
 
 pub(crate) enum Capture {

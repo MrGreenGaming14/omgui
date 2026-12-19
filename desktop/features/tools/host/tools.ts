@@ -1,9 +1,9 @@
 import {dialog, type BrowserWindow} from 'electron';
-import {
-  toolsRequests as requests, type AuditRow, type FormResult, type HostLimits, type HostLimitsResult, type HostPrompt, type ImportResult, type ImportScan,
-  type PluginDetails, type PluginListing, type PluginOutcome, type PluginPreview, type SandboxRunDetail, type SandboxSettings,
-  type SandboxSnapshot, type ToolsSnapshot,
-} from '../shared/tools';
+import {toolsRequests as requests} from '../shared/wiring';
+import type {
+  AuditRow, FormResult, HostLimits, HostLimitsResult, HostPrompt, ImportResult, ImportScan, PluginDetails,
+  PluginListing, PluginOutcome, PluginPreview, SandboxRunDetail, SandboxSettings, SandboxSnapshot, ToolsSnapshot,
+} from '../shared/api';
 import type {DesktopHandle} from '../../../app/host/api';
 import {addPlan, cancelPlan, claimPlan, prunePlans, type PendingPlan} from './toolsPlans';
 

@@ -3,7 +3,7 @@ import {mock, test} from 'node:test';
 import {parseMarkdownAst, visitMarkdownNodes} from '@astryxdesign/core/Markdown';
 import {createOmguiBridge} from '../../../app/composition/bridge';
 import {requests} from '../../../app/composition/ipc';
-import {isRasterLink, localImagePath, referenceName} from '../shared/localImage';
+import {isRasterLink, localImagePath, referenceName} from '../shared/api';
 
 test('raster references reject URLs, traversal and ambiguous path syntax at IPC ingress', () => {
   for (const target of ['https://example.com/orbit.webp', 'file:///work/orbit.jpg', '//example.com/orbit.png',

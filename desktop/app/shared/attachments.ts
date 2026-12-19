@@ -1,7 +1,7 @@
-export const MAX_PROMPT_IMAGES = 8;
+export const MAX_PROMPT_IMAGE_COUNT = 8;
 export const MAX_PROMPT_IMAGE_BYTES = 16 * 1024 * 1024;
 
-export const MAX_PROMPT_FILES = 16;
+export const MAX_PROMPT_FILE_COUNT = 16;
 export const MAX_PROMPT_FILE_BYTES = 32 * 1024 * 1024;
 export const MAX_PROMPT_FILE_NAME_BYTES = 255;
 

@@ -6,20 +6,21 @@ use std::sync::{Arc, Mutex, OnceLock, Weak, atomic::{AtomicU64, Ordering}};
 
 use futures::FutureExt;
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec, interop_tool, supports_session_subagent};
-use omgui_contracts_harness::{Adapter, Answer, AvailabilityStatus, Capabilities, Prompt, SessionConfig};
-use omgui_core::{Dom, JobStatus, TurnStatus, attr};
+use omgui_tools_api::{CallCtx, ToolOutput, ToolSpec};
+use omgui_tools::{interop_tool, supports_session_subagent};
+use omgui_harness_runtime::{Adapter, SessionConfig};
+use omgui_harness_api::{Answer, AvailabilityStatus, Capabilities, Prompt};
+use omgui_core_api::{Dom, JobStatus, TurnStatus, attr};
 use omgui_core_api::NodeId;
-use omgui_jam::board::Boards;
-use omgui_jam::run::RunStore;
 use omgui_mcp::{HttpHost, ToolServer};
-use omgui_settings::app::{ConfigStore, ProjectTools};
-use omgui_util::LockExt;
+use omgui_settings::app::ConfigStore;
+use omgui_settings_api::ProjectTools;
+use omgui_util_api::LockExt;
 use omgui_util_api::error::Errc;
 use tokio::runtime::Handle;
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, mpsc};
 
-use crate::{AppEvent, Application, jam};
+use crate::{AppEvent, Application};
 use super::{AccessLevel, Delegate, DelegatedSend, Interop, InteropSettings, Operation, Outcome, Reply, Request, admission, child_decisions, launch_review, sessions};
 use sessions::{Change, Sessions};
 
@@ -64,19 +65,15 @@ impl Orchestration {
 
 pub(crate) struct Services {
     pub config: ConfigStore,
-    pub boards: Boards,
-    pub run_store: RunStore,
-    pub home: PathBuf,
+
 }
 
 pub(crate) struct State {
     pub interop: Interop,
-    pub jam: jam::State,
     pub admission: admission::Queue,
     targets: BTreeMap<String, TargetInfo>,
     pub sent: HashMap<String, Option<NodeId>>,
     pub waiting_notice: HashSet<String>,
-    pub probe_for_jam: bool,
     observed: HashMap<String, Cursor>,
 }
 
@@ -96,7 +93,7 @@ impl Cursor {
 
 impl State {
     fn new(send: mpsc::Sender<Request>, data: &Path) -> Self {
-        Self { interop: Interop::new(send, data), jam: Default::default(), admission: Default::default(), targets: BTreeMap::new(), sent: HashMap::new(), waiting_notice: HashSet::new(), probe_for_jam: false, observed: HashMap::new() }
+        Self { interop: Interop::new(send, data), admission: Default::default(), targets: BTreeMap::new(), sent: HashMap::new(), waiting_notice: HashSet::new(), observed: HashMap::new() }
     }
 }
 
@@ -158,12 +155,6 @@ impl Runtime<'_> {
     }
     pub fn launch(&self, effects: Effects) { effects.launch(self.handle); }
     pub fn notify(&self, text: impl Into<String>) { self.handle.orchestration_notice(text); }
-    pub fn report<T, E: std::fmt::Display>(&self, title: &str, result: Result<T, E>) -> Option<T> {
-        match result {
-            Ok(value) => Some(value),
-            Err(error) => { self.notify(format!("{title}: {error}")); None }
-        }
-    }
 }
 
 fn canonical_tool(name: &str) -> &str {
@@ -188,16 +179,16 @@ fn scope_interop_tool(tool: &mut ToolSpec, app: &Application, session: &str, pro
     tool.run = Arc::new(move |ctx: CallCtx, args: serde_json::Value| {
         let (weak, name, session, project, run) = (weak.clone(), name.clone(), session.clone(), project.clone(), Arc::clone(&run));
         async move {
-            let Some(app) = weak.upgrade() else { return Err(omgui_util::error::err(Errc::Closed, "the application is closed")) };
+            let Some(app) = weak.upgrade() else { return Err(omgui_util_api::error::err(Errc::Closed, "the application is closed")) };
             let app = Application(app);
             if ctx.session_id != session {
-                return Err(omgui_util::error::err(Errc::PermissionDenied, format!("tool `{name}` belongs to a different session")));
+                return Err(omgui_util_api::error::err(Errc::PermissionDenied, format!("tool `{name}` belongs to a different session")));
             }
-            let config = app.config().load().map_err(|_| omgui_util::error::err(Errc::PermissionDenied, "tool settings are unavailable"))?;
+            let config = app.config().load().map_err(|_| omgui_util_api::error::err(Errc::PermissionDenied, "tool settings are unavailable"))?;
             let settings = config.project_tools(project.as_deref().unwrap_or_default());
             let disabled = omgui_mcp::session_disabled_tools(&settings);
             if interop_tool_disabled(&settings, &disabled, &name) {
-                return Err(omgui_util::error::err(Errc::PermissionDenied, format!("tool `{name}` is disabled in this project")));
+                return Err(omgui_util_api::error::err(Errc::PermissionDenied, format!("tool `{name}` is disabled in this project")));
             }
             let output: ToolOutput = run(ctx, args).await?;
             Ok(output)
@@ -235,32 +226,10 @@ impl Effects {
 }
 
 impl Application {
-    pub fn use_orchestration_boards(&self, boards: Boards, home: PathBuf) {
-        let run_store = match RunStore::open(self.data_dir().join("jam-runs")) {
-            Ok(store) => store,
-            Err(error) => { self.orchestration_notice(error.to_string()); return; }
-        };
-        let _ = self.0.orchestration.services.set(Services { config: self.config().clone(), boards, run_store, home });
-    }
-
-    pub fn orchestration_boards(&self) -> Result<Boards, String> {
-        self.orchestration_services().map(|services| services.boards.clone())
-    }
-
-    pub fn jam_changes(&self) -> Result<(watch::Receiver<u64>, watch::Receiver<u64>), String> {
-        let services = self.orchestration_services()?;
-        Ok((services.boards.changes(), services.run_store.changes()))
-    }
-
     pub(crate) fn orchestration_services(&self) -> Result<&Services, String> {
         let services = &self.0.orchestration.services;
         if let Some(services) = services.get() { return Ok(services); }
-        let boards = Boards::open(self.data_dir().join("boards")).map_err(|error| error.to_string())?;
-        let run_store = RunStore::open(self.data_dir().join("jam-runs")).map_err(|error| error.to_string())?;
-        Ok(services.get_or_init(|| Services {
-            config: self.config().clone(), boards, run_store,
-            home: omgui_util::fs::home().unwrap_or_else(|| PathBuf::from(".")),
-        }))
+        Ok(services.get_or_init(|| Services { config: self.config().clone() }))
     }
 
     pub(crate) fn try_orchestration<R>(&self, run: impl FnOnce(&mut Runtime<'_>) -> R) -> Result<R, String> {
@@ -273,7 +242,7 @@ impl Application {
         if let Err(error) = self.try_orchestration(run) { self.orchestration_notice(error); }
     }
 
-    pub fn launch_admission_status(&self) -> admission::LaunchAdmissionStatus {
+    pub fn launch_admission_status(&self) -> omgui_harness_api::workspace::LaunchAdmissionStatus {
         let state = self.0.orchestration.state.locked();
         state.admission.status(state.admission.read())
     }
@@ -307,16 +276,11 @@ impl Application {
     pub fn start_orchestration(&self) {
         if self.0.orchestration.executor.get().is_some() { return; }
         let Ok(executor) = Handle::try_current() else { return; };
-        let boards = match self.orchestration_boards() {
-            Ok(boards) => boards,
-            Err(error) => { self.orchestration_notice(error); return; }
-        };
         let mut inbox_slot = self.0.orchestration.inbox.locked();
         let Some(mut inbox) = inbox_slot.take() else { return; };
-        let _ = omgui_util::workload::pressure_status();
+        let _ = omgui_workload::pressure_status();
         let _ = self.0.orchestration.executor.set(executor.clone());
         let mut journals = self.subscribe();
-        let mut board = boards.subscribe();
         let weak = Arc::downgrade(&self.0);
         executor.spawn(async move {
             loop {
@@ -340,23 +304,8 @@ impl Application {
                             _ => {}
                         }
                     }
-                    event = board.recv() => {
-                        let Some(app) = weak.upgrade().map(Application) else { break; };
-                        match event {
-                            Ok(event) => app.with_orchestration(|runtime| {
-                                let effects = jam::pings::event(runtime, event);
-                                runtime.launch(effects);
-                            }),
-                            Err(broadcast::error::RecvError::Lagged(_)) => {},
-                            Err(broadcast::error::RecvError::Closed) => break,
-                        }
-                    }
                 }
             }
-        });
-        self.with_orchestration(|runtime| {
-            let effects = jam::runner::boot(runtime);
-            runtime.launch(effects);
         });
     }
 
@@ -370,7 +319,7 @@ impl Application {
             let (Some(ctx), Some(app)) = (ctx, app.upgrade()) else { return false };
             let project = {
                 let state = app.orchestration.state.locked();
-                if !state.interop.callers.contains_key(&ctx.session_id) { return false; }
+                if !state.interop.callers.contains_key(&ctx.session_id) || !state.interop.extensions.tool_enabled(name) { return false; }
                 match name {
                     "subagent" if !ctx.harness.as_deref().is_some_and(supports_session_subagent) => return false,
                     "task_question" if !(state.interop.live.contains_key(&ctx.session_id)
@@ -394,7 +343,7 @@ impl Application {
         let _start = self.0.orchestration.host_start.lock().await;
         if !self.has_interop_host() {
             let host = HttpHost::start(vec![("loa".into(), self.interop_server())]).await
-                .map_err(|error| omgui_util::error::err(Errc::Internal, error.to_string()))?;
+                .map_err(|error| omgui_util_api::error::err(Errc::Internal, error.to_string()))?;
             self.set_interop_host(Arc::new(host));
         }
         Ok(())
@@ -413,7 +362,7 @@ impl Application {
 
     pub(crate) fn stage_lsp(&self, harness: &str, config: &mut SessionConfig) -> Option<Arc<super::Route>> {
         config.lsp_broker = None;
-        if harness != omgui_harness::omp::HARNESS { return None; }
+        if harness != omgui_harness_omp::HARNESS { return None; }
         let mut state = self.0.orchestration.state.locked();
         let interop = &mut state.interop;
         let resources = interop.resources.as_mut()?;
@@ -466,7 +415,7 @@ impl Application {
             config.allowed_tools.retain(|name| !interop_tool_disabled(&project, &disabled, name));
         }
         let use_mcp = state.interop.host.is_some() && (caps.mcp_servers
-            || !delegated && harness == "omp" && caps.has(omgui_contracts_harness::Feature::McpPluginDirs));
+            || !delegated && harness == "omp" && caps.has(omgui_harness_api::Feature::McpPluginDirs));
         if caps.host_tools && !use_mcp {
             let mut tools = if delegated && state.interop.live.contains_key(&config.session_id) {
                 state.interop.delegated_tools(harness)
@@ -539,14 +488,14 @@ impl Application {
             let id = SessionId::from(id);
             launch_review::answer_card(runtime, &id, decision, answer)
                 .or_else(|| child_decisions::answer_card(runtime, &id, decision, answer))
-                .or_else(|| jam::incidents::answer_card(runtime, &id, decision, answer))
+                .or_else(|| crate::extensions::answer_card(runtime, &id, decision, answer))
         }) {
             Ok(result) => result,
             Err(error) => {
                 let dom = self.snapshot(id).ok()?;
                 let owned = dom.get(decision).and_then(|node| node.str_attr(attr::REQUEST_ID))
                     .is_some_and(|request| matches!(request, launch_review::REQUEST | child_decisions::QUESTION_REQUEST)
-                        || request.starts_with(jam::incidents::REQUEST_PREFIX));
+                        || crate::extensions::card_owner(request).is_some());
                 owned.then_some(Err(error))
             }
         }
@@ -574,8 +523,8 @@ impl Application {
     pub fn finish_delegation(&self, id: &str, status: JobStatus, text: String) {
         self.with_orchestration(|runtime| {
             let result = super::finish(runtime, id, status, text);
-            let jam = if status == JobStatus::Error { jam::runner::send_failed(runtime, id) } else { Effects::none() };
-            runtime.launch(Effects::batch([result, jam]));
+            if status == JobStatus::Error { crate::extensions::hooks(runtime, id, "sendFailed", serde_json::Value::Null); }
+            runtime.launch(result);
         });
     }
     pub fn release_orchestration(&self, id: &str) { self.with_orchestration(|runtime| release(runtime, &SessionId::from(id))); }
@@ -655,7 +604,7 @@ impl Application {
 
     pub fn prepare_orchestrated_prompt(&self, id: &str, prompt: &mut Prompt) {
         self.start_orchestration();
-        self.with_orchestration(|runtime| jam::prepare_send(runtime, &SessionId::from(id), prompt));
+        self.with_orchestration(|runtime| crate::extensions::prepare_send(runtime, &SessionId::from(id), prompt));
     }
 
     pub fn delegation_status(&self, parent: &str, child: &str) -> Result<serde_json::Value, &'static str> {
@@ -668,6 +617,7 @@ impl Application {
 }
 
 fn changed(runtime: &mut Runtime<'_>, id: &SessionId, change: Change) {
+    crate::extensions::changed(runtime, id, change);
     let decisions = if matches!(change, Change::Loaded) { child_decisions::changed(runtime, id.as_str()) } else { Effects::none() };
     runtime.state.interop.session_tools.notify();
     let effects = match change {
@@ -677,16 +627,13 @@ fn changed(runtime: &mut Runtime<'_>, id: &SessionId, change: Change) {
         Change::DecisionAnswered => return,
         _ => Effects::none(),
     };
-    let jam = jam::changed(runtime, id, change);
-    runtime.launch(Effects::batch([decisions, effects, jam]));
+    runtime.launch(Effects::batch([decisions, effects]));
 }
 
 fn release(runtime: &mut Runtime<'_>, id: &SessionId) {
-    let incident = jam::incidents::release(runtime, id);
+    crate::extensions::ready(runtime, id);
     let result = super::release_ready(runtime);
-    let notice = jam::release(runtime, id);
-    let pings = jam::pings::release_blocked(runtime, id);
-    runtime.launch(Effects::batch([incident, result, notice, pings]));
+    runtime.launch(result);
 }
 
 impl Application {
@@ -703,8 +650,7 @@ impl Application {
         self.with_orchestration(|runtime| {
             runtime.state.admission.stopped = true;
             if let Some(resources) = &mut runtime.state.interop.resources { resources.shutdown(); }
-            jam::shutdown(runtime);
-            runtime.state.admission.retain(|entry| matches!(entry, admission::Entry::Delegate { .. } | admission::Entry::Review(_)));
+            crate::extensions::shutdown(runtime);
         });
     }
 
@@ -758,7 +704,7 @@ impl Application {
 mod tests {
     use super::*;
     use omgui_bus_api::NodeKey;
-    use omgui_core::{DecisionStatus, Draft, ElementKind, PatchSink, Role, Value};
+    use omgui_core_api::{DecisionStatus, Draft, ElementKind, PatchSink, Role, Value};
     use omgui_core_api::DecisionKind;
     use omgui_harness::testing::ScriptedAdapter;
 

@@ -4,8 +4,8 @@ use crate::wire::{self, Ack, Body, Envelope, Frame};
 use crate::{NodeId, refused};
 use futures::future::BoxFuture;
 use omgui_bus::Authorize;
-use omgui_trust::{Action, Resource};
-use omgui_util::RwLockExt;
+use omgui_bus_api::trust::{Action, Resource};
+use omgui_util_api::RwLockExt;
 use omgui_util_api::error::{Errc, Result};
 use std::pin::Pin;
 use std::sync::{Arc, RwLock, Weak};
@@ -57,10 +57,10 @@ impl NodeSlot {
 pub struct WeakSlot(Weak<RwLock<(Option<Node>, Vec<AddedProtocol>)>>);
 
 impl Authorize for WeakSlot {
-    fn authorize(&self, session: &omgui_bus::SessionId, requester: &omgui_bus_api::NodeKey, draft: &omgui_core::Draft, dom: &omgui_core::Dom) -> Result<()> {
+    fn authorize(&self, session: &omgui_bus::SessionId, requester: &omgui_bus_api::NodeKey, draft: &omgui_core_api::Draft, dom: &omgui_core_api::Dom) -> Result<()> {
         match self.0.upgrade().and_then(|slot| slot.read_ok().0.clone()) {
             Some(node) => node.authorizer().authorize(session, requester, draft, dom),
-            None => Err(omgui_util::error::err(Errc::PermissionDenied, "this node has issued no grants")),
+            None => Err(omgui_util_api::error::err(Errc::PermissionDenied, "this node has issued no grants")),
         }
     }
 }
@@ -71,7 +71,7 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream, prot
     let limits = node.0.config.limits.clone();
     tokio::select! {
         biased;
-        _ = closed.wait_for(Option::is_some) => Err(omgui_util::error::err(Errc::Cancelled, "protocol stream closed")),
+        _ = closed.wait_for(Option::is_some) => Err(omgui_util_api::error::err(Errc::Cancelled, "protocol stream closed")),
         result = async {
             wire::expect_idle::<Frame>(&mut stream.recv, limits.handshake_idle_timeout).await?;
             let _lease = tokio::time::timeout(
@@ -79,7 +79,7 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream, prot
                 node.0.grants.challenge_leased(peer, &mut stream),
             )
             .await
-            .map_err(|_| omgui_util::error::err(Errc::Timeout, "protocol challenge timed out"))??;
+            .map_err(|_| omgui_util_api::error::err(Errc::Timeout, "protocol challenge timed out"))??;
             let (resource, action) = &protocol.required;
             let error = (!node.0.grants.covers(peer, resource, *action)).then(|| format!("no grant for {} on this node", protocol.name));
             wire::send_idle(&mut stream.send, &Frame::ack(error.clone()), limits.io_idle_timeout).await?;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {parseSessionLaunchChoices, sessionControlsRequests} from './sessionControls';
+import {parseSessionLaunchChoices, sessionControlsRequests} from './wiring';
 
 const target = sessionControlsRequests.sessionControls;
 const set = sessionControlsRequests.sessionControlsSet;

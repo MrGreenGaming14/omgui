@@ -1,4 +1,4 @@
-import type {ThemeSnapshot} from '../shared/theme';
+import type {ThemeSnapshot} from '../shared/api';
 
 const select = ':is(:checked, [aria-selected="true"], [aria-pressed="true"], [data-checked="checked"], [data-selected="selected"])';
 const disable = ':is(:disabled, [aria-disabled="true"], [disabled], [data-disabled="disabled"], :has(> :is(input, textarea, button):disabled))';

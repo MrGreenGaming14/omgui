@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {setImmediate} from 'node:timers/promises';
-import {parseTimelineUpdate, type ActivityRow, type TimelineUpdate} from '../shared/sessionTimeline';
+import {parseTimelineUpdate} from '../shared/sessionTimeline';
+import type {ActivityRow, TimelineUpdate} from '../shared/api';
 import {applyTimelineUpdate, createTimelineReader} from './useSessionTimeline';
 
 const turn: ActivityRow = {id: '2', kind: 'turn', ancestors: [], label: 'Turn'};

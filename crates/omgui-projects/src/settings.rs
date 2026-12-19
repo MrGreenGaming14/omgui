@@ -1,7 +1,6 @@
 use crate::model::{Notes, ProjectSettings};
-use omgui_util::error::Context;
-use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::fs::Snapshot;
+use omgui_util_api::error::{Context, Errc, Error, Result};
+use omgui_fs::Snapshot;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -18,7 +17,7 @@ const SETTINGS: &str = ".json";
 const NOTES: &str = ".ideas.md";
 
 fn at(path: &Path, code: Errc, e: impl std::fmt::Display) -> Error {
-    omgui_util::error::err(code, format!("{}: {e}", path.display()))
+    omgui_util_api::error::err(code, format!("{}: {e}", path.display()))
 }
 
 fn remove_file(path: &Path) -> Result<()> {
@@ -83,14 +82,12 @@ impl FileSettingsStore {
 
     pub fn load(&self, project: &str) -> Result<ProjectSettings> {
         let path = self.file(project, SETTINGS);
-        let settings: ProjectSettings = omgui_util::fs::read_json(&path)?.unwrap_or_default();
-        omgui_settings::app::validate_jam_overrides(&settings.jam).with_context(|| path.display())?;
+        let settings: ProjectSettings = omgui_fs::read_json(&path)?.unwrap_or_default();
         Ok(settings)
     }
 
     pub(crate) fn save(&self, project: &str, settings: &ProjectSettings) -> Result<()> {
-        omgui_settings::app::validate_jam_overrides(&settings.jam)?;
-        omgui_util::fs::write_json_atomic(&self.file(project, SETTINGS), settings)
+        omgui_fs::write_json_atomic(&self.file(project, SETTINGS), settings)
     }
 
     fn entries(&self) -> Result<impl Iterator<Item = io::Result<fs::DirEntry>>> {
@@ -138,7 +135,7 @@ impl FileSettingsStore {
         let mut matches = Vec::new();
         for name in self.names()? {
             if let Some(existing) = self.load(&name)?.folder
-                && (existing == folder || omgui_util::fs::canonicalize(&existing).is_ok_and(|path| path == folder))
+                && (existing == folder || omgui_exec::paths::canonicalize(&existing).is_ok_and(|path| path == folder))
             {
                 matches.push(name);
             }
@@ -147,7 +144,7 @@ impl FileSettingsStore {
     }
 
     pub fn project_for_folder(&self, folder: &Path) -> Result<Option<String>> {
-        let folder = omgui_util::fs::canonicalize(folder)?;
+        let folder = omgui_exec::paths::canonicalize(folder)?;
         let mut matches = self.matching_folders(&folder)?;
         Ok(if matches.len() == 1 { matches.pop() } else { None })
     }
@@ -156,7 +153,7 @@ impl FileSettingsStore {
         if !folder.is_absolute() {
             return Err(at(folder, Errc::InvalidArgument, "choose an absolute project folder"));
         }
-        let folder = omgui_util::fs::canonicalize(folder).with_context(|| folder.display())?;
+        let folder = omgui_exec::paths::canonicalize(folder).with_context(|| folder.display())?;
         if !fs::metadata(&folder)?.is_dir() {
             return Err(at(&folder, Errc::InvalidArgument, "the project folder must be a directory"));
         }
@@ -181,7 +178,7 @@ impl FileSettingsStore {
             pending.as_file().sync_all()?;
             match pending.persist_noclobber(&target) {
                 Ok(_) => {
-                    omgui_util::fs::sync_dir(&self.dir)?;
+                    omgui_fs::sync_dir(&self.dir)?;
                     return Ok(name);
                 }
                 Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -212,7 +209,7 @@ impl FileSettingsStore {
     pub(crate) fn plan_rename(&self, from: &str, to: &str, has_sessions: bool) -> Result<SettingsRename> {
         let [settings, notes] = self.project_files(from)?;
         if !has_sessions && settings.is_none() && notes.is_none() {
-            return Err(omgui_util::error::err(Errc::NotFound, format!("project {from} not found")));
+            return Err(omgui_util_api::error::err(Errc::NotFound, format!("project {from} not found")));
         }
         if from == to {
             return Ok(SettingsRename([None, None]));
@@ -220,7 +217,7 @@ impl FileSettingsStore {
         let targets = [self.file(to, SETTINGS), self.file(to, NOTES)];
         for path in &targets {
             if path.file_name().unwrap().len() > 255 {
-                return Err(omgui_util::error::err(Errc::InvalidArgument, "Invalid project name: it is too long"));
+                return Err(omgui_util_api::error::err(Errc::InvalidArgument, "Invalid project name: it is too long"));
             }
             if exists(path)? {
                 return Err(at(path, Errc::AlreadyExists, format_args!("a project named {to} already exists")));
@@ -268,7 +265,6 @@ impl FileSettingsStore {
         let mut json: Value = settings_file.contents().map(serde_json::from_slice)
             .transpose().with_context(|| path.display())?.unwrap_or_else(|| Value::Object(Default::default()));
         let settings = ProjectSettings::deserialize(&json).with_context(|| path.display())?;
-        omgui_settings::app::validate_jam_overrides(&settings.jam).with_context(|| path.display())?;
         if settings.notes_in_context != was_shared {
             return Err(at(&path, Errc::Conflict, "note sharing changed since it was loaded"));
         }

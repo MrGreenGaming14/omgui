@@ -1,2 +1,0 @@
-mod platform;
-mod theme;

@@ -46,7 +46,7 @@ fn cancelling_a_wait_does_not_unregister_other_listeners_or_replay_an_old_wake()
 #[tokio::test]
 async fn ready_and_mixed_waits_do_not_register_and_a_change_before_first_poll_is_observed() {
     use omgui_bus_api::NodeKey;
-    use omgui_contracts_harness::SessionConfig;
+    use omgui_harness_runtime::SessionConfig;
     use omgui_harness::testing::ScriptedAdapter;
 
     let dir = tempfile::tempdir().unwrap();

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {NotesCloseAnswer} from '../shared/notes';
+import type {NotesCloseAnswer} from '../shared/api';
 import {createNotesUnloadGuard} from './notesUnload';
 
 function setup(probe: (id: number) => NotesCloseAnswer | undefined) {

@@ -1,0 +1,235 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "app/composition/api.ts",
+    "app/composition/bridge.ts",
+    "app/composition/detachedGestures.ts",
+    "app/composition/extensions.ts",
+    "app/composition/features.ts",
+    "app/composition/ipc.ts",
+    "app/composition/tilePlacement.ts",
+    "app/composition/web.ts",
+    "app/host/appIdentity.ts",
+    "app/host/data-dir.ts",
+    "app/host/main.ts",
+    "app/host/notifications.ts",
+    "app/host/platform.ts",
+    "app/host/preload.ts",
+    "app/host/rendererRequests.ts",
+    "app/host/startup-diagnostic.ts",
+    "app/host/webActions.ts",
+    "app/host/window-placement.ts",
+    "app/renderer/bootstrap.tsx",
+    "app/renderer/index.tsx",
+    "app/web/WebApp.tsx",
+    "app/web/api.ts",
+    "app/web/connection.ts",
+    "app/web/main.tsx"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.accounts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.accounts.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.buttons.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.chat.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.composer.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.composer.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.decisions.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.diff.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.diff.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.domain-screens.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.domain-screens.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.extensions.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.extensions.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.files.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.files.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.full-output.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.full-output.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.images.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.images.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.jam.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.mermaid.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.mermaid.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.navigation.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.navigation.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.notes.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.notes.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.peers.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.peers.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.preferences.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.preferences.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.process-manager.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.process-manager.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.profiles.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.profiles.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.projects.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.projects.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.remote-shell.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.remote-shell.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.session-activity.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.session-activity.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.session-controls.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.session-controls.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.sessions.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.sessions.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.surfaces.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.surfaces.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.terminal.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.terminal.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.theme.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.theme.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.tiling.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.tiling.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.tools.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.tools.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.transcript.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.transcript.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.updates.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.updates.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.usage.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.usage.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.user-tiles.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.user-tiles.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.voice.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.voice.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.web.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.web.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

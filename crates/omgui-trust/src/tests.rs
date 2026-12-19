@@ -1,6 +1,7 @@
 use super::*;
 use crate::key::{Slot, load_file_identity, load_identity};
-use crate::scope::{KINDS, folder_ancestors};
+use crate::scope::KINDS;
+use omgui_bus_api::trust::folder_ancestors;
 use proptest::prelude::*;
 use crate::token::token_scopes;
 use Action::*;
@@ -148,7 +149,7 @@ fn renewal_refreshes_honours_the_end_and_stops_after_refusal() {
     assert!(fails(issuer.renew(&root, &issued.id, &key(99).public_key(), NOW), Errc::PermissionDenied, "doesn't hold"));
     let renew = |_: PublicKey, id: GrantId| {
         let answer = issuer.renew(&root, &id, &alice.public_key(), NOW + 40_000).map(|g| g.token);
-        async move { answer.map_err(|e| omgui_util::error::err(Errc::Rejected, e.message)) }
+        async move { answer.map_err(|e| omgui_util_api::error::err(Errc::Rejected, e.message)) }
     };
     let round = |now| block_on(holder.renew_due(&alice.public_key(), 30_000, now, renew)).unwrap();
     assert!(round(NOW + 20_000).is_empty());
@@ -221,9 +222,9 @@ fn one_key_for_biscuit_and_the_bus() {
     let b32 = BASE32_NOPAD.encode(public.as_bytes());
     assert_eq!(b32.parse::<PublicKey>().unwrap(), public);
     assert_eq!(b32.to_ascii_lowercase().parse::<PublicKey>().unwrap(), public);
-    let biscuit = biscuit_auth::PublicKey::try_from(public).unwrap();
+    let biscuit = crate::key::biscuit_key(public).unwrap();
     assert_eq!(biscuit.to_bytes().as_slice(), public.as_bytes());
-    assert_eq!(PublicKey::try_from(&biscuit).unwrap(), public);
+    assert_eq!(crate::key::public_key(&biscuit).unwrap(), public);
     let signature = id.sign(b"dial me");
     assert!(public.verify(b"dial me", &signature) && !public.verify(b"dial you", &signature));
     assert!("not a key".parse::<PublicKey>().is_err());

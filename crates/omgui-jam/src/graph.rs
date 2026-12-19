@@ -1,6 +1,6 @@
-use omgui_contracts_base::delegation::AccessLevel;
-use omgui_settings::app::{JAM_MAX_DEPTH, JamSettings};
-use omgui_settings::models::selector::{Selector, THINKING_LEVELS};
+use omgui_base_api::delegation::AccessLevel;
+use crate::settings::{JAM_MAX_DEPTH, JamSettings};
+use omgui_settings_api::selector::{Selector, THINKING_LEVELS};
 use serde::{Deserialize, Serialize};
 
 use std::collections::{BTreeMap, HashMap};
@@ -60,12 +60,6 @@ impl Graph {
 
 fn folder_at(path: &Path) -> Option<&Path> {
     path.parent().filter(|_| path.extension().is_some_and(|ext| ext == JAM_EXT))
-}
-
-pub fn bundled_agent(folder: &Path, name: &str) -> Option<omgui_settings::models::agents::AgentDefinition> {
-    if !valid_name(name) { return None; }
-    let text = std::fs::read_to_string(folder.join("agents").join(format!("{name}.md"))).ok()?;
-    omgui_settings::models::agents::parse(&text).ok()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -227,6 +221,7 @@ pub struct Roots {
     pub extra: Vec<PathBuf>,
     pub global: PathBuf,
     pub agents: Vec<String>,
+    pub bundled_agent: Option<fn(&Path, &str) -> bool>,
     pub roles: Option<Vec<String>>,
     pub max_depth: usize,
 }
@@ -238,6 +233,7 @@ impl Default for Roots {
             extra: Vec::new(),
             global: PathBuf::new(),
             agents: Vec::new(),
+            bundled_agent: None,
             roles: None,
             max_depth: JamSettings::DEFAULT_MAX_DEPTH,
         }
@@ -311,7 +307,7 @@ pub fn load(name: &str, roots: &Roots, args: BTreeMap<String, String>) -> Result
         let path = if valid_name(name) { roots.global.join(format!("{name}.toml")) } else { roots.global.clone() };
         vec![load_error(&path, 0, format!("unknown graph {name:?}"))]
     })?;
-    let key = omgui_util::fs::canonicalize(&file).map_err(|error| vec![load_error(&file, 0, error.to_string())])?;
+    let key = omgui_exec::paths::canonicalize(&file).map_err(|error| vec![load_error(&file, 0, error.to_string())])?;
     let mut loader = Loader { roots, files: HashMap::new(), errors: Vec::new() };
     let Some(root) = loader.read(&key) else { return Err(loader.errors) };
     loader.finish(key, root, Some(args))
@@ -335,7 +331,7 @@ fn load_source_with(
     text: &str, path: &Path, roots: &Roots, args: Option<BTreeMap<String, String>>,
 ) -> Result<Loaded, Vec<LoadError>> {
     let key = path.parent().zip(path.file_name())
-        .and_then(|(dir, name)| omgui_util::fs::canonicalize(dir).ok().map(|dir| dir.join(name)))
+        .and_then(|(dir, name)| omgui_exec::paths::canonicalize(dir).ok().map(|dir| dir.join(name)))
         .unwrap_or_else(|| path.to_owned());
     let mut loader = Loader { roots, files: HashMap::new(), errors: Vec::new() };
     let root = parse_file(&key, text, roots.roles.as_deref(), &mut loader.errors).map_err(|error| vec![*error])?;
@@ -979,7 +975,7 @@ impl Loader<'_> {
             let NodeKind::Graph { graph: child_name, args } = &node.kind else {
                 if first && let NodeKind::Agent(agent) = &node.kind
                     && let Some(name) = &agent.agent && !self.roots.agents.contains(name)
-                    && folder.and_then(|folder| bundled_agent(folder, name)).is_none()
+                    && !folder.zip(self.roots.bundled_agent).is_some_and(|(folder, exists)| exists(folder, name))
                 {
                     self.errors.push(load_error(path, site.target, format!("unknown agent {name:?}")).at_node(&node.id));
                 }
@@ -997,7 +993,7 @@ impl Loader<'_> {
                     self.errors.push(load_error(path, site.target, format!("recursive inclusion of graph {child_name:?}")).at_node(&node.id));
                     continue;
                 }
-                match omgui_util::fs::canonicalize(&child_path) {
+                match omgui_exec::paths::canonicalize(&child_path) {
                     Ok(key) => { file.targets.insert(node.id.clone(), key); }
                     Err(error) => { self.errors.push(load_error(&child_path, 0, error.to_string())); }
                 }

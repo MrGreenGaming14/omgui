@@ -1,8 +1,9 @@
-import type {OmguiApi, PromptFile, SendOutcome} from '../../../app/shared/api';
-import {parseSend} from '../shared/send';
+import type {ComposerApi} from '../shared/api';
+import type {PromptFile, SendOutcome} from '../../../app/shared/api';
+import {parseSend} from '../shared/wiring';
 import type {BusySendMode} from '../../preferences/shared/api';
 import {
-  hasPngSignature, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES,
+  hasPngSignature, MAX_PROMPT_FILE_COUNT, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_IMAGE_COUNT, MAX_PROMPT_IMAGE_BYTES,
   PNG_SIGNATURE, validatePromptFileName,
 } from '../../../app/shared/attachments';
 
@@ -80,7 +81,7 @@ function retainImages(previous: Draft, draft: Draft, active = activeImages(draft
   for (let index = ordered.length - 1; index >= 0; index--) {
     const image = ordered[index];
     if (active.includes(image)) continue;
-    if (count === MAX_PROMPT_IMAGES || bytes + image.file.size > MAX_PROMPT_IMAGE_BYTES) {
+    if (count === MAX_PROMPT_IMAGE_COUNT || bytes + image.file.size > MAX_PROMPT_IMAGE_BYTES) {
       (evicted ??= new Set()).add(image);
       continue;
     }
@@ -96,14 +97,14 @@ export function changeDraftText(draft: Draft, text: string) {
 }
 
 function imageLimit(images: DraftImage[]) {
-  if (images.length > MAX_PROMPT_IMAGES) return `Attach at most ${MAX_PROMPT_IMAGES} PNG images per message.`;
+  if (images.length > MAX_PROMPT_IMAGE_COUNT) return `Attach at most ${MAX_PROMPT_IMAGE_COUNT} PNG images per message.`;
   if (images.reduce((size, {file}) => size + file.size, 0) > MAX_PROMPT_IMAGE_BYTES) {
     return `Pasted images must total at most ${MAX_PROMPT_IMAGE_BYTES / 1024 ** 2} MiB.`;
   }
 }
 
 function fileLimit(files: DraftFile[]) {
-  if (files.length > MAX_PROMPT_FILES) return `Attach at most ${MAX_PROMPT_FILES} files per message.`;
+  if (files.length > MAX_PROMPT_FILE_COUNT) return `Attach at most ${MAX_PROMPT_FILE_COUNT} files per message.`;
   if (files.reduce((size, {file}) => size + file.size, 0) > MAX_PROMPT_FILE_BYTES) {
     return `Attached files must total at most ${MAX_PROMPT_FILE_BYTES / 1024 ** 2} MiB.`;
   }
@@ -206,7 +207,7 @@ export function restoreDraft(sent: Draft, unsent?: Draft): Draft {
 }
 
 export async function sendDraft({session, draft, mode, turn, send}: {
-  session: string; draft: Draft; mode?: BusySendMode; turn?: string; send: OmguiApi['send'];
+  session: string; draft: Draft; mode?: BusySendMode; turn?: string; send: ComposerApi['send'];
 }): Promise<SendOutcome> {
   if (session.startsWith('peer:') && (draft.files.length || activeImages(draft).length)) {
     return {state: 'rejected', message: 'File attachments are only supported in local sessions.'};
@@ -235,7 +236,7 @@ export async function sendDraft({session, draft, mode, turn, send}: {
       return {state: 'rejected', message: 'An attached file could not be read. Remove it or attach it again.'};
     }
   }
-  let args: Parameters<OmguiApi['send']>;
+  let args: Parameters<ComposerApi['send']>;
   try {
     args = parseSend([session, draft.text, images, mode, files, turn]);
   } catch (error) {

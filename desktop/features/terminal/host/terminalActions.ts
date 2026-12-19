@@ -1,15 +1,10 @@
-import type {Request} from '../../../app/shared/request';
-import {terminalRequests as requests, type TerminalApi} from '../shared/wiring';
+import type {ClientHandle} from '../../../app/host/api';
+import {terminalRequests as requests} from '../shared/wiring';
 import {ProjectTerminalHost} from './projectTerminal';
-
-type TerminalHandle<Owner> = <Name extends keyof TerminalApi, Args extends unknown[]>(
-  request: Request<Args, Name>,
-  run: (owner: Owner, ...args: Args) => ReturnType<TerminalApi[NoInfer<Name>]>,
-) => void;
 
 type ResolveRoot = (session: string, project: string) => Promise<string>;
 
-export function registerTerminalActions<Owner extends object>(handle: TerminalHandle<Owner>, root: ResolveRoot,
+export function registerTerminalActions<Owner extends object>(handle: ClientHandle<Owner>, root: ResolveRoot,
   confirm: (owner: Owner, folder: string, signal: AbortSignal) => Promise<boolean>) {
   const terminals = new ProjectTerminalHost();
   handle(requests.terminalStart, (owner, session, id, project) => terminals.start({
@@ -22,7 +17,7 @@ export function registerTerminalActions<Owner extends object>(handle: TerminalHa
   return (owner: Owner) => terminals.closeWindow(owner);
 }
 
-export function registerBrowserTerminals(handle: TerminalHandle<object>, root: ResolveRoot,
+export function registerBrowserTerminals(handle: ClientHandle, root: ResolveRoot,
   confirm: (folder: string, signal: AbortSignal) => Promise<boolean>) {
   return registerTerminalActions(handle, root, (_, folder, signal) => confirm(folder, signal));
 }

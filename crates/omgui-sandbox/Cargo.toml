@@ -8,11 +8,17 @@ publish.workspace = true
 [features]
 default = ["host"]
 host = [
-    "dep:omgui-core",
+    "dep:omgui-exec",
+    "dep:omgui-workload",
+    "dep:omgui-id",
+    "dep:omgui-ssh",
+    "dep:omgui-util-api",
     "dep:omgui-core-api",
     "dep:omgui-bus",
-    "dep:omgui-contracts-base",
-    "dep:omgui-contracts-harness",
+    "dep:omgui-harness-api",
+    "dep:omgui-harness-runtime",
+    "dep:omgui-tools",
+    "dep:omgui-tools-api",
     "dep:schemars",
     "dep:serde_json",
     "dep:tokio",
@@ -25,15 +31,19 @@ vm = ["host"]
 ovnfs = ["host"]
 
 [dependencies]
-omgui-util.workspace = true
-omgui-util-api.workspace = true
+omgui-harness-api = { workspace = true, optional = true }
+omgui-harness-runtime = { workspace = true, optional = true }
+omgui-tools = { workspace = true, optional = true }
+omgui-tools-api = { workspace = true, optional = true }
+omgui-exec = { workspace = true, features = ["paths", "process"], optional = true }
+omgui-workload = { workspace = true, optional = true }
+omgui-id = { workspace = true, optional = true }
+omgui-ssh = { workspace = true, optional = true }
+omgui-util-api = { workspace = true, optional = true }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 serde.workspace = true
-omgui-core = { workspace = true, optional = true }
 omgui-core-api = { workspace = true, optional = true }
 omgui-bus = { path = "../omgui-bus", optional = true }
-omgui-contracts-base = { workspace = true, optional = true }
-omgui-contracts-harness = { workspace = true, optional = true }
 omgui-settings-api = { path = "../omgui-settings-api", optional = true }
 schemars = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }

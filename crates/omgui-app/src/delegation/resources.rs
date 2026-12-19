@@ -4,16 +4,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use omgui_contracts_base::delegation::{AccessLevel, mode_access};
-use omgui_contracts_base::tools::{CallCtx, interop_tool};
-use omgui_contracts_harness::{LspBroker, SessionConfig};
-use omgui_core::attr;
+use omgui_base_api::delegation::AccessLevel;
+use omgui_harness_runtime::delegation::mode_access;
+use omgui_tools_api::CallCtx;
+use omgui_tools::interop_tool;
+use omgui_harness_api::LspBroker;
+use omgui_harness_runtime::SessionConfig;
+use omgui_core_api::attr;
 use omgui_mcp::lsp::{Launch, LspConnection, LspMuxStrategy, OmpLspMux};
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Error, Result};
-use omgui_util::workload::{self, PressureState, broker::{Lease, Pool}, pressure_status};
-use omgui_util::fs::canonicalize;
-use omgui_util::LockExt;
+use omgui_util_api::error::{Errc, Error, Result, fail};
+use omgui_workload::{PressureState, broker::{Lease, Pool}, pressure_status};
+use omgui_exec::paths::canonicalize;
+use omgui_util_api::LockExt;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
@@ -100,7 +102,7 @@ impl Resources {
         };
         let mut route = LspBroker {
             command: self.bridge.clone(), endpoint: (Ipv4Addr::LOCALHOST, 0).into(),
-            token: omgui_util::text::random_hex(32),
+            token: omgui_id::random_hex(32),
         };
         match self.listen(app, config, root, delegated, &mut route) {
             Ok(listener) => {
@@ -219,7 +221,8 @@ impl Delegation {
         let Some(ctx) = interop.callers.get(id) else { return false; };
         if ctx.approval_mode.as_deref() != Some("full") || ctx.parent.as_ref() != Some(&self.parent) { return false; }
         if self.graph {
-            if super::run_board_cap(runtime, &self.parent) != Ok(AccessLevel::Full) { return false; }
+            let Some((owner, _)) = &child.extension else { return false; };
+            if interop.extensions.access(owner, &self.parent) != Ok(AccessLevel::Full) { return false; }
             let mode = super::run_native_mode(runtime, &self.parent, &config.interop);
             child.writer.with_dom(|dom| dom.root().is_some_and(|root|
                 super::run_source_access(runtime, &self.parent, dom, root, mode.as_deref()) == AccessLevel::Full))
@@ -231,7 +234,7 @@ impl Delegation {
 
 fn disabled(tool: &str) -> bool { matches!(interop_tool(tool), Some("lsp" | "read")) }
 
-fn denied() -> Error { omgui_util::error::err(Errc::PermissionDenied, "Shared LSP requires a live local Full access session") }
+fn denied() -> Error { omgui_util_api::error::err(Errc::PermissionDenied, "Shared LSP requires a live local Full access session") }
 
 impl Client {
     fn authorize(&self) -> Result<()> {
@@ -282,7 +285,7 @@ impl LanguageServers {
             let _starting = self.starting.lock().await;
             let file = if let Some(sha256) = &self.sha256 {
                 let (sha256, key) = (sha256.clone(), key.clone());
-                Some(tokio::task::spawn_blocking(move || trust::verified_file(&key.launch.executable, &sha256)).await.map_err(omgui_util::error::join_error)??)
+                Some(tokio::task::spawn_blocking(move || trust::verified_file(&key.launch.executable, &sha256)).await.map_err(omgui_task::join_error)??)
             } else { None };
             if let Err(error) = admission() {
                 self.pool.evict_idle();
@@ -304,11 +307,11 @@ impl LanguageServers {
 
 fn admit() -> Result<()> {
     let pressure = pressure_status();
-    check_budget(pressure.enforce && pressure.state == PressureState::Hold, workload::task_budget())?;
-    workload::analyzer_admission().map_err(|error| omgui_util::error::err(Errc::Busy, format!("Rust analyzer memory budget: {error}")))
+    check_budget(pressure.enforce && pressure.state == PressureState::Hold, omgui_workload::task_budget())?;
+    omgui_workload::analyzer_admission().map_err(|error| omgui_util_api::error::err(Errc::Busy, format!("Rust analyzer memory budget: {error}")))
 }
 
-fn check_budget(hold: bool, tasks: Option<workload::TaskBudget>) -> Result<()> {
+fn check_budget(hold: bool, tasks: Option<omgui_workload::TaskBudget>) -> Result<()> {
     if hold {
         return fail(Errc::Busy, "Memory pressure is high; retry after recovery");
     }

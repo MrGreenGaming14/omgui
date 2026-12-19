@@ -4,12 +4,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use libtest_mimic::{Arguments, Trial};
-use omgui_contracts_account::McpTransport;
-use omgui_contracts_base::tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
+use omgui_account_api::McpTransport;
+use omgui_tools_api::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
 use omgui_mcp::import::{self, App, Outcome, Source};
 use omgui_mcp::model::{CallToolRequestParams, ResourceContents};
 use omgui_mcp::{Backoff, Event, Manager, Options, Registry, ServerSpec, Status, allow_all};
-use omgui_settings::app::{ConfigStore, ProjectTools};
+use omgui_settings::app::ConfigStore;
+use omgui_settings_api::ProjectTools;
 use omgui_util_api::error::Errc;
 use serde_json::json;
 
@@ -46,7 +47,6 @@ fn main() {
         trial("http_tool_server_filter_applies_to_discovery_and_invocation", http_tool_server_filter_applies_to_discovery_and_invocation),
         #[cfg(windows)]
         trial("stdio_shutdown_kills_the_server_descendant", stdio_shutdown_kills_the_server_descendant),
-        trial("omp_bridge_serves_omp_tools_over_mcp", omp_bridge_serves_omp_tools_over_mcp),
     ];
     libtest_mimic::run(&Arguments::from_args(), tests).exit();
 }
@@ -265,7 +265,7 @@ async fn host_tools_route_calls_through_the_filter() {
     assert_eq!(tools[3].description, "[fake] Returns the current vault code.");
     assert_eq!(tools[3].input_schema["type"], "object");
 
-    let call = |name: &'static str, args: serde_json::Value| omgui_contracts_base::tools::call(&tools, CallCtx::default(), name, args);
+    let call = |name: &'static str, args: serde_json::Value| omgui_tools::call(&tools, CallCtx::default(), name, args);
     assert_eq!(call("fake__echo", json!({"text": "hi"})).await.unwrap(), ToolOutput::text("hi"));
     let picture = call("fake__picture", json!({})).await.unwrap();
     assert_eq!(picture.blocks[0], OutputBlock::Text("a picture".into()));
@@ -296,49 +296,6 @@ async fn http_tool_server_filter_applies_to_discovery_and_invocation() {
     let error = manager.call_tool("loa", "blocked", None, &allow_all).await.unwrap_err();
     assert!(error.message.contains("unknown tool: blocked"), "{}", error.message);
     manager.shutdown().await;
-}
-
-async fn omp_bridge_serves_omp_tools_over_mcp() {
-    use omgui_harness::testing::{FakeProcess, handshake_v2};
-    use omgui_mcp::bridge::{OmpBridgeConfig, OmpExecutor};
-    use rmcp::ServiceExt;
-
-    let read = json!({"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]});
-    let edit = json!({"type": "object", "properties": {"input": {"type": "string"}}});
-    let dumped = json!([{"name": "read", "description": "Reads", "parameters": read}, {"name": "edit", "description": "Edits", "parameters": edit}]);
-    let state = json!({"type": "response", "id": "{{s}}", "command": "get_state", "success": true, "data": {"sessionId": "b", "dumpTools": dumped}});
-    let call = |n: u32, text: &str, is_error: bool| {
-        let end = json!({"type": "tool_execution_end", "toolCallId": format!("omgui-omp-bridge-call-{n}"), "toolName": "read",
-            "result": {"content": [{"type": "text", "text": text}]}, "isError": is_error});
-        let ack = json!({"type": "response", "id": format!("{{{{p{n}}}}}"), "command": "prompt", "success": true});
-        let done = json!({"type": "prompt_result", "id": format!("{{{{p{n}}}}}"), "agentInvoked": true, "status": "completed"});
-        format!("< prompt p{n}\n> {ack}\n> {end}\n> {done}\n")
-    };
-    let script = format!("{}< get_state s\n> {state}\n{}{}", handshake_v2(), call(1, "file text", false), call(2, "no such file", true));
-    let dir = tempfile::tempdir().unwrap();
-    let omp = FakeProcess::install(dir.path(), &script).unwrap();
-    let mut config = OmpBridgeConfig::new(dir.path(), dir.path().join("state"));
-    (config.program, config.tools) = (omp.executable().to_owned(), vec!["read".into(), "edit".into()]);
-    let executor = OmpExecutor::start(&config).await.unwrap();
-
-    let (server, client) = tokio::io::duplex(1 << 16);
-    let (reader, writer) = tokio::io::split(server);
-    tokio::spawn(omgui_mcp::ToolServer::new(executor.tools(), "omp").serve(reader, writer));
-    let client = ().serve(tokio::io::split(client)).await.unwrap();
-    let tools = client.list_all_tools().await.unwrap();
-    let listed: Vec<_> = tools.iter().map(|tool| (tool.name.as_ref(), serde_json::Value::Object((*tool.input_schema).clone()))).collect();
-    assert_eq!(listed, [("read", read), ("edit", edit)]);
-    let destructive: Vec<_> = tools.iter().map(|tool| tool.annotations.as_ref().and_then(|a| a.destructive_hint)).collect();
-    assert_eq!(destructive, [None, Some(true)], "no hints sent for read, so MCP's defaults apply");
-
-    let text = |result: &omgui_mcp::model::CallToolResult| (omgui_mcp::to_output(result.clone()).joined_text(), result.is_error);
-    let ok = client.call_tool(CallToolRequestParams::new("read").with_arguments(json!({"path": "a.rs"}).as_object().cloned().unwrap())).await.unwrap();
-    assert_eq!(text(&ok), ("file text".to_owned(), Some(false)));
-    let failed = client.call_tool(CallToolRequestParams::new("read")).await.unwrap();
-    assert_eq!(text(&failed), ("no such file".to_owned(), Some(true)));
-    assert!(client.call_tool(CallToolRequestParams::new("bash")).await.is_err(), "unknown tool refused");
-    assert_eq!(omp.received().into_iter().filter(|frame| frame["type"] == "prompt").count(), 2, "the refused call never reached omp");
-    client.cancel().await.unwrap();
 }
 
 mod fake {

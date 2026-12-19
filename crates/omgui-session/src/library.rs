@@ -1,18 +1,18 @@
 mod catalog;
-pub use catalog::{Catalog, ProjectMember, SessionRow};
+pub use catalog::{Catalog, SessionRow};
 
+use omgui_core::DomEdit;
 use super::no_session;
 use omgui_bus::{Authorize, Journal, JournalFingerprint, Listing, SessionId, SessionWriter, StagedJournal, Store, WriterConfig};
 use omgui_bus_api::NodeKey;
-use omgui_contracts_harness::activity_timeline::{self, Change, TimelineUpdate};
-use omgui_contracts_harness::session::is_summary_neutral_progress;
-use omgui_contracts_harness::{Adapter, LaunchRewindFork, SessionConfig, VerifiedRewindCheckpoint};
-use omgui_core::{Dom, Draft, ElementKind, Op, Patch, PatchSink, attr};
+use omgui_session_view::activity_timeline::{self, Change, TimelineUpdate};
+use omgui_session_view::session::is_summary_neutral_progress;
+use omgui_harness_runtime::{Adapter, LaunchRewindFork, SessionConfig, VerifiedRewindCheckpoint};
+use omgui_core_api::{Dom, Draft, ElementKind, Op, Patch, PatchSink, attr};
 use omgui_core_api::NodeId;
-use omgui_util::time::now_ms;
-use omgui_util::LockExt;
-use omgui_util::error::{Context, fail};
-use omgui_util_api::error::{Errc, Error, Result};
+use omgui_util_api::time::now_ms;
+use omgui_util_api::LockExt;
+use omgui_util_api::error::{Context, Errc, Error, Result, fail};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -98,7 +98,7 @@ impl Drop for Closing {
 }
 
 fn no_turn() -> Error {
-    omgui_util::error::err(Errc::NotFound, "no such turn in the session")
+    omgui_util_api::error::err(Errc::NotFound, "no such turn in the session")
 }
 
 impl Library {
@@ -255,7 +255,7 @@ impl Library {
         let id = writer.session();
         let mut entries = self.live.locked();
         let entry = entries.get_mut(id.as_str()).filter(|entry| Arc::ptr_eq(&entry.live.writer, writer))
-            .ok_or_else(|| omgui_util::error::err(Errc::Conflict, format!("session {id} no longer owns this writer")))?;
+            .ok_or_else(|| omgui_util_api::error::err(Errc::Conflict, format!("session {id} no longer owns this writer")))?;
         if entry.closing { return fail(Errc::Busy, format!("session {id} is still closing")) }
         entry.closing = true;
         Ok(Closing { library: Arc::clone(self), writer: Arc::clone(writer) })
@@ -359,7 +359,7 @@ impl Library {
         self.journal(id)?.load_at(seq)
     }
 
-    fn each_patch(&self, id: &str, mut f: impl FnMut(&omgui_core::Patch)) -> Result<()> {
+    fn each_patch(&self, id: &str, mut f: impl FnMut(&omgui_core_api::Patch)) -> Result<()> {
         let journal = self.live.locked().get(id).map(|entry| Arc::clone(&entry.live.journal));
         if let Some(journal) = journal {
             for patch in journal.patches(1)? { f(&patch?); }
@@ -459,5 +459,24 @@ impl Library {
 
     pub fn export_xml(&self, id: &str, out: &Path) -> Result<()> {
         std::fs::write(out, omgui_core::xml::to_string(&*self.load(id)?)).with_context(|| out.display().to_string())
+    }
+}
+
+impl omgui_bus_api::sharing::SharedSessions<Store, SessionWriter> for Library {
+    fn store(&self) -> &Store { self.store() }
+    fn live_writer(&self, id: &str) -> Option<Arc<SessionWriter>> { self.live(id).map(|live| live.writer) }
+    fn open_writer(&self, id: &str) -> Option<Arc<SessionWriter>> { self.open(id).ok().map(|live| live.writer) }
+    fn load(&self, id: &str) -> Option<Arc<Dom>> { self.load(id).ok() }
+}
+
+use omgui_core_api::projects::{ProjectMember, ProjectSessions};
+
+impl ProjectSessions for Library {
+    fn load(&self, id: &str) -> Result<Arc<Dom>> { self.load(id) }
+    fn commit(&self, id: &str, draft: Draft) -> Result<Patch> { self.commit(id, draft) }
+    fn native_sessions(&self, harness: &str) -> Result<std::collections::HashMap<String, String>> { self.native_sessions(harness) }
+    fn project_members(&self, project: Option<&str>) -> Result<Vec<Arc<ProjectMember>>> { self.project_members(project) }
+    fn visit_project(&self, project: &str, visit: &mut dyn FnMut(&Arc<ProjectMember>, &Dom)) -> Result<()> {
+        self.visit_project(project, visit)
     }
 }

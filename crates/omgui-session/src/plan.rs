@@ -4,14 +4,15 @@ use std::collections::BTreeMap;
 use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::{Arc, Mutex};
 use omgui_bus::SessionWriter;
-use omgui_util::LockExt;
+use omgui_util_api::LockExt;
 use super::no_session;
-use omgui_contracts_harness::{Answer, HarnessSession};
-use omgui_core::{DecisionStatus, Dom, DomWriter, Draft, ElementKind, MessageKind, Node, Op, Patch, PatchSink, Role, SessionMode, TodoState, TurnStatus, Value, attr};
+use omgui_harness_api::Answer;
+use omgui_harness_runtime::HarnessSession;
+use omgui_core_api::writer::DomWriter;
+use omgui_core_api::{DecisionStatus, Dom, Draft, ElementKind, MessageKind, Node, Op, Patch, PatchSink, Role, SessionMode, TodoState, TurnStatus, Value, attr};
 use omgui_core_api::NodeId;
 use omgui_core_api::{DecisionKind, answer};
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Result};
+use omgui_util_api::error::{Errc, Result, fail};
 
 pub const PLAN_STEP: &str = "[Plan mode] Tools that change files or run commands are blocked until the user \
 approves a plan. Investigate with read-only tools only, then answer with a concise numbered plan for the \
@@ -316,7 +317,7 @@ pub fn end(dom: &Dom, sink: &dyn PatchSink) -> Result<()> {
 
 pub fn submit(sink: &dyn PatchSink, session: NodeId, step: NodeId, plan: &str) -> Result<NodeId> {
     sink.commit(Draft::set(step, attr::STATE, "done"))?;
-    let attrs = [(attr::KIND, Value::from("plan")), (attr::STATUS, Value::from("waiting")), (attr::CREATED, Value::Int(omgui_util::time::now_ms()))];
+    let attrs = [(attr::KIND, Value::from("plan")), (attr::STATUS, Value::from("waiting")), (attr::CREATED, Value::Int(omgui_util_api::time::now_ms()))];
     let card = sink.commit(Draft::insert(session, ElementKind::Decision, attrs, plan))?.node;
     sink.commit(Draft::set(session, attr::PLAN_REVIEWED, card.0.to_string()))?;
     Ok(card)
@@ -360,7 +361,7 @@ pub fn ready_patch(dom: &Dom, patch: &Patch) -> Option<NodeId> {
             return (dom.get(patch.node)?.kind == ElementKind::Turn && ready_turn(dom, patch.node)).then_some(patch.node);
         }
         Op::Insert { kind: ElementKind::Message, .. } | Op::Append { .. } => {}
-        Op::Set { name, .. } if matches!(name.as_str(), omgui_core::schema::TEXT | attr::ROLE | attr::KIND) => {}
+        Op::Set { name, .. } if matches!(name.as_str(), omgui_core_api::schema::TEXT | attr::ROLE | attr::KIND) => {}
         _ => return None,
     }
     if dom.root()?.str_attr(attr::MODE) != Some(SessionMode::Plan.as_str()) { return None; }

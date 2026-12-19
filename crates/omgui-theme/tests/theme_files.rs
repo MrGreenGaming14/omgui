@@ -1,7 +1,7 @@
 use omgui_theme::*;
 use omgui_theme::model::{Color, Font, Shadow};
-use omgui_settings::app::{Appearance, ThemeRef};
-use omgui_util::fs::canonicalize;
+use omgui_settings_api::theme::ThemeRef;
+use omgui_exec::paths::canonicalize;
 use std::fs;
 use std::path::Path;
 

@@ -1,4 +1,6 @@
-import {useSlots} from '../../../app/shared/slots';
+import {hostClient} from '../../../ui/client';
+import type {SidebarPage} from './api';
+import {useSlots} from './slots';
 import {formatRelativeTime} from '../../../ui/history';
 import {createContext, memo, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode, type SVGProps} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
@@ -11,7 +13,8 @@ import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Text} from '@astryxdesign/core/Text';
 import type {SessionRow} from '../../../app/shared/api';
-import {sessionTitle, type HistoryState, type SessionAction, type SessionSections} from '../../sessions/renderer/api';
+import {sessionTitle} from '../../sessions/shared/api';
+import {type HistoryState, type SessionAction, type SessionSections} from '../../sessions/renderer/api';
 import {MobileHost} from './MobileNav';
 import type {ProjectAction} from '../../projects/renderer/api';
 import type {UsageSelection} from '../../usage/renderer/api';
@@ -30,8 +33,6 @@ function SettingsIcon(props: SVGProps<SVGSVGElement>) {
     <circle cx="7" cy="7" r="3" />
   </svg>;
 }
-
-import type {SidebarPage} from '../../../app/shared/slots';
 
 interface SidebarProps {
   history: HistoryState;
@@ -288,8 +289,8 @@ export const Sidebar = memo(function Sidebar({
           {mobile ? <img src="./icon-192.png" alt="" className="mobile-logo" /> : <i className="local-dot" aria-hidden />}
           <StackItem size="fill">
             {mobile ? <Text weight="semibold" type="large">Oh My GUI</Text> : <VStack gap={0}>
-              <Text weight="semibold">{window.omgui.host === 'desktop' ? 'This computer' : location.hostname.split('.')[0]}</Text>
-              <Text type="supporting" color="secondary">{window.omgui.host === 'desktop' ? 'Local workspace' : 'Remote workspace'}</Text>
+              <Text weight="semibold">{hostClient().host === 'desktop' ? 'This computer' : location.hostname.split('.')[0]}</Text>
+              <Text type="supporting" color="secondary">{hostClient().host === 'desktop' ? 'Local workspace' : 'Remote workspace'}</Text>
             </VStack>}
           </StackItem>
           {onClose && <Button label="Close sessions" isIconOnly icon={<Icon icon="close" size="sm" />} variant="ghost" onClick={onClose} />}

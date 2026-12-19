@@ -163,7 +163,7 @@ test('dropping the Rust plan does not erase independent package ownership', t =>
 
 test('addon helper package changes independently require native checks', t => {
   const native = 'desktop/features/demo/native/binding.test.mjs';
-  const helpers = ['omgui-mcp', 'omgui-project-files'];
+  const helpers = ['omgui-app', 'omgui-project-files'];
   const {root, base, commit} = repository(t, {
     'Cargo.toml': '[workspace]\nmembers = ["crates/*", "desktop/addon"]\nresolver = "2"\n',
     'desktop/addon/Cargo.toml': '[package]\nname = "addon"\nversion = "0.1.0"\n',
@@ -250,14 +250,17 @@ test('only explicit, nonblank reasons can excuse tests outside the CI runner set
   const {root} = repository(t, {
     ...cargo,
     [manual]: 'const INPUT: &str = "mod example;"; #[test] #[ignore = "requires credentials"] fn live() {}',
+    'crates/fresh/tests/broker.rs': `#[path = "common/worker.rs"] mod worker;
+      #[test] #[ignore = "requires credentials"] fn live() { worker::start(); }`,
+    'crates/fresh/tests/common/worker.rs': 'pub fn start() {}',
     [other]: '#![cfg(target_os = "plan9")]\n#[test] fn special() {}',
   });
   const analysis = analyze(root, '', 'HEAD', pr);
   const cert = certificate(inventory(root), analysis, schedule(analysis.plan));
-  assert.deepEqual(cert.excuses.map(e => e.path), [`${manual}::live`, other]);
-  assert.ok(!cert.obligations.some(o => o.expected.some(id => /:(live|other)$/.test(id))));
+  assert.deepEqual(cert.excuses.map(e => e.path), ['crates/fresh/tests/broker.rs::live', `${manual}::live`, other]);
+  assert.ok(!cert.obligations.some(o => o.expected.some(id => /:(broker|live|other)$/.test(id))));
   check(root, cert);
-  cert.excuses[0].reason = ' ';
+  cert.excuses[1].reason = ' ';
   check(root, cert, /Unclaimed test: crates\/fresh\/tests\/live.rs::live/);
 });
 

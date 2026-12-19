@@ -4,8 +4,9 @@ use crate::*;
 use omgui_bus::{Authorize, JournalOptions, SessionId, SessionWriter, Store};
 use omgui_bus_api::NodeKey;
 use omgui_session::library::Library;
-use omgui_contracts_base::tools::{CallCtx, call};
-use omgui_core::{Dom, Draft, ElementKind as K, PatchSink, Value, attr};
+use omgui_tools_api::CallCtx;
+use omgui_tools::call;
+use omgui_core_api::{Dom, Draft, ElementKind as K, PatchSink, Value, attr};
 use omgui_core_api::NodeId;
 use crate::model::{DigestContent, DigestState, PinnedFile, ProjectSettings};
 use omgui_util_api::error::{Errc, Result};
@@ -33,10 +34,10 @@ fn env() -> Env {
     let calls = Arc::new(AtomicUsize::new(0));
     let summarizers: Summarizers = Arc::new(move |model: Option<&str>| {
         let (calls, fail) = (calls.clone(), model == Some("broken"));
-        let summarize: omgui_contracts_base::Summarize = Arc::new(move |_: String, _: String| -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
+        let summarize: omgui_base_api::Summarize = Arc::new(move |_: String, _: String| -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
             let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
             let answer = format!(r#"{{"summary":"digest {n}","decisions":[],"files":[],"open_items":[],"pointers":["T1"]}}"#);
-            Box::pin(async move { if fail { omgui_util::error::fail(Errc::Closed, "model unavailable") } else { Ok(answer) } })
+            Box::pin(async move { if fail { omgui_util_api::error::fail(Errc::Closed, "model unavailable") } else { Ok(answer) } })
         });
         (summarize, model.map(str::to_owned))
     });
@@ -455,7 +456,7 @@ async fn rename_preserves_project_files_and_live_and_closed_sessions() {
         digest_model: Some("digest-model".into()),
         folder: Some(folder.clone()),
         notes_in_context: true,
-        jam: omgui_settings_api::JamOverrides { model: Some("@smol".into()), ..Default::default() },
+        jam: [("model".into(), "@smol".into())].into_iter().collect(),
     };
     svc.create(from, &settings).unwrap();
     let note = "- original note\r\n";

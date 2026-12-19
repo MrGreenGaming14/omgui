@@ -3,6 +3,7 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {run} from 'node:test';
 import type {TestEvent} from 'node:test/reporters';
+import {fileURLToPath} from 'node:url';
 import {inspect} from 'node:util';
 import {measurements} from '../driver/metric.mjs';
 
@@ -11,12 +12,13 @@ type Summary = Extract<TestEvent, {type: 'test:summary'}>['data'];
 interface FileResult {
   file: string;
   skippedSuite: boolean;
+  summary?: Summary;
   failure?: string;
   output: string;
 }
 
 const [tier, verbosity, ...paths] = process.argv.slice(2);
-if (tier === 'unit') delete process.env.TSX_TSCONFIG_PATH;
+if (tier === 'unit') process.env.TSX_TSCONFIG_PATH = fileURLToPath(new URL('../../desktop/tsconfig.base.json', import.meta.url));
 if (tier === 'native') process.env.OMGUI_NODE_KEY_STORE = 'file';
 if (tier === 'tooling') {
   process.env.TSX_TSCONFIG_PATH = resolve('../tooling/tsconfig.json');
@@ -45,8 +47,13 @@ for await (const event of stream as AsyncIterable<TestEvent>) {
   switch (event.type) {
     case 'test:summary':
       if (file) {
-        publish(event.data.file, file, event.data);
-        files.delete(event.data.file);
+        const {success, counts} = event.data;
+        if (success && counts.passed && counts.passed === counts.tests && !file.failure && !file.skippedSuite && verbosity !== 'verbose') {
+          publish(event.data.file, file, event.data);
+          files.delete(event.data.file);
+        } else {
+          file.summary = event.data;
+        }
       }
       break;
     case 'test:stdout':
@@ -74,7 +81,7 @@ for await (const event of stream as AsyncIterable<TestEvent>) {
   }
 }
 
-for (const [path, file] of files) publish(path, file);
+for (const [path, file] of files) publish(path, file, file.summary);
 
 function publish(path: string, {file, skippedSuite, failure, output}: FileResult, summary?: Summary) {
   const counts = summary?.counts;

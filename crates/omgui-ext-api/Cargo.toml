@@ -1,0 +1,10 @@
+[package]
+name = "omgui-ext-api"
+description = "Extension manifests, Host RPC v1 and native transport"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,25 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/process-manager/host/platform.ts",
+    "features/process-manager/host/processManager.ts",
+    "features/process-manager/host/wiring.ts",
+    "features/process-manager/renderer/ProcessManagerTile.tsx",
+    "features/process-manager/renderer/client.ts",
+    "features/process-manager/renderer/processManagerModel.ts",
+    "features/process-manager/renderer/wiring.ts",
+    "features/process-manager/shared/processManager.ts",
+    "features/process-manager/shared/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.process-manager.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+import {client} from './client';
 import {useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
@@ -9,17 +10,16 @@ import {List, ListItem} from '@astryxdesign/core/List';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import type {ProfileLayout} from '../shared/profiles';
+import type {ProfileLayout} from '../shared/api';
 import {copyProfileName} from './profilesModel';
 import {useProfileManagement} from './profilesStore';
-import type {Tile} from '../../tiling/shared/api';
 import './profiles.css';
 
 interface ProfilesPanelProps {
   switchProfile: (slug: string) => Promise<void>;
   applyLayout: (layout: ProfileLayout) => void;
   currentLayout: () => ProfileLayout | undefined;
-  openTile: (tile: Tile) => void;
+  openTile: (tile: 'appearance' | 'buttons') => void;
   openTemplates: (name: string) => void;
   toggleLayoutLock: () => void;
 }
@@ -55,20 +55,20 @@ export function ProfilesPanel({switchProfile, applyLayout, currentLayout, openTi
     const target = renaming;
     if (!target?.draft.trim()) return;
     void mutate(async commit => {
-      commit(await window.omgui.profilesRename(target.slug, target.draft.trim()));
+      commit(await client().profilesRename(target.slug, target.draft.trim()));
       setRenaming(undefined);
       return undefined;
     });
   };
 
   const remove = (slug: string) => void mutate(async commit => {
-    commit(await window.omgui.profilesDelete(slug));
+    commit(await client().profilesDelete(slug));
     setDeleting(undefined);
     return `Deleted profile ${slug}.`;
   });
 
   const importProfile = () => void mutate(async commit => {
-    const result = await window.omgui.profilesImport();
+    const result = await client().profilesImport();
     if (!result) return undefined;
     commit(result.snapshot);
     setImported(result.slug);
@@ -76,7 +76,7 @@ export function ProfilesPanel({switchProfile, applyLayout, currentLayout, openTi
   });
 
   const exportProfile = (slug: string) => void mutate(async () => {
-    const result = await window.omgui.profilesExport(slug);
+    const result = await client().profilesExport(slug);
     return result ? [`Exported profile ${slug} to ${result.path}`, ...result.warnings].join('; ') : undefined;
   });
 
@@ -84,7 +84,7 @@ export function ProfilesPanel({switchProfile, applyLayout, currentLayout, openTi
     const layout = currentLayout();
     if (!layout) return;
     void mutate(async commit => {
-      commit(await window.omgui.profilesSaveLayout(layout));
+      commit(await client().profilesSaveLayout(layout));
       return 'Saved the current layout to the active profile.';
     });
   };
@@ -104,7 +104,7 @@ export function ProfilesPanel({switchProfile, applyLayout, currentLayout, openTi
             onClick={() => snapshot && exportProfile(snapshot.activeSlug)} />
           <Button label="Import…" size="sm" variant="ghost" isDisabled={busy} onClick={importProfile} />
           <Button label="Open folder" size="sm" variant="ghost" isDisabled={busy || !active}
-            onClick={() => void mutate(async () => { await window.omgui.profilesOpenFolder(); return undefined; })} />
+            onClick={() => void mutate(async () => { await client().profilesOpenFolder(); return undefined; })} />
           <Button label="Refresh" size="sm" variant="ghost" isLoading={loading} isDisabled={busy}
             onClick={() => void refresh()} />
         </HStack>

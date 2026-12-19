@@ -1,1 +1,4 @@
-export {useDelegatedChildren, type DelegatedChild} from './sessionActivityModel';
+import type {AgentItem} from '../shared/api';
+
+export type DelegatedChild = Pick<AgentItem, 'nodeId' | 'title' | 'harness' | 'summary' | 'waitingForInput' |
+  'statusLabel' | 'canStop' | 'running' | 'output'> & {childSessionId: string; delegatedAccess: string};

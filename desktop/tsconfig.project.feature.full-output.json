@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/full-output/renderer/FullOutputAction.tsx",
+    "features/full-output/renderer/client.ts",
+    "features/full-output/renderer/wiring.ts",
+    "features/full-output/verify/full-output-provider.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.full-output.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

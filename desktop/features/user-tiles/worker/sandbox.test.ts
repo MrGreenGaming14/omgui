@@ -68,6 +68,44 @@ test('shared Worker isolates compartments and recovers host state after a hard d
   await probe('throw Object.defineProperty(new Error(), "message", {get(){while(true){}}})', /execution failed/);
   await probe('const a = []; a.length = 2; a.extra = true; return a', /Unsupported tile result/);
   const event = {kind:'press', id:'button', value:null} as const;
+  const initialize: NonNullable<Render['initialize']> = {
+    protocol: 1, grants: [], settings: {}, manifest: {
+      manifest: 1, id: 'tile-query', title: 'Query', version: '1', enabledByDefault: true, trust: 'local',
+      entry: {runtime: 'js', main: 'query.ts'}, permissions: ['sessions.read', 'exec.gated'],
+      contributes: {tiles: [{id:'tile-query', title:'Query', view:{kind:'tree', entry:'query.ts'}}]},
+    },
+  };
+  const sessionQuery = {...request('return null'), event, instance: 'query', initialize, source:
+    'function init(){return null} function view(s){return ui.text(JSON.stringify(s))}' +
+    'function update(state,e){if(e.kind==="effect_result")return [e.id,e.value];' +
+    'return {state,effects:[host.call("sessions.read",{session:"abc"})]}}'};
+  await assert.rejects(host.render({...sessionQuery, initialize: {...initialize, protocol: 2 as 1}}), /Unsupported Host RPC/);
+  const port = {
+    active: () => true,
+    session: 'abc',
+    subscribed: () => assert.fail('Read must not subscribe'),
+    execute: async () => { throw new Error('Unexpected execution'); },
+    async rpc(frame: string) {
+      const {id, ...call} = JSON.parse(frame);
+      assert.deepEqual(call, {jsonrpc:'2.0', method:'sessions.read', params:{session:'abc'}});
+      return {jsonrpc:'2.0' as const, id, result:{seq:3}};
+    },
+  };
+  assert.equal((await host.render(sessionQuery, undefined, port)).node.props?.text, '["sessions.read",{"seq":3}]');
+  const denied = await host.render(sessionQuery, undefined, {...port, rpc: async frame => ({jsonrpc:'2.0',
+    id: JSON.parse(frame).id, error:{code:-32000, message:'sessions.read denied'}})});
+  assert.equal(denied.node.props?.text, '["sessions.read",{"ok":false,"error":"sessions.read denied"}]');
+  const task = {...sessionQuery, instance:'task',
+    source: sessionQuery.source.replace('host.call("sessions.read",{session:"abc"})', 'fx.task("pwd","pwd")')};
+  const reviewed: string[] = [];
+  const run = {...port, async execute(target: string, command: string) {
+    reviewed.push(target + ':' + command);
+    return {ok:true, stdout:'/workspace'};
+  }};
+  assert.equal((await host.render(task, undefined, run)).node.props?.text, '["pwd",{"ok":true,"stdout":"/workspace"}]');
+  await host.render({...task, event: {kind:'change', id:'text', value:'pwd'}}, undefined, run);
+  assert.deepEqual(reviewed, ['abc:pwd']);
+  await check();
   const regex = {...request('return saved'), saved: 'before', source: source('return saved').replace(
     'update(state){return state}', 'update(state){return /^(a+)+$/.test("a".repeat(50)+"!")}')};
   assert.equal((await host.render(regex)).node.props?.text, '"before"');

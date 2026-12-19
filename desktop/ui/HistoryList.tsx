@@ -7,7 +7,6 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 
 type Pins = ReadonlySet<string> | null;
-type Title = 'Projects' | 'Sessions';
 
 export function useHistoryList<T>(rows: readonly T[], pins: Pins, filter: (rows: readonly T[], query: string, pins: Pins) => T[]) {
   const [query, setQuery] = useState('');
@@ -21,7 +20,7 @@ export function useHistoryList<T>(rows: readonly T[], pins: Pins, filter: (rows:
 }
 
 export function ListHeader({title, count, children, onRefresh, loading}: {
-  title: Title; count: number; children: ReactNode; onRefresh: () => void; loading?: boolean;
+  title: string; count: number; children: ReactNode; onRefresh: () => void; loading?: boolean;
 }) {
   return (
     <HStack gap={2} align="center" justify="between" wrap="wrap">
@@ -45,9 +44,9 @@ export function ListNotice({children, error}: {children: string; error?: boolean
   );
 }
 
-export function HistoryList({title, query, setQuery, placeholder, controls, loading, error, onRetry, children}: {
-  title: Title; query: string; setQuery: (query: string) => void; placeholder: string; controls?: ReactNode;
-  loading: boolean | 'refreshing'; error?: string; onRetry: () => void; children: ReactNode[];
+export function HistoryList({title, keepRowsWhileLoading, query, setQuery, placeholder, controls, loading, error, onRetry, children}: {
+  title: string; query: string; setQuery: (query: string) => void; placeholder: string; controls?: ReactNode;
+  keepRowsWhileLoading?: boolean; loading: boolean | 'refreshing'; error?: string; onRetry: () => void; children: ReactNode[];
 }) {
   const noun = title.toLowerCase();
   return (
@@ -63,7 +62,7 @@ export function HistoryList({title, query, setQuery, placeholder, controls, load
       {loading === true && <Text role="status" type="supporting" color="secondary">Loading {noun}…</Text>}
       {!loading && !children.length ? (
         <Text color="secondary">{query.trim() ? `No matching ${noun}.` : `No ${noun} yet.`}</Text>
-      ) : (!loading || title === 'Sessions') && (
+      ) : (!loading || keepRowsWhileLoading) && (
         <List edge="flush" density="compact" hasDividers>{children}</List>
       )}
     </>

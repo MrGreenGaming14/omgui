@@ -1,4 +1,5 @@
-import {useSlots} from '../../../app/shared/slots';
+import {client} from './client';
+import {useSlots} from './slots';
 import {useDomainResource, type PollTarget} from '../../../ui/useDomainResource';
 import {useCallback, useId, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
@@ -6,19 +7,20 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Icon} from '@astryxdesign/core/Icon';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import {invalidateModelCatalog, modelErrorText} from '../../session-controls/renderer/api';
-import {Feedback, loadCatalog, ResourceStatus, splitSelectors, useApplyModel, type SessionTarget} from './domainScreenControls';
-import {ComposerIcon} from '../../../ui/ComposerIcons';
+import {modelErrorText} from '../../session-controls/shared/api';
+import {splitSelectors} from '../../preferences/shared/api';
+import {Feedback, loadCatalog, ResourceStatus, useApplyModel, type SessionTarget} from './domainScreenControls';
+import {InputIcon} from '../../../ui/InputIcons';
 import {PlusIcon} from '../../../ui/SidebarIcons';
-import type {CustomProvider, HarnessDefault, ModelOverride, ModelSettings, ModelSettingsChange} from '../shared/domainScreens';
+import type {CustomProvider, HarnessDefault, ModelOverride, ModelSettings, ModelSettingsChange} from '../shared/api';
 
-const loadSettings = () => window.omgui.modelsSettings();
-const settingsStamp = () => window.omgui.modelsSettingsStamp();
+const loadSettings = () => client().modelsSettings();
+const settingsStamp = () => client().modelsSettingsStamp();
 
 function CurrentSelection({session, screen, error, notice}: {
   session: string; screen: PollTarget; error?: string; notice?: string;
 }) {
-  const read = useCallback(() => window.omgui.sessionControls(session, 'omp', false), [session]);
+  const read = useCallback(() => client().sessionControls(session, 'omp', false), [session]);
   const active = useDomainResource(read, screen);
   const problem = error ?? active.error;
   return <>
@@ -30,11 +32,12 @@ function CurrentSelection({session, screen, error, notice}: {
 function Catalog({search, setSearch, ...target}: SessionTarget & {
   screen: PollTarget; search: string; setSearch: (value: string) => void;
 }) {
+  const {invalidateModelCatalog} = useSlots();
   const force = useRef(false);
   const load = useCallback(async () => {
     if (force.current) {
       force.current = false;
-      await window.omgui.modelsRefresh();
+      await client().modelsRefresh();
       invalidateModelCatalog();
     }
     return loadCatalog();
@@ -52,7 +55,7 @@ function Catalog({search, setSearch, ...target}: SessionTarget & {
   const models = resource.value ? query ? resource.value.models.filter(model => matches(`${model.name} ${model.selector} ${model.provider}`)) : resource.value.models : [];
   const roles = resource.value ? query ? resource.value.roles.filter(role => matches(`${role.role} ${role.selector}`)) : resource.value.roles : [];
   const row = (kind: 'role' | 'model', id: string, name: string, selector: string) => <li key={`${kind}:${id}`}>
-    {kind === 'role' ? <Icon icon="viewColumns" color="secondary" /> : <ComposerIcon name="model" />}
+    {kind === 'role' ? <Icon icon="viewColumns" color="secondary" /> : <InputIcon name="model" />}
     <VStack gap={0.5}>
       <Text weight="medium">{name}</Text>
       {name !== selector && <Text type="supporting">{selector}</Text>}
@@ -88,7 +91,7 @@ function Catalog({search, setSearch, ...target}: SessionTarget & {
         </ul>
       </VStack>}
     </> : <VStack gap={2} hAlign="center" paddingBlock={6}>
-      <ComposerIcon name="model" />
+      <InputIcon name="model" />
       <Text weight="medium" role="status">{query ? 'No matching models or roles' : 'No models yet'}</Text>
       {query ? <Button label="Clear search" size="sm" onClick={() => setSearch('')} />
         : <Text type="supporting">Add a provider or sign in through Accounts to get started.</Text>}
@@ -247,7 +250,7 @@ function ProviderEditor({settings, busy, change, editor, error, close}: Settings
         <Text type="supporting">Exact IDs from the server, separated by commas or new lines.</Text>
       </label>
       {provider.id && ids.length > 0 && <HStack className="models-preview" gap={2} vAlign="center" wrap="wrap" padding={2}>
-        <ComposerIcon name="model" />
+        <InputIcon name="model" />
         <Text type="supporting">In catalog</Text>
         <Text type="code">{provider.id}/{ids[0]}</Text>
         {ids.length > 1 && <Text type="supporting">+{ids.length - 1} more</Text>}
@@ -298,7 +301,7 @@ function HarnessForm({item, busy, change, revision}: {item: HarnessDefault; busy
 function Settings({screen, providers, editor, edit, view}: {
   screen: PollTarget; providers: boolean; editor?: Editor; edit: (item?: Editor, saved?: boolean) => void; view: (id: string) => void;
 }) {
-  const {ModelRoles} = useSlots();
+  const {ModelRoles, invalidateModelCatalog} = useSlots();
   const resource = useDomainResource(loadSettings, screen, settingsStamp);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{error?: string; notice?: string; provider?: string}>({});
@@ -309,7 +312,7 @@ function Settings({screen, providers, editor, edit, view}: {
     setBusy(true);
     setMessage({});
     try {
-      const saved = await window.omgui.modelsEdit(revision, action);
+      const saved = await client().modelsEdit(revision, action);
       if (!saved) return false;
       resource.setValue(saved);
       invalidateModelCatalog(saved.stamp);
@@ -379,7 +382,7 @@ export function ModelsScreen({session, harness, project, onOpenAccounts, isDetac
   };
   return <VStack ref={screen} className="preferences-panel standalone-domain models-screen" width="100%" gap={4} role="region" aria-label="Models">
     {editor ? <HStack gap={2} vAlign="center">
-      <ComposerIcon name="model" />
+      <InputIcon name="model" />
       <Heading level={2}>{editor === 'new' ? 'Add provider' : `Edit ${editor.id}`}</Heading>
     </HStack> : <VStack gap={3}>
       <HStack gap={2} vAlign="center" hAlign="between" wrap="wrap">

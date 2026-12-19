@@ -4,8 +4,7 @@ use std::path::PathBuf;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use omgui_util::error::fail;
-use omgui_util_api::error::{Errc, Error, Result};
+use omgui_util_api::error::{Errc, Error, Result, fail};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -277,5 +276,5 @@ fn error(id: Value, code: i32, message: &str) -> Value {
 }
 
 fn valid_id(id: &Value) -> bool { id.is_string() || id.is_i64() }
-fn closed() -> Error { omgui_util::error::err(Errc::Closed, "OMP LSP tunnel closed") }
-fn timed_out() -> Error { omgui_util::error::err(Errc::Timeout, "OMP LSP tunnel timed out") }
+fn closed() -> Error { omgui_util_api::error::err(Errc::Closed, "OMP LSP tunnel closed") }
+fn timed_out() -> Error { omgui_util_api::error::err(Errc::Timeout, "OMP LSP tunnel timed out") }

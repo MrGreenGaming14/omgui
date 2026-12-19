@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/files/renderer/api.ts",
+    "features/files/shared/api.ts"
+  ],
+  "references": []
+}

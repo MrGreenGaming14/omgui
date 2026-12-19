@@ -1,0 +1,31 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "ui/FileChipIcon.tsx",
+    "ui/HistoryList.tsx",
+    "ui/InputIcons.tsx",
+    "ui/SidebarIcons.tsx",
+    "ui/ansi.ts",
+    "ui/ansiText.tsx",
+    "ui/client.ts",
+    "ui/harnessNames.ts",
+    "ui/history.ts",
+    "ui/keymap.ts",
+    "ui/motion.ts",
+    "ui/platform.ts",
+    "ui/remoteFeed.ts",
+    "ui/resizeOwners.ts",
+    "ui/responsive.ts",
+    "ui/sessionFeed.ts",
+    "ui/sharedResizeObserver.ts",
+    "ui/slots.ts",
+    "ui/tileZoom.ts",
+    "ui/useDomainResource.ts",
+    "ui/usePaneSlot.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.shared.json"
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {setImmediate} from 'node:timers/promises';
-import type {UpdatesApi, UpdatesOverview} from '../shared/updates';
+import type {UpdatesApi, UpdatesOverview} from '../shared/api';
 import {createUpdatesStore} from './updatesState';
 
 function overview(offered: string | null): UpdatesOverview {

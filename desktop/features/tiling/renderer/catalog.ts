@@ -1,11 +1,13 @@
+import {extensionRegistry} from '../../extensions/shared/api';
+import {surfaceTiles} from '../../surfaces/shared/api';
 import type {IconName} from '@astryxdesign/core/Icon';
-import type {BuiltinTile} from '../shared/layout';
+import {isCoreTile, type BuiltinTile, type CoreTile} from '../shared/api';
 
 export type TileIcon = IconName | 'chat' | 'notes' | 'folder' | 'script';
 
 type TileLifecycle = 'own' | 'slots' | 'retain' | 'pause';
 
-export const TILE_CATALOG = {
+const coreCatalog = {
   sidebar: {title: 'Sidebar', icon: 'viewColumns', lifecycle: 'retain'},
   chat: {title: 'Chat', icon: 'chat', lifecycle: 'slots'},
   composer: {title: 'Composer', icon: 'arrowUp', lifecycle: 'slots'},
@@ -14,11 +16,8 @@ export const TILE_CATALOG = {
   files: {title: 'Files', icon: 'folder', lifecycle: 'pause'},
   terminal: {title: 'Terminal', icon: 'script', lifecycle: 'own'},
   'process-manager': {title: 'Process Manager', icon: 'arrowsUpDown', lifecycle: 'own'},
-  surfaces: {title: 'Surfaces', icon: 'viewColumns', lifecycle: 'own'},
+  ...surfaceTiles,
   diff: {title: 'Diff', icon: 'viewColumns', lifecycle: 'pause'},
-  jam: {title: 'Jam', icon: 'folder', lifecycle: 'pause'},
-  'jam.board': {title: 'Jam Board', icon: 'chat', lifecycle: 'pause'},
-  'jam.graph': {title: 'Jam Graph', icon: 'viewColumns', lifecycle: 'pause'},
   agents: {title: 'Live Agents', icon: 'viewColumns', lifecycle: 'own'},
   jobs: {title: 'Background Jobs', icon: 'clock', lifecycle: 'own'},
   session: {title: 'Session tree', icon: 'arrowsUpDown', lifecycle: 'own'},
@@ -41,4 +40,14 @@ export const TILE_CATALOG = {
   'screen.peers': {title: 'Peers screen', icon: 'viewColumns', lifecycle: 'pause'},
   'remote-shell': {title: 'Remote shell', icon: 'script', lifecycle: 'pause'},
   blank: {title: 'Blank', icon: 'viewColumns', lifecycle: 'pause'},
-} satisfies Record<BuiltinTile, {title: string; icon: TileIcon; lifecycle: TileLifecycle}>;
+} satisfies Record<CoreTile, {title: string; icon: TileIcon; lifecycle: TileLifecycle}>;
+
+export function tileMetadata(id: BuiltinTile): {title: string; icon: TileIcon; lifecycle: TileLifecycle} {
+  if (isCoreTile(id)) return coreCatalog[id];
+  const {tile: {title, icon, lifecycle}} = extensionRegistry.tile(id)!;
+  return {
+    title,
+    icon: icon === 'folder' || icon === 'chat' || icon === 'script' || icon === 'notes' || icon === 'viewColumns' ? icon : 'script',
+    lifecycle: lifecycle === 'own' || lifecycle === 'retain' || lifecycle === 'slots' ? lifecycle : 'pause',
+  };
+}

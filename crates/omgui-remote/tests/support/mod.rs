@@ -2,13 +2,14 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
-use omgui_contracts_base::tools::{CallCtx, ToolSpec, call};
+use omgui_tools_api::{CallCtx, ToolSpec};
+use omgui_tools::call;
 use omgui_remote::{
     AgentSocket, Approval, Audit, AuditRecord, Endpoint, Host, Prompt, PromptQueue, RemoteService,
     RemoteServiceConfig, tools,
 };
 use omgui_settings_api::RemoteHost;
-use omgui_util::exec::NoWindow;
+use omgui_workload::process::NoWindow;
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -200,7 +201,9 @@ impl Rig {
             known_hosts_write: known_hosts.clone(),
             agent: Some(socket),
         };
-        let service = Arc::new(RemoteService::new(Audit::memory(), queue, config));
+        let service = Arc::new(RemoteService::new(Audit::memory(), queue, config, || {
+            omgui_trust::NodeIdentity::generate().map(|id| Arc::new(id) as _)
+        }));
         service.hosts().replace_all([Host {
             name: "box".into(),
             target: endpoint(server.port),

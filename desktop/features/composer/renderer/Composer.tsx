@@ -1,5 +1,6 @@
-import {useSlots, type RendererSlots} from '../../../app/shared/slots';
-import {memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ComponentProps} from 'react';
+import type {ComposerProps} from './api';
+import {useSlots} from './slots';
+import {memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {ChatComposer} from '@astryxdesign/core/Chat';
 import {useMediaQuery} from '@astryxdesign/core/hooks';
@@ -8,11 +9,12 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {Token} from '@astryxdesign/core/Token';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
-import type {Transcript} from '../../../app/shared/api';
+import type {Transcript} from '../../transcript/shared/api';
 import type {BusySendMode} from '../../preferences/shared/api';
-import {describePromptFileType, formatFileSize} from '../shared/promptFiles';
-import type {ComposerControlAccess} from '../../session-controls/renderer/api';
-import {ComposerIcon} from '../../../ui/ComposerIcons';
+import {describePromptFileType} from '../shared/promptFiles';
+import {formatFileSize} from '../shared/api';
+import type {ComposerControlAccess} from '../../session-controls/shared/api';
+import {InputIcon} from '../../../ui/InputIcons';
 import {useComposer, useConversationStatus} from './composerContext';
 import {AttachFiles} from './AttachImages';
 import {
@@ -65,8 +67,6 @@ const SessionTodos = memo(function SessionTodos({todos}: {todos: Transcript['tod
     </details>
   );
 });
-
-type ComposerProps = ComponentProps<RendererSlots['Composer']>;
 
 export function Composer({read, voice, voiceTrigger, voiceLabel, outputRate, signal, editor, rotateWords}: ComposerProps) {
   const {MobileChanges, SessionControls} = useSlots();
@@ -236,7 +236,7 @@ export function Composer({read, voice, voiceTrigger, voiceLabel, outputRate, sig
   const placeholder = voiceLabel ?? (working ? `${sendLabel} a message…` : promptHarness ? `Ask ${promptHarness} anything…` : 'Ask anything…');
   const stop = working && (
     <Button label="Interrupt" tooltip={canEscapeInterrupt ? 'Interrupt (Esc)' : 'Interrupt'} variant="secondary" size="sm"
-      className="composer-stop" isIconOnly isDisabled={!canInterrupt} icon={<ComposerIcon name="stop" />} onClick={() => {
+      className="composer-stop" isIconOnly isDisabled={!canInterrupt} icon={<InputIcon name="stop" />} onClick={() => {
         editor.current?.focus({preventScroll: true});
         interrupt();
       }} />

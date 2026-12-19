@@ -26,7 +26,7 @@ async fn firecracker_reply(reader: impl tokio::io::AsyncRead + Unpin, path: &str
 
     const MAX_HEADERS: u64 = 8 * 1024;
     const MAX_ERROR_BODY: usize = 16 * 1024;
-    let invalid = || omgui_util::error::err(Errc::Protocol, format!("Firecracker {path}: malformed or oversized HTTP response"));
+    let invalid = || omgui_util_api::error::err(Errc::Protocol, format!("Firecracker {path}: malformed or oversized HTTP response"));
     let mut reader = BufReader::new(reader);
     let mut headers = (&mut reader).take(MAX_HEADERS);
     let mut line = String::new();
@@ -55,7 +55,7 @@ async fn firecracker_reply(reader: impl tokio::io::AsyncRead + Unpin, path: &str
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(super) async fn firecracker(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
-    use omgui_util::error::Context;
+    use omgui_util_api::error::Context;
 
     use serde_json::json;
     use std::path::Path;
@@ -77,13 +77,13 @@ pub(super) async fn firecracker(m: Machine, spec: SandboxSpec) -> Result<Sandbox
     };
     if !kvm_available() { return fail(Errc::Unsupported, "Firecracker needs access to /dev/kvm"); }
     guest_file("Kernel", &kernel).and_then(|()| guest_file("Root filesystem", &image))
-        .map_err(|e| omgui_util::error::err(Errc::InvalidArgument, e))?;
+        .map_err(|e| omgui_util_api::error::err(Errc::InvalidArgument, e))?;
     let binary = program("firecracker")?;
     let run_dir = tokio::task::spawn_blocking(move || -> Result<_> {
         let dir = tempfile::Builder::new().prefix("omgui-fc-").tempdir()?;
         std::fs::copy(&image, dir.path().join("rootfs")).with_context(|| format!("firecracker: copying {}", image.display()))?;
         Ok(dir)
-    }).await.map_err(|e| omgui_util::error::err(Errc::Io, format!("firecracker: copying root filesystem: {e}")))??;
+    }).await.map_err(|e| omgui_util_api::error::err(Errc::Io, format!("firecracker: copying root filesystem: {e}")))??;
     let (socket, rootfs) = (run_dir.path().join("api.sock"), run_dir.path().join("rootfs"));
     let mut cmd = Command::new(binary);
     cmd.env_clear().arg("--api-sock").arg(&socket);

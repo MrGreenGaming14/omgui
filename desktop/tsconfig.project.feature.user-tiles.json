@@ -1,0 +1,37 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/user-tiles/host/wiring.ts",
+    "features/user-tiles/renderer/UnavailableTile.tsx",
+    "features/user-tiles/renderer/UserTile.tsx",
+    "features/user-tiles/renderer/UserTileAuthor.tsx",
+    "features/user-tiles/renderer/client.ts",
+    "features/user-tiles/renderer/slots.ts",
+    "features/user-tiles/renderer/useTileCatalog.ts",
+    "features/user-tiles/renderer/userTileTemplates.ts",
+    "features/user-tiles/renderer/wiring.ts",
+    "features/user-tiles/renderer/workerHost.ts",
+    "features/user-tiles/shared/contract.ts",
+    "features/user-tiles/shared/protocol.ts",
+    "features/user-tiles/shared/tileEvent.ts",
+    "features/user-tiles/shared/wiring.ts",
+    "features/user-tiles/worker/host.ts",
+    "features/user-tiles/worker/runtime.ts",
+    "features/user-tiles/worker/tile-host.worker.ts",
+    "features/user-tiles/worker/transform.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.extensions.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.user-tiles.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

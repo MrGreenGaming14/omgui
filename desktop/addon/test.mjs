@@ -740,7 +740,13 @@ test('unprivileged counters keep separate durable state and reject oversized wri
   await saveTile(dataDir, 'counter', counter);
   const catalog = JSON.parse(await userTiles(dataDir));
   const {revision, ...definition} = catalog.definitions[0];
+  const {id} = definition.manifest;
+  assert.match(id, /^tile-[a-f0-9]{27}$/);
+  const main = 'scripts/user-tiles/counter.ts';
   assert.deepEqual(definition, {
+    manifest: {manifest: 1, id, version: '1.0.0', title: 'counter', trust: 'local', enabledByDefault: true,
+      permissions: [], contributes: {tiles: [{id, title: 'counter', view: {kind: 'tree', entry: main}}]},
+      entry: {runtime: 'js', main}},
     id: 'counter', title: 'counter', source: counter, sessionRead: false, multiple: true, granted: false, outdated: false,
   });
   const first = instance('counter');

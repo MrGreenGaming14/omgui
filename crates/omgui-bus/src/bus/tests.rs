@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Journal, JournalOptions, Store};
-use omgui_core::{ElementKind, Value, attr};
+use omgui_core_api::{ElementKind, Value, attr};
 use std::sync::{TryLockError, mpsc};
 use std::time::Duration;
 

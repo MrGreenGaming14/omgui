@@ -1,13 +1,13 @@
+import {client} from './client';
 import {useDomainResource, type PollTarget} from '../../../ui/useDomainResource';
 import {useCallback, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import type {AgentChange, AgentDraft, AgentRef} from '../shared/domainScreens';
-import type {PreferencesProject} from '../../preferences/shared/api';
-import {chooseProjectFolder} from '../../preferences/renderer/api';
-import type {AgentDefinitionsScreenProps} from './api';
-import {Feedback, ModelSelectors, ResourceStatus, Screen, splitSelectors} from './domainScreenControls';
+import type {AgentChange, AgentDraft, AgentRef} from '../shared/api';
+import {splitSelectors, type PreferencesProject} from '../../preferences/shared/api';
+import type {AgentDefinitionsScreenProps} from '../../preferences/renderer/api';
+import {Feedback, ModelSelectors, ResourceStatus, Screen} from './domainScreenControls';
 
 const blank: AgentDraft = {name: '', description: '', model: [], thinking: '', tools: [], spawns: [], body: ''};
 const reference = ({id, revision}: AgentRef): AgentRef => ({id, revision});
@@ -36,7 +36,7 @@ export function AgentDefinitionsScreen({session, embedded}: AgentDefinitionsScre
     setPicking(true);
     setError(undefined);
     try {
-      const answer = await chooseProjectFolder();
+      const answer = await client().preferencesChooseProject();
       if (answer) setProject(answer);
     } catch (cause) { setError(String(cause)); }
     finally { setPicking(false); }
@@ -44,7 +44,7 @@ export function AgentDefinitionsScreen({session, embedded}: AgentDefinitionsScre
   return <Screen title="Agent Definitions" embedded={embedded}>
     <Text type="supporting">Edit structured omp agent definitions for new sessions. Running sessions keep the definitions they already loaded.</Text>
     <VStack ref={actions} className="preferences-actions" gap={2}>
-      {window.omgui.host === 'desktop' && <Button label={project ? 'Change project folder…' : 'Choose project folder…'} variant="secondary" size="sm" isDisabled={picking} onClick={() => void chooseProject()} />}
+      {client().host === 'desktop' && <Button label={project ? 'Change project folder…' : 'Choose project folder…'} variant="secondary" size="sm" isDisabled={picking} onClick={() => void chooseProject()} />}
       {(project || session && scope === 'session') && <Button label="Show user agents only" size="sm" variant="ghost" isDisabled={picking}
         onClick={() => {setProject(null); setScope('user');}} />}
       {session && (project || scope === 'user') && <Button label="Use current session project" size="sm" variant="ghost" isDisabled={picking}
@@ -61,12 +61,12 @@ function Definitions({actions, session, projectToken}: {actions: PollTarget; ses
   const target = {session, projectToken};
   const deferred = useRef<(() => void) | null>(null);
   const load = useCallback(() => {
-    const listing = window.omgui.agentDefinitions({session, projectToken});
+    const listing = client().agentDefinitions({session, projectToken});
     deferred.current?.();
     deferred.current = null;
     return listing;
   }, [session, projectToken]);
-  const tools = useCallback(() => window.omgui.agentDefinitionChoices({session, projectToken}), [session, projectToken]);
+  const tools = useCallback(() => client().agentDefinitionChoices({session, projectToken}), [session, projectToken]);
   const listing = useDomainResource(load, actions);
   const choices = useDomainResource(tools, actions, deferred);
   const [editor, setEditor] = useState(() => selection());
@@ -92,7 +92,7 @@ function Definitions({actions, session, projectToken}: {actions: PollTarget; ses
     const ref = reference(agent);
     setBusy(true);
     try {
-      show(selection(ref, await window.omgui.agentDefinitionDraft(target, ref), copy));
+      show(selection(ref, await client().agentDefinitionDraft(target, ref), copy));
     } catch (cause) { setFeedback({error: String(cause)}); }
     finally { setBusy(false); }
   }
@@ -101,7 +101,7 @@ function Definitions({actions, session, projectToken}: {actions: PollTarget; ses
     setBusy(true);
     setFeedback({});
     try {
-      const saved = await window.omgui.agentDefinitionEdit(target, change);
+      const saved = await client().agentDefinitionEdit(target, change);
       if (!saved) return;
       listing.setValue(saved.listing);
       const row = saved.listing.agents.find(agent => agent.id === saved.selected);

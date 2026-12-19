@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {Permission, ResourceRow} from '../shared/peers';
+import type {Permission, ResourceRow} from '../shared/api';
 import {
   arrangeContacts, chosenFolderResource, emptyGrantForm, folderCrumbs, formatBytes, grantRequest, joinFolderPath,
   keyProblem, selectResource, type Contact,

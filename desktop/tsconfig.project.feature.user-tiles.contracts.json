@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/user-tiles/renderer/api.ts",
+    "features/user-tiles/shared/api.ts",
+    "features/user-tiles/verify/api.ts",
+    "features/user-tiles/verify/recovery.d.mts",
+    "features/user-tiles/verify/user-tile.d.mts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.extensions.contracts.json"
+    }
+  ]
+}

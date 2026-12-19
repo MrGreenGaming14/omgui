@@ -1,6 +1,6 @@
 use crate::transport::{RecvHalf, SendHalf, Stream};
 use crate::{protocol, refused};
-use omgui_trust::Action;
+use omgui_bus_api::trust::Action;
 use omgui_util_api::error::{Errc, Error, Result};
 use prost::{Message, Oneof};
 use std::future::poll_fn;
@@ -14,7 +14,7 @@ pub const FOLDER: &[u8] = b"omp/folder/1";
 pub const MAX_FRAME_SIZE: usize = 1024 * 1024;
 
 fn timed_out(what: &str) -> Error {
-    omgui_util::error::err(Errc::Timeout, format!("{what} timed out"))
+    omgui_util_api::error::err(Errc::Timeout, format!("{what} timed out"))
 }
 
 pub async fn send<M: Message>(tx: &mut SendHalf, message: &M) -> Result<()> {
@@ -232,9 +232,10 @@ impl Envelope for FolderReply {
     fn into_ack(self) -> Result<Self> { if self.error.is_empty() { Ok(self) } else { Err(refused(self.error)) } }
 }
 
-pub fn replica_patch(dom: &omgui_core::Dom, encoded: omgui_bus::proto::Patch) -> Result<omgui_core::Patch> {
-    use omgui_contracts_harness::session::{is_opencode_record, shared_text};
-    use omgui_core::{Op, Patch, schema::{TEXT, is_host_only_field}};
+pub fn replica_patch(dom: &omgui_core_api::Dom, encoded: omgui_bus::proto::Patch) -> Result<omgui_core_api::Patch> {
+    use omgui_journal::shared::{is_opencode_record, shared_text};
+use omgui_core_api::schema::is_host_only_field;
+    use omgui_core_api::{Op, Patch, schema::TEXT};
     let mut patch = Patch::try_from(encoded).map_err(|e| protocol(e.to_string()))?;
     let node = dom.get(patch.node);
     match &mut patch.op {

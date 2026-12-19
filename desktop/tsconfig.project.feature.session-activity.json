@@ -1,0 +1,40 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/session-activity/host/sessionActivity.ts",
+    "features/session-activity/host/wiring.ts",
+    "features/session-activity/renderer/AgentsJobsPanels.tsx",
+    "features/session-activity/renderer/BtwPanel.tsx",
+    "features/session-activity/renderer/HarnessesPanel.tsx",
+    "features/session-activity/renderer/SessionActivityComparison.tsx",
+    "features/session-activity/renderer/SessionActivityPanel.tsx",
+    "features/session-activity/renderer/SessionTreePanel.tsx",
+    "features/session-activity/renderer/client.ts",
+    "features/session-activity/renderer/sessionActivityModel.ts",
+    "features/session-activity/renderer/sessionActivityTree.ts",
+    "features/session-activity/renderer/sessionTimelineMetrics.ts",
+    "features/session-activity/renderer/slots.ts",
+    "features/session-activity/renderer/useSessionTimeline.ts",
+    "features/session-activity/renderer/wiring.ts",
+    "features/session-activity/shared/sessionActivity.ts",
+    "features/session-activity/shared/sessionTimeline.ts",
+    "features/session-activity/shared/wiring.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.full-output.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.session-activity.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.transcript.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    },
+    {
+      "path": "./tsconfig.project.ui.json"
+    }
+  ]
+}

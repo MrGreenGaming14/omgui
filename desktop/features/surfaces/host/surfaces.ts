@@ -1,12 +1,6 @@
 import type {BrowserWindow} from 'electron';
-import {
-  parseSurfaceDocument,
-  parseSurfaceEntry,
-  parseSurfaceFrame,
-  parseSurfacePreview,
-  parseSurfacesSnapshot,
-  surfacesRequests,
-} from '../shared/surfaces';
+import {parseSurfaceDocument, parseSurfaceEntry, parseSurfaceFrame, parseSurfacePreview, parseSurfacesSnapshot} from '../shared/surfaces';
+import {surfacesRequests} from '../shared/wiring';
 import type {DesktopHandle} from '../../../app/host/api';
 
 interface NativeSurfaceFrame {

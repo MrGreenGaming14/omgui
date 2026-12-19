@@ -1,4 +1,5 @@
-use omgui_core::{Attrs, ElementKind};
+use omgui_core::DomEdit;
+use omgui_core_api::{Attrs, ElementKind};
 use omgui_core_api::NodeId;
 use omgui_util_api::error::{Errc, Error, Result};
 
@@ -86,9 +87,9 @@ pub struct Dom {
     #[prost(message, repeated, tag = "3")] pub nodes: Vec<Node>,
 }
 
-impl From<&omgui_core::Value> for Value {
-    fn from(v: &omgui_core::Value) -> Self {
-        use omgui_core::Value as V;
+impl From<&omgui_core_api::Value> for Value {
+    fn from(v: &omgui_core_api::Value) -> Self {
+        use omgui_core_api::Value as V;
         let kind = match v {
             V::Bool(b) => value::Kind::Bool(*b),
             V::Int(i) => value::Kind::Int(*i),
@@ -105,9 +106,9 @@ fn attrs_to_proto(attrs: &Attrs) -> Vec<Attr> {
     attrs.iter().map(|(name, value)| Attr { name: name.clone(), value: Some(value.into()) }).collect()
 }
 
-impl From<&omgui_core::Patch> for Patch {
-    fn from(p: &omgui_core::Patch) -> Self {
-        use omgui_core::Op as O;
+impl From<&omgui_core_api::Patch> for Patch {
+    fn from(p: &omgui_core_api::Patch) -> Self {
+        use omgui_core_api::Op as O;
         let kind = match &p.op {
             O::Insert { parent, index, kind, attrs, text } => op::Kind::Insert(Insert {
                 parent: parent.0,
@@ -124,9 +125,9 @@ impl From<&omgui_core::Patch> for Patch {
     }
 }
 
-impl From<&omgui_core::Dom> for Dom {
-    fn from(d: &omgui_core::Dom) -> Self {
-        let node = |n: &omgui_core::Node| Node {
+impl From<&omgui_core_api::Dom> for Dom {
+    fn from(d: &omgui_core_api::Dom) -> Self {
+        let node = |n: &omgui_core_api::Node| Node {
             id: n.id.0,
             kind: n.kind.as_str().to_owned(),
             parent: n.parent.0,
@@ -139,13 +140,13 @@ impl From<&omgui_core::Dom> for Dom {
     }
 }
 
-fn parse_error(msg: String) -> Error { omgui_util::error::err(Errc::Parse, msg) }
+fn parse_error(msg: String) -> Error { omgui_util_api::error::err(Errc::Parse, msg) }
 
-impl TryFrom<Value> for omgui_core::Value {
+impl TryFrom<Value> for omgui_core_api::Value {
     type Error = Error;
 
     fn try_from(v: Value) -> Result<Self> {
-        use omgui_core::Value as V;
+        use omgui_core_api::Value as V;
         Ok(match v.kind.ok_or_else(|| parse_error("a value has no variant".into()))? {
             value::Kind::Bool(b) => V::Bool(b),
             value::Kind::Int(i) => V::Int(i),
@@ -173,11 +174,11 @@ fn attrs_from_proto(attrs: Vec<Attr>) -> Result<Attrs> {
     Ok(out)
 }
 
-impl TryFrom<Patch> for omgui_core::Patch {
+impl TryFrom<Patch> for omgui_core_api::Patch {
     type Error = Error;
 
     fn try_from(p: Patch) -> Result<Self> {
-        use omgui_core::Op as O;
+        use omgui_core_api::Op as O;
         let kind = p.op.and_then(|op| op.kind).ok_or_else(|| parse_error(format!("patch {} has no op", p.seq)))?;
         let op = match kind {
             op::Kind::Insert(i) => O::Insert {
@@ -191,19 +192,19 @@ impl TryFrom<Patch> for omgui_core::Patch {
             op::Kind::Append(a) => O::Append { text: a.text },
             op::Kind::Remove(Remove {}) => O::Remove,
         };
-        Ok(omgui_core::Patch { seq: p.seq, node: NodeId(p.node), ts: p.ts, op })
+        Ok(omgui_core_api::Patch { seq: p.seq, node: NodeId(p.node), ts: p.ts, op })
     }
 }
 
-impl TryFrom<Dom> for omgui_core::Dom {
+impl TryFrom<Dom> for omgui_core_api::Dom {
     type Error = Error;
 
     fn try_from(d: Dom) -> Result<Self> {
-        let node = |n: Node| -> Result<omgui_core::Node> {
+        let node = |n: Node| -> Result<omgui_core_api::Node> {
             let (id, parent, children) = (NodeId(n.id), NodeId(n.parent), n.children.into_iter().map(NodeId).collect());
-            Ok(omgui_core::Node { id, kind: kind_from_proto(n.kind)?, parent, children, attrs: attrs_from_proto(n.attrs)?, text: n.text, created: n.created })
+            Ok(omgui_core_api::Node { id, kind: kind_from_proto(n.kind)?, parent, children, attrs: attrs_from_proto(n.attrs)?, text: n.text, created: n.created })
         };
-        omgui_core::Dom::from_parts(d.nodes.into_iter().map(node).collect::<Result<Vec<_>>>()?, NodeId(d.next_id), d.seq)
+        omgui_core_api::Dom::from_parts(d.nodes.into_iter().map(node).collect::<Result<Vec<_>>>()?, NodeId(d.next_id), d.seq)
     }
 }
 

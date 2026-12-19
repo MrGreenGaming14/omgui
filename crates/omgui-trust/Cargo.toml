@@ -6,7 +6,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-omgui-util.workspace = true
+omgui-fs.workspace = true
+omgui-id = { workspace = true, features = ["public-key"] }
 omgui-util-api.workspace = true
 omgui-core-api.workspace = true
 omgui-bus-api = { path = "../omgui-bus-api" }
@@ -16,7 +17,6 @@ serde_json.workspace = true
 biscuit-auth = { version = "7.0.0", default-features = false, features = ["datalog-macro"] }
 ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
 getrandom = "0.4"
-data-encoding = "2"
 zeroize = "1"
 keyring = "4.2"
 
@@ -28,5 +28,6 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+data-encoding = "2"
 proptest.workspace = true
 futures.workspace = true

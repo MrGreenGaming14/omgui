@@ -5,7 +5,6 @@ mod feeds;
 pub mod gates;
 mod handoff;
 pub mod model;
-pub mod omp;
 pub mod peers;
 mod service;
 mod stage;
@@ -18,7 +17,7 @@ pub use stage::parse_public_key;
 
 use crate::model::{GateReport, HeldUpdate, HoldChoice, ProductKind};
 use omgui_util_api::error::Result;
-use omgui_util::fs::{read_json, write_json_atomic};
+use omgui_fs::{read_json, write_json_atomic};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -151,3 +150,9 @@ impl UpdaterState {
 
 #[cfg(test)]
 mod tests;
+
+pub async fn launch_session<T, F: Future<Output = Result<T>>>(installation: Option<(Updater, String)>, start: impl FnOnce(Option<PathBuf>) -> F) -> Result<T> {
+    let Some((updater, product)) = installation else { return start(None).await };
+    let lease = updater.launch(&product).await?;
+    start(lease.executable().map(Path::to_owned)).await
+}

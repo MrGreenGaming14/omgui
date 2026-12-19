@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/projects/host/api.ts",
+    "features/projects/renderer/api.ts",
+    "features/projects/shared/api.ts",
+    "features/projects/verify/api.ts",
+    "features/projects/verify/orchard.d.mts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.shared.json"
+    }
+  ]
+}

@@ -6,9 +6,9 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import type {ProfileLayoutTile} from '../../profiles/shared/api';
-import {useProfileEditor} from '../../profiles/renderer/api';
-import {isBuiltinTile, type BuiltinTile} from '../shared/layout';
-import {TILE_CATALOG} from './catalog';
+import {useSlots} from './slots';
+import {isBuiltinTile, type BuiltinTile} from '../shared/api';
+import {tileMetadata} from './catalog';
 
 const pane = (tile: BuiltinTile): ProfileLayoutTile => ({tabs: [tile], active: 0});
 const templates = [
@@ -38,7 +38,7 @@ function Preview({node, flex = 1}: {node: ProfileLayoutTile; flex?: number}) {
   return <VStack align="center" justify="center" style={{flex, borderRadius: 'var(--radius-inner)',
     background: tile === 'chat' ? 'var(--color-accent-muted)' : 'var(--color-background-body)',
     border: tile === 'blank' ? 'thin dashed var(--color-border-emphasized)' : 'thin solid var(--color-border)'}}>
-    <Text type="supporting" weight="medium">{tile === 'blank' ? 'Choose a tile' : isBuiltinTile(tile) && TILE_CATALOG[tile].title}</Text>
+    <Text type="supporting" weight="medium">{tile === 'blank' ? 'Choose a tile' : isBuiltinTile(tile) && tileMetadata(tile).title}</Text>
   </VStack>;
 }
 
@@ -47,6 +47,7 @@ export function LayoutTemplates({initialName, switchProfile, onClose}: {
   switchProfile: (slug: string) => Promise<void>;
   onClose: () => void;
 }) {
+  const {useProfileEditor} = useSlots();
   const {snapshot, error, busy, createProfile} = useProfileEditor();
   const [name, setName] = useState(initialName);
   const [created, setCreated] = useState<string>();
