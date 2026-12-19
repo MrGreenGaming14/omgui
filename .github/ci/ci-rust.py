@@ -44,9 +44,13 @@ def artifact_key(package, profile, *extra_inputs):
     metadata = workspace()
     root = Path(metadata["workspace_root"])
     packages = {Path(pkg["manifest_path"]).parent: pkg for pkg in metadata["packages"]}
-    directory = next(path for path, pkg in packages.items() if pkg["name"] == package)
-    dependencies = {directory}
-    pending = [directory]
+    targets = {package}
+    if package == "omgui-app-node":
+        targets.add("omgui-mcp")
+        if os.environ["RUNNER_OS"] == "macOS":
+            targets.add("omgui-project-files")
+    dependencies = {path for path, pkg in packages.items() if pkg["name"] in targets}
+    pending = list(dependencies)
     while pending:
         for dep in packages[pending.pop()]["dependencies"]:
             if dep["kind"] != "dev" and dep.get("path"):
@@ -57,21 +61,17 @@ def artifact_key(package, profile, *extra_inputs):
     paths = [path.relative_to(root).as_posix() for path in sorted(dependencies)]
     files = subprocess.check_output([
         "git", "ls-files", "--stage", "-z", "--", ".cargo", ".gitattributes", "Cargo.toml",
-        "Cargo.lock", "rust-toolchain", "rust-toolchain.toml", ".github/actions/rust/action.yml",
-        "tooling/toolchains.json", ".github/actions/toolchains/action.yml",
+        "Cargo.lock", "rust-toolchain", "rust-toolchain.toml", "tooling/toolchains.json",
+        ".github/actions", ".github/workflows/ci.yml", ".github/workflows/ci-rust-backend.yml",
+        ".github/ci/ci-rust.py", ".github/ci/ci_backend.py",
         *((path / "Cargo.toml").relative_to(root).as_posix() for path in packages),
         *extra_inputs, *paths,
-        ":(exclude)desktop/addon/test.mjs",
-        *(f":(exclude,glob){path}/{kind}/**" for path in paths for kind in ("tests", "fixtures")),
     ], cwd=root)
-    flags = {key: value for key, value in os.environ.items()
-             if key.startswith(("CARGO_BUILD_", "CARGO_PROFILE_", "CARGO_TARGET_"))
-             or key in {"RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CC", "CXX", "CFLAGS", "CXXFLAGS", "LDFLAGS"}}
-    build = [package, profile, subprocess.check_output(["rustc", "-vV"], text=True), cargo_output("-V"),
-             os.environ["ImageOS"], os.environ["ImageVersion"], flags]
+    build = [package, profile]
     if package == "omgui-app-node":
         build.append(os.environ["NODE_VERSION"])
     digest = hashlib.sha256(files)
+    digest.update(backend.build_environment())
     digest.update(json.dumps(build, sort_keys=True).encode())
     return f"{package}-{os.environ['RUNNER_OS']}-{os.environ['RUNNER_ARCH']}-{digest.hexdigest()}"
 
@@ -81,6 +81,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-only", action="store_true", help="check dependencies without building")
     mode.add_argument("--cache-key", action="store_true", help="emit the native addon cache key for Actions")
+    mode.add_argument("--find-archive", action="store_true", help="locate the native addon in prior CI runs")
     mode.add_argument("--prepare", action="store_true", help="emit backend build inputs for Actions")
     mode.add_argument("--archive-to", type=Path, help="compile backend tests to a nextest archive")
     mode.add_argument("--run-from", type=Path, help="run a backend test stage from a nextest archive")
@@ -93,8 +94,8 @@ def main():
         parser.error("archive options require the backend suite")
     if (args.run_from is None and not args.run) != (args.stage is None):
         parser.error("--run-from or --run and --stage must be used together")
-    if args.cache_key and args.suite != "addon":
-        parser.error("--cache-key requires the addon suite")
+    if (args.cache_key or args.find_archive) and args.suite != "addon":
+        parser.error("native cache options require the addon suite")
     if args.skip_dependency_check and (args.check_only or args.suite == "addon"):
         parser.error("cannot skip the only requested dependency check")
     if args.suite == "backend" and not (args.check_only or args.prepare or args.archive_to or args.run_from or args.run):
@@ -103,6 +104,11 @@ def main():
     os.chdir(backend.ROOT)
     if args.cache_key:
         print("key=" + artifact_key("omgui-app-node", os.environ["ADDON_PROFILE"], "desktop/addon/build.mjs"))
+        return
+    if args.find_archive:
+        if hit := backend.prior_archive(os.environ["ADDON_KEY"], json.loads(os.environ["ADDON_SOURCES"])):
+            print(f"source={hit[0]}")
+            print(f"artifact={hit[1]}")
         return
     if not args.skip_dependency_check and not args.run_from:
         check_dependencies(["-p", "omgui-app-node"] if args.suite == "addon" else ["--workspace"])
@@ -157,8 +163,8 @@ def main():
                 print(f"stub_path={paths['OMGUI_SANDBOX_STUB']}", file=output)
             if plan["netd"]:
                 print(f"netd_path={paths['OMGUI_NETD']}", file=output)
-            if pr := os.getenv("BACKEND_PR"):
-                key = backend.cache_key(pr)
+            if os.getenv("RUST_INPUTS") and os.environ["GITHUB_EVENT_NAME"] in ("pull_request", "merge_group"):
+                key = backend.cache_key()
                 print("cache_key=" + key, file=output)
                 if hit := backend.prior_archive(key, json.loads(os.environ["RUST_SOURCES"])):
                     print(f"source={hit[0]}", file=output)

@@ -40,17 +40,21 @@ def runtime_paths(requirements):
     return paths
 
 
-def cache_key(pr):
+def build_environment():
     flags = {key: value for key, value in os.environ.items()
              if key.startswith(('CARGO_BUILD_', 'CARGO_PROFILE_', 'CARGO_TARGET_', 'CARGO_ENCODED_',
                                 'CMAKE_', 'GO', 'CGO_'))
              or key in {'RUSTFLAGS', 'RUSTC', 'CARGO_HOME', 'CARGO_INCREMENTAL', 'CC', 'CXX', 'CFLAGS', 'CXXFLAGS', 'LDFLAGS'}}
     compiler = (subprocess.check_output(('rustc', '-vV'), text=True),
                 subprocess.check_output(('cargo', '-V'), text=True))
-    platform = [os.environ[key] for key in ('RUNNER_OS', 'RUNNER_ARCH', 'ImageOS', 'ImageVersion')]
+    image = [os.environ[key] for key in ('RUNNER_OS', 'RUNNER_ARCH', 'ImageOS', 'ImageVersion')]
+    return json.dumps([str(ROOT), image, compiler, flags], sort_keys=True).encode()
+
+
+def cache_key():
     digest = hashlib.sha256(os.environ['RUST_INPUTS'].encode())
-    digest.update(json.dumps([str(ROOT), platform, compiler, flags], sort_keys=True).encode())
-    return f'backend-tests-pr-{pr}-{platform[0]}-{platform[1]}-{digest.hexdigest()}'
+    digest.update(build_environment())
+    return f"backend-tests-{os.environ['RUNNER_OS']}-{os.environ['RUNNER_ARCH']}-{digest.hexdigest()}"
 
 
 def prior_archive(key, runs, fetch=ci_reuse.api):

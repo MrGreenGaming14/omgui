@@ -138,6 +138,18 @@ function checkDocuments(documents, goMod) {
   assert.ok(ci.jobs.history.needs.includes('macos'));
   assert.ok(!ci.jobs.mutation && !ci.jobs.coverage.needs.includes('mutation') && !ci.jobs.history.needs.includes('mutation'));
   const rustBackend = documents.get('.github/workflows/ci-rust-backend.yml');
+  assert.equal(documents.get(release).jobs.checks.uses, './.github/workflows/ci.yml');
+  for (const job of [ci.jobs.desktop, ci.jobs.macos]) {
+    assert.equal(job.permissions.actions, 'read');
+    assert.ok(job.steps.some(step => step.uses === './.github/actions/restore-addon'));
+  }
+  for (const job of [...Object.values(ci.jobs), ...Object.values(rustBackend.jobs)]) {
+    for (const step of job.steps ?? []) {
+      if (step.uses?.startsWith('actions/cache/save@') && !step.if.includes("github.event_name == 'pull_request'")) {
+        assert.ok(step.if.includes("github.event_name == 'schedule' && github.ref == 'refs/heads/main'"));
+      }
+    }
+  }
   assert.equal(rustBackend.jobs.clippy.needs, undefined);
   assert.equal(rustBackend.jobs.test.needs, 'compile');
   assert.ok(!rustBackend.jobs.compile.steps.some(step => String(step.run ?? '').includes('ci-rust.py clippy')));

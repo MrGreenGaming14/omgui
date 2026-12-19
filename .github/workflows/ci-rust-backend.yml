@@ -24,7 +24,6 @@ permissions:
 env:
   CI_RUST_PLAN: ${{ inputs.rust_plan }}
   CI_INPUT_KEY: ${{ inputs.rust_key }}
-  BACKEND_PR: ${{ github.event.pull_request.number }}
   CARGO_INCREMENTAL: '0'
   CARGO_TARGET_DIR: target
   CARGO_BUILD_BUILD_DIR: target
@@ -50,10 +49,18 @@ jobs:
         with:
           cache-key: backend-ci
           save-cache: 'false'
-          trusted: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          trusted: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
       - name: Lint the backend with Clippy
-        run: python .github/ci/ci-rust.py clippy --skip-dependency-check
+        run: python .github/ci/evidence.py command clippy python .github/ci/ci-rust.py clippy --skip-dependency-check
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: coverage-clippy-${{ inputs.os }}
+          path: |
+            ${{ runner.temp }}/results.jsonl
+            ${{ runner.temp }}/passed.jsonl
+          if-no-files-found: error
+          overwrite: true
       - name: Report Rust compiler cache stats
         if: always() && env.RUSTC_WRAPPER == 'sccache'
         run: bash .github/ci/sccache-stats.sh
@@ -81,17 +88,18 @@ jobs:
       - name: Report backend archive reuse
         run: |
           if [ "$HIT" = true ]; then result=hit
-          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then result=miss
-          else result='disabled (not a pull request)'; fi
+          elif [ -n "$KEY" ]; then result=miss
+          else result=disabled; fi
           printf '### Rust backend (%s)\n\nCompiled archive cache: **%s**\n' "$RUNNER_OS" "$result" >> "$GITHUB_STEP_SUMMARY"
         env:
           HIT: ${{ steps.plan.outputs.artifact != '' }}
+          KEY: ${{ steps.plan.outputs.cache_key }}
       - uses: ./.github/actions/rust/cache
         if: steps.plan.outputs.artifact == '' || runner.os == 'Linux'
         with:
           cache-key: backend-ci
-          save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-          trusted: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-cache: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
+          trusted: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
       - uses: ./.github/actions/toolchains
         id: pins
@@ -114,7 +122,7 @@ jobs:
         if: steps.stub.outcome == 'success' && steps.stub.outputs.cache-hit != 'true'
         run: cargo build --locked --profile ci -p omgui-sandbox-stub
       - name: Cache the sandbox stub
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.stub.outcome == 'success' && steps.stub.outputs.cache-hit != 'true'
+        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && steps.stub.outcome == 'success' && steps.stub.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ steps.plan.outputs.stub_path }}
@@ -138,7 +146,7 @@ jobs:
         env:
           NETD: ${{ steps.plan.outputs.netd_path }}
       - name: Cache the test-tagged omgui-netd
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.netd.outcome == 'success' && steps.netd.outputs.cache-hit != 'true'
+        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && steps.netd.outcome == 'success' && steps.netd.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ steps.plan.outputs.netd_path }}

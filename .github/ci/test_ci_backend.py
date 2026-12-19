@@ -25,6 +25,20 @@ class ArchiveMetadataTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, f'No pinned OMP binary for {system} {machine}'):
                 omp_asset(system, machine)
 
+    def test_archive_identity_crosses_refs_but_not_build_inputs(self):
+        env = dict(RUST_INPUTS='plan', RUNNER_OS='Linux', RUNNER_ARCH='X64', ImageOS='ubuntu',
+                   ImageVersion='1', RUSTFLAGS='-Cdebuginfo=0', GITHUB_REF='refs/pull/8/merge')
+        with (patch.dict(os.environ, env, clear=True),
+              patch.object(ci_backend.subprocess, 'check_output', return_value='compiler') as compiler):
+            key = ci_backend.cache_key()
+            os.environ['GITHUB_REF'] = 'refs/heads/gh-readonly-queue/main/pr-8'
+            self.assertEqual(key, ci_backend.cache_key())
+            for name in ('RUST_INPUTS', 'RUNNER_OS', 'RUNNER_ARCH', 'ImageOS', 'ImageVersion', 'RUSTFLAGS'):
+                with self.subTest(name=name), patch.dict(os.environ, {name: 'different'}):
+                    self.assertNotEqual(key, ci_backend.cache_key())
+            compiler.return_value = 'another compiler'
+            self.assertNotEqual(key, ci_backend.cache_key())
+
     def test_only_a_live_exact_archive_from_a_verified_run_can_be_reused(self):
         def fetch(path):
             return {'artifacts': [

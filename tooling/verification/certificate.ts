@@ -29,6 +29,7 @@ interface Schedule {
     macos: MacosJob | null;
   };
   reused: Record<string, string>;
+  sources: [number, Record<string, string[]>, Record<string, string>][];
 }
 
 interface Obligation {
@@ -98,6 +99,10 @@ export function certificate(raw: Inventory, {plan, paths, catalog, windows}: Ana
         obligation(id, node, platform, `rust:${os}`, includes(plan.rust[os]?.packages), rustMatrix, expected, `:${stage}`);
       }
     }
+    if (platform !== 'macos' && raw.rust.directories.size) {
+      const scheduled = outputs.rust_os.includes(os) && !outputs.rust_done.includes(`clippy:${os}`);
+      obligation('clippy', 'job:rust', platform, `rust:${os}`, !!plan.rust[os], scheduled ? outputs.rust_key[os] : '', ['clippy'], ':clippy');
+    }
     const row = plan.desktop.find(r => r.platform === platform && r.os === os);
     const matrix = platform === 'macos'
       ? (macos?.os === os ? macos.desktop : null)
@@ -153,11 +158,13 @@ export function certificate(raw: Inventory, {plan, paths, catalog, windows}: Ana
 export function certify(root: string, base: string, ci = false) {
   const event = ci ? {name: process.env.GITHUB_EVENT_NAME!, ref: process.env.GITHUB_REF!} : {name: 'pull_request', ref: ''};
   const raw = inventory(root);
+  if (ci && event.name === 'push' && process.env.CI_QUEUED === 'true') event.name = 'merge_group';
   const analysis = analyze(root, base, 'HEAD', event);
   if (analysis.paths.includes(proof)) {
     throw new Error(`${proof} is repository-agnostic and fixed. Express the change as inventory, obligation or schedule data in tooling/verification instead.`);
   }
-  const cert = certificate(raw, analysis, schedule(analysis.plan, ci));
+  const scheduled = schedule(analysis.plan, ci);
+  const cert = certificate(raw, analysis, scheduled);
   if (ci) {
     const helper = analysis.paths.some(path => path.startsWith('tooling/mutation/'));
     appendFileSync(process.env.GITHUB_OUTPUT!, `mutation_helper=${helper}\n`);
@@ -165,5 +172,7 @@ export function certify(root: string, base: string, ci = false) {
     for (const {path, reason} of cert.excuses) report.push(`- ${reason}: ${path}`.replace(/[\r\n]/g, ' '));
     appendFileSync(process.env.GITHUB_STEP_SUMMARY!, report.join('\n') + '\n');
   }
-  return cert;
+  return ci && process.env.GITHUB_EVENT_NAME === 'merge_group'
+    ? {...cert, queue_base: base, queue_receipts: scheduled.sources}
+    : cert;
 }
