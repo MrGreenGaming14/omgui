@@ -54,6 +54,7 @@ jobs:
           tool: cargo-mutants@${{ steps.pins.outputs.mutants }},cargo-nextest@${{ steps.pins.outputs.nextest }}
           fallback: none
       - uses: ./.github/actions/rust/cache
+        timeout-minutes: 8
         with:
           cache-key: backend-ci
           save-cache: 'false'

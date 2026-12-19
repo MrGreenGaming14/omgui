@@ -1,3 +1,4 @@
+use crate::platform::ExportUsage;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
@@ -13,7 +14,7 @@ use omgui_util::LockExt;
 use omgui_util::text::{ellipsize, random_hex};
 use omgui_util::workload::{
     self, Control, Group, Limits, Owner, PressureReason, PressureScope, PressureState, PressureStatus,
-    Protection, Snapshot, Usage,
+    Protection, Snapshot,
 };
 use serde::Serialize;
 
@@ -98,36 +99,6 @@ struct ExportAdmission {
     jam_programs: usize,
     recovering: bool,
     shadow_would_defer: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ExportUsage {
-    tasks: u64,
-    memory: u64,
-    resident: u64,
-    cpu_usec: u64,
-    task_limit_hits: u64,
-    memory_throttles: u64,
-    #[cfg(windows)]
-    memory_limit_hits: u64,
-    oom_kills: u64,
-}
-
-impl From<Usage> for ExportUsage {
-    fn from(usage: Usage) -> Self {
-        Self {
-            tasks: usage.tasks,
-            memory: usage.memory,
-            resident: usage.resident,
-            cpu_usec: usage.cpu_usec,
-            task_limit_hits: usage.task_limit_hits,
-            memory_throttles: usage.memory_throttles,
-            #[cfg(windows)]
-            memory_limit_hits: usage.memory_limit_hits,
-            oom_kills: usage.oom_kills,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -356,7 +327,7 @@ fn group_status(group: &Group, session: Option<&SessionMeta>, unique_session: bo
         return (GroupStatus::Paused, "Paused".into());
     }
     if group.usage.tasks == 0 {
-        return (GroupStatus::Exited, (if cfg!(windows) { "No live processes" } else { "No live tasks" }).into());
+        return (GroupStatus::Exited, crate::platform::EMPTY_GROUP.into());
     }
     if unique_session
         && let Some(session) = session
@@ -459,7 +430,7 @@ fn build_report(
             let label = group_label(&group.owner, session_meta.and_then(|meta| meta.title.as_deref()));
             let (state, state_detail) = group_status(&group, session_meta, unique_session);
             let active = active_protection && group.usage.tasks > 0;
-            let is_terminal = !cfg!(windows) && matches!(group.owner, Owner::Terminal { .. });
+            let is_terminal = crate::platform::TERMINAL_SIGNALS && matches!(group.owner, Owner::Terminal { .. });
             let can_interrupt = active
                 && !group.paused
                 && unique_session
@@ -753,6 +724,7 @@ pub(crate) async fn process_manager_confirm_stop(
 
 #[cfg(test)]
 mod tests {
+    use omgui_util::workload::Usage;
     use super::*;
     use omgui_node_runtime::test_host::with_workspace;
     use omgui_core::{DomWriter, MemorySink, Value as Attr};

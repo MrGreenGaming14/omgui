@@ -1,3 +1,4 @@
+mod platform;
 mod bus;
 mod journal;
 pub mod proto;

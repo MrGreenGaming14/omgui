@@ -1,4 +1,4 @@
-use std::fs::{self, File, OpenOptions};
+use crate::platform::{create_private_dir, create_private_file};
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -165,27 +165,6 @@ fn classify<'a>(name: &str, bytes: &'a [u8]) -> Classified<'a> {
     Classified { kind: "Binary file", route: Route::FileReference, inline_text: None }
 }
 
-fn create_private_file(path: &Path) -> io::Result<File> {
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    opts.open(path)
-}
-
-fn create_private_dir(path: &Path) -> io::Result<()> {
-    fs::create_dir(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
-}
-
 fn sanitize_inline_snippet(text: &str) -> String {
     text.replace("</app-context", "<\\/app-context")
 }
@@ -198,14 +177,7 @@ pub fn persist(session: &Path, files: Vec<RawPromptFile>) -> io::Result<(tempfil
         validate_file_name(&file.name)
             .map_err(|reason| io::Error::new(io::ErrorKind::InvalidInput, reason))?;
     }
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(BATCH_PREFIX).rand_bytes(BATCH_LEN);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o700));
-    }
-    let batch = builder.tempdir_in(session)?;
+    let batch = crate::platform::private_batch(session, BATCH_PREFIX, BATCH_LEN)?;
     let mut manifest = String::from(MANIFEST_HEADER);
     let mut inline_sections = Vec::new();
     let mut inline_remaining = MAX_INLINE_TOTAL_BYTES;

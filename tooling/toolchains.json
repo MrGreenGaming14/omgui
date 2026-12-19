@@ -21,6 +21,15 @@
   "xvfb": "2:21.1.12-1ubuntu1.9",
   "xauth": "1:1.1.2-1build1",
   "strace": "6.8-0ubuntu2",
+  "windowsX64Sha256": {
+    "sccache": "70c0123db19dca4599c572908846b974c4e1a24525e34a311ce2c6476504ca22"
+  },
+  "macosArm64Sha256": {
+    "sccache": "64d017986906adbec6cadbae46d3c43ede9ce9a330c5a79fc4f00aaa80abecb1"
+  },
+  "macosX64Sha256": {
+    "sccache": "6147262d206bc0ab3ceff0bae4abdcbc22e9e0ff9993aea1f1d56217b84157de"
+  },
   "linuxX64Sha256": {
     "nodeCI": "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2",
     "nodeRelease": "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17",

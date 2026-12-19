@@ -1,6 +1,7 @@
 import {posix} from 'node:path';
 import type {Catalog} from './catalog.ts';
 import type {Inventory} from './inventory.ts';
+import {lintOnly} from './plan.ts';
 
 export function reachability(raw: Inventory, paths: string[], catalog: Catalog) {
   const graph = new Map<string, Set<string>>();
@@ -26,8 +27,11 @@ export function reachability(raw: Inventory, paths: string[], catalog: Catalog) 
   for (const [bin, pkg] of rust.helpers) edge(`cargo:${bin}`, `cargo:${pkg}`);
   for (const pkg of rust.daemon) edge('job:go', `cargo:${pkg}`);
   const addon = rust.directories.get('desktop/addon');
-  if (addon) edge(`build:${addon}`, 'job:addon');
-  for (const pkg of rust.directories.values()) edge('job:rust', `cargo:${pkg}`);
+  for (const pkg of rust.directories.values()) {
+    edge('job:rust', `cargo:${pkg}`);
+    edge(`cargo:${pkg}`, 'job:clippy');
+    if (addon && (pkg === addon || pkg === 'omgui-mcp' || pkg === 'omgui-project-files')) edge(`build:${pkg}`, 'job:addon');
+  }
   for (const [file, refs] of rust.references) {
     const pkg = rust.owner(file)!;
     for (const ref of refs) {
@@ -40,6 +44,7 @@ export function reachability(raw: Inventory, paths: string[], catalog: Catalog) 
   }
   for (const path of paths) {
     edge(path, 'job:lint');
+    if (lintOnly.test(path)) continue;
     if (/^(?:\.github\/|tooling\/|\.(?:cargo|config)\/|Cargo\.(?:toml|lock)$|rust-toolchain[^/]*$|go\.(?:work[^/]*|mod|sum)$|package[^/]*\.json$|\.gitattributes$)/.test(path)) edge(path, 'job:global');
     if (/^desktop\/package[^/]*\.json$/.test(path)) {
       edge(path, 'job:desktop');

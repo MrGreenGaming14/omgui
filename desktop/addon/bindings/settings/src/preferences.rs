@@ -70,12 +70,7 @@ fn entry(path: &Path, dir: bool) -> Io<Option<Metadata>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
-    let linked = metadata.is_symlink();
-    #[cfg(windows)]
-    let linked = {
-        use std::os::windows::fs::MetadataExt;
-        linked || metadata.file_attributes() & 0x400 != 0
-    };
+    let linked = crate::platform::linked(&metadata);
     if linked || if dir { !metadata.is_dir() } else { !metadata.is_file() } {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("Unsafe preferences path: {}", path.display())));
     }

@@ -64,25 +64,7 @@ pub(crate) async fn read_session_image(data_dir: String, id: String, target: Str
     }).await
 }
 
-#[cfg(unix)]
-#[path = "local_image_unix.rs"]
-mod platform;
-#[cfg(windows)]
-use omgui_node_files::windows_image_file as platform;
-#[cfg(not(any(unix, windows)))]
-mod platform {
-    use super::{File, Path, io};
-    pub(super) fn open(_: &Path, _: &Path) -> io::Result<File> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-}
-
-pub(crate) fn open_scoped_file(root: &Path, relative: &Path) -> io::Result<File> {
-    #[cfg(windows)]
-    { platform::open_for_history(root, relative) }
-    #[cfg(not(windows))]
-    platform::open(root, relative)
-}
+use crate::platform;
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_SIDE: u32 = 8192;
@@ -141,38 +123,15 @@ fn bounded_dimensions(width: u32, height: u32) -> bool {
         && u64::from(width) * u64::from(height) <= MAX_PIXELS
 }
 
-#[cfg(windows)]
-fn strip_windows_root<'a>(target: &'a Path, root: &Path) -> Option<&'a Path> {
-    use std::path::Prefix;
-    let mut root = root.components();
-    let mut target = target.components();
-    let (Some(Component::Prefix(root_prefix)), Some(Component::Prefix(target_prefix))) =
-        (root.next(), target.next()) else { return None };
-    let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = root_prefix.kind() else { return None };
-    if target_prefix.kind() != Prefix::Disk(drive) { return None; }
-    for part in root {
-        if target.next() != Some(part) { return None; }
-    }
-    Some(target.as_path())
-}
-
 fn relative_target<'a>(root: &Path, target: &'a Path) -> ImageResult<&'a Path> {
     let name = target.as_os_str().as_encoded_bytes();
-    #[cfg(windows)]
-    let drive_absolute = matches!(name, [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
-    #[cfg(not(windows))]
-    let drive_absolute = false;
-    let (path_text, forbidden): (&[u8], &[u8]) = if drive_absolute { (&name[2..], b":?#") } else { (name, b"\\:?#") };
+    let (path_text, forbidden) = platform::image_path_rules(name);
     if name.len() > 4096 || name.starts_with(b"//") || path_text.iter().any(|&b| b < b' ' || forbidden.contains(&b))
         || target.components().any(|part| part == Component::ParentDir) {
         return Err(Unavailable::Disallowed);
     }
     let path = if target.is_absolute() {
-        #[cfg(windows)]
-        let relative = strip_windows_root(target, root);
-        #[cfg(not(windows))]
-        let relative = target.strip_prefix(root).ok();
-        relative.ok_or(Unavailable::Disallowed)?
+        platform::strip_root(target, root).ok_or(Unavailable::Disallowed)?
     } else { target };
     let mut parts = path.components();
     if parts.clone().next() == Some(Component::CurDir) { parts.next(); }
@@ -274,7 +233,7 @@ pub(crate) async fn session_document(data_dir: String, id: String, target: Strin
             return Some((path, read(Some(root), target)?.0));
         }
         let format = omgui_surfaces::docs::Format::from_path(target)?;
-        let mut file = open_scoped_file(root, relative).ok()?;
+        let mut file = platform::open_scoped_file(root, relative).ok()?;
         let meta = file.metadata().ok()?;
         if !meta.is_file() || !(1..=MAX_BYTES).contains(&meta.len()) { return None; }
         let mut bytes = vec![0; meta.len() as usize];

@@ -243,21 +243,17 @@ fn profiled(root: PathBuf, profile: Option<&str>) -> PathBuf {
     match profile { Some(profile) => root.join("profiles").join(profile), None => root }
 }
 
-fn xdg_root(_base: &Path, _profile: Option<&str>) -> Option<PathBuf> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        if _profile.is_none() && std::env::var_os("PI_CODING_AGENT_DIR").is_some_and(|dir| !dir.is_empty() && Path::new(&dir) != _base.join("agent")) {
-            return None;
-        }
-        let data = PathBuf::from(std::env::var_os("XDG_DATA_HOME")?);
-        if !data.is_absolute() {
-            return None;
-        }
-        let root = profiled(data.join("omp"), _profile);
-        root.is_dir().then_some(root)
+fn xdg_root(base: &Path, profile: Option<&str>) -> Option<PathBuf> {
+    if !crate::platform::plugins::XDG_SUPPORTED { return None; }
+    if profile.is_none() && std::env::var_os("PI_CODING_AGENT_DIR").is_some_and(|dir| !dir.is_empty() && Path::new(&dir) != base.join("agent")) {
+        return None;
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    None
+    let data = PathBuf::from(std::env::var_os("XDG_DATA_HOME")?);
+    if !data.is_absolute() {
+        return None;
+    }
+    let root = profiled(data.join("omp"), profile);
+    root.is_dir().then_some(root)
 }
 
 fn canonical(path: &Path) -> PathBuf { omgui_util::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned()) }

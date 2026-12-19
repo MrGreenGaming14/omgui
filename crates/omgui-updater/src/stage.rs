@@ -334,7 +334,7 @@ fn tree(root: &Path) -> Result<BTreeMap<PathBuf, Entry>> {
             } else if kind.is_symlink() {
                 Entry::Symlink(fs::read_link(&shown).context(shown.display())?)
             } else if kind.is_file() {
-                Entry::File { len: meta.len(), sha256: digest_into(&shown, &mut buf).context(shown.display())?, executable: is_executable(&meta) }
+                Entry::File { len: meta.len(), sha256: digest_into(&shown, &mut buf).context(shown.display())?, executable: crate::platform::is_executable(&meta) }
             } else {
                 return fail(Errc::Corrupt, format!("{} is not a file, link or directory", shown.display()));
             };
@@ -342,17 +342,6 @@ fn tree(root: &Path) -> Result<BTreeMap<PathBuf, Entry>> {
         }
     }
     Ok(found)
-}
-
-#[cfg(unix)]
-fn is_executable(meta: &fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    meta.permissions().mode() & 0o111 != 0
-}
-
-#[cfg(not(unix))]
-fn is_executable(_: &fs::Metadata) -> bool {
-    false
 }
 
 fn digest_file(path: &Path) -> io::Result<[u8; 32]> {

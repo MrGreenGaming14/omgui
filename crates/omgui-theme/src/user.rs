@@ -134,35 +134,14 @@ pub fn local_metadata(path: &Path) -> io::Result<fs::Metadata> {
     reject_links(fs::symlink_metadata(path)?)
 }
 
-fn reject_links(meta: fs::Metadata) -> io::Result<fs::Metadata> {
-    let linked = meta.is_symlink();
-    #[cfg(windows)]
-    let linked = {
-        use std::os::windows::fs::MetadataExt;
-        linked || meta.file_attributes() & 0x400 != 0
-    };
-    if linked { return Err(io::Error::new(io::ErrorKind::PermissionDenied, "linked theme paths are not supported")); }
-    Ok(meta)
-}
+use crate::platform::reject_links;
 
 pub fn read_local(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     let meta = local_metadata(path)?;
     if !meta.is_file() || meta.len() > limit {
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("expected a regular file of at most {limit} bytes")));
     }
-    #[cfg(unix)]
-    let file = {
-        use rustix::fs::{Mode, OFlags, open};
-        fs::File::from(open(path, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?)
-    };
-    #[cfg(windows)]
-    let file = {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
-        fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?
-    };
-    #[cfg(not(any(unix, windows)))]
-    let file = fs::File::open(path)?;
+    let file = crate::platform::open_local(path)?;
     let opened = reject_links(file.metadata()?)?;
     if !opened.is_file() || opened.len() > limit {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "theme file is no longer safe to read"));

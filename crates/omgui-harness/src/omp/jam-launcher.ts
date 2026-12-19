@@ -73,7 +73,7 @@ function parseContent(value: unknown): Content[] | undefined {
 }
 
 function openLane(fd: number): Lane {
-	if (process.platform !== "linux" || !["x64", "arm64"].includes(process.arch)) {
+	if (!supportsLaunchAdmission || !["x64", "arm64"].includes(process.arch)) {
 		throw new Error("Jam launcher requires Linux openat2");
 	}
 	const libc = dlopen("libc.so.6", {

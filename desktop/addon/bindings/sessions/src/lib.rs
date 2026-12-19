@@ -1,3 +1,4 @@
+mod platform;
 mod launch;
 #[cfg(not(test))]
 mod node_send;
@@ -535,7 +536,7 @@ async fn answer(data_dir: String, id: String, decision: String, values: Vec<Stri
 #[napi]
 fn init_workload() -> Option<String> {
     match omgui_util::workload::init() {
-        omgui_util::workload::Protection::Unavailable(reason) if cfg!(any(windows, target_os = "linux")) => Some(reason),
+        omgui_util::workload::Protection::Unavailable(reason) if platform::REPORT_UNAVAILABLE => Some(reason),
         _ => None,
     }
 }

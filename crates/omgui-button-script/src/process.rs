@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use omgui_util::workload::{Owner, track_tokio};
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::Command;
 use tokio::sync::watch;
 
 pub const TIMEOUT: Duration = Duration::from_secs(600);
@@ -37,19 +36,7 @@ fn stopped(script: &str) -> String {
 }
 
 pub fn shell(cwd: &Path, script: &str) -> Result<Box<dyn process_wrap::tokio::ChildWrapper>, String> {
-    #[cfg(windows)]
-    let mut command = {
-        use std::os::windows::process::CommandExt;
-        let mut raw = std::process::Command::new("cmd");
-        raw.args(["/D", "/S", "/C"]).raw_arg(format!("\"{script}\""));
-        Command::from(raw)
-    };
-    #[cfg(not(windows))]
-    let mut command = {
-        let mut command = Command::new("sh");
-        command.args(["-c", script]);
-        command
-    };
+    let mut command = crate::platform::shell_command(script);
     command.current_dir(cwd).stdin(Stdio::null())
         .stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let command = track_tokio(command, Owner::Job("Button script".into())).map_err(|error| format!("`{script}` could not start: {error}"))?;

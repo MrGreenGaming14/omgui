@@ -275,7 +275,7 @@ fn endpoint(alias: &str, r: ResolvedHost) -> Endpoint {
     let agent = match r.identity_agent.as_deref() {
         None | Some("SSH_AUTH_SOCK" | "$SSH_AUTH_SOCK") => AgentSocket::Default,
         Some(v) if v.eq_ignore_ascii_case("none") => AgentSocket::Disabled,
-        Some(v) => AgentSocket::Path(match v.strip_prefix("~/").or_else(|| v.strip_prefix(r"~\").filter(|_| cfg!(windows))) {
+        Some(v) => AgentSocket::Path(match v.strip_prefix('~').and_then(|path| path.strip_prefix(std::path::is_separator)) {
             Some(rest) => omgui_util::fs::home().unwrap_or_default().join(rest),
             None => PathBuf::from(v),
         }),

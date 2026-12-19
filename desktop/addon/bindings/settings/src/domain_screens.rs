@@ -336,15 +336,7 @@ fn routing_stamp(discovery: &agents::Discovery) -> Option<String> {
         let path = path.as_os_str().as_encoded_bytes();
         hash.update(path.len().to_le_bytes());
         hash.update(path);
-        hash.update(meta.len().to_le_bytes());
-        hash.update(meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos().to_le_bytes());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            hash.update(meta.ino().to_le_bytes());
-            hash.update(meta.ctime().to_le_bytes());
-            hash.update(meta.ctime_nsec().to_le_bytes());
-        }
+        crate::platform::hash_routing_metadata(&mut hash, meta)?;
     }
     Some(hex_digest(hash.finalize()))
 }

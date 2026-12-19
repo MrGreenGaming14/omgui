@@ -1,3 +1,4 @@
+use super::platform::{PLAYWRIGHT, installed_browsers};
 use omgui_util::exec::{is_executable, which_in};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -24,28 +25,6 @@ impl BrowserConfig {
 const PATH_NAMES: [&str; 7] =
     ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "chrome", "msedge", "chrome-headless-shell"];
 
-#[cfg(not(windows))]
-const FIXED_PATHS: [&str; 4] =
-    ["/opt/google/chrome/chrome", "/usr/lib/chromium/chromium", "/usr/lib/chromium-browser/chromium-browser", "/snap/bin/chromium"];
-
-#[cfg(windows)]
-const WINDOWS_INSTALLS: [(&str, &str); 6] = [
-    ("ProgramFiles", r"Google\Chrome\Application\chrome.exe"),
-    ("ProgramFiles(x86)", r"Google\Chrome\Application\chrome.exe"),
-    ("LOCALAPPDATA", r"Google\Chrome\Application\chrome.exe"),
-    ("ProgramFiles(x86)", r"Microsoft\Edge\Application\msedge.exe"),
-    ("ProgramFiles", r"Microsoft\Edge\Application\msedge.exe"),
-    ("LOCALAPPDATA", r"Microsoft\Edge\Application\msedge.exe"),
-];
-
-#[cfg(not(windows))]
-const PLAYWRIGHT: [&[&str]; 2] = [&["chrome-linux64/chrome"], &["chrome-headless-shell-linux64/chrome-headless-shell"]];
-#[cfg(windows)]
-const PLAYWRIGHT: [&[&str]; 2] = [
-    &["chrome-win64/chrome.exe", "chrome-win/chrome.exe"],
-    &["chrome-headless-shell-win64/chrome-headless-shell.exe", "chrome-headless-shell-win/chrome-headless-shell.exe"],
-];
-
 pub fn chrome_candidates(path_var: Option<&OsStr>, home: Option<&Path>, headed: bool) -> Vec<PathBuf> {
     let dirs: Vec<PathBuf> = path_var.map(|p| std::env::split_paths(p).collect()).unwrap_or_default();
     let pathext = std::env::var_os("PATHEXT");
@@ -53,19 +32,7 @@ pub fn chrome_candidates(path_var: Option<&OsStr>, home: Option<&Path>, headed: 
     for name in PATH_NAMES.into_iter().filter(|n| !headed || *n != "chrome-headless-shell") {
         found.extend(dirs.iter().filter_map(|dir| which_in(Path::new(name), Some(dir.as_os_str()), pathext.as_deref())));
     }
-    #[cfg(not(windows))]
-    found.extend(FIXED_PATHS.iter().map(PathBuf::from).filter(|p| is_executable(p)));
-    #[cfg(windows)]
-    found.extend(WINDOWS_INSTALLS.iter().filter_map(|(var, rel)| {
-        std::env::var_os(var).filter(|v| !v.is_empty()).map(|root| PathBuf::from(root).join(rel)).filter(|p| is_executable(p))
-    }));
-    if let Some(home) = home {
-        found.extend(playwright_browsers(&home.join(".cache/ms-playwright"), headed));
-    }
-    #[cfg(windows)]
-    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-        found.extend(playwright_browsers(&PathBuf::from(local).join("ms-playwright"), headed));
-    }
+    installed_browsers(&mut found, home, headed);
     let mut seen = std::collections::HashSet::new();
     found.retain(|path| seen.insert(path.clone()));
     found
@@ -74,8 +41,6 @@ pub fn chrome_candidates(path_var: Option<&OsStr>, home: Option<&Path>, headed: 
 pub fn find_chrome(path_var: Option<&OsStr>, home: Option<&Path>, headed: bool) -> Option<PathBuf> {
     chrome_candidates(path_var, home, headed).into_iter().next()
 }
-
-pub const VIRTUAL_DISPLAY_UNAVAILABLE: &str = "needs Linux (Xvfb)";
 
 pub fn find_xvfb(path_var: Option<&OsStr>) -> Option<PathBuf> {
     which_in(Path::new("Xvfb"), path_var, None)
@@ -107,7 +72,7 @@ pub fn browser_label(executable: &Path) -> String {
     executable.file_name().map_or_else(|| executable.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
 }
 
-fn playwright_browsers(cache: &Path, headed: bool) -> Vec<PathBuf> {
+pub(super) fn playwright_browsers(cache: &Path, headed: bool) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(cache) else { return Vec::new() };
     let mut found: Vec<(u8, u64, PathBuf)> = Vec::new();
     for entry in entries.flatten() {

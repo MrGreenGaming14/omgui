@@ -48,6 +48,13 @@
     "platform lint catches OS names, path flavors, and Node platform access",
     "platform modules, tooling, packaging, tests and verification scenarios are exempt"
   ],
+  "tooling/lint/rust-platform.test.ts": [
+    "Rust build scripts, test files and inline test modules are exempt",
+    "Rust platform APIs include grouped imports and qualified paths",
+    "Rust platform homes accept OS code without exempting lookalike paths",
+    "Rust platform predicates report each offending line",
+    "Rust strings, comments and portable names are not platform code"
+  ],
   "crates/omgui-api-lint/tests/spine.rs": [
     "declarations_and_local_exports_pass_and_only_implementation_edges_are_reported",
     "forbidden_items_report_source_lines_even_in_nested_and_conditional_modules",

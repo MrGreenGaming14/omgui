@@ -3,7 +3,7 @@ import { readFileSync as readAdmission } from 'node:fs';
 function registerLaunchAdmission(pi: ExtensionAPI, brokered: boolean) {
 	const marker = process.env.OMGUI_LAUNCH_ADMISSION;
 	delete process.env.OMGUI_LAUNCH_ADMISSION;
-	if (process.platform !== 'linux' || !marker) return;
+	if (!supportsLaunchAdmission || !marker) return;
 	pi.on('tool_call', event => {
 		const nativeIndex = !brokered && event.toolName === 'lsp';
 		if (!nativeIndex && !['task', 'bash', 'eval', 'debug'].includes(event.toolName)) return;

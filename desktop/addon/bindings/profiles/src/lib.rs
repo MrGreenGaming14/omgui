@@ -1,3 +1,4 @@
+mod platform;
 mod profiles;
 mod user_tiles;
 

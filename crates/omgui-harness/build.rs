@@ -4,6 +4,8 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     if env::var_os("CARGO_FEATURE_TESTING").is_none() { return; }
 
+    println!("cargo::rerun-if-changed=fixtures/jam_unix.rs");
+    println!("cargo::rerun-if-changed=fixtures/claude/startup_unix.rs");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let target = env::var("TARGET").unwrap();
     let suffix = if env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows" { ".exe" } else { "" };

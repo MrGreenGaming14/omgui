@@ -1,5 +1,4 @@
-#[cfg(any(not(test), target_os = "linux"))]
-mod project_diff;
+mod platform;
 mod project_files;
-#[cfg(windows)]
+#[path = "platform/windows_image_file.rs"]
 pub mod windows_image_file;

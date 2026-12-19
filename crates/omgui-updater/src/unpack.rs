@@ -94,7 +94,7 @@ fn file_entry(data: &mut dyn Read, mode: u32, shown: &str) -> Result<Entry> {
             n => { hasher.update(&buf[..n]); len += n as u64; }
         }
     }
-    Ok(Entry::File { len, sha256: hasher.finalize().into(), executable: cfg!(unix) && mode & 0o111 != 0 })
+    Ok(Entry::File { len, sha256: hasher.finalize().into(), executable: crate::platform::executable_mode(mode) })
 }
 
 pub(crate) fn unpack(format: ArchiveFormat, artifact: &Path, payload: &Path) -> Result<()> {
@@ -163,7 +163,7 @@ fn zip(sink: &EntrySink, file: fs::File) -> Result<()> {
     Ok(())
 }
 
-fn unsafe_entry(entry: &str, reason: &str) -> Error {
+pub(super) fn unsafe_entry(entry: &str, reason: &str) -> Error {
     omgui_util::error::err(Errc::PermissionDenied, format!("archive entry {entry:?} rejected: {reason}"))
 }
 
@@ -224,14 +224,7 @@ impl EntrySink {
         io::copy(data, &mut file).context(dest.display())?;
         file.sync_all().context(dest.display())?;
         drop(file);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&dest, fs::Permissions::from_mode((mode & 0o777) | 0o600)).context(dest.display())?;
-        }
-        #[cfg(not(unix))]
-        let _ = mode;
-        Ok(())
+        crate::platform::set_mode(&dest, mode)
     }
 
     fn symlink(&self, rel: &Path, target: &Path, shown: &str) -> Result<()> {
@@ -249,13 +242,7 @@ impl EntrySink {
         if target.as_os_str().is_empty() {
             return Err(unsafe_entry(shown, "symlink without target"));
         }
-        #[cfg(unix)]
-        {
-            let dest = self.leaf(rel, shown)?;
-            std::os::unix::fs::symlink(target, &dest).context(dest.display())
-        }
-        #[cfg(not(unix))]
-        Err(unsafe_entry(shown, "symlinks are unsupported here"))
+        crate::platform::symlink(target, shown, || self.leaf(rel, shown))
     }
 
     fn hard_link(&self, rel: &Path, target: &Path, shown: &str) -> Result<()> {

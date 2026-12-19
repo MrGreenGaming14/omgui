@@ -3,8 +3,6 @@ mod audio;
 pub mod form;
 pub mod history;
 pub mod mapper;
-#[cfg(unix)]
-mod jam;
 mod lsp_broker;
 pub mod native;
 pub mod rpc;

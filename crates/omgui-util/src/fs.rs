@@ -22,10 +22,7 @@ pub fn write_atomic_checked(path: &Path, bytes: &[u8], mode: Option<u32>, before
         .ok_or(io::ErrorKind::NotFound)?;
     let mut tmp = tempfile::NamedTempFile::new_in(staging)?;
     tmp.write_all(bytes)?;
-    #[cfg(unix)]
-    let perms = mode.map(<fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode);
-    #[cfg(not(unix))]
-    let perms = mode.and(None::<fs::Permissions>);
+    let perms = crate::platform::fs::permissions(mode);
     if let Some(perms) = perms.or_else(|| fs::metadata(&target).ok().map(|meta| meta.permissions())) {
         tmp.as_file().set_permissions(perms)?;
     }
@@ -71,13 +68,7 @@ pub fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
     fs::read(path).map(Some).or_else(|err| if err.kind() == io::ErrorKind::NotFound { Ok(None) } else { Err(err) })
 }
 
-pub fn sync_dir(dir: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    fs::File::open(dir)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = dir;
-    Ok(())
-}
+pub use crate::platform::fs::*;
 
 #[derive(Clone, Debug)]
 pub struct Snapshot {
@@ -143,15 +134,6 @@ pub fn confine(root: &Path, rel: &Path) -> io::Result<PathBuf> {
 
 pub fn home() -> Option<PathBuf> { std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).or_else(std::env::home_dir) }
 
-pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
-    #[cfg(windows)]
-    return dunce::canonicalize(path);
-    #[cfg(not(windows))]
-    path.as_ref().canonicalize()
-}
-
-#[cfg(windows)]
-pub use dunce::simplified as simplify;
 
 pub fn data_dir(app: &str) -> Option<PathBuf> {
     let local = || home().map(|home| home.join(".local").join("share"));
@@ -168,7 +150,7 @@ pub fn migrate_data_dir(base: &Path, old: &str, new: &str) -> std::io::Result<bo
 
 fn env_dir(key: &str) -> Option<PathBuf> { std::env::var_os(key).map(PathBuf::from).filter(|path| path.is_absolute()) }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]

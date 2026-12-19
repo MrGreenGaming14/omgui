@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use super::*;
 use omgui_contracts_account::McpServerSpec;
 use omgui_core::{DomWriter, MemorySink};

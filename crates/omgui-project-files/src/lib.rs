@@ -1,46 +1,17 @@
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-use std::collections::{BinaryHeap, VecDeque};
+mod platform;
+
+pub use platform::*;
+
 use std::fs::File;
 use std::io::{self, Read};
-#[cfg(not(target_os = "macos"))]
-use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-
-#[cfg(target_os = "linux")]
-#[path = "linux.rs"]
-mod platform;
-#[cfg(windows)]
-#[path = "windows.rs"]
-mod platform;
-#[cfg(target_os = "macos")]
-#[path = "macos.rs"]
-mod platform;
-#[cfg(any(target_os = "linux", windows))]
-pub use platform::Root;
-#[cfg(target_os = "macos")]
-use platform::Root;
-
-#[cfg(target_os = "macos")]
-pub mod helper;
-#[cfg(target_os = "macos")]
-pub mod sandbox;
-#[cfg(target_os = "macos")]
-pub use helper::{inspect, search};
 
 pub const MAX_FILE_BYTES: usize = 256 * 1024;
 const MAX_ENTRIES: usize = 1024;
 const MAX_SCANNED: usize = 4096;
 const MAX_PATH_BYTES: usize = 4096;
 const MAX_SEARCH_QUERY_BYTES: usize = 1024;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-const MAX_SEARCH_SCANNED: usize = 8192;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-const MAX_SEARCH_DIRECTORIES: usize = 256;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-const MAX_SEARCH_DEPTH: usize = 16;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-pub const MAX_SEARCH_RESULTS: usize = 64;
 
 pub const UNAVAILABLE: &str = r#"{"status":"unavailable"}"#;
 
@@ -59,13 +30,10 @@ enum ProjectFiles {
 #[serde(tag = "status", rename_all = "camelCase")]
 enum SearchResult {
     Unavailable,
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     Complete { paths: Vec<String> },
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     Partial { paths: Vec<String>, limit: SearchLimit },
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum SearchLimit { Traversal, Results }
@@ -155,149 +123,4 @@ fn read_text(file: File) -> io::Result<ProjectFiles> {
         }
         _ => Ok(ProjectFiles::Binary),
     }
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-pub(crate) fn inspect_root(root: &Root, segments: &[String], read: bool) -> String {
-    let result = if read {
-        root.file(segments).and_then(read_text).unwrap_or(ProjectFiles::Inaccessible)
-    } else {
-        let mut remaining = MAX_SCANNED;
-        root.list(segments, &mut remaining).map(Listing::finish).unwrap_or(if segments.is_empty() {
-            ProjectFiles::Unavailable
-        } else {
-            ProjectFiles::Inaccessible
-        })
-    };
-    to_json(&result)
-}
-
-#[cfg(any(target_os = "linux", windows))]
-pub fn inspect(root: &Path, segments: &[String], read: bool) -> Option<String> {
-    valid_path(segments, read).then(|| {
-        Root::open(root).map_or_else(|_| UNAVAILABLE.to_owned(), |root| inspect_root(&root, segments, read))
-    })
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-pub fn inspect(_: &Path, segments: &[String], read: bool) -> Option<String> {
-    valid_path(segments, read).then(|| UNAVAILABLE.to_owned())
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-pub(crate) fn search_root(root: &Root, query: &str) -> String {
-    let query = query.to_lowercase();
-    let scoped_folder = query.rsplit_once('/').map(|(folder, _)| folder);
-    let mut pending = VecDeque::<Vec<String>>::from([Vec::new()]);
-    let mut directories_left = MAX_SEARCH_DIRECTORIES - 1;
-    let mut remaining = MAX_SEARCH_SCANNED;
-    let mut matches = BinaryHeap::<(u8, String)>::new();
-    let mut traversal_limited = false;
-    let mut results_limited = false;
-
-    while let Some(segments) = pending.pop_front() {
-        if remaining == 0 {
-            traversal_limited = true;
-            break;
-        }
-        let mut listing = match root.list(&segments, &mut remaining) {
-            Ok(listing) => listing,
-            Err(_) if segments.is_empty() => return to_json(&SearchResult::Unavailable),
-            Err(_) => {
-                traversal_limited = true;
-                continue;
-            }
-        };
-        traversal_limited |= listing.truncated;
-        listing.sort();
-        let mut path = segments.join("/");
-        if !path.is_empty() {
-            path.push('/');
-        }
-        let prefix_len = path.len();
-
-        for Entry { name, kind } in listing.entries {
-            if kind == EntryKind::Directory {
-                if matches!(name.as_str(), ".git" | ".hg" | ".svn" | "node_modules" | ".venv" | "__pycache__")
-                    || (segments.is_empty() && name == "target")
-                {
-                    continue;
-                }
-                if let Some(folder) = scoped_folder {
-                    path.truncate(prefix_len);
-                    path.push_str(&name);
-                    let directory = path.to_lowercase();
-                    if directory != folder
-                        && !folder.strip_prefix(directory.as_str()).is_some_and(|tail| tail.starts_with('/'))
-                        && !directory.strip_prefix(folder).is_some_and(|tail| tail.starts_with('/'))
-                    {
-                        continue;
-                    }
-                }
-                if directories_left == 0 || segments.len() == MAX_SEARCH_DEPTH || prefix_len + name.len() + 1 > MAX_PATH_BYTES {
-                    traversal_limited = true;
-                } else {
-                    directories_left -= 1;
-                    let mut child = Vec::with_capacity(segments.len() + 1);
-                    child.extend(segments.iter().cloned());
-                    child.push(name);
-                    pending.push_back(child);
-                }
-                continue;
-            }
-            if prefix_len + name.len() + 1 > MAX_PATH_BYTES {
-                traversal_limited = true;
-                continue;
-            }
-
-            path.truncate(prefix_len);
-            path.push_str(&name);
-            let rank = if query.is_empty() {
-                0
-            } else {
-                let folded = path.to_lowercase();
-                let basename = folded.rsplit('/').next().unwrap_or(&folded);
-                if basename == query || folded == query {
-                    0
-                } else if basename.starts_with(&query) || folded.starts_with(&query) {
-                    1
-                } else if folded.contains(&query) {
-                    2
-                } else {
-                    continue;
-                }
-            };
-            if matches.len() == MAX_SEARCH_RESULTS {
-                results_limited = true;
-                if matches.peek().is_some_and(|(worst_rank, worst_path)| {
-                    (rank, path.as_str()) >= (*worst_rank, worst_path.as_str())
-                }) {
-                    continue;
-                }
-                matches.pop();
-            }
-            matches.push((rank, path.clone()));
-        }
-    }
-
-    let paths = matches.into_sorted_vec().into_iter().map(|(_, path)| path).collect();
-    to_json(&if traversal_limited {
-        SearchResult::Partial { paths, limit: SearchLimit::Traversal }
-    } else if results_limited {
-        SearchResult::Partial { paths, limit: SearchLimit::Results }
-    } else {
-        SearchResult::Complete { paths }
-    })
-}
-
-#[cfg(any(target_os = "linux", windows))]
-pub fn search(root: &Path, query: &str) -> Option<String> {
-    valid_search_query(query).then(|| {
-        Root::open(root).map_or_else(|_| UNAVAILABLE.to_owned(), |root| search_root(&root, query))
-    })
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-pub fn search(_: &Path, query: &str) -> Option<String> {
-    valid_search_query(query).then(|| UNAVAILABLE.to_owned())
 }

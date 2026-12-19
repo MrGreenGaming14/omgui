@@ -56,7 +56,7 @@ pub(super) fn launch(executable: &Path, session: &Path, overrides: &BTreeMap<Str
         let settings = home.join("settings.toml");
         if settings.is_file() { record(settings)?; }
         if let Ok(entries) = std::fs::read_dir(home.join("toolchains")) {
-            let binary = if cfg!(windows) { "rust-analyzer.exe" } else { "rust-analyzer" };
+            let binary = crate::platform::ANALYZER;
             for entry in entries {
                 let path = entry?.path().join("bin").join(binary);
                 if path.is_file() { record(path)?; }
