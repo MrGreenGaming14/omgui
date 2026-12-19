@@ -61,7 +61,7 @@ jobs:
           CI_INPUT_KEY: ${{ fromJSON(inputs.go_key)[matrix.os] }}
           PYTHONUTF8: '1'
         run: python .github/ci/ci_go.py test
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: coverage-go-${{ matrix.os }}
