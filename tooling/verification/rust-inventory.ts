@@ -295,7 +295,6 @@ export function rustInventory(root: string, files: Set<string>): RustInventory {
       if (target.stage === 'integrations') for (const platform of source.get(path)?.automatic ?? []) automatic.add(platform);
       if (target.binary) for (const child of modules.get(path) ?? []) reachable.add(child);
     }
-    // An ignored integration can import fixtures, or more tests. Only excuse a fully resolved tree.
     if (manualTree && !automatic.size) {
       for (const path of reachable) manualModules.add(path);
       return false;
