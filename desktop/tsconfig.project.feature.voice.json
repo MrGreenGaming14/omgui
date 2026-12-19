@@ -10,7 +10,6 @@
     "features/voice/renderer/liveVoiceTranscript.ts",
     "features/voice/renderer/voicePeer.ts",
     "features/voice/renderer/wiring.ts",
-    "features/voice/shared/api.ts",
     "features/voice/shared/wiring.ts"
   ],
   "references": [
@@ -24,10 +23,10 @@
       "path": "./tsconfig.project.feature.preferences.contracts.json"
     },
     {
-      "path": "./tsconfig.project.shared.json"
+      "path": "./tsconfig.project.feature.voice.contracts.json"
     },
     {
-      "path": "./tsconfig.project.slots.json"
+      "path": "./tsconfig.project.shared.json"
     },
     {
       "path": "./tsconfig.project.ui.json"

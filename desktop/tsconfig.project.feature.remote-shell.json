@@ -6,19 +6,22 @@
     "features/remote-shell/renderer/RemoteShellPanel.tsx",
     "features/remote-shell/renderer/client.ts",
     "features/remote-shell/renderer/wiring.ts",
-    "features/remote-shell/shared/api.ts",
     "features/remote-shell/shared/remoteShell.ts",
-    "features/remote-shell/shared/wiring.ts"
+    "features/remote-shell/shared/wiring.ts",
+    "ui/slots/remote-shell.ts"
   ],
   "references": [
     {
-      "path": "./tsconfig.project.feature.terminal.json"
+      "path": "./tsconfig.project.feature.remote-shell.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.terminal.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.terminal.slots.json"
     },
     {
       "path": "./tsconfig.project.shared.json"
-    },
-    {
-      "path": "./tsconfig.project.slots.json"
     },
     {
       "path": "./tsconfig.project.ui.json"

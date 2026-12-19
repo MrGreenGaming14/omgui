@@ -7,13 +7,15 @@
     "features/updates/renderer/client.ts",
     "features/updates/renderer/updatesState.ts",
     "features/updates/renderer/wiring.ts",
-    "features/updates/shared/api.ts",
     "features/updates/shared/updates.ts",
     "features/updates/shared/wiring.ts"
   ],
   "references": [
     {
       "path": "./tsconfig.project.feature.updates.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.updates.slots.json"
     },
     {
       "path": "./tsconfig.project.shared.json"

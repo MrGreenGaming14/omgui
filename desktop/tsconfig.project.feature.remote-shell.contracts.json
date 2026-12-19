@@ -1,0 +1,7 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/remote-shell/shared/api.ts"
+  ],
+  "references": []
+}

@@ -22,7 +22,7 @@ for (const [path, dependencies] of imports) {
   });
 }
 
-const slotProviders = new Set(['ui/slots.ts']);
+const slotProviders = new Set(paths.filter(path => path.startsWith('ui/slots/')));
 for (const path of slotProviders) {
   for (const dependency of imports.get(path)!) slotProviders.add(dependency);
 }
@@ -31,9 +31,11 @@ function project(path: string) {
   if (path.includes('.test.')) return 'tests';
   if (path.startsWith('app/shared/') || path === 'app/host/api.ts') return 'shared';
   if (path.startsWith('app/')) return 'app';
-  if (path.startsWith('ui/')) return path === 'ui/slots.ts' ? 'slots' : 'ui';
+  if (path.startsWith('ui/slots/')) return `feature.${path.slice('ui/slots/'.length, -3)}`;
+  if (path.startsWith('ui/')) return 'ui';
   const feature = path.split('/')[1];
-  return `feature.${feature}${slotProviders.has(path) ? '.contracts' : ''}`;
+  if (path === `features/${feature}/shared/api.ts`) return `feature.${feature}.contracts`;
+  return `feature.${feature}${slotProviders.has(path) ? '.slots' : ''}`;
 }
 
 const projects = new Map<string, {files: string[]; dependencies: Set<string>}>();

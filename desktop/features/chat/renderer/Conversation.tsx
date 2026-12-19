@@ -1,4 +1,5 @@
-import {useSlots, type MobileActions} from '../../../ui/slots';
+import type {MobileActions} from '../../../ui/slots';
+import {useSlots} from '../../../ui/slots/chat';
 import {errorMessage} from '../../../app/shared/errorMessage';
 import {createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject} from 'react';
 import {createPortal} from 'react-dom';

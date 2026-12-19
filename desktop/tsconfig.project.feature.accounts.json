@@ -8,10 +8,12 @@
     "features/accounts/renderer/client.ts",
     "features/accounts/renderer/wiring.ts",
     "features/accounts/shared/accounts.ts",
-    "features/accounts/shared/api.ts",
     "features/accounts/shared/wiring.ts"
   ],
   "references": [
+    {
+      "path": "./tsconfig.project.feature.accounts.contracts.json"
+    },
     {
       "path": "./tsconfig.project.shared.json"
     },

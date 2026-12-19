@@ -170,7 +170,7 @@ export const requests = {
   chooseNoteProject: request('chooseNoteProject', 0, () => []),
   loadProjectNote: request('loadProjectNote', 1, ([project]) => [parseProjectName(project)]),
   saveProjectNote: request('saveProjectNote', 4, parseSaveProjectNote),
-  answerNotesClose: request('answerNotesClose', 2, ([id, answer]) => {
+  answerNotesClose: request('answerNotesClose', 2, ([id, answer]): Parameters<CoreApi['answerNotesClose']> => {
     if (!isNotesCloseId(id) || (answer !== 'prompt' && answer !== 'allow' && answer !== 'cancel')) {
       throw new TypeError('Invalid notes close answer');
     }

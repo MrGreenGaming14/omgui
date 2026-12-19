@@ -9,12 +9,18 @@
     "features/domain-screens/renderer/client.ts",
     "features/domain-screens/renderer/domainScreenControls.tsx",
     "features/domain-screens/renderer/wiring.ts",
-    "features/domain-screens/shared/api.ts",
-    "features/domain-screens/shared/wiring.ts"
+    "features/domain-screens/shared/wiring.ts",
+    "ui/slots/domain-screens.ts"
   ],
   "references": [
     {
+      "path": "./tsconfig.project.feature.accounts.slots.json"
+    },
+    {
       "path": "./tsconfig.project.feature.domain-screens.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.domain-screens.slots.json"
     },
     {
       "path": "./tsconfig.project.feature.preferences.json"
@@ -33,9 +39,6 @@
     },
     {
       "path": "./tsconfig.project.shared.json"
-    },
-    {
-      "path": "./tsconfig.project.slots.json"
     },
     {
       "path": "./tsconfig.project.ui.json"

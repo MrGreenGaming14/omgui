@@ -13,6 +13,9 @@
       "path": "./tsconfig.project.feature.images.contracts.json"
     },
     {
+      "path": "./tsconfig.project.feature.images.slots.json"
+    },
+    {
       "path": "./tsconfig.project.shared.json"
     },
     {

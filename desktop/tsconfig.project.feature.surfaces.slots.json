@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.composite.json",
+  "files": [
+    "features/surfaces/renderer/api.ts",
+    "features/surfaces/renderer/surfaceReferenceModel.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.project.feature.surfaces.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.shared.json"
+    }
+  ]
+}

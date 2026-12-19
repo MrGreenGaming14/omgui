@@ -17,6 +17,9 @@
       "path": "./tsconfig.project.feature.surfaces.contracts.json"
     },
     {
+      "path": "./tsconfig.project.feature.surfaces.slots.json"
+    },
+    {
       "path": "./tsconfig.project.feature.tiling.json"
     },
     {

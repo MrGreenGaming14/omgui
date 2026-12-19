@@ -16,17 +16,19 @@
     "features/session-activity/renderer/sessionTimelineMetrics.ts",
     "features/session-activity/renderer/useSessionTimeline.ts",
     "features/session-activity/renderer/wiring.ts",
-    "features/session-activity/shared/api.ts",
     "features/session-activity/shared/sessionActivity.ts",
     "features/session-activity/shared/sessionTimeline.ts",
     "features/session-activity/shared/wiring.ts"
   ],
   "references": [
     {
-      "path": "./tsconfig.project.feature.sessions.contracts.json"
+      "path": "./tsconfig.project.feature.session-activity.contracts.json"
     },
     {
-      "path": "./tsconfig.project.feature.terminal.contracts.json"
+      "path": "./tsconfig.project.feature.sessions.slots.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.terminal.slots.json"
     },
     {
       "path": "./tsconfig.project.feature.transcript.json"
@@ -36,9 +38,6 @@
     },
     {
       "path": "./tsconfig.project.shared.json"
-    },
-    {
-      "path": "./tsconfig.project.slots.json"
     },
     {
       "path": "./tsconfig.project.ui.json"

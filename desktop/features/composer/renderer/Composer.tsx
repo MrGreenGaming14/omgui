@@ -1,5 +1,5 @@
-import {useSlots, type RendererSlots} from '../../../ui/slots';
-import {memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ComponentProps} from 'react';
+import {useSlots, type ComposerProps} from '../../../ui/slots/composer';
+import {memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {ChatComposer} from '@astryxdesign/core/Chat';
 import {useMediaQuery} from '@astryxdesign/core/hooks';
@@ -66,8 +66,6 @@ const SessionTodos = memo(function SessionTodos({todos}: {todos: Transcript['tod
     </details>
   );
 });
-
-type ComposerProps = ComponentProps<RendererSlots['Composer']>;
 
 export function Composer({read, voice, voiceTrigger, voiceLabel, outputRate, signal, editor, rotateWords}: ComposerProps) {
   const {MobileChanges, SessionControls} = useSlots();

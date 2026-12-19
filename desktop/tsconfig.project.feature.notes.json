@@ -7,12 +7,14 @@
     "features/notes/renderer/client.ts",
     "features/notes/renderer/notesUnload.ts",
     "features/notes/renderer/wiring.ts",
-    "features/notes/shared/api.ts",
     "features/notes/shared/wiring.ts"
   ],
   "references": [
     {
       "path": "./tsconfig.project.feature.notes.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.notes.slots.json"
     },
     {
       "path": "./tsconfig.project.shared.json"

@@ -1,5 +1,6 @@
 import {hostClient} from '../../../ui/client';
-import {useSlots, type SidebarPage} from '../../../ui/slots';
+import type {SidebarPage} from '../../../ui/slots';
+import {useSlots} from '../../../ui/slots/navigation';
 import {formatRelativeTime} from '../../../ui/history';
 import {createContext, memo, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode, type SVGProps} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';

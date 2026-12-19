@@ -6,7 +6,6 @@
     "features/user-tiles/renderer/client.ts",
     "features/user-tiles/renderer/userTileTemplates.ts",
     "features/user-tiles/renderer/wiring.ts",
-    "features/user-tiles/shared/api.ts",
     "features/user-tiles/shared/tileEvent.ts",
     "features/user-tiles/shared/wiring.ts",
     "features/user-tiles/verify/api.ts",
@@ -15,10 +14,10 @@
   ],
   "references": [
     {
-      "path": "./tsconfig.project.shared.json"
+      "path": "./tsconfig.project.feature.user-tiles.contracts.json"
     },
     {
-      "path": "./tsconfig.project.slots.json"
+      "path": "./tsconfig.project.shared.json"
     },
     {
       "path": "./tsconfig.project.ui.json"

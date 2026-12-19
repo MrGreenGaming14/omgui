@@ -8,12 +8,14 @@
     "features/terminal/renderer/TerminalPanel.tsx",
     "features/terminal/renderer/client.ts",
     "features/terminal/renderer/wiring.ts",
-    "features/terminal/shared/api.ts",
     "features/terminal/shared/wiring.ts"
   ],
   "references": [
     {
       "path": "./tsconfig.project.feature.terminal.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.terminal.slots.json"
     },
     {
       "path": "./tsconfig.project.shared.json"

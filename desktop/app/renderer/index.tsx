@@ -7,7 +7,7 @@ import type {ProjectsApi, ProjectWorkspace} from '../../features/projects/shared
 import type {UserTilesApi, UserTileCatalog} from '../../features/user-tiles/shared/api';
 import type {NotesApi} from '../../features/notes/shared/api';
 import {rendererClient} from '../../ui/client';
-import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode} from 'react';
 import '@astryxdesign/core/reset.css';
 import '@astryxdesign/core/astryx.css';
 import '@astryxdesign/theme-neutral/fonts.css';
@@ -80,7 +80,14 @@ import {ImageInspector, ChatImage} from '../../features/images/renderer/wiring';
 import {MermaidPreview} from '../../features/mermaid/renderer/wiring';
 import {LiveVoice, VoiceHistory} from '../../features/voice/renderer/wiring';
 import {WebAppPanel} from '../../features/web/renderer/wiring';
-import {registerSlots, type RendererSlots, type SidebarPage} from '../../ui/slots';
+import {provideShared, type SidebarPage} from '../../ui/slots';
+import {provideChat} from '../../ui/slots/chat';
+import {provideComposer} from '../../ui/slots/composer';
+import {provideDomainScreens} from '../../ui/slots/domain-screens';
+import {provideNavigation} from '../../ui/slots/navigation';
+import {providePreferences} from '../../ui/slots/preferences';
+import {provideRemoteShell} from '../../ui/slots/remote-shell';
+import {provideTranscript} from '../../ui/slots/transcript';
 
 const client = rendererClient<HostApi & WorkspaceApi & ComposerApi & TranscriptApi &
   Pick<ProjectsApi, 'projectWorkspace'> & Pick<UserTilesApi, 'userTiles'> &
@@ -92,9 +99,16 @@ const slots = {
   MobileChanges, MobileHost, MobileNav, ModelRoles, NotesPanel, PreviewScope, ProjectActionDialog, ProjectFileLink,
   SessionActionDialog, SessionControls, SheetTitle, SurfaceGallery, SurfaceReference, TerminalView,
   ThemeAppearance, ToolPreview, ToolsPanel, UpdatesButton, UsageSummary, VoiceHistory, WebAppPanel,
-} satisfies RendererSlots;
+};
 
-const WorkspaceSlots = registerSlots(slots);
+const providers = [
+  provideShared, provideChat, provideComposer, provideDomainScreens, provideNavigation,
+  providePreferences, provideRemoteShell, provideTranscript,
+];
+
+function WorkspaceSlots({children}: {children: ReactNode}) {
+  return providers.reduceRight<ReactNode>((content, provide) => provide(slots, content), children);
+}
 
 type SessionKey = string | null;
 type TileCatalog = Pick<UserTileCatalog, 'definitions' | 'unavailable' | 'notices'> & {status: 'loading' | 'ready' | 'error'};

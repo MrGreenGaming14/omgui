@@ -11,17 +11,24 @@
     "features/preferences/renderer/composerGlowSettings.ts",
     "features/preferences/renderer/wiring.ts",
     "features/preferences/shared/preferences.ts",
-    "features/preferences/shared/wiring.ts"
+    "features/preferences/shared/wiring.ts",
+    "ui/slots/preferences.ts"
   ],
   "references": [
+    {
+      "path": "./tsconfig.project.feature.accounts.slots.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.domain-screens.slots.json"
+    },
     {
       "path": "./tsconfig.project.feature.preferences.contracts.json"
     },
     {
-      "path": "./tsconfig.project.shared.json"
+      "path": "./tsconfig.project.feature.tools.slots.json"
     },
     {
-      "path": "./tsconfig.project.slots.json"
+      "path": "./tsconfig.project.shared.json"
     },
     {
       "path": "./tsconfig.project.ui.json"

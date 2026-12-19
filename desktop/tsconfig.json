@@ -12,6 +12,9 @@
       "path": "./tsconfig.project.feature.accounts.contracts.json"
     },
     {
+      "path": "./tsconfig.project.feature.accounts.slots.json"
+    },
+    {
       "path": "./tsconfig.project.feature.buttons.json"
     },
     {
@@ -33,10 +36,16 @@
       "path": "./tsconfig.project.feature.diff.contracts.json"
     },
     {
+      "path": "./tsconfig.project.feature.diff.slots.json"
+    },
+    {
       "path": "./tsconfig.project.feature.domain-screens.json"
     },
     {
       "path": "./tsconfig.project.feature.domain-screens.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.domain-screens.slots.json"
     },
     {
       "path": "./tsconfig.project.feature.files.json"
@@ -45,7 +54,13 @@
       "path": "./tsconfig.project.feature.files.contracts.json"
     },
     {
+      "path": "./tsconfig.project.feature.files.slots.json"
+    },
+    {
       "path": "./tsconfig.project.feature.full-output.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.full-output.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.images.json"
@@ -54,13 +69,22 @@
       "path": "./tsconfig.project.feature.images.contracts.json"
     },
     {
+      "path": "./tsconfig.project.feature.images.slots.json"
+    },
+    {
       "path": "./tsconfig.project.feature.jam.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.jam.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.mermaid.json"
     },
     {
       "path": "./tsconfig.project.feature.mermaid.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.mermaid.slots.json"
     },
     {
       "path": "./tsconfig.project.feature.navigation.json"
@@ -72,7 +96,13 @@
       "path": "./tsconfig.project.feature.notes.contracts.json"
     },
     {
+      "path": "./tsconfig.project.feature.notes.slots.json"
+    },
+    {
       "path": "./tsconfig.project.feature.peers.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.peers.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.preferences.json"
@@ -84,7 +114,13 @@
       "path": "./tsconfig.project.feature.process-manager.json"
     },
     {
+      "path": "./tsconfig.project.feature.process-manager.contracts.json"
+    },
+    {
       "path": "./tsconfig.project.feature.profiles.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.profiles.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.projects.json"
@@ -93,10 +129,19 @@
       "path": "./tsconfig.project.feature.projects.contracts.json"
     },
     {
+      "path": "./tsconfig.project.feature.projects.slots.json"
+    },
+    {
       "path": "./tsconfig.project.feature.remote-shell.json"
     },
     {
+      "path": "./tsconfig.project.feature.remote-shell.contracts.json"
+    },
+    {
       "path": "./tsconfig.project.feature.session-activity.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.session-activity.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.session-controls.json"
@@ -111,10 +156,16 @@
       "path": "./tsconfig.project.feature.sessions.contracts.json"
     },
     {
+      "path": "./tsconfig.project.feature.sessions.slots.json"
+    },
+    {
       "path": "./tsconfig.project.feature.surfaces.json"
     },
     {
       "path": "./tsconfig.project.feature.surfaces.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.surfaces.slots.json"
     },
     {
       "path": "./tsconfig.project.feature.terminal.json"
@@ -123,16 +174,28 @@
       "path": "./tsconfig.project.feature.terminal.contracts.json"
     },
     {
+      "path": "./tsconfig.project.feature.terminal.slots.json"
+    },
+    {
       "path": "./tsconfig.project.feature.theme.json"
     },
     {
+      "path": "./tsconfig.project.feature.theme.contracts.json"
+    },
+    {
       "path": "./tsconfig.project.feature.tiling.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.tiling.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.tools.json"
     },
     {
       "path": "./tsconfig.project.feature.tools.contracts.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.tools.slots.json"
     },
     {
       "path": "./tsconfig.project.feature.transcript.json"
@@ -147,25 +210,37 @@
       "path": "./tsconfig.project.feature.updates.contracts.json"
     },
     {
+      "path": "./tsconfig.project.feature.updates.slots.json"
+    },
+    {
       "path": "./tsconfig.project.feature.usage.json"
     },
     {
       "path": "./tsconfig.project.feature.usage.contracts.json"
     },
     {
+      "path": "./tsconfig.project.feature.usage.slots.json"
+    },
+    {
       "path": "./tsconfig.project.feature.user-tiles.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.user-tiles.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.voice.json"
     },
     {
+      "path": "./tsconfig.project.feature.voice.contracts.json"
+    },
+    {
       "path": "./tsconfig.project.feature.web.json"
     },
     {
-      "path": "./tsconfig.project.shared.json"
+      "path": "./tsconfig.project.feature.web.contracts.json"
     },
     {
-      "path": "./tsconfig.project.slots.json"
+      "path": "./tsconfig.project.shared.json"
     },
     {
       "path": "./tsconfig.project.tests.json"

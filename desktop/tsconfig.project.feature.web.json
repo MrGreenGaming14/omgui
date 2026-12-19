@@ -8,10 +8,12 @@
     "features/web/renderer/client.ts",
     "features/web/renderer/webQr.ts",
     "features/web/renderer/wiring.ts",
-    "features/web/shared/api.ts",
     "features/web/shared/wiring.ts"
   ],
   "references": [
+    {
+      "path": "./tsconfig.project.feature.web.contracts.json"
+    },
     {
       "path": "./tsconfig.project.shared.json"
     },

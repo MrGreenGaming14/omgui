@@ -24,10 +24,10 @@
       "path": "./tsconfig.project.feature.sessions.contracts.json"
     },
     {
-      "path": "./tsconfig.project.shared.json"
+      "path": "./tsconfig.project.feature.sessions.slots.json"
     },
     {
-      "path": "./tsconfig.project.slots.json"
+      "path": "./tsconfig.project.shared.json"
     },
     {
       "path": "./tsconfig.project.ui.json"
