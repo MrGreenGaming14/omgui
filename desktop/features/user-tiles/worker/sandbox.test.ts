@@ -65,6 +65,8 @@ test('shared Worker isolates compartments and recovers host state after a hard d
     'let s = "x"; for (let i = 0; i < 30; i++) s += s; return s', 'const a = []; a.length = 100000000; return a']) {
     await probe(body, /too large/);
   }
+  await probe('throw Object.defineProperty(new Error(), "message", {get(){while(true){}}})', /execution failed/);
+  await probe('const a = []; a.length = 2; a.extra = true; return a', /Unsupported tile result/);
   const event = {kind:'press', id:'button', value:null} as const;
   const regex = {...request('return saved'), saved: 'before', source: source('return saved').replace(
     'update(state){return state}', 'update(state){return /^(a+)+$/.test("a".repeat(50)+"!")}')};

@@ -54,6 +54,7 @@ function startRunner(instance: UserTileInstance, session: string | null, definit
         if (!disposed) publish({node, acknowledged});
         return true;
       } catch (error) {
+        workerHost.release(instance);
         if (!disposed) publish({error: error instanceof Error ? error.message : String(error)});
         return false;
       }

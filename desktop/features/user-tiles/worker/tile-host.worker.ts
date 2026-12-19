@@ -56,7 +56,8 @@ self.onmessage = ({data}: MessageEvent<Request>) => {
     self.postMessage(render(data));
   } catch (error) {
     live.delete(data.instance);
-    const message = error instanceof Error && typeof error.message === 'string' ? error.message.slice(0, 512) : 'Tile execution failed';
+    const detail = error instanceof Error && Object.getOwnPropertyDescriptor(error, 'message')?.value;
+    const message = typeof detail === 'string' ? detail.slice(0, 512) : 'Tile execution failed';
     self.postMessage({error: error instanceof SyntaxError ? 'Compile user tile: ' + message : message});
   }
 };

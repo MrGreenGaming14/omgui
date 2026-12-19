@@ -90,13 +90,16 @@ export function validateView(root: unknown): TileNode {
   const ids = new Set<string>();
   let count = 0;
   function walk(value: unknown, depth: number): value is TileNode {
-    if (!isRecord(value) || depth > 128 || ++count > maxNodes ||
+    if (depth > 128 || ++count > maxNodes) throw new RangeError('Invalid user tile view: tree limit exceeded');
+    if (!isRecord(value) ||
         Object.keys(value).some(key => !['type', 'id', 'props', 'children'].includes(key))) return false;
     const {type, id, props = {}, children = []} = value;
-    if (!str(type) || !Object.hasOwn(nodes, type) || !isRecord(props) || !Array.isArray(children)) return false;
+    if (!str(type) || !Object.hasOwn(nodes, type)) throw new TypeError('Invalid user tile view: unknown node type');
+    if (!isRecord(props) || !Array.isArray(children)) return false;
     const spec = nodes[type];
     if (id !== undefined) {
-      if (!str(id) || ids.has(id) || (type === 'card' && !str(props.label))) throw new Error('Invalid user tile view: duplicate or invalid id or unlabeled card');
+      if (!str(id) || ids.has(id)) throw new Error('Invalid user tile view: duplicate or invalid id');
+      if (type === 'card' && !str(props.label)) throw new Error('Invalid user tile view: unlabeled card');
       ids.add(id);
     } else if (spec.form === 'control' || spec.form === 'section') throw new Error('Invalid user tile view: missing id');
     for (const key of Object.keys(props)) {
@@ -105,8 +108,10 @@ export function validateView(root: unknown): TileNode {
     for (const [key, check] of Object.entries(spec.props)) {
       if (!check(props[key])) throw new Error('Invalid user tile view: invalid or missing ' + key);
     }
-    if (spec.form === 'one' ? children.length !== 1 : children.length && spec.form !== 'many' && spec.form !== 'section') return false;
-    return children.length <= maxNodes - count && children.every(child => walk(child, depth + 1));
+    if (spec.form === 'one' && children.length !== 1) throw new Error('Invalid user tile view: expected one child');
+    if (children.length && !['one', 'many', 'section'].includes(spec.form)) return false;
+    if (children.length > maxNodes - count) throw new RangeError('Invalid user tile view: tree limit exceeded');
+    return children.every(child => walk(child, depth + 1));
   }
   if (!walk(root, 0)) throw new TypeError('Invalid user tile view');
   return root;
@@ -177,19 +182,23 @@ export function tileData(value: unknown): unknown {
     if (str(input)) remaining -= input.length;
     if (input === null || str(input) || bool(input) || num(input)) return input;
     if (typeof input !== 'object') throw new TypeError('Unsupported tile result');
-    const list = Array.isArray(input);
-    if (list ? input.length > maxCollection : ![null, Object.prototype].includes(Object.getPrototypeOf(input))) {
-      throw new TypeError('Invalid tile collection');
+    if (Array.isArray(input)) {
+      if (input.length > maxCollection) throw new RangeError('Invalid tile collection size');
+      const values = [];
+      for (let i = 0; i < input.length; i++) values.push(copy(Object.getOwnPropertyDescriptor(input, i)?.value, depth + 1));
+      return values;
     }
+    const proto = Object.getPrototypeOf(input);
+    if (proto !== null && proto !== Object.prototype) throw new TypeError('Invalid tile collection');
     const keys = Object.keys(input);
-    if (keys.length > maxCollection || (list && keys.length !== input.length)) throw new RangeError('Invalid tile collection size');
+    if (keys.length > maxCollection) throw new RangeError('Invalid tile collection size');
     const output: Json = Object.create(null);
     for (const key of keys) {
       remaining -= key.length;
       const descriptor = Object.getOwnPropertyDescriptor(input, key)!;
       output[key] = copy(descriptor.value, depth + 1);
     }
-    return list ? Object.values(output) : output;
+    return output;
   }
   const result = copy(value, 0);
   if (remaining < 0 || !fitsUtf8(JSON.stringify(result), maxResult)) throw new RangeError('Tile result exceeds 1 MiB');
