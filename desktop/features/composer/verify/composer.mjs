@@ -192,15 +192,28 @@ export async function exerciseComposer(window, {chooseByKeyboard, chooseFromPick
   if (process.argv.includes('--composer-restart')) {
     await expectPage(contents, 'the saved chat with inactive mode controls', ({hasMessage, ready, sessionPicker, visible}, text) =>
       hasMessage(text) && visible(sessionPicker('Chat mode')) && !ready(sessionPicker('Chat mode')), reply);
-    await expectPage(contents, 'the inactive model and explicit resume action inside the composer', ({button, main, ready, visible}) => {
+    const resumeLayout = ({button, main, ready, visible}, width) => {
+      if (innerWidth !== width) return false;
       const composer = main.querySelector('.conversation-composer');
       const fields = composer?.querySelector('.session-controls-fields');
-      const resume = button('Resume session', composer);
-      return visible(fields) && fields.innerText.includes('Plain') && ready(resume) &&
-        visible(button('Live voice', composer)) && fields.scrollWidth <= fields.clientWidth;
-    });
-    await clickButton(contents, 'Resume session', 'main', {until: ({button, main, ready, sessionPicker}) =>
-      !button('Resume session', main) && ready(sessionPicker('Chat mode'))});
+      const voice = button('Live voice', composer);
+      if (!visible(fields) || !fields.innerText.includes('Plain') || !ready(fields.querySelector('button')) || !visible(voice)) return false;
+      const model = fields.getBoundingClientRect();
+      const mic = voice.getBoundingClientRect();
+      return !button('Resume session', composer) &&
+        Math.abs(model.top + model.bottom - mic.top - mic.bottom) <= 2 && fields.scrollWidth <= fields.clientWidth;
+    };
+    for (const width of [420, 1280]) {
+      window.setContentSize(width, 800);
+      await expectPage(contents, `aligned model and voice controls at ${width}`, resumeLayout, width);
+      await capture(`composer-resume-${width}`);
+    }
+    await click(contents, 'the saved model', ({main}) => main.querySelector('.conversation-composer .session-controls-fields button'),
+      {until: ({ready, sessionPicker, visible}) => ready(sessionPicker('Chat mode')) &&
+        [...document.querySelectorAll('[role="option"]')].some(row => visible(row) && row.innerText.includes('Fixture Reasoner'))});
+    await capture('composer-models');
+    await press(contents, 'Escape', {in: () => document.activeElement,
+      until: ({sessionPicker}) => sessionPicker('Model')?.getAttribute('aria-expanded') === 'false'});
     await compactToolbar();
     await capture('composer-reopened');
     return;

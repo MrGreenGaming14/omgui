@@ -132,6 +132,7 @@ export function Composer({read, voice, voiceTrigger, voiceLabel, outputRate, sig
   const [draftBlock, setDraftBlock] = useState<{scope: DraftScope; message: string} | null>(null);
   useEffect(() => { setDraftBlock(null); }, [canStart, newSession.scope]);
   const chatSettings = usePaneSlot();
+  const controlFeedback = usePaneSlot();
   const {onControlAccess} = options;
   const publishControls = useCallback((access: ComposerControlAccess | undefined) => {
     setControlAccess(access);
@@ -462,6 +463,7 @@ export function Composer({read, voice, voiceTrigger, voiceLabel, outputRate, sig
                 onKeyDown={onEditorKey}
               />
             </div>
+            <VStack ref={controlFeedback.attach} gap={0} className="session-feedback-slot" />
           </VStack>
         }
         footerActions={(
@@ -473,7 +475,7 @@ export function Composer({read, voice, voiceTrigger, voiceLabel, outputRate, sig
               workspaceRevision={id ? undefined : newSession.scope.workspaceRevision}
               resume={id ? reconnect : undefined} resuming={reconnecting} sending={sending}
               onModelReady={onModelReady}
-              settingsHost={chatSettings.host} />
+              settingsHost={chatSettings.host} feedbackHost={controlFeedback.host} />
             {options.composerControls}
             <VisuallyHidden id={shortcuts}>{touchEditor ? 'Enter' : 'Shift+Enter'} for a new line. While working, {busyHelp}</VisuallyHidden>
           </>
