@@ -12,6 +12,7 @@ pub const APIS: [&str; 15] = [
     "google-decisions", "workers-ai-systemone", "liquid-systemone", "nace-systemone",
 ];
 
+use serde as _;
 omgui_util_api::str_enum! {
     #[derive(Default)]
     pub AuthMode { #[default] ApiKey => "apiKey", None => "none", OAuth => "oauth" }
