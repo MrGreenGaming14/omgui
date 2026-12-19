@@ -370,6 +370,7 @@ jobs:
           key: ${{ steps.addon-key.outputs.key }}
           sources: ${{ toJSON(fromJSON(needs.setup.outputs.addon_sources)[matrix.platform]) }}
       - uses: ./.github/actions/rust/cache
+        timeout-minutes: 8
         if: matrix.addon && steps.addon.outputs.cache-hit != 'true'
         with:
           cache-key: backend-ci
@@ -529,6 +530,7 @@ jobs:
           CARGO_BUILD_BUILD_DIR: target
         run: python .github/ci/ci-rust.py backend --skip-dependency-check --prepare
       - uses: ./.github/actions/rust/cache
+        timeout-minutes: 8
         if: env.MACOS_RUST == 'true'
         with:
           cache-key: backend-ci
@@ -675,6 +677,7 @@ jobs:
           key: ${{ steps.addon-key.outputs.key }}
           sources: ${{ toJSON(fromJSON(needs.setup.outputs.addon_sources).macos) }}
       - uses: ./.github/actions/rust/cache
+        timeout-minutes: 8
         if: env.MACOS_RUST != 'true' && env.MACOS_DESKTOP == 'true' && fromJSON(needs.setup.outputs.macos).desktop.addon && steps.addon.outputs.cache-hit != 'true'
         with:
           cache-key: backend-ci

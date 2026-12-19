@@ -117,10 +117,11 @@ function checkDocuments(documents, goMod) {
       }
       if (action === 'dtolnay/rust-toolchain') assert.equal(step.with?.toolchain, pin('rust'));
       if (action === 'golangci/golangci-lint-action') assert.equal(step.with?.version, `v${pin('golangciLint')}`);
-      if (action === 'mozilla-actions/sccache-action') assert.equal(step.with?.version, `v${pin('sccache')}`);
       if (action === 'taiki-e/install-action') checkToolPins(path, step.with?.tool);
     }
   }
+  const sccache = documents.get('.github/actions/sccache/action.yml').runs.steps;
+  assert.equal(sccache.find(step => step.env?.VERSION)?.env.VERSION, pin('sccache'));
   const ci = documents.get('.github/workflows/ci.yml');
   assert.deepEqual(ci.on.merge_group, { types: ['checks_requested'] });
   assert.ok(ci.on.pull_request.types.includes('edited'));

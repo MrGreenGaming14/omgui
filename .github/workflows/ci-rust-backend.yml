@@ -46,6 +46,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust
       - uses: ./.github/actions/rust/cache
+        timeout-minutes: 8
         with:
           cache-key: backend-ci
           save-cache: 'false'
@@ -95,6 +96,7 @@ jobs:
           HIT: ${{ steps.plan.outputs.artifact != '' }}
           KEY: ${{ steps.plan.outputs.cache_key }}
       - uses: ./.github/actions/rust/cache
+        timeout-minutes: 8
         if: steps.plan.outputs.artifact == '' || runner.os == 'Linux'
         with:
           cache-key: backend-ci
