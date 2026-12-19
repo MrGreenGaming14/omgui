@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.22"
-fontdb = "0.23"
+fontdb = "0.24"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 omgui-settings = { path = "../omgui-settings" }
 omgui-util.workspace = true

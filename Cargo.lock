@@ -1603,6 +1603,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fontdb"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2660c5e9157bf76d2db1294e4a9feba604ef610819a3b591088d0d8392a3290f"
+dependencies = [
+ "fontconfig-parser",
+ "log",
+ "memmap2",
+ "slotmap",
+ "tinyvec",
+]
+
+[[package]]
 name = "form_urlencoded"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2678,7 +2691,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6cb5b469222ce6b9896edf0a969cf68464f5a028ef394fd6643f00bd943df117"
 dependencies = [
  "anyhow",
- "fontdb",
+ "fontdb 0.23.0",
  "json5",
  "once_cell",
  "regex",
@@ -3059,7 +3072,7 @@ dependencies = [
  "either",
  "fastrand",
  "flate2",
- "fontdb",
+ "fontdb 0.24.0",
  "futures-channel",
  "futures-core",
  "futures-io",
@@ -3390,7 +3403,7 @@ dependencies = [
  "omgui-util-api",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "tempfile",
  "tokio",
 ]
@@ -3504,7 +3517,7 @@ dependencies = [
  "omgui-util-api",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "tempfile",
  "tokio",
  "toml_edit",
@@ -3539,7 +3552,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "tempfile",
  "tokio",
 ]
@@ -3653,7 +3666,7 @@ dependencies = [
  "omgui-settings",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "tempfile",
  "tokio",
  "toml_edit",
@@ -3877,7 +3890,7 @@ name = "omgui-theme"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "fontdb",
+ "fontdb 0.24.0",
  "image",
  "omgui-settings",
  "omgui-util",
@@ -6211,7 +6224,7 @@ dependencies = [
  "base64 0.22.1",
  "data-url",
  "flate2",
- "fontdb",
+ "fontdb 0.23.0",
  "imagesize",
  "kurbo 0.11.3",
  "log",

@@ -39,7 +39,7 @@ digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["a
 either = { version = "1", features = ["use_std"] }
 fastrand = { version = "2" }
 flate2 = { version = "1", features = ["zlib-rs"] }
-fontdb = { version = "0.23" }
+fontdb = { version = "0.24" }
 futures-core = { version = "0.3" }
 futures-io = { version = "0.3" }
 futures-sink = { version = "0.3" }
