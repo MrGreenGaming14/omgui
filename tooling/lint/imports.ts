@@ -88,6 +88,32 @@ const entry = /^desktop\/app\/(?:host\/(?:main|preload|webActions)\.ts|renderer\
 
 const composition = 'desktop/app/composition';
 
+const extensionLists = new Map([
+  [`${composition}/extensions.ts`, 'shared'],
+  ['desktop/app/renderer/index.tsx', 'renderer'],
+  ['desktop/app/host/webActions.ts', 'host'],
+]);
+
+function bundledRegistration(file: ts.SourceFile) {
+  const layer = extensionLists.get(file.fileName);
+  if (!layer) return;
+  const declaration = file.statements.find((node): node is ts.ImportDeclaration =>
+    ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) &&
+    node.moduleSpecifier.text.replace(/\.ts$/, '') === `../../features/jam/${layer}/wiring`);
+  const bindings = declaration?.importClause?.namedBindings;
+  if (!declaration || !bindings || !ts.isNamedImports(bindings) || bindings.elements.length !== 1) return;
+  const binding = bindings.elements[0];
+  if (binding.propertyName || binding.name.text !== 'jamExtension') return;
+  for (const node of file.statements) {
+    if (!ts.isVariableStatement(node) || !(node.declarationList.flags & ts.NodeFlags.Const)) continue;
+    for (const {name, initializer} of node.declarationList.declarations) {
+      if (!ts.isIdentifier(name) || name.text !== 'bundledExtensions' || !initializer || !ts.isArrayLiteralExpression(initializer)) continue;
+      const item = initializer.elements.find(element => ts.isIdentifier(element) && element.text === binding.name.text);
+      if (item) return new Set<ts.Node>([declaration.moduleSpecifier, binding.name, item]);
+    }
+  }
+}
+
 function feature(path: string) {
   return path.startsWith('desktop/features/') ? path.split('/')[2] : undefined;
 }
@@ -183,17 +209,23 @@ export function importRules(root: string, paths: string[], policy: Policy) {
     const test = filename.includes('.test.');
     const neutral = name === 'desktop/ui' || name === 'desktop/app/shared' || path === 'desktop/app/composition/bridge.ts';
     const rendererApi = rendererFeatureApi.test(path);
+    const extensionCore = /^desktop\/(?:app|features\/(?:transcript|tiling))\//.test(path);
+    const registration = bundledRegistration(file);
+    if (extensionCore && /jam/i.test(path)) report(1, 'bundled-extension: keep Jam paths in the extension');
     const slots = new Set<string>();
     const at = (node: ts.Node) => file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
     function inspectSyntax(node: ts.Node) {
       if (ts.isModuleDeclaration(node) && (ts.isStringLiteral(node.name) || node.flags & ts.NodeFlags.GlobalAugmentation)) {
         report(at(node), 'api-augmentation: declare explicit contracts instead of augmenting modules or globals');
       }
-      if (neutral && reserved && (ts.isIdentifier(node) || ts.isStringTextContainingNode(node))) {
+      if ((extensionCore || neutral) && (ts.isIdentifier(node) || ts.isStringTextContainingNode(node) || ts.isJsxText(node))) {
         const words = node.text.replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2').replace(/([a-z0-9])([A-Z])/g, '$1-$2')
           .toLowerCase().replace(/[^a-z0-9]+/g, '-');
-        const match = reserved.exec(words);
+        const match = neutral && !ts.isJsxText(node) && reserved?.exec(words);
         if (match) report(at(node), `extension-wall: register feature '${match[1]}' outside ${path}`);
+        else if (extensionCore && !registration?.has(node) && /(?:^|-)jam/.test(words)) {
+          report(at(node), 'bundled-extension: register Jam only in bundledExtensions');
+        }
       }
       ts.forEachChild(node, inspectSyntax);
     }

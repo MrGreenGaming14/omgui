@@ -5,7 +5,7 @@
   ],
   "references": [
     {
-      "path": "./tsconfig.project.feature.jam.contracts.json"
+      "path": "./tsconfig.project.feature.extensions.contracts.json"
     },
     {
       "path": "./tsconfig.project.shared.json"

@@ -42,6 +42,12 @@
       "path": "./tsconfig.project.feature.domain-screens.contracts.json"
     },
     {
+      "path": "./tsconfig.project.feature.extensions.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.extensions.contracts.json"
+    },
+    {
       "path": "./tsconfig.project.feature.files.json"
     },
     {

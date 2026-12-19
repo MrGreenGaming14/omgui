@@ -1,7 +1,6 @@
 import {accountsRequests} from '../../features/accounts/shared/wiring';
 import type {AccountsApi} from '../../features/accounts/shared/api';
-import {jamRequests} from '../../features/jam/shared/wiring';
-import type {JamApi} from '../../features/jam/shared/api';
+import {extensionRequests, type ExtensionApi} from './extensions';
 import {peersRequests} from '../../features/peers/shared/wiring';
 import type {PeersApi} from '../../features/peers/shared/api';
 import {remoteShellRequests} from '../../features/remote-shell/shared/wiring';
@@ -44,10 +43,10 @@ import {toolsRequests} from '../../features/tools/shared/wiring';
 import type {ToolsApi} from '../../features/tools/shared/api';
 import type {Channels} from '../shared/features';
 
-export type FeatureApi = AccountsApi & JamApi & PeersApi & PreferencesApi & ProfilesApi & ProcessManagerApi & ProjectsApi & FilesApi & DiffApi & TerminalApi & UserTilesApi & RemoteShellApi & SessionActivityApi & SessionControlsApi & SessionsApi & SurfacesApi & UpdatesApi & UsageApi & VoiceApi & ThemeApi & DomainScreensApi & ToolsApi;
+export type FeatureApi = AccountsApi & ExtensionApi & PeersApi & PreferencesApi & ProfilesApi & ProcessManagerApi & ProjectsApi & FilesApi & DiffApi & TerminalApi & UserTilesApi & RemoteShellApi & SessionActivityApi & SessionControlsApi & SessionsApi & SurfacesApi & UpdatesApi & UsageApi & VoiceApi & ThemeApi & DomainScreensApi & ToolsApi;
 
 export const features = {
   ...accountsRequests, ...preferencesRequests, ...profilesRequests, ...processManagerRequests, ...projectsRequests, ...sessionActivityRequests, ...sessionControlsRequests,
-  ...sessionsRequests, ...surfacesRequests, ...updatesRequests, ...usageRequests, ...voiceRequests, ...filesRequests, ...diffRequests, ...terminalRequests, ...userTilesRequests, ...jamRequests,
+  ...sessionsRequests, ...surfacesRequests, ...updatesRequests, ...usageRequests, ...voiceRequests, ...filesRequests, ...diffRequests, ...terminalRequests, ...userTilesRequests, ...extensionRequests,
   ...themeRequests, ...peersRequests, ...remoteShellRequests, ...domainScreensRequests, ...toolsRequests,
 } satisfies Channels<FeatureApi>;

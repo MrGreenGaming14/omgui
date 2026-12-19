@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {allowsDetachedGesture, DETACHED_GESTURE_ACTIONS} from '../../../app/composition/detachedGestures';
+import {allowsDetachedGesture, isDetachedGestureAction} from '../../../app/composition/detachedGestures';
 import {createDetachedGestureGrants, DETACHED_GESTURE_MS} from './detachedGesture';
 
 function clock() {
@@ -71,10 +71,6 @@ test('each detached tile owns only its narrowed gesture actions', () => {
   assert.equal(allowsDetachedGesture('tools', 'sandboxRunApply'), true);
   assert.equal(allowsDetachedGesture('surfaces', 'sandboxRunApply'), false);
   assert.equal(allowsDetachedGesture('terminal', 'toolsAddServer'), false);
-  for (const tile of ['chat', 'decisions', 'jam', 'jam.graph', 'jam.board']) {
-    assert.equal(allowsDetachedGesture(tile, 'jamReview'), true);
-    assert.equal(allowsDetachedGesture(tile, 'jamLibrary'), tile.startsWith('jam'));
-  }
   assert.equal(allowsDetachedGesture('surfaces', 'surfacesOpenLink'), true);
   assert.equal(allowsDetachedGesture('surfaces', 'surfacesFrame'), false);
   assert.equal(allowsDetachedGesture('surfaces', 'surfacesOpenSessionFile'), true);
@@ -99,7 +95,7 @@ test('each detached tile owns only its narrowed gesture actions', () => {
   assert.equal(allowsDetachedGesture('profiles', 'profilesSwitch'), false);
   assert.equal(allowsDetachedGesture('terminal', 'surfacesOpenFile'), false);
   for (const action of ['terminalStart', 'deleteSession', 'authorizeTileWindow', 'surfacesFrame', 'profilesCreate']) {
-    assert.equal(DETACHED_GESTURE_ACTIONS.has(action), false);
+    assert.equal(isDetachedGestureAction(action), false);
   }
 });
 

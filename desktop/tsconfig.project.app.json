@@ -4,6 +4,7 @@
     "app/composition/api.ts",
     "app/composition/bridge.ts",
     "app/composition/detachedGestures.ts",
+    "app/composition/extensions.ts",
     "app/composition/features.ts",
     "app/composition/ipc.ts",
     "app/composition/tilePlacement.ts",
@@ -60,6 +61,12 @@
       "path": "./tsconfig.project.feature.domain-screens.contracts.json"
     },
     {
+      "path": "./tsconfig.project.feature.extensions.json"
+    },
+    {
+      "path": "./tsconfig.project.feature.extensions.contracts.json"
+    },
+    {
       "path": "./tsconfig.project.feature.files.json"
     },
     {
@@ -79,9 +86,6 @@
     },
     {
       "path": "./tsconfig.project.feature.jam.json"
-    },
-    {
-      "path": "./tsconfig.project.feature.jam.contracts.json"
     },
     {
       "path": "./tsconfig.project.feature.mermaid.json"

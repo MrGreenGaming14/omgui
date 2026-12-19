@@ -1,0 +1,1 @@
+export {extensionRenderers} from './registry';

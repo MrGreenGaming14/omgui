@@ -53,14 +53,13 @@ import {parseProjectNote} from '../../features/notes/shared/wiring';
 import {createNotesCloseGate} from '../../features/notes/host/wiring';
 import type {LocalImageStatus, InspectedImage} from '../../features/images/shared/api';
 import {nativeImagePath} from '../../features/images/shared/wiring';
-import {registerJam, type JamNative} from '../../features/jam/host/wiring';
 import {chooseSurfaceFile, registerSurfaces, SURFACES_NATIVE_EXPORTS, type SurfacesNative} from '../../features/surfaces/host/wiring';
 import {registerTheme, type ThemeNative} from '../../features/theme/host/wiring';
 import {PEERS_NATIVE_EXPORTS, registerPeers, type PeersNative} from '../../features/peers/host/wiring';
 import {REMOTE_SHELL_NATIVE_EXPORTS, registerRemoteShell, type RemoteShellNative} from '../../features/remote-shell/host/wiring';
 import {registerDomainScreens, type DomainScreensNative} from '../../features/domain-screens/host/wiring';
 import {registerTools, TOOLS_NATIVE_EXPORTS, type ToolsNative} from '../../features/tools/host/wiring';
-import {webActions} from './webActions';
+import {webActions, hosts, type ExtensionNative} from './webActions';
 import {WebServer, type WebNative, WebServing} from '../../features/web/host/wiring';
 import {
   createWindowPlacement, DETACHED_WINDOW_MIN_SIZE, MAIN_WINDOW_MIN_SIZE,
@@ -68,7 +67,7 @@ import {
 } from './window-placement';
 import {parseStoredTileKey, tilePlacementKey} from '../composition/tilePlacement';
 
-interface NativeBinding extends UserTilesNative, WebNative, AccountsNative, DecisionNoticesNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, SessionStartNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectFilesNative, DiffProjectFs, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
+interface NativeBinding extends UserTilesNative, WebNative, AccountsNative, DecisionNoticesNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, SessionStartNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectFilesNative, DiffProjectFs, ExtensionNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -603,7 +602,7 @@ async function start(): Promise<void> {
   registerProcessManager(handle, native, dataDir, dialog, () => quitState !== 'running');
   registerTools(handle, native, dataDir, url => shell.openExternal(url));
   const bindWindowTheme = registerTheme(handle, native, dataDir, screen);
-  registerJam(handle, native, dataDir);
+  hosts.register(handle, native, dataDir);
   registerSessions(handle, native, dataDir, () => quitState !== "running");
   registerProjects(handle, native, dataDir, (window) => chooseFolder(window));
   registerFiles(handle, native, resolveRoot);

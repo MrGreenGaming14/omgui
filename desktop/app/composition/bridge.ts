@@ -1,7 +1,7 @@
 import type { IpcRenderer, IpcRendererEvent } from 'electron';
 import type {Request} from '../shared/request';
 import type {OmguiApi, AsyncApi, RequestBridge} from './api';
-import {DETACHED_GESTURE_ACTIONS} from './detachedGestures';
+import {isDetachedGestureAction} from './detachedGestures';
 import type {SessionChangesMessage} from '../shared/ipc';
 import {
   bridgeRequests, RENDERER_URL_ARG, requests, SESSION_CHANGES_CHANNEL,
@@ -31,7 +31,7 @@ export function createOmguiBridge(
 ): RequestBridge {
   function hasGesture(action: string): boolean {
     if (hasUserActivation()) return true;
-    if (!DETACHED_GESTURE_ACTIONS.has(action)) return false;
+    if (!isDetachedGestureAction(action)) return false;
     try {
       return detachedGesture(action) === true;
     } catch {

@@ -1,3 +1,5 @@
+import {extensionRegistry} from '../../extensions/shared/api';
+import manifest from './extension.json';
 import type {JamAction, JamApi} from './api';
 import {parseSessionId} from '../../../app/shared/sessionId';
 import {requestsFor} from '../../../app/shared/request';
@@ -64,7 +66,7 @@ function waitTime(value: unknown) {
 
 const request = requestsFor<JamApi>();
 
-export const jamRequests = {
+const requests = {
   jamLibrary: jamLibraryRequest,
   jamReviews: request('jamReviews', 3, ([sessionId, revision, waitMs]) => {
     if (revision !== null && (typeof revision !== 'string' || !/^$|^[A-Za-z0-9_.-]{1,128}:[0-9]{1,20}$/.test(revision))) {
@@ -80,8 +82,8 @@ export const jamRequests = {
   }),
   jamAction: request('jamAction', 2, ([sessionId, action]) => [parseSessionId(sessionId), parseAction(action)],
     ([, action], hasGesture) => {
-      if (action.kind === 'review' && !hasGesture('jamReview')) {
-        throw new Error('Reviewing a Jam program requires a user gesture.');
-      }
+      if (action.kind === 'review') extensionRegistry.requireGesture(manifest.id, 'jamReview', hasGesture);
     }),
 };
+
+export const jamExtension = {manifest, requests};

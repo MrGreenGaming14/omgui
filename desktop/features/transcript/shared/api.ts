@@ -1,4 +1,4 @@
-import {jamNotices} from '../../jam/shared/api';
+import {extensionRegistry} from '../../extensions/shared/api';
 import {isNodeId} from '../../../app/shared/ipc';
 import {parseSessionId} from '../../../app/shared/sessionId';
 import type {
@@ -269,10 +269,9 @@ export interface TranscriptRead {
 }
 
 type Messages = Transcript['messages'];
-const notices: Record<string, (text: string) => string> = {irc: () => 'IRC message', ...jamNotices};
 
 export function noticeLabel(role: string, text: string) {
-  return isNotice(role) ? notices[role](text) : undefined;
+  return role === 'irc' ? 'IRC message' : extensionRegistry.notice(role)?.(text);
 }
 
 function isActivity({role}: Messages[number]) {
@@ -287,7 +286,7 @@ export function activityPageStart(messages: Messages, first: number) {
 }
 
 export function isNotice(role: string) {
-  return Object.hasOwn(notices, role);
+  return role === 'irc' || extensionRegistry.notice(role) !== undefined;
 }
 
 export function isLatestNotice(messages: Messages, index: number) {
